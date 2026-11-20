@@ -1,0 +1,50 @@
+{
+ "command": "catalog.query",
+ "ms": 0.2,
+ "ok": true,
+ "result": {
+  "photos": [
+   {
+    "camera": "SONY ILCE-7M5",
+    "captured": "2026-10-10T15:58:21.301+08:00",
+    "copyName": null,
+    "copyOf": null,
+    "deleted": false,
+    "edited": false,
+    "fileName": "DSC00180.ARW",
+    "flag": "none",
+    "format": "ARW",
+    "height": 4672,
+    "id": 1,
+    "keywords": [],
+    "kind": "raw",
+    "label": null,
+    "previewOnly": null,
+    "rating": 0,
+    "title": "",
+    "width": 7008
+   },
+   {
+    "camera": "SONY ILCE-7M5",
+    "captured": "2026-10-10T15:58:04.321+08:00",
+    "copyName": null,
+    "copyOf": null,
+    "deleted": false,
+    "edited": false,
+    "fileName": "DSC00163.ARW",
+    "flag": "none",
+    "format": "ARW",
+    "height": 4672,
+    "id": 2,
+    "keywords": [],
+    "kind": "raw",
+    "label": null,
+    "previewOnly": null,
+    "rating": 0,
+    "title": "",
+    "width": 7008
+   }
+  ],
+  "total": 2
+ }
+}

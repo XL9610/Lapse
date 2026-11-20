@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head><link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../components/bundle.css"><script src="../components/lib/react.production.min.js"></script><script src="../components/lib/react-dom.production.min.js"></script><script src="../components/bundle.js"></script><script>(function(){var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.setAttribute('data-theme',t);document.addEventListener('keydown',function(e){if((e.key==='t'||e.key==='T')&&!/INPUT|TEXTAREA/.test(e.target.tagName)){var r=document.documentElement;r.setAttribute('data-theme',r.getAttribute('data-theme')==='light'?'dark':'light');}});})();</script><meta charset="utf-8"><title>Button — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  var B = L.Button;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', null,
+    h('div', { className: 'lp-row' },
+      h(B, { variant: 'primary', icon: 'film' }, '开始渲染'),
+      h(B, { icon: 'upload' }, '写入 XMP'),
+      h(B, { variant: 'quiet', icon: 'external' }, '在 Lightroom 中显示'),
+      h(B, { icon: 'more', 'aria-label': '更多', title: '更多' }),
+      h(B, { disabled: true }, '自动过渡')),
+    h('div', { className: 'lp-row', style: { paddingTop: 0 } },
+      h(B, { size: 'sm', icon: 'plus' }, '添加关键帧'),
+      h(B, { size: 'sm', variant: 'quiet', icon: 'minus' }, '移除'),
+      h(B, { size: 'sm', variant: 'quiet', icon: 'step-back', 'aria-label': '上一帧' }),
+      h(B, { size: 'sm', variant: 'quiet', icon: 'play', 'aria-label': '播放' }),
+      h(B, { size: 'sm', variant: 'quiet', icon: 'step-fwd', 'aria-label': '下一帧' }))));
+</script>
+</body>
+</html>

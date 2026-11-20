@@ -1,0 +1,15 @@
+<!-- @dsCard group="Lightroom" height=520 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>LightroomBridge — preview</title><style>.wrap{display:flex;gap:var(--space-3);padding:var(--space-4);align-items:flex-start}.panel{width:288px;padding:var(--space-3);background:var(--bg-200);border:1px solid var(--line);border-radius:var(--radius-sm);box-sizing:border-box}body{background:var(--bg-100)}</style></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', { className: 'wrap' },
+    h('div', { className: 'panel' }, h(L.LightroomBridge, { state: 'modified', count: 3, onReload: function () {} })),
+    h('div', { className: 'panel' }, h(L.LightroomBridge, { state: 'written', defaultExpanded: true })),
+    h('div', { className: 'panel' }, h(L.LightroomBridge, { state: 'unwritten', plugin: { installed: false } }))));
+</script>
+</body>
+</html>

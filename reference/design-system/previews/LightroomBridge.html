@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head><link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../components/bundle.css"><script src="../components/lib/react.production.min.js"></script><script src="../components/lib/react-dom.production.min.js"></script><script src="../components/bundle.js"></script><script>(function(){var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.setAttribute('data-theme',t);document.addEventListener('keydown',function(e){if((e.key==='t'||e.key==='T')&&!/INPUT|TEXTAREA/.test(e.target.tagName)){var r=document.documentElement;r.setAttribute('data-theme',r.getAttribute('data-theme')==='light'?'dark':'light');}});})();</script><meta charset="utf-8"><title>LightroomBridge — preview</title><style>.wrap{display:flex;gap:var(--space-3);padding:var(--space-4);align-items:flex-start}.panel{width:288px;padding:var(--space-3);background:var(--bg-200);border:1px solid var(--line);border-radius:var(--radius-sm);box-sizing:border-box}body{background:var(--bg-100)}</style></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', { className: 'wrap' },
+    h('div', { className: 'panel' }, h(L.LightroomBridge, { state: 'modified', count: 3, onReload: function () {} })),
+    h('div', { className: 'panel' }, h(L.LightroomBridge, { state: 'written', defaultExpanded: true })),
+    h('div', { className: 'panel' }, h(L.LightroomBridge, { state: 'unwritten', plugin: { installed: false } }))));
+</script>
+</body>
+</html>

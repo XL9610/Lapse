@@ -1,0 +1,13 @@
+<!-- @dsCard group="Timeline" height=210 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>LumaTimeline — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  var r = L.filmRange(700, 9, 12, 1248);
+  ReactDOM.createRoot(document.getElementById('root')).render(h(L.LumaTimeline, { height: 176, defaultPlayhead: 700, estimate: true, range: r, attention: [552, 700, 820] }));
+</script>
+</body>
+</html>

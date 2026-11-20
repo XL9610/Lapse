@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head><link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../components/bundle.css"><script src="../components/lib/react.production.min.js"></script><script src="../components/lib/react-dom.production.min.js"></script><script src="../components/bundle.js"></script><script>(function(){var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.setAttribute('data-theme',t);document.addEventListener('keydown',function(e){if((e.key==='t'||e.key==='T')&&!/INPUT|TEXTAREA/.test(e.target.tagName)){var r=document.documentElement;r.setAttribute('data-theme',r.getAttribute('data-theme')==='light'?'dark':'light');}});})();</script>
+<meta charset="utf-8">
+<title>Lapse</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg-200); color: var(--ink); font-family: var(--font-sans); overflow: hidden; }
+  .cover { position: relative; width: 960px; height: 288px; overflow: hidden; }
+  .art { position: absolute; top: 0; left: 480px; width: 480px; height: 288px; overflow: hidden; }
+  .art svg { display: block; width: 496px; height: 288px; }
+  .smooth { fill: var(--curve-smooth); }
+  .mid { fill: var(--ink-muted); }
+  .deep { fill: var(--ink); }
+  .cut { fill: var(--bg-200); }
+  .att { fill: var(--amber); }
+  .blk { rx: var(--radius-sm); }
+  .words { position: absolute; left: var(--space-6); bottom: var(--space-6); max-width: 440px; }
+  .name { margin: 0; font-size: 120px; line-height: .92; font-weight: 600; letter-spacing: -0.03em; color: var(--ink); }
+  .tag { margin: var(--space-6) 0 0 6px; font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+</style>
+</head>
+<body>
+<div class="cover">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 496 288" width="496" height="288">
+<!--
+  blocks      curve-smooth 176×232 bled off the top (the one identity hue: the deflicker curve) · ink-muted 128×128 lifted off the line (the neutral UI) · ink 144×152 bleeding off the right edge — ≈27% of 960×288; amber gets no block: it only ever means "needs you"
+  arrangement three unequal frames of one sequence, the middle one lifted so the keyframe track runs across the ground beneath it; space-4 gutters
+  pattern     a literal motif, the keyframe ◆: ten diamonds on one track at the real demo keyframe spacing (0,140,…,1247 of 1,248), cut from the ground over curve-smooth and ink; keyframes 5–7, the ones with unread Lightroom changes, in amber on the ground, keyframe 6 (selected) larger — "normal is quiet, only what needs you lights up"
+  scales      sides in space-2 multiples; gutters space-4; diamond half-diagonal space-2, selected space-3; block corners radius-sm
+-->
+<rect class="smooth blk" x="16" y="-8" width="176" height="232" rx="4"/>
+<rect class="mid blk" x="208" y="40" width="128" height="128" rx="4"/>
+<rect class="deep blk" x="352" y="72" width="144" height="152" rx="4"/>
+<path class="cut" d="M32 184l8 8-8 8-8-8z"/>
+<path class="cut" d="M80.5 184l8 8-8 8-8-8z"/>
+<path class="cut" d="M134.9 184l8 8-8 8-8-8z"/>
+<path class="cut" d="M177.6 184l8 8-8 8-8-8z"/>
+<path class="att" d="M223.2 184l8 8-8 8-8-8z"/>
+<path class="att" d="M274.6 180l12 12-12 12-12-12z"/>
+<path class="att" d="M316.2 184l8 8-8 8-8-8z"/>
+<path class="cut" d="M363.9 184l8 8-8 8-8-8z"/>
+<path class="cut" d="M414.5 184l8 8-8 8-8-8z"/>
+<path class="cut" d="M464 184l8 8-8 8-8-8z"/>
+</svg>
+</div>
+<div class="words">
+<h1 class="name">Lapse</h1>
+<p class="tag">把几千张照片，变成一段流动的时间。</p>
+</div>
+</div>
+</body>
+</html>

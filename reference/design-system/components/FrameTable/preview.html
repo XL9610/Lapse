@@ -1,0 +1,12 @@
+<!-- @dsCard group="Data" height=432 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>FrameTable — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h(L.FrameTable, { from: 694, count: 16, defaultSelected: 700, exposureOffset: 0.42, syncOf: function (r) { return r.frame === 700 ? 'modified' : 'written'; } }));
+</script>
+</body>
+</html>

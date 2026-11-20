@@ -1,0 +1,18 @@
+<!-- @dsCard group="Data" height=200 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>ExifReadout — preview</title><style>.wrap{display:flex;gap:var(--space-6);padding:var(--space-4);align-items:flex-start}.col{display:flex;flex-direction:column;gap:var(--space-3)}.photo{position:relative;width:360px;height:96px;border-radius:var(--radius-xs);overflow:hidden}.photo>svg{position:absolute;inset:0;width:100%;height:100%}.ov{position:absolute;left:var(--space-2);bottom:var(--space-2)}.card{width:200px;padding:var(--space-3);background:var(--bg-300);border:1px solid var(--line);border-radius:var(--radius-sm)}</style></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  var E = L.ExifReadout;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', { className: 'wrap' },
+    h('div', { className: 'col' },
+      h(E, { shutter: '1/60', iso: 100, aperture: 4, ev: 0.42, time: '17:33:48' }),
+      h(E, { shutter: '1/30', iso: 100, aperture: 4, ev: -4.58, time: '17:36:12', changed: ['shutter'] }),
+      h('div', { className: 'photo' }, h(L.Scene, { t: 0.62 }), h('div', { className: 'ov' }, h(E, { overlay: true, shutter: '2', iso: 400, aperture: 4, time: '18:12:20', changed: ['iso'] })))),
+    h('div', { className: 'card' }, h(E, { layout: 'stack', shutter: '1/30', iso: 100, aperture: 4, ev: -4.58, lum: 47.3, time: '17:36:12', changed: ['shutter'] }))));
+</script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+<!-- @dsCard group="Status" height=96 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>SyncBadge — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', null,
+    h('div', { className: 'lp-row' },
+      h(L.SyncBadge, { state: 'unwritten' }), h(L.SyncBadge, { state: 'written' }), h(L.SyncBadge, { state: 'synced' }),
+      h(L.SyncBadge, { state: 'modified', count: 3, action: '读取', onClick: function () {} }),
+      h(L.SyncBadge, { state: 'conflict', count: 1 })),
+    h('div', { className: 'lp-row', style: { paddingTop: 0 } },
+      h(L.SyncBadge, { state: 'unwritten', compact: true }), h(L.SyncBadge, { state: 'modified', compact: true }), h(L.SyncBadge, { state: 'conflict', compact: true }))));
+</script>
+</body>
+</html>

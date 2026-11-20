@@ -1,0 +1,228 @@
+<!-- @dsCard group="Pages" height=900 width=1440 page subtitle="主工作区 · Lightroom 编辑这一步" -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Workspace — Lapse 主工作区</title>
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  body { background: var(--bg-100); }
+  .app { display: grid; grid-template-rows: var(--topbar) 1fr var(--statusbar); grid-template-columns: var(--sidebar) 1fr var(--inspector); height: 100vh; min-height: 0; }
+
+  /* top bar */
+  .top { grid-column: 1 / -1; display: flex; align-items: stretch; background: var(--bg-100); border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: var(--space-3); width: var(--sidebar); box-sizing: border-box; padding: 0 var(--space-3); border-right: 1px solid var(--line); flex: none; }
+  .brand .name { font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: -0.01em; }
+  .brand .proj { font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-muted); }
+  .top .lp-steps { padding: 0 var(--space-3); }
+  .top .right { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3); }
+  .why { display: inline-flex; align-items: center; gap: 6px; height: var(--control-md); padding: 0 var(--space-2); font: inherit; font-size: 12px; font-weight: 500; color: var(--amber); background: none; border: 0; border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap; }
+  .why:hover { background: var(--amber-soft); }
+  .why:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+  /* panels */
+  .side, .insp { min-height: 0; overflow: auto; background: var(--bg-200); }
+  .side { border-right: 1px solid var(--line); }
+  .insp { border-left: 1px solid var(--line); }
+  .center { display: grid; grid-template-rows: minmax(160px, 1fr) 7px var(--filmstrip) auto; min-width: 0; min-height: 0; background: var(--bg-000); }
+  .splitter { position: relative; cursor: row-resize; background: var(--bg-100); border-top: 1px solid var(--line); touch-action: none; }
+  .splitter::after { content: ""; position: absolute; left: 50%; top: 2px; width: 32px; height: 2px; margin-left: -16px; border-radius: 1px; background: var(--line-strong); }
+  .splitter:hover::after, .splitter:focus-visible::after { background: var(--ink-muted); }
+  .splitter:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--ink); }
+  .center .lp-tl { border-top: 1px solid var(--line); }
+
+  .list { margin: 0; padding: 0; list-style: none; }
+  .list button {
+    position: relative; display: grid; grid-template-columns: 14px 22px 38px 1fr auto; align-items: center; gap: var(--space-2);
+    width: 100%; height: var(--row); padding: 0 var(--space-3); box-sizing: border-box;
+    font: inherit; font-size: 12px; color: var(--ink); text-align: left; background: none; border: 0; cursor: pointer;
+  }
+  .list button:hover { background: var(--bg-300); }
+  .list button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  .list button.is-on { background: var(--bg-400); }
+  .list button.is-on::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--ink); }
+  .list .k { color: var(--keyframe); display: inline-grid; place-items: center; }
+  .list .is-att .k { color: var(--amber); }
+  .list .no { font-size: 11px; color: var(--ink-muted); }
+  .list .fr { font-family: var(--font-mono); font-size: 11px; }
+  .list .tm { font-size: 11px; color: var(--ink-muted); }
+  .list .att { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--amber); }
+  .list.steps button { grid-template-columns: 14px 38px 1fr; }
+  .list.steps .k { color: var(--exposure-step); }
+  .list.steps .chg { font-size: 11px; color: var(--ink); white-space: nowrap; }
+  .list.steps .chg span { color: var(--ink-muted); }
+
+  .insp-head { display: flex; align-items: center; gap: var(--space-2); height: 44px; padding: 0 var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--line); }
+  .insp-head .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .insp-head .t b { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; line-height: 18px; font-weight: 600; }
+  .insp-head .t span { font-size: 11px; line-height: 14px; color: var(--ink-muted); }
+  .insp-head .t span em { font-style: normal; font-family: var(--font-mono); color: var(--ink); }
+  .insp-head .t.is-att b .lp-icon { color: var(--amber); }
+  .insp-head .t.is-interp b .lp-icon { color: var(--ink-muted); }
+  .note { margin: 0 0 var(--space-1); font-size: 11px; line-height: 14px; color: var(--ink-muted); }
+
+  .status { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-4); padding: 0 var(--space-3); background: var(--bg-100); border-top: 1px solid var(--line); font-size: 11px; line-height: 14px; color: var(--ink-muted); white-space: nowrap; }
+  .status .att { display: inline-flex; align-items: center; gap: 6px; color: var(--amber); }
+  .status .ok { display: inline-flex; align-items: center; gap: 6px; color: var(--ok); }
+  .status .link { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .status .push { margin-left: auto; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement, F = L.format;
+  var seq = L.demoSequence();
+  var KEYS = seq.keyframes;
+  var STRIP = { count: 9, step: 12 };
+  // develop values per keyframe as Lapse last read them from Lightroom — demo data
+  var BASE = [
+    { k: 'exposure', label: '曝光', min: -5, max: 5, step: 0.01, vals: [0.10, 0.18, 0.30, 0.36, 0.40, 0.42, 0.55, 0.70, 0.85, 0.95] },
+    { k: 'contrast', label: '对比度', min: -100, max: 100, step: 1, vals: [10, 12, 14, 14, 12, 12, 8, 6, 4, 4] },
+    { k: 'highlights', label: '高光', min: -100, max: 100, step: 1, vals: [-45, -50, -52, -48, -42, -38, -30, -24, -20, -18] },
+    { k: 'shadows', label: '阴影', min: -100, max: 100, step: 1, vals: [20, 22, 24, 24, 24, 24, 28, 34, 40, 42] },
+    { k: 'temp', label: '色温', min: 2000, max: 12000, step: 50, track: 'temp', vals: [5600, 5650, 5800, 5900, 5800, 5650, 5200, 4600, 4200, 4100] },
+    { k: 'tint', label: '色调', min: -150, max: 150, step: 1, track: 'tint', vals: [4, 4, 6, 8, 8, 8, 10, 12, 12, 12] }
+  ];
+  // values saved in Lightroom but not yet read back (keyframe index -> param -> new value)
+  var PENDING = { 4: { exposure: 0.48, shadows: 30 }, 5: { exposure: 0.55, highlights: -44, temp: 5500 }, 6: { exposure: 0.62, temp: 5050 } };
+  var PENDING_FRAMES = Object.keys(PENDING).map(function (i) { return KEYS[+i]; });
+  var COUNT = PENDING_FRAMES.length;
+
+  function interp(vals, frame) {
+    for (var i = 0; i < KEYS.length - 1; i++) {
+      if (frame >= KEYS[i] && frame <= KEYS[i + 1]) {
+        var u = (frame - KEYS[i]) / (KEYS[i + 1] - KEYS[i]);
+        u = u * u * (3 - 2 * u);
+        return vals[i] + (vals[i + 1] - vals[i]) * u;
+      }
+    }
+    return vals[vals.length - 1];
+  }
+
+  function App() {
+    var fr = React.useState(700), frame = fr[0], setFrame = fr[1];
+    var pl = React.useState(false), playing = pl[0];
+    var lr = React.useState('modified'), lrState = lr[0];
+    var pr = React.useState(BASE), params = pr[0];
+    var up = React.useState({}), updated = up[0];
+    var th = React.useState(150), tlH = th[0];
+    var pending = lrState === 'modified';
+    var keyIdx = KEYS.indexOf(frame), isKey = keyIdx >= 0;
+    var keyPending = pending && isKey && PENDING[keyIdx];
+    var f = seq.frames[frame];
+
+    React.useEffect(function () {
+      if (!playing) return undefined;
+      var id = setInterval(function () { setFrame(function (x) { return x >= seq.n - 1 ? 0 : x + 3; }); }, 40);
+      return function () { clearInterval(id); };
+    }, [playing]);
+
+    function readLR() {
+      var next = params.map(function (pm) {
+        var vals = pm.vals.slice();
+        Object.keys(PENDING).forEach(function (i) { if (PENDING[i][pm.k] != null) vals[+i] = PENDING[i][pm.k]; });
+        return Object.assign({}, pm, { vals: vals });
+      });
+      var marks = {};
+      Object.keys(PENDING).forEach(function (i) { Object.keys(PENDING[i]).forEach(function (k) { marks[i + ':' + k] = true; }); });
+      pr[1](next); up[1](marks); lr[1]('synced');
+    }
+    function go(x) { pl[1](false); setFrame(x); }
+    function startDrag(e) {
+      var y0 = e.clientY, h0 = tlH, el = e.currentTarget;
+      el.setPointerCapture(e.pointerId);
+      function move(ev) { th[1](Math.max(110, Math.min(420, h0 + (y0 - ev.clientY)))); }
+      function end() { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', end); }
+      el.addEventListener('pointermove', move); el.addEventListener('pointerup', end);
+    }
+
+    var expo = interp(params[0].vals, frame);
+    var range = L.filmRange(frame, STRIP.count, STRIP.step, seq.n);
+
+    return h('div', { className: 'app' },
+      /* ---- top bar ---- */
+      h('header', { className: 'top' },
+        h('div', { className: 'brand' }, h('span', { className: 'name' }, 'Lapse'), h('span', { className: 'proj' }, '江之岛日落')),
+        h(L.WorkflowSteps, { current: 'lightroom' }),
+        h('div', { className: 'right' },
+          pending ? h('button', { type: 'button', className: 'why', onClick: readLR, title: '点击读取 Lightroom 改动' }, h(L.Icon, { name: 'download', size: 12 }), '需先读取 ' + COUNT + ' 个关键帧的改动') : null,
+          h(L.Button, { icon: 'wand', iconRight: 'chevron-right', disabled: pending }, '下一步：自动过渡'))),
+
+      /* ---- left: what this step works on ---- */
+      h('aside', { className: 'side', 'aria-label': '序列' },
+        h(L.PanelSection, { title: '序列', meta: '1,248 帧 · 16:48–18:11 · 4 s', defaultOpen: false },
+          h('p', { className: 'note' }, '~/Pictures/2026-10-03 江之岛日落 · ARW 6000×4000 · 缓存 3.2 GB')),
+        h(L.PanelSection, { title: '关键帧', meta: pending ? COUNT + ' 个有改动' : String(KEYS.length), metaTone: pending ? 'attention' : undefined, flush: true,
+          actions: h(L.Button, { size: 'sm', variant: 'quiet', icon: 'plus', 'aria-label': '在当前帧添加关键帧', title: '在当前帧添加关键帧' }) },
+          h('ul', { className: 'list' }, KEYS.map(function (k, i) {
+            var att = pending && PENDING[i];
+            return h('li', { key: k, className: att ? 'is-att' : '' }, h('button', { type: 'button', className: k === frame ? 'is-on' : '', onClick: function () { go(k); },
+              'aria-label': '关键帧 ' + (i + 1) + '，第 ' + (k + 1) + ' 帧' + (att ? '，Lightroom 有改动' : '') },
+              h('span', { className: 'k' }, h(L.Icon, { name: 'key', size: 10 })),
+              h('span', { className: 'no' }, F.pad(i + 1, 2)),
+              h('span', { className: 'fr' }, F.pad(k + 1, 4)),
+              h('span', { className: 'tm' }, seq.frames[k].time),
+              att ? h('span', { className: 'att' }, h(L.Icon, { name: 'download', size: 11 }), '有改动') : h('span', null)));
+          }))),
+        h(L.PanelSection, { title: '曝光变化', meta: seq.steps.length + ' 处 · Holy Grail', defaultOpen: false, flush: true },
+          h('ul', { className: 'list steps' }, seq.steps.map(function (s) {
+            return h('li', { key: s.frame }, h('button', { type: 'button', onClick: function () { go(s.frame); } },
+              h('span', { className: 'k' }, h(L.Icon, { name: 'step', size: 9 })),
+              h('span', { className: 'fr' }, F.pad(s.frame + 1, 4)),
+              h('span', { className: 'chg' }, s.from, h('span', null, ' → '), s.to)));
+          })))),
+
+      /* ---- center: viewer · splitter · film strip · timeline ---- */
+      h('main', { className: 'center' },
+        h(L.Viewer, { frame: frame, playing: playing, exposureOffset: expo, defaultInfo: false, defaultCrop: true,
+          onPlay: function () { pl[1](!playing); },
+          onPrev: function () { go(Math.max(0, frame - 1)); },
+          onNext: function () { go(Math.min(seq.n - 1, frame + 1)); } }),
+        h('div', { className: 'splitter', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': '拖动调整亮度曲线高度', tabIndex: 0, title: '拖动调整亮度曲线高度',
+          onPointerDown: startDrag,
+          onKeyDown: function (e) { if (e.key === 'ArrowUp') th[1](Math.min(420, tlH + 20)); if (e.key === 'ArrowDown') th[1](Math.max(110, tlH - 20)); } }),
+        h(L.FilmStrip, { current: frame, count: STRIP.count, step: STRIP.step, attention: pending ? PENDING_FRAMES : [], onSelect: go }),
+        h(L.LumaTimeline, { height: tlH, playhead: frame, onSeek: go, estimate: true, range: range, attention: pending ? PENDING_FRAMES : [] })),
+
+      /* ---- right: inspector ---- */
+      h('aside', { className: 'insp', 'aria-label': '检查器' },
+        h('div', { className: 'insp-head' },
+          h('div', { className: 't' + (keyPending ? ' is-att' : isKey ? '' : ' is-interp') },
+            h('b', null, h(L.Icon, { name: isKey ? 'key' : 'key-outline', size: 12 }), isKey ? '关键帧 ' + (keyIdx + 1) : '插值帧'),
+            h('span', null, '第 ', h('em', null, F.pad(frame + 1, 4)), ' 帧 · ' + f.time)),
+          h(L.Button, { size: 'sm', variant: 'quiet', icon: 'step-back', 'aria-label': '上一个关键帧', title: '上一个关键帧',
+            onClick: function () { var prev = KEYS.filter(function (k) { return k < frame; }).pop(); if (prev != null) go(prev); } }),
+          h(L.Button, { size: 'sm', variant: 'quiet', icon: 'step-fwd', 'aria-label': '下一个关键帧', title: '下一个关键帧',
+            onClick: function () { var next = KEYS.filter(function (k) { return k > frame; })[0]; if (next != null) go(next); } })),
+        h(L.PanelSection, {
+          title: '基本',
+          meta: keyPending ? 'Lightroom 有 ' + Object.keys(keyPending).length + ' 项新值' : isKey ? '来自 Lightroom · 只读' : '插值 · 只读',
+          metaTone: keyPending ? 'attention' : undefined },
+          params.map(function (pm) {
+            var v = isKey ? pm.vals[keyIdx] : interp(pm.vals, frame);
+            if (pm.step >= 1) v = Math.round(v / pm.step) * pm.step;
+            return h(L.ParamSlider, { key: pm.k, readOnly: true, label: pm.label, min: pm.min, max: pm.max, step: pm.step, track: pm.track,
+              bipolar: pm.k === 'temp' ? false : undefined, format: pm.k === 'temp' ? function (x) { return x + ' K'; } : undefined,
+              value: v, pending: keyPending && keyPending[pm.k] != null ? keyPending[pm.k] : null,
+              changed: isKey && !!updated[keyIdx + ':' + pm.k] });
+          })),
+        h(L.PanelSection, { title: '细节与颜色', meta: '没有动画', defaultOpen: false }, null),
+        h(L.PanelSection, { title: 'Lightroom 往返' },
+          h(L.LightroomBridge, { state: lrState, count: COUNT, onReload: readLR, onWrite: function () { lr[1]('written'); up[1]({}); } }))),
+
+      /* ---- status bar ---- */
+      h('footer', { className: 'status' },
+        pending
+          ? h('span', { className: 'att' }, h(L.Icon, { name: 'download', size: 12 }), COUNT + ' 个关键帧在 Lightroom 中有改动，尚未读取 ', h('button', { type: 'button', className: 'link', onClick: readLR }, '读取'))
+          : Object.keys(updated).length
+            ? h('span', { className: 'ok' }, h(L.Icon, { name: 'done', size: 12 }), '已读取 ' + COUNT + ' 个关键帧的改动')
+            : h('span', null, 'XMP 已写入 1,248 / 1,248'),
+        h(L.Progress, { inline: true, label: '预览缓存', value: 0.86 }),
+        h('span', null, '去闪烁：未开始（曲线为预估）'),
+        h('span', { className: 'push' }, 'ARW 6000×4000 → 3840×2160 · 25 fps')));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(App));
+</script>
+</body>
+</html>

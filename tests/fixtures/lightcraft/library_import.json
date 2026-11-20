@@ -1,0 +1,15 @@
+{
+ "command": "library.import",
+ "ms": 191.6,
+ "ok": true,
+ "result": {
+  "duplicates": [],
+  "failed": [],
+  "imported": [
+   1,
+   2
+  ],
+  "scanned": 2,
+  "sidecars": 2
+ }
+}

@@ -1,0 +1,13 @@
+<!-- @dsCard group="Foundations" height=216 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Icon — preview</title><style>.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:2px;padding:var(--space-4)}.cell{display:flex;align-items:center;gap:var(--space-2);height:28px;padding:0 var(--space-2);color:var(--ink);font-family:var(--font-mono);font-size:11px;white-space:nowrap}.cell span{color:var(--ink-muted)}</style></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  function Cell(n) { return h('div', { key: n, className: 'cell' }, h(L.Icon, { name: n, size: 16 }), h('span', null, n)); }
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', { className: 'grid' }, L.Icon.names.map(Cell)));
+</script>
+</body>
+</html>

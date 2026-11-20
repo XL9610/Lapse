@@ -1,0 +1,18 @@
+<!-- @dsCard group="Actions" height=236 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Menu — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', { className: 'lp-row', style: { justifyContent: 'flex-start', paddingLeft: 300 } },
+    h(L.Menu, { label: 'Lightroom 操作', defaultOpen: true, items: [
+      { label: '写入 XMP', icon: 'upload', disabled: true, hint: '会覆盖 Lightroom 中 3 个关键帧的改动，先读取', hintTone: 'attention' },
+      { label: '重新读取全部元数据', icon: 'sync', hint: '忽略缓存，重新扫描 1,248 个 .xmp' },
+      '-',
+      { label: '在 Lightroom 中显示', icon: 'external' },
+      { label: '删除预览缓存', icon: 'x', tone: 'danger', hint: '3.2 GB · 需要时会重新生成' }] })));
+</script>
+</body>
+</html>

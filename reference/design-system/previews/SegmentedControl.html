@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head><link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../components/bundle.css"><script src="../components/lib/react.production.min.js"></script><script src="../components/lib/react-dom.production.min.js"></script><script src="../components/bundle.js"></script><script>(function(){var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.setAttribute('data-theme',t);document.addEventListener('keydown',function(e){if((e.key==='t'||e.key==='T')&&!/INPUT|TEXTAREA/.test(e.target.tagName)){var r=document.documentElement;r.setAttribute('data-theme',r.getAttribute('data-theme')==='light'?'dark':'light');}});})();</script><meta charset="utf-8"><title>SegmentedControl — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', { className: 'lp-row' },
+    h(L.SegmentedControl, { label: '预览模式', defaultValue: 'preview', options: [
+      { value: 'original', label: '原片', icon: 'image' }, { value: 'preview', label: '预览', icon: 'eye' }, { value: 'split', label: '对比', icon: 'split' }] }),
+    h(L.SegmentedControl, { label: '中间区域', defaultValue: 'viewer', options: [
+      { value: 'viewer', label: '单帧' }, { value: 'table', label: '表格' }, { value: 'curve', label: '曲线' }] }),
+    h(L.SegmentedControl, { size: 'sm', label: '去闪烁遍数', defaultValue: 2, options: [
+      { value: 1, label: '1 遍' }, { value: 2, label: '2 遍' }, { value: 3, label: '3 遍' }] })));
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head><link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../components/bundle.css"><script src="../components/lib/react.production.min.js"></script><script src="../components/lib/react-dom.production.min.js"></script><script src="../components/bundle.js"></script><script>(function(){var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.setAttribute('data-theme',t);document.addEventListener('keydown',function(e){if((e.key==='t'||e.key==='T')&&!/INPUT|TEXTAREA/.test(e.target.tagName)){var r=document.documentElement;r.setAttribute('data-theme',r.getAttribute('data-theme')==='light'?'dark':'light');}});})();</script><meta charset="utf-8"><title>ParamSlider — preview</title><style>.wrap{display:flex;gap:var(--space-6);padding:var(--space-3) var(--space-4)}.panel{width:272px;padding:0 var(--space-3)}.cap{margin:0 0 4px;font-size:11px;color:var(--ink-muted)}</style></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  var S = L.ParamSlider;
+  function Demo() {
+    var k = React.useState('key'), k2 = React.useState('none');
+    return h('div', { className: 'wrap' },
+      h('div', { className: 'panel' }, h('p', { className: 'cap' }, '可编辑 · 自动过渡 / 去闪烁步骤'),
+        h(S, { label: '曝光', min: -5, max: 5, step: 0.01, defaultValue: 0.42, keyState: k[0], onKeyToggle: function () { k[1](k[0] === 'key' ? 'interp' : 'key'); } }),
+        h(S, { label: '色温', min: 2000, max: 12000, step: 50, defaultValue: 5650, bipolar: false, track: 'temp', keyState: 'interp', format: function (v) { return v + ' K'; } }),
+        h(S, { label: '阴影', defaultValue: 24, keyState: k2[0], onKeyToggle: function () { k2[1](k2[0] === 'none' ? 'key' : 'none'); } }),
+        h(S, { label: '去朦胧', defaultValue: 0, disabled: true })),
+      h('div', { className: 'panel' }, h('p', { className: 'cap' }, '只读 · Lightroom 编辑步骤'),
+        h(S, { readOnly: true, label: '曝光', min: -5, max: 5, step: 0.01, value: 0.42, pending: 0.55 }),
+        h(S, { readOnly: true, label: '高光', value: -38, pending: -44 }),
+        h(S, { readOnly: true, label: '色温', min: 2000, max: 12000, step: 50, value: 5500, bipolar: false, track: 'temp', changed: true, format: function (v) { return v + ' K'; } }),
+        h(S, { readOnly: true, label: '对比度', value: 12 })));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

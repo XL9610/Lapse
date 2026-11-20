@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head><link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../components/bundle.css"><script src="../components/lib/react.production.min.js"></script><script src="../components/lib/react-dom.production.min.js"></script><script src="../components/bundle.js"></script><script>(function(){var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.setAttribute('data-theme',t);document.addEventListener('keydown',function(e){if((e.key==='t'||e.key==='T')&&!/INPUT|TEXTAREA/.test(e.target.tagName)){var r=document.documentElement;r.setAttribute('data-theme',r.getAttribute('data-theme')==='light'?'dark':'light');}});})();</script><meta charset="utf-8"><title>PanelSection — preview</title><style>.panel{width:304px;background:var(--bg-200);border-right:1px solid var(--line);min-height:100vh}</style></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  var P = L.PanelSection;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', { className: 'panel' },
+    h(P, { title: '基本', meta: '关键帧 6', actions: h(L.Button, { size: 'sm', variant: 'quiet', icon: 'more', 'aria-label': '更多' }) },
+      h(L.ParamSlider, { label: '曝光', min: -5, max: 5, step: 0.01, defaultValue: 0.42, keyState: 'key' }),
+      h(L.ParamSlider, { label: '对比度', defaultValue: 12, keyState: 'interp' })),
+    h(P, { title: '序列信息', meta: '1,248 帧', defaultOpen: false }, 'hidden'),
+    h(P, { title: '去闪烁', meta: '2 遍' },
+      h('p', { style: { margin: 0, color: 'var(--ink-muted)', fontSize: 12 } }, '平滑半径 25 帧 · 只修正亮度，不动色彩。'))));
+</script>
+</body>
+</html>

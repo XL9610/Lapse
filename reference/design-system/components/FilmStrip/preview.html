@@ -1,0 +1,13 @@
+<!-- @dsCard group="Timeline" height=64 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>FilmStrip — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  function Demo() { var c = React.useState(700); return h(L.FilmStrip, { current: c[0], onSelect: c[1], attention: [700] }); }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

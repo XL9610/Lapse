@@ -1,0 +1,16 @@
+<!-- @dsCard group="Navigation" height=64 width=960 -->
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>WorkflowSteps — preview</title><style>.bar{display:flex;height:var(--topbar);padding:0 var(--space-3);background:var(--bg-100);border-bottom:1px solid var(--line)}</style></head>
+<body>
+<div id="root"></div>
+<script>
+  var L = window.Lapse, h = React.createElement;
+  function Demo() {
+    var s = React.useState('lightroom');
+    return h('div', { className: 'bar' }, h(L.WorkflowSteps, { current: s[0], onSelect: function (k) { s[1](k); } }));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>
