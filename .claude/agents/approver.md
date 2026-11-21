@@ -36,8 +36,27 @@ one file goes there.
 
 If the job's scope (the spec or intake Scope) contains any [人工] acceptance
 item, ESCALATE, whatever else is true. Under "For the human", list each [人工]
-item and copy the `## Windows review steps` section from `build.md`. Only when
-the scope has [自动] items alone, decide by the rules below.
+item and copy the `## Windows review steps` section from `build.md`.
+
+Also ESCALATE, whatever else is true, if the scope contains any acceptance item
+marked `footage`, `lightcraft` or `gui`. Those tests skip themselves in WSL and
+in CI, so nobody has run them before the merge. Under "For the human", list each
+such item and give the owner the commands to run on Windows, with the PR number
+filled in:
+
+```
+gh pr checkout <PR number>
+uv run pytest -m "footage or lightcraft"
+uv run pytest -m gui --gui
+```
+
+Give the `footage or lightcraft` line when the scope has a `footage` or
+`lightcraft` item, and the `gui` line when it has a `gui` item. Both need the
+owner's `.env.local` (spec 92 §1). If the owner also has [人工] items, put these
+commands before the `build.md` steps.
+
+Only when the scope has [自动] items alone (none marked `footage`, `lightcraft`
+or `gui`), decide by the rules below.
 
 Also ESCALATE whenever the diff (`git diff <base>...HEAD --stat` and the
 content) changes any of: a file under `.github/workflows/`; the dependencies in

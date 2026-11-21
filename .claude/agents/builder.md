@@ -98,6 +98,13 @@ This machine can't read the footage or call LightCraft, so you can't produce a
    `uv run python tools/review.py <acceptance id>`, and the folder or file the
    artifact is written to.
 
+Some [人工] items need no artifact, only operating the app (play the sequence,
+add a keyframe, run the seven steps). For those the recipe has nothing to
+render: it opens the app straight to the place to check, with the footage and
+project the item names (paths from `.env.local`, spec 92 §1). Under
+`## Windows review steps` write what to operate and what to observe. No
+screenshot or video is needed.
+
 Mark these items "needs owner review" in the acceptance criteria list; don't tick
 them as verified. Write only what the recipe needs; never write inside a footage
 folder.
