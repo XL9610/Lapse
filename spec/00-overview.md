@@ -79,9 +79,9 @@ Lapse 自己不提供调色滑杆。自研 RAW 解码只用于测光和浏览图
 3. 验收项标 [自动] 或 [人工]。spec 只写要看到什么。factory 在 WSL 里读不到素材，也调用不了 LightCraft，没法自己产出 [人工] 验收的产物；所以 builder 在该 issue 的 `build.md` 里写出在 Windows 上生成产物的确切步骤：先 `gh pr checkout <PR 号>`，再运行哪条命令（统一为 `uv run python tools/review.py <验收编号>`），产物输出到哪里。所有者在 Windows 上执行并查看。
 4. GitHub issue 只写：`Spec: spec/x.md；范围 SEQ-R1–R3、SEQ-AC1–AC4；Blocked by #n`，不抄 spec 内容。
 5. 需求变动先改 spec。只有当某个 issue 负责的编号发生变化时才改那个 issue。factory 正在实现的 issue，不在中途修改它引用的 spec 条目。
-6. 含 [人工] 验收项的 issue，由人审批合并：所有者看过产物再合并。
+6. 含 [人工] 验收项的 issue，由人审批合并：所有者看过产物再合并。范围里有带 `footage`、`lightcraft`、`gui` 标记的验收项时同样由人审批：这些测试在 WSL 和 CI 里都会跳过，由所有者在 Windows 上运行（`uv run pytest -m "footage or lightcraft"`，涉及 `gui` 的加 `uv run pytest -m gui --gui`），确认通过后再合并。
 7. factory 的 UI 评审员在 v1 关闭，界面改动靠 [人工] 验收。
-8. 一个 issue 完成的定义：[自动] 项全部通过，[人工] 项由所有者看过并认可。测试数量和 agent 复审都不算完成。
+8. 一个 issue 完成的定义：[自动] 项全部通过，[人工] 项由所有者看过并认可，带 `footage`、`lightcraft`、`gui` 标记的项由所有者在 Windows 上运行并确认通过。测试数量和 agent 复审都不算完成。
 9. [人工] 验收用的对比视频，默认按以下格式产出：
    - 用成片帧率播放，整段循环 4 遍，因为闪烁在正常速度下才看得出来；
    - 另出一个问题区域的局部版：按原始分辨率裁切，不缩小；
