@@ -9,3 +9,7 @@ dist/
 
 # Local machine paths (spec/92 §1)
 .env.local
+
+# Software factory (runtime state)
+/factory/jobs/
+/.worktrees/

@@ -9,3 +9,15 @@
 - Test markers: `footage`, `lightcraft`, `gui` (spec 00 §3.2). Unmarked tests must pass on Ubuntu without footage, LightCraft or a display.
 - Before finishing: `uv run ruff check`, `uv run ruff format --check`, `uv run pytest` all pass.
 - An issue that has a [人工] acceptance item: register its artifact in `tools/review.py` and write the exact Windows steps in `build.md` (spec 00 §6 rule 3).
+
+## Software factory
+
+`/factory run` builds every open GitHub issue labeled `factory` through
+intake → spec → build → gate → review → approve, one PR per issue. State is in
+`factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
+`factory/checks.sh`. Dashboard: `cd factory && python3 -m http.server`, then
+open http://localhost:8000/dashboard.html.
+
+Each job works in its own git worktree, a full checkout of the repo at
+`.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't
+read `.gitignore` sees those copies too; exclude `.worktrees/` in its config.
