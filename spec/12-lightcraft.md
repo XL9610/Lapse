@@ -6,14 +6,34 @@
 
 - 安装后有两个程序：`lightcraft.exe`（图形界面）和 `lightcraft-cli.exe`（命令行）。
 - `lightcraft.exe [--library 目录] 文件…`：用指定的资料库打开，并导入这些文件。
-- `lightcraft-cli render 输入 -o 输出 --settings 参数.json --size 长边 --quality 质量`：按一份调色参数渲染一帧。不会在 RAW 旁边写任何文件。
+- `lightcraft-cli render 输入 -o 输出 --settings 参数.json --size 长边 --quality 质量`：按一份调色参数渲染一帧。不会在 RAW 旁边写任何文件，但会**读取** RAW 旁边的 XMP（见下面的 sidecar 一节）。
 - `lightcraft-cli run --library 目录 命令…`：不开界面执行引擎命令，每行输出一个 JSON 结果。用到的命令：
   - `catalog.query`：列出照片的编号、文件名（`fileName`）和拍摄时间，不含完整路径；
   - `develop.get {id}`：取一张照片的调色参数；
   - `library.import {paths, mode: "add"}`：add 模式只引用原文件，不复制。
 - 图形界面还提供一个控制通道（`--control 端口`），v1 不使用。
 - "原相机"白平衡在无界面模式下只给出占位值（6500 / 0）。需要通过试渲染反推真实的色温和色调（参考代码 `asshot` 部分）。
-- 2026-11-21 验证：在临时资料库里以 add 模式导入富士山日落的两张 ARW，用 `develop.set` 改参数之后，素材文件夹的文件列表和修改时间都没有变化。导入结果里的 `"sidecars": 2` 不代表写了侧车文件。
+- 2026-11-21 验证：在临时资料库里以 add 模式导入富士山日落的两张 ARW，用 `develop.set` 改参数之后，素材文件夹的文件列表和修改时间都没有变化。
+
+### 1.1 XMP sidecar（2026-11-21 验证）
+
+- **导入结果里的 `"sidecars"` 计数。** 它不代表写了文件，也不等于读到的 XMP 个数：富士山日落文件夹里一个 XMP 都没有，导入两张照片照样报 `"sidecars": 2`。确切含义没有文档说明。
+- **导入会把已有 XMP 里的调色带进资料库。** 晴空树日出文件夹里每帧都有一个 LRTimelapse/Lightroom 写的 XMP（`crs:`）。以 add 模式导入 DSC02764 后，`develop.get` 读到的不是相机默认，而是 XMP 里的值，包括：
+  - 曝光 −0.41、对比度 20、阴影 27、饱和度 7、锐化 25；
+  - 9 个名为 `LRT Mask …` 和 `#LRT internal use (HG / Deflicker / Global)` 的蒙版。
+
+  映射不了的字段会出现在导入结果的 `warnings` 里（`code: "unmappedXmp"`）。
+- **导入没有开关。** `library.import` 没有忽略 sidecar 的参数。
+- **`develop.reset {ids}` 能清掉带进来的调色。** 导入后执行它，`develop.get` 的结果和没有 XMP 的照片的相机默认完全一致：曝光 0，没有蒙版。白平衡仍是"原相机"模式，但数字可能不是 6500/0 这个占位值（晴空树读到 4695/11）。
+- **`render` 也读 sidecar。** 不带参数时，DSC02764 默认渲染的平均亮度是 −1.80 EV，只加 `--set light.exposure=0` 就变成 −1.54 EV：XMP 里的曝光被用上了。部分参数会合并在 sidecar 之上。
+- **完整参数可以盖掉 sidecar。** 传入完整的 `develop.get` 结构时，渲染结果和资料库里 reset 后导出的图一致（平均像素差 0.33/255，属于 JPEG 噪声）。参考代码每帧都传完整结构，所以晴空树的历史渲染没有被 XMP 影响，KI-1 的结论不变。
+- **自动回写 XMP。**
+  - 资料库有 `library.xmpPreferences {autoWrite}` 开关，新建资料库默认是 `false`；
+  - `photo.saveMetadataToFile` 会在原片旁边写 XMP。
+- **相机默认和出厂默认不同。** 无 XMP 的 RAW 导入后（即相机默认），和演示资料库 reset 后的出厂默认比，有以下差别：锐化 40 对 0，彩色降噪 25 对 0，镜头校正开对关，`nr_outliers` 为 true。
+- **结构上的两处差别**（LC-R8 解析时要接受）：
+  - 导入结果可能带 `warnings` 字段（`cameraProfile`、`unmappedXmp`）；
+  - `wb` 可能带 `scale` 字段。
 
 ## 2. 需求
 
@@ -23,16 +43,19 @@
 - **LC-R4　在 LightCraft 中编辑（步骤 3）。** 把剪辑范围内的关键帧以 add 模式导入项目资料库，然后启动 `lightcraft.exe --library 项目资料库 关键帧文件…`。
 - **LC-R5　读回（步骤 4 的第一部分）。** 用 `catalog.query` 按文件名（`fileName`）找到每个关键帧的编号（项目资料库只含一个素材文件夹的照片，文件名唯一；如果出现重名，明确报错），再用 `develop.get` 取出调色参数。和上一次读回的结果比较，有变化就触发 WF-R3 中的过期。
 - **LC-R6　原相机白平衡。** 关键帧的白平衡是"原相机"时，先用试渲染求出等效的色温和色调，再参与插值。求得的值按文件缓存。
-- **LC-R7　逐帧渲染。** 每帧写一份参数 JSON（PRJ-R2 的 `settings/`），调用 `render`，用 4 个并行任务。可以续跑：已存在且参数没变的帧跳过。可以取消。
+- **LC-R7　逐帧渲染。** 每帧写一份参数 JSON（PRJ-R2 的 `settings/`），调用 `render`，用 4 个并行任务。参数 JSON 必须是完整的 `develop.get` 结构，不能只写部分字段；否则 RAW 旁边 XMP 里的调色会混进来（§1.1）。可以续跑：已存在且参数没变的帧跳过。可以取消。
 - **LC-R8　输出格式检查。** 读回和渲染时只接受已知的 JSON 结构。遇到不认识的字段结构，明确报错并指出是哪条命令、哪个字段，不能猜。
 - **LC-R9　录制数据。** 在 Windows 上把真实的 LightCraft 输出录下来，存到 `tests/fixtures/lightcraft/`，包括：
   - `--version` 的输出；
   - `catalog.query` 的输出；
   - 至少两张照片的 `develop.get` 输出，其中一张的白平衡是"原相机"；
-  - `develop.controls` 的输出。
+  - `develop.controls` 的输出；
+  - 富士山日落和晴空树日出各自第一帧的相机默认（TR-R3）。
 
   没有 `lightcraft` 标记的测试只使用这些录制数据。升级 LightCraft 时重新录制，并对比差异。
 - **LC-R10　不写素材文件夹。** 所有输出都写进项目目录，并经过 PRJ-R5 的写入检查。
+- **LC-R11　忽略已有的 XMP。** 每次 `library.import` 之后，立即对结果里 `imported` 列出的编号执行 `develop.reset`。`duplicates` 里的照片不 reset，因为它们带着用户已经调好的参数。如果导入结果里有 `unmappedXmp` 警告，或者素材文件夹里有 `.xmp` 文件，就在加载摘要里提示"素材文件夹里有 N 个 XMP，已忽略"。
+- **LC-R12　关闭 XMP 回写。** 新建项目资料库时，执行 `library.xmpPreferences {autoWrite: false}` 并读回确认。如果确认失败，就不使用这个资料库。Lapse 不调用 `photo.saveMetadataToFile`，也不调用其他会写 sidecar 的命令。
 
 ## 3. 验收
 
@@ -42,3 +65,9 @@
 - **LC-AC4** [lightcraft]　在临时资料库里导入一帧 ARW，调用 `develop.get`、渲染一张 512 像素的 JPEG。之后素材文件夹的文件列表和修改时间都没有变化。
 - **LC-AC5** [lightcraft]　原相机白平衡反推：对 DSC00180（富士山日落），求出的色温在 6533 K ± 100 K 以内。
 - **LC-AC6** [人工]　在富士山日落项目里点"在 LightCraft 中编辑"，LightCraft 打开的是项目资料库，里面恰好是这几个关键帧。调色之后点"读回并过渡"，Lapse 显示读到的参数变化。
+- **LC-AC7** [自动]　用替身 CLI：导入后只对 `imported` 里的编号调用 `develop.reset`，`duplicates` 里的不调用；导入结果带 `warnings` 时能正常解析，并在摘要里给出提示。
+- **LC-AC8** [lightcraft]　晴空树日出 DSC02764：
+  - 在临时资料库里按 LC-R11 导入后，`develop.get` 的曝光为 0、没有蒙版；
+  - 新资料库按 LC-R12 设置后，`autoWrite` 读回为 `false`；
+  - 素材文件夹的文件列表和修改时间都没有变化，302 个 XMP 都没有被改动。
+- **LC-AC9** [人工]　用晴空树日出建项目，点"在 LightCraft 中编辑"。LightCraft 里的关键帧显示相机默认，没有 `LRT Mask` 蒙版，也没有 −0.41 的曝光。

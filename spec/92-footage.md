@@ -48,6 +48,7 @@
 | `footage/skytree_sunrise/render_bands.csv` | 同上，未去闪 |
 | `footage/skytree_sunrise/render_bands_deflickered.csv` | 同上，去闪之后 |
 | `lightcraft/*.json` | LightCraft 的录制输出（LC-R9） |
+| `lightcraft/camera_defaults_<素材>.json` | 该素材第一帧的相机默认，即 TR-R3 的基础参数（富士山日落、晴空树日出） |
 
 `<素材>` 分别为 `fuji_sunset`、`skytree_sunrise`、`fuji_moonset`。
 

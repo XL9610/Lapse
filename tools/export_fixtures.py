@@ -231,11 +231,46 @@ def lightcraft():
         save("develop_get_custom.json", rec[-1])
 
 
+def camera_defaults():
+    """TR-R3 base: first frame of each set imported, reset (drops any XMP, LC-R11), develop.get."""
+    cli = os.environ["LAPSE_LIGHTCRAFT_CLI"]
+    subs = placeholders()
+    for key in ("fuji_sunset", "skytree_sunrise"):
+        with open(os.path.join(OUT, "footage", key, "frames.csv"), encoding="utf-8") as f:
+            first = next(csv.DictReader(f))["file"]
+        src = os.path.join(os.environ[SETS[key]], first)
+        with tempfile.TemporaryDirectory() as lib:
+            subs[lib] = "<LIBRARY>"
+
+            def run(*args, lib=lib):
+                r = subprocess.run(
+                    [cli, "run", "--library", lib, *args],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                if r.returncode:
+                    raise RuntimeError(f"{args}: {r.stderr.strip()}")
+                return [json.loads(ln) for ln in r.stdout.splitlines() if ln.startswith("{")]
+
+            imported = run("library.import", json.dumps({"paths": [src], "mode": "add"}))[0]
+            (pid,) = imported["result"]["imported"]
+            got = run(
+                "develop.reset", json.dumps({"ids": [pid]}), "develop.get", json.dumps({"id": pid})
+            )
+            rec = {"source": first, **got[-1]}
+        text = scrub(json.dumps(rec, indent=1, ensure_ascii=False), subs)
+        with open(
+            os.path.join(OUT, "lightcraft", f"camera_defaults_{key}.json"), "w", encoding="utf-8"
+        ) as f:
+            f.write(text + "\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rea", required=True, help="REA timelapse-editor directory")
     ap.add_argument("--render", action="append", default=[], metavar="KEY=DIR")
-    ap.add_argument("parts", nargs="+", choices=["frames", "bands", "lightcraft"])
+    ap.add_argument("parts", nargs="+", choices=["frames", "bands", "lightcraft", "camera"])
     a = ap.parse_args()
     load_env()
     sys.path.insert(0, a.rea)
@@ -245,6 +280,8 @@ def main():
         bands(dict(kv.split("=", 1) for kv in a.render))
     if "lightcraft" in a.parts:
         lightcraft()
+    if "camera" in a.parts:
+        camera_defaults()
 
 
 if __name__ == "__main__":

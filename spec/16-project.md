@@ -9,6 +9,7 @@
 |---|---|
 | `project.json` | 素材路径、剪辑范围、关键帧、level 设置、去闪参数、导出设置、各步骤的输入记录（用于判断是否过期），以及 `schema_version` |
 | `lightcraft-library/` | 本项目专用的 LightCraft 资料库（LC-R3） |
+| `base.json` | 基础参数（相机默认），建项目时写一次，之后只读（TR-R3） |
 | `cache/frames.csv` | 每帧的元数据和测光结果（SEQ-R2、SEQ-R3） |
 | `cache/browse/` | 浏览图（SEQ-R4） |
 | `settings/` | 每帧的 LightCraft 参数 JSON（TR-R8） |

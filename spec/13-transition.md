@@ -10,7 +10,7 @@
   - 非数值参数（色彩配置、开关等）取前一个关键帧的值；
   - 第一个关键帧之前、最后一个关键帧之后的帧，保持最近那个关键帧的值。
 - **TR-R2　只有一个关键帧时**，全序列都用它的参数。
-- **TR-R3　没有关键帧时**，基础参数是 LightCraft 的出厂默认值：在空的演示资料库里执行 `develop.reset` 再执行 `develop.get` 得到，并录进 fixture。
+- **TR-R3　基础参数 = 相机默认。** 项目的第一帧（剪辑之前的第一帧）导入项目资料库并 `develop.reset` 之后（LC-R11），执行 `develop.get` 得到基础参数。基础参数在建立项目时取一次，存进项目（PRJ-R2 的 `base.json`），之后不再变化。没有关键帧时，全序列都用它。不使用演示资料库的出厂默认：出厂默认没有锐化、降噪和镜头校正，和用户在 LightCraft 里打开同一张 RAW 看到的不一样（12 §1.1）。fixture：`tests/fixtures/lightcraft/camera_defaults_<素材>.json`，TR 的测试都用它。
 - **TR-R4　level 曝光平滑。** 默认开启，强度 0–100%，默认 100%。每帧的修正量 `corr × 强度` 加到该帧插值后的 `light.exposure` 上，再写入 LightCraft 参数。`corr` 由 TR-R5 计算。
 - **TR-R5　level 算法**（沿用参考代码，不改语义）：
   1. 由 EXIF 得到相机曝光 `E`（SEQ-R2）；
