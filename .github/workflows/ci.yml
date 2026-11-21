@@ -15,6 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0  # no floating major tag upstream
+      - name: Install ffmpeg (Ubuntu)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress -y
+      - run: ffmpeg -version
+      - run: ffprobe -version
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
