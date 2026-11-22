@@ -42,6 +42,7 @@ def test_kf_ac5_fall_then_rise():
 
 
 def test_range_offset():
+    """KF-R1 clip range offset: indices are absolute (job spec criterion 4; no KF-AC id)."""
     expected = suggest_keyframes(np.linspace(0, 6, 300), 0, 299)
     lum = np.full(400, np.nan)
     lum[50:350] = np.linspace(0, 6, 300)
@@ -49,14 +50,17 @@ def test_range_offset():
 
 
 def test_one_frame_range():
+    """KF-R1 one-frame range (job spec criterion 5; no KF-AC id)."""
     assert suggest_keyframes([1.0], 0, 0) == [0]
 
 
 def test_two_frame_jump():
+    """KF-R1 two-frame range is not smoothed (job spec criterion 5; no KF-AC id)."""
     assert suggest_keyframes([0.0, 10.0], 0, 1) == [0, 1]
 
 
 def test_short_ramp_uses_smaller_window():
+    """KF-R1 window 19 for a 20-frame range (job spec criterion 5; no KF-AC id)."""
     result = suggest_keyframes(np.linspace(0, 6, 20), 0, 19)
     assert len(result) == 4
     assert result == sorted(set(result))
@@ -76,5 +80,6 @@ def test_short_ramp_uses_smaller_window():
     ids=["last_before_first", "last_past_end", "first_negative", "two_d", "nan_in_range"],
 )
 def test_invalid_input(lum, first, last):
+    """KF-R1 invalid input raises ValueError (job spec criterion 6; no KF-AC id)."""
     with pytest.raises(ValueError):
         suggest_keyframes(lum, first, last)
