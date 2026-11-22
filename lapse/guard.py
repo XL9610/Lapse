@@ -1,54 +1,173 @@
-"""The single guarded writer (PRJ-R5): every write to disk goes through here.
+"""The single guarded writer (PRJ-R5): every filesystem change goes through here.
 
-`check_write` refuses any target that is a footage folder or lies inside one. `write_bytes`
-and `write_text` call it first and write only to the path it approved.
+`init` must be called with the project's footage folders before any write; until then every
+operation is refused (default deny). `check_write` refuses any target that is a footage folder
+or lies inside one, and on Windows any path with a colon other than the drive colon (NTFS data
+streams). The operations `write_bytes`, `write_text`, `delete`, `remove_dir`, `make_dir`,
+`move`, `replace`, `save_image` and `save_npy` call it first and act only on the paths it
+approved.
 """
 
 import os
+import re
+import shutil
 import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-CASE_INSENSITIVE = sys.platform == "win32"
+import numpy as np
+from PIL import Image
+
+WINDOWS = sys.platform == "win32"
 
 type PathArg = str | os.PathLike[str]
+
+_DRIVE = re.compile(r"[A-Za-z]:")
+
+_footage_dirs: tuple[Path, ...] | None = None
 
 
 class FootageWriteError(PermissionError):
     """A write was refused because the target is inside a footage folder (PRJ-R5)."""
 
 
+class GuardNotInitialisedError(PermissionError):
+    """A write was refused because `init` has not been called (PRJ-R5 default deny)."""
+
+
+def init(footage_dirs: Iterable[PathArg], *, allow_empty: bool = False) -> None:
+    """Set the footage folders every write is checked against. Only tests may pass none."""
+    global _footage_dirs
+    folders = tuple(Path(folder) for folder in footage_dirs)
+    if not folders and not allow_empty:
+        raise ValueError("guard.init needs at least one footage folder")
+    _footage_dirs = folders
+
+
+def reset() -> None:
+    """Return to uninitialised, so every write is refused again."""
+    global _footage_dirs
+    _footage_dirs = None
+
+
+def _footage_folders() -> list[Path]:
+    if _footage_dirs is None:
+        raise GuardNotInitialisedError("refusing to write: guard.init has not been called")
+    return [folder.resolve() for folder in _footage_dirs]
+
+
+def _check_stream(path: str) -> None:
+    """Refuse a path with a colon other than one leading drive colon (NTFS data stream)."""
+    rest = path[2:] if _DRIVE.match(path) else path
+    if ":" in rest:
+        raise FootageWriteError(f"refusing to write {path}: it names an NTFS data stream")
+
+
 def _parts(path: Path) -> tuple[str, ...]:
-    if CASE_INSENSITIVE:
+    if WINDOWS:
         return tuple(part.casefold() for part in path.parts)
     return path.parts
 
 
-def check_write(target: PathArg, footage_dirs: Iterable[PathArg]) -> Path:
+def _within(path: Path, folder: Path) -> bool:
+    path_parts, folder_parts = _parts(path), _parts(folder)
+    return path_parts[: len(folder_parts)] == folder_parts
+
+
+def check_write(target: PathArg) -> Path:
     """Resolve `target` and return it, or raise if it is a footage folder or inside one."""
+    folders = _footage_folders()
+    if WINDOWS:
+        _check_stream(os.fspath(target))
     resolved = Path(target).resolve()
-    target_parts = _parts(resolved)
-    for footage in footage_dirs:
-        folder = Path(footage).resolve()
-        folder_parts = _parts(folder)
-        if target_parts[: len(folder_parts)] == folder_parts:
+    if WINDOWS:
+        _check_stream(str(resolved))
+    for folder in folders:
+        if _within(resolved, folder):
             raise FootageWriteError(
                 f"refusing to write {resolved}: it is inside the footage folder {folder}"
             )
     return resolved
 
 
-def write_bytes(target: PathArg, data: bytes, footage_dirs: Iterable[PathArg]) -> Path:
+def _check_source(source: PathArg) -> Path:
+    """`check_write` for a path that moves away, which must not contain a footage folder."""
+    resolved = check_write(source)
+    for folder in _footage_folders():
+        if _within(folder, resolved):
+            raise FootageWriteError(
+                f"refusing to move {resolved}: it contains the footage folder {folder}"
+            )
+    return resolved
+
+
+def write_bytes(target: PathArg, data: bytes) -> Path:
     """Write `data` to `target` after `check_write` approves it. Parents must exist."""
-    resolved = check_write(target, footage_dirs)
+    resolved = check_write(target)
     resolved.write_bytes(data)
     return resolved
 
 
-def write_text(
-    target: PathArg, text: str, footage_dirs: Iterable[PathArg], encoding: str = "utf-8"
-) -> Path:
+def write_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
     """Write `text` to `target` after `check_write` approves it. Parents must exist."""
-    resolved = check_write(target, footage_dirs)
+    resolved = check_write(target)
     resolved.write_text(text, encoding=encoding)
+    return resolved
+
+
+def delete(target: PathArg) -> None:
+    """Remove the file `target` after `check_write` approves it."""
+    check_write(target).unlink()
+
+
+def remove_dir(target: PathArg) -> None:
+    """Remove the empty directory `target` after `check_write` approves it."""
+    check_write(target).rmdir()
+
+
+def make_dir(target: PathArg, *, parents: bool = False, exist_ok: bool = False) -> Path:
+    """Create the directory `target`, and with `parents` each missing parent, all checked."""
+    resolved = check_write(target)
+    missing = []
+    parent = resolved.parent
+    while parents and parent != parent.parent and not parent.exists():
+        missing.append(parent)
+        parent = parent.parent
+    approved = [check_write(folder) for folder in reversed(missing)]
+    for folder in approved:
+        folder.mkdir(exist_ok=True)
+    resolved.mkdir(exist_ok=exist_ok)
+    return resolved
+
+
+def move(src: PathArg, dst: PathArg) -> Path:
+    """Move `src` to `dst`, which must not exist yet, after both are checked."""
+    src_resolved = _check_source(src)
+    dst_resolved = check_write(dst)
+    if dst_resolved.exists():
+        raise FileExistsError(f"refusing to move onto {dst_resolved}: it already exists")
+    shutil.move(src_resolved, dst_resolved)
+    return dst_resolved
+
+
+def replace(src: PathArg, dst: PathArg) -> Path:
+    """Rename `src` to `dst`, overwriting it atomically, after both are checked."""
+    src_resolved = _check_source(src)
+    dst_resolved = check_write(dst)
+    os.replace(src_resolved, dst_resolved)
+    return dst_resolved
+
+
+def save_image(image: Image.Image, target: PathArg, **params) -> Path:
+    """Save the PIL `image` to `target` after `check_write` approves it."""
+    resolved = check_write(target)
+    image.save(resolved, **params)
+    return resolved
+
+
+def save_npy(target: PathArg, array: np.ndarray) -> Path:
+    """Save `array` in .npy format to exactly `target` after `check_write` approves it."""
+    resolved = check_write(target)
+    with open(resolved, "wb") as f:
+        np.save(f, array, allow_pickle=False)
     return resolved
