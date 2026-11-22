@@ -61,6 +61,23 @@ rewrites files, such as `--fix`.
   yours: the builder runs on a different model than you, so never compare
   them with your own session's attribution or ask for commits to be rewritten.
 
+## What blocks and what doesn't
+
+A finding is must-fix (`VERDICT: CHANGES`) only if it is one of these three:
+
+1. it violates the spec: a requirement or acceptance item is not met;
+2. it would go wrong in real use: input or state that actually occurs with the
+   project's real files, cameras, LightCraft output or users;
+3. a test was weakened, skipped or special-cased to pass.
+
+An odd input that cannot occur in a real file (a 400-digit ISO string, a
+`1e200` aperture, a superscript digit in a file name) is a non-blocking
+suggestion: put it under Notes. When the spec asks for a class of cases to be
+handled ("never raises", "flag it and carry on"), prefer one catch-all at the
+right level over patching each input one by one. If the code already has that
+single catch-all, an input that escapes it is the finding, not the input
+itself: say where the catch-all should sit.
+
 ## Write review-code.md
 
 ```markdown
