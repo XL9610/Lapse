@@ -1,6 +1,7 @@
 """SEQ-R1/SEQ-R2 folder listing, EXIF parsing, sort order and camera exposure E on stub tags."""
 
 import math
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -65,7 +66,9 @@ def _names(loaded):
 
 
 def _exposure(shutter, iso, aperture):
-    return FrameMeta(Path("x.ARW"), None, shutter, aperture, iso, None, None, True, math.nan)
+    missing = None in (shutter, iso, aperture)
+    when = datetime(2026, 1, 1)
+    return FrameMeta(Path("x.ARW"), when, shutter, aperture, iso, "M", "ILCE", missing, math.nan)
 
 
 def test_seq_ac4_sort_by_capture_time(tmp_path):
@@ -168,6 +171,7 @@ def test_missing_subseconds_is_not_missing_metadata():
         ("EXIF ISOSpeedRatings", "abc100", "iso", None),
         ("EXIF ISOSpeedRatings", "", "iso", None),
         ("EXIF ISOSpeedRatings", "100.5", "iso", 100),
+        ("EXIF ISOSpeedRatings", "9" * 400, "iso", None),
         ("EXIF DateTimeOriginal", "2026:13:40 99:00:00", "capture_time", None),
         ("EXIF DateTimeOriginal", "garbage", "capture_time", None),
         ("EXIF ExposureProgram", "  ", "exposure_mode", None),
@@ -220,6 +224,21 @@ def test_camera_exposure_reference_skips_frames_without_values():
     assert e[2] == pytest.approx(1.0, abs=1e-9)
 
 
+def test_camera_exposure_non_finite_or_raising_frame_is_nan():
+    """Zero shutter makes log2 raise and inf aperture is non-finite; only that frame goes NaN."""
+    frames = [_exposure(0.0, 100, 8), _exposure(1 / 100, 100, math.inf), _exposure(1 / 50, 100, 8)]
+    e = camera_exposure(frames)
+    assert math.isnan(e[0])
+    assert math.isnan(e[1])
+    assert e[2] == 0.0
+
+
+def test_camera_exposure_reference_is_first_complete_frame():
+    first = replace(_exposure(1 / 100, 100, 8), camera_model=None, metadata_missing=True)
+    e = camera_exposure([first, _exposure(1 / 50, 100, 8)])
+    assert e == pytest.approx([-1.0, 0.0], abs=1e-9)
+
+
 def test_camera_exposure_all_nan():
     assert all(math.isnan(e) for e in camera_exposure([_exposure(None, None, None)] * 2))
 
@@ -255,3 +274,54 @@ def test_load_empty_folder(tmp_path):
     loaded = load_folder(tmp_path)
     assert loaded.frames == []
     assert loaded.summary.frame_count == 0
+
+
+def test_huge_fnumber_loads_with_finite_exposure(tmp_path):
+    """Sum of logs: aperture 1e200 gives a finite E instead of overflowing aperture**2."""
+    tags = {
+        "DSC1.ARW": _tags("2026:10:10 12:00:00", "0"),
+        "DSC2.ARW": _tags("2026:10:10 12:00:01", "0", **{"EXIF FNumber": "1e200"}),
+    }
+    loaded = load_folder(_folder(tmp_path, tags), reader=_stub(tags))
+    assert loaded.frames[0].camera_ev == 0.0
+    assert math.isfinite(loaded.frames[1].camera_ev)
+    assert loaded.summary.missing_metadata == 0
+
+
+def test_non_finite_iso_flags_only_that_frame(tmp_path):
+    tags = {
+        "DSC1.ARW": _tags("2026:10:10 12:00:00", "0", **{"EXIF ISOSpeedRatings": "9" * 400}),
+        "DSC2.ARW": _tags("2026:10:10 12:00:01", "0"),
+        "DSC3.ARW": _tags("2026:10:10 12:00:02", "0", **{"EXIF ExposureTime": "1/125"}),
+    }
+    loaded = load_folder(_folder(tmp_path, tags), reader=_stub(tags))
+    first, second, third = loaded.frames
+    assert first.iso is None and first.metadata_missing is True and math.isnan(first.camera_ev)
+    assert second.metadata_missing is False and second.camera_ev == 0.0
+    assert third.metadata_missing is False and third.camera_ev == pytest.approx(1.0, abs=1e-9)
+    assert loaded.summary.missing_metadata == 1
+
+
+class _Boom(Exception):
+    pass
+
+
+@pytest.mark.parametrize("error", [_Boom("any"), KeyError("x"), MemoryError(), RuntimeError()])
+def test_reader_raising_flags_only_that_frame(tmp_path, error):
+    tags = {
+        name: _tags(f"2026:10:10 12:00:0{i}", "0")
+        for i, name in enumerate(["A1.ARW", "A2.ARW", "A3.ARW"])
+    }
+
+    def reader(path):
+        if path.name == "A1.ARW":
+            raise error
+        return tags[path.name]
+
+    loaded = load_folder(_folder(tmp_path, tags), reader=reader)
+    assert _names(loaded) == ["A1.ARW", "A2.ARW", "A3.ARW"]
+    assert [f.metadata_missing for f in loaded.frames] == [True, False, False]
+    assert math.isnan(loaded.frames[0].camera_ev)
+    assert [f.camera_ev for f in loaded.frames[1:]] == [0.0, 0.0]
+    assert loaded.summary.missing_metadata == 1
+    assert loaded.summary.sort_basis == "filename"

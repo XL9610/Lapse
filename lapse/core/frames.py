@@ -80,7 +80,7 @@ def _positive(value: str | None) -> float | None:
 def _iso(value: str | None) -> float | None:
     m = re.match(r"\s*\[?\s*(\d+)", value or "")
     x = float(m.group(1)) if m else 0.0
-    return x if x > 0 else None
+    return x if math.isfinite(x) and x > 0 else None
 
 
 def _text(value: str | None) -> str | None:
@@ -124,28 +124,43 @@ def sort_frames(frames: Sequence[FrameMeta]) -> tuple[list[FrameMeta], str]:
     return sorted(frames, key=lambda f: natural_key(f.path.name)), "filename"
 
 
+def _raw_exposure(f: FrameMeta) -> float:
+    """log2(shutter_s * iso / aperture**2) as a sum of logs; NaN on any failure or non-finite."""
+    try:
+        e = math.log2(f.shutter_s) + math.log2(f.iso) - 2 * math.log2(f.aperture)
+    except Exception:
+        return math.nan
+    return e if math.isfinite(e) else math.nan
+
+
 def camera_exposure(frames: Sequence[FrameMeta]) -> list[float]:
-    """E = log2(shutter_s * iso / aperture**2) relative to the first frame that has one."""
-    raw = [
-        math.log2(f.shutter_s * f.iso / f.aperture**2)
-        if None not in (f.shutter_s, f.iso, f.aperture)
-        else math.nan
-        for f in frames
-    ]
-    ref = next((e for e in raw if not math.isnan(e)), math.nan)
+    """E per frame relative to the first frame with complete metadata and a finite E."""
+    raw = [_raw_exposure(f) for f in frames]
+    ref = next(
+        (
+            e
+            for f, e in zip(frames, raw, strict=True)
+            if not f.metadata_missing and math.isfinite(e)
+        ),
+        math.nan,
+    )
     return [e - ref for e in raw]
+
+
+def _load_frame(path: Path, reader: Callable[[Path], Mapping[str, str]]) -> FrameMeta:
+    """One frame; any exception or non-finite E flags only this frame as metadata missing."""
+    try:
+        meta = parse_tags(path, reader(path))
+        if not math.isfinite(_raw_exposure(meta)):
+            meta = replace(meta, metadata_missing=True)
+        return meta
+    except Exception:
+        return parse_tags(path, {})
 
 
 def load_folder(folder, reader: Callable[[Path], Mapping[str, str]] = read_tags) -> LoadedSequence:
     """List, read, parse, sort and compute E for the ARW files in ``folder``."""
-    parsed = []
-    for path in list_arw(folder):
-        try:
-            tags = reader(path)
-        except Exception:
-            tags = {}
-        parsed.append(parse_tags(path, tags))
-    ordered, basis = sort_frames(parsed)
+    ordered, basis = sort_frames([_load_frame(path, reader) for path in list_arw(folder)])
     frames = [
         replace(f, camera_ev=e) for f, e in zip(ordered, camera_exposure(ordered), strict=True)
     ]
