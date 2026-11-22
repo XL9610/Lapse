@@ -78,8 +78,8 @@ def _positive(value: str | None) -> float | None:
 
 
 def _iso(value: str | None) -> float | None:
-    m = re.search(r"\d+", value or "")
-    x = float(m.group()) if m else 0.0
+    m = re.match(r"\s*\[?\s*(\d+)", value or "")
+    x = float(m.group(1)) if m else 0.0
     return x if x > 0 else None
 
 
