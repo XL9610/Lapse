@@ -93,6 +93,18 @@ def test_tr_r7_missing_evidence_not_confirmed(fixtures_dir):
     filled = lum.copy()
     filled[119:123] = np.interp(np.arange(119, 123), [118, 123], [lum[118], lum[123]])
     assert np.all(confirmed_steps(filled, exp, valid=~result.filled) == 0)
+    # With no step confirmed, level's result does not depend on E at all.
+    np.testing.assert_array_equal(result.corr, level(filled, np.zeros_like(exp)).corr)
+
+
+def test_tr_r7_missing_exposure_not_evidence(fixtures_dir):
+    """TR-R7: a frame with E = NaN at the injected step is filled and is not evidence."""
+    lum, exp = _injected(fixtures_dir)
+    exp[120] = np.nan
+    result = level(lum, exp)
+    assert np.flatnonzero(result.filled).tolist() == [120]
+    assert np.isfinite(result.corr).all()
+    np.testing.assert_array_equal(result.corr, level(lum, np.zeros_like(exp)).corr)
 
 
 def test_tr_r7_missing_interpolated(fixtures_dir):
@@ -104,6 +116,19 @@ def test_tr_r7_missing_interpolated(fixtures_dir):
     assert result.filled.tolist() == [i == 500 for i in range(len(lum))]
     expected = (lum[499] + lum[501]) / 2
     assert result.target[500] - result.corr[500] == pytest.approx(expected)
+
+
+def test_tr_ac10_missing_exposure_in_clip(fixtures_dir):
+    """TR-AC10."""
+    lum, exp = _injected(fixtures_dir)
+    holed = exp.copy()
+    holed[600] = np.nan
+    result = level(lum, holed)
+    assert result.filled.tolist() == [i == 600 for i in range(len(lum))]
+    replaced = exp.copy()
+    replaced[600] = (exp[599] + exp[601]) / 2
+    expected = level(lum, replaced)
+    np.testing.assert_array_equal(result.corr, expected.corr)
 
 
 @pytest.mark.parametrize("at", [1, 2, 38, 39])
@@ -146,13 +171,18 @@ def test_tr_r5_tiny_sequence(n):
         (np.zeros(5), np.zeros(4)),
         (np.zeros((2, 3)), np.zeros((2, 3))),
         (np.zeros(0), np.zeros(0)),
-        (np.zeros(5), np.array([0.0, 0.0, np.nan, 0.0, 0.0])),
-        (np.zeros(5), np.array([0.0, 0.0, np.inf, 0.0, 0.0])),
+        (np.zeros(5), np.full(5, np.nan)),
         (np.full(5, np.nan), np.zeros(5)),
     ],
-    ids=["length", "2d", "empty", "exp_nan", "exp_inf", "lum_all_nan"],
+    ids=["length", "2d", "empty", "exp_all_nan", "lum_all_nan"],
 )
 def test_tr_r5_invalid_input(lum, exp):
     """TR-R5 input checks."""
     with pytest.raises(ValueError):
         level(lum, exp)
+
+
+def test_tr_r5_confirmed_steps_length_mismatch():
+    """TR-R5 input check on the public step function."""
+    with pytest.raises(ValueError):
+        confirmed_steps(np.zeros(5), np.zeros(4))
