@@ -41,9 +41,9 @@ class LoadedSequence:
     summary: LoadSummary
 
 
-def natural_key(name: str) -> list:
+def natural_key(name: str) -> list[int | str]:
     """Chunk into ints and lowercase strings so DSC9 < DSC10."""
-    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+    return [int(p) if p.isdecimal() else p.lower() for p in re.split(r"(\d+)", name)]
 
 
 def list_arw(folder) -> list[Path]:
@@ -93,7 +93,7 @@ def _capture_time(tags: Mapping[str, str]) -> datetime | None:
     if not m:
         return None
     sub = (tags.get("EXIF SubSecTimeOriginal") or "").strip()
-    micro = int((sub + "000000")[:6]) if sub.isdigit() else 0
+    micro = int((sub + "000000")[:6]) if sub.isdecimal() else 0
     try:
         return datetime(*(int(g) for g in m.groups()), micro)
     except ValueError:
@@ -119,9 +119,8 @@ def parse_tags(path, tags: Mapping[str, str]) -> FrameMeta:
 def sort_frames(frames: Sequence[FrameMeta]) -> tuple[list[FrameMeta], str]:
     """By capture time then natural filename when every frame has a time, else filename only."""
     if frames and all(f.capture_time is not None for f in frames):
-        return sorted(frames, key=lambda f: (f.capture_time, natural_key(f.path.name))), (
-            "capture_time"
-        )
+        ordered = sorted(frames, key=lambda f: (f.capture_time, natural_key(f.path.name)))
+        return ordered, "capture_time"
     return sorted(frames, key=lambda f: natural_key(f.path.name)), "filename"
 
 

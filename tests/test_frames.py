@@ -103,6 +103,12 @@ def test_natural_key_is_case_insensitive():
     assert natural_key("DSC9.ARW") == natural_key("dsc9.arw")
 
 
+def test_natural_key_non_decimal_digit_characters():
+    """``²`` passes ``isdigit`` but not ``int``; it must stay a text chunk, not raise."""
+    assert natural_key("DSC1\u00b22.ARW") == ["dsc", 1, "\u00b2", 2, ".arw"]
+    assert natural_key("DSC1\u00b22.ARW") < natural_key("DSC2.ARW")
+
+
 def test_list_arw_scan_scope(tmp_path):
     for name in ("a.ARW", "b.arw", "c.jpg"):
         (tmp_path / name).write_bytes(b"")
@@ -148,6 +154,8 @@ def test_missing_subseconds_is_not_missing_metadata():
             datetime(2026, 10, 10, 15, 55, 21, 600000),
         ),
         ("EXIF SubSecTimeOriginal", "x", "capture_time", datetime(2026, 10, 10, 15, 55, 21)),
+        ("EXIF SubSecTimeOriginal", "\u00b2", "capture_time", datetime(2026, 10, 10, 15, 55, 21)),
+        ("EXIF SubSecTimeOriginal", "\u00b2", "metadata_missing", False),
         ("EXIF ExposureTime", "0.5s", "shutter_s", 0.5),
         ("EXIF ExposureTime", "30", "shutter_s", 30.0),
         ("EXIF ExposureTime", "1/0", "shutter_s", None),
