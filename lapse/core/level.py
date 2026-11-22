@@ -38,8 +38,8 @@ def confirmed_steps(
     lum = np.asarray(lum, dtype=float)
     exp = np.asarray(exposure, dtype=float)
     ok = np.ones(len(lum), dtype=bool) if valid is None else np.asarray(valid, dtype=bool)
-    if ok.shape != lum.shape:
-        raise ValueError("valid must align with lum")
+    if exp.shape != lum.shape or ok.shape != lum.shape:
+        raise ValueError("exposure and valid must align with lum")
     delta = np.diff(exp)
     changes = np.flatnonzero(np.abs(delta) > 1e-6) + 1
     jumps = np.diff(lum)
@@ -69,22 +69,23 @@ def confirmed_steps(
 def level(lum: Sequence[float] | np.ndarray, exposure: Sequence[float] | np.ndarray) -> LevelResult:
     """``corr`` per frame so that ``lum + corr`` follows the smoothed target.
 
-    Non-finite ``lum`` is filled by interpolation and flagged in ``filled``; those
-    frames still get a ``corr``.
+    Non-finite ``lum`` or ``exposure`` is filled by interpolation and flagged in
+    ``filled``; those frames still get a ``corr``.
     """
     lum = np.asarray(lum, dtype=float)
     exp = np.asarray(exposure, dtype=float)
     if lum.ndim != 1 or lum.shape != exp.shape or not len(lum):
         raise ValueError("lum and exposure must be 1-D arrays of the same non-zero length")
-    if not np.isfinite(exp).all():
-        raise ValueError("exposure must be finite")
     finite = np.isfinite(lum)
-    if not finite.any():
-        raise ValueError("lum must have at least one finite value")
+    known = np.isfinite(exp)
+    if not finite.any() or not known.any():
+        raise ValueError("lum and exposure must each have at least one finite value")
     n = len(lum)
     positions = np.arange(n)
     values = np.interp(positions, positions[finite], lum[finite])
-    steps = confirmed_steps(values, exp, valid=finite)
+    exp = np.interp(positions, positions[known], exp[known])
+    filled = ~(finite & known)
+    steps = confirmed_steps(values, exp, valid=~filled)
     scene = values - steps
     width = min(WINDOW, n if n % 2 else n - 1)
     trend = (
@@ -99,4 +100,4 @@ def level(lum: Sequence[float] | np.ndarray, exposure: Sequence[float] | np.ndar
     else:
         smooth = steps
     target = trend + smooth
-    return LevelResult(corr=target - values, target=target, filled=~finite)
+    return LevelResult(corr=target - values, target=target, filled=filled)
