@@ -1,6 +1,8 @@
 """SEQ-R1/SEQ-R2 folder listing, EXIF parsing, sort order and camera exposure E on stub tags."""
 
+import csv
 import math
+import os
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -233,10 +235,28 @@ def test_camera_exposure_non_finite_or_raising_frame_is_nan():
     assert e[2] == 0.0
 
 
-def test_camera_exposure_reference_is_first_complete_frame():
+def test_camera_exposure_reference_needs_only_shutter_aperture_iso():
+    """SEQ-R2: a frame missing only its model is still the E reference."""
     first = replace(_exposure(1 / 100, 100, 8), camera_model=None, metadata_missing=True)
     e = camera_exposure([first, _exposure(1 / 50, 100, 8)])
-    assert e == pytest.approx([-1.0, 0.0], abs=1e-9)
+    assert e == pytest.approx([0.0, 1.0], abs=1e-9)
+
+
+@pytest.mark.parametrize("dropped", ["Image Model", "EXIF ExposureProgram"])
+def test_load_reference_frame_may_lack_model_or_program(tmp_path, dropped):
+    first = _tags("2026:10:10 12:00:00", "0", **{"EXIF ExposureTime": "1/100"})
+    del first[dropped]
+    tags = {
+        "DSC2.ARW": first,
+        "DSC1.ARW": _tags("2026:10:10 12:00:01", "0", **{"EXIF ExposureTime": "1/50"}),
+    }
+    loaded = load_folder(_folder(tmp_path, tags), reader=_stub(tags))
+    ref, other = loaded.frames
+    assert ref.path.name == "DSC2.ARW"
+    assert ref.camera_ev == 0.0 and ref.metadata_missing is True
+    assert other.metadata_missing is False
+    assert other.camera_ev == pytest.approx(1.0, abs=1e-9)
+    assert loaded.summary.missing_metadata == 1
 
 
 def test_camera_exposure_all_nan():
@@ -325,3 +345,34 @@ def test_reader_raising_flags_only_that_frame(tmp_path, error):
     assert [f.camera_ev for f in loaded.frames[1:]] == [0.0, 0.0]
     assert loaded.summary.missing_metadata == 1
     assert loaded.summary.sort_basis == "filename"
+
+
+# Spec 92 §3: fixture ``index`` ranges (inclusive) of the 30-frame footage subsets.
+SUBSETS = {
+    "fuji_sunset": ("LAPSE_FOOTAGE_FUJI_SUNSET", 500, 529),
+    "skytree_sunrise": ("LAPSE_FOOTAGE_SKYTREE_SUNRISE", 268, 297),
+    "fuji_moonset": ("LAPSE_FOOTAGE_FUJI_MOONSET", 230, 259),
+}
+
+
+@pytest.mark.footage
+@pytest.mark.parametrize("name", list(SUBSETS))
+def test_seq_ac15_real_arw_matches_fixture(fixtures_dir, name):
+    """SEQ-AC15: time, shutter, aperture, ISO and sort order of real ARWs match frames.csv."""
+    var, lo, hi = SUBSETS[name]
+    folder = Path(os.environ[var])
+    with open(fixtures_dir / "footage" / name / "frames.csv", encoding="utf-8") as f:
+        rows = [row for row in csv.DictReader(f) if lo <= int(row["index"]) <= hi]
+    assert len(rows) == 30
+    frames = []
+    for row in rows:
+        path = folder / row["file"]
+        meta = parse_tags(path, read_tags(path))
+        assert meta.capture_time == datetime.fromisoformat(row["capture_time"]), row["file"]
+        assert meta.shutter_s == float(row["shutter_s"]), row["file"]
+        assert meta.aperture == float(row["aperture"]), row["file"]
+        assert meta.iso == float(row["iso"]), row["file"]
+        frames.append(meta)
+    ordered, basis = sort_frames(frames[::-1])
+    assert basis == "capture_time"
+    assert [f.path.name for f in ordered] == [row["file"] for row in rows]
