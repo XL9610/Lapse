@@ -1,225 +1,672 @@
-"""PRJ-R5 guarded writer: PRJ-AC1 refusals and allowed writes, PRJ-AC4 no unchecked writes."""
+"""PRJ-R5 guarded writer: PRJ-AC1 refusals and allowed writes, PRJ-AC4 no unchecked writes,
+PRJ-AC6 default deny, PRJ-AC7 NTFS data streams, PRJ-AC8 every filesystem operation."""
 
+import ast
 import builtins
 import io
 import os
 import pathlib
-import re
+import shutil
 from pathlib import Path
 
+import numpy as np
+import PIL.Image
 import pytest
+from PIL import Image
 
 from lapse import guard
-from lapse.guard import FootageWriteError, check_write, write_bytes, write_text
+from lapse.guard import (
+    FootageWriteError,
+    GuardNotInitialisedError,
+    check_write,
+    delete,
+    make_dir,
+    move,
+    remove_dir,
+    replace,
+    save_image,
+    save_npy,
+    write_bytes,
+    write_text,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _reset_guard():
+    yield
+    guard.reset()
+
+
 @pytest.fixture
 def dirs(tmp_path):
-    footage = tmp_path / "footage"
+    """A footage folder inside `shoot/`, and a project folder next to `shoot/`."""
+    footage = tmp_path / "shoot" / "footage"
     project = tmp_path / "project"
-    footage.mkdir()
+    footage.mkdir(parents=True)
     project.mkdir()
     (footage / "DSC0001.ARW").write_bytes(b"raw")
+    (footage / "empty").mkdir()
+    (project / "a.bin").write_bytes(b"a")
     return footage, project
 
 
+@pytest.fixture
+def ready(dirs):
+    guard.init([dirs[0]])
+    return dirs
+
+
 def _snapshot(folder):
+    """Names and bytes of every file under `folder`; directories map to None."""
     return {
         p.relative_to(folder).as_posix(): (p.read_bytes() if p.is_file() else None)
         for p in folder.rglob("*")
     }
 
 
-def _assert_refused(target, footage_dirs, footage):
+def _assert_refused(target, footage):
     before = _snapshot(footage)
     with pytest.raises(FootageWriteError):
-        check_write(target, footage_dirs)
+        check_write(target)
     with pytest.raises(FootageWriteError):
-        write_bytes(target, b"overwrite", footage_dirs)
+        write_bytes(target, b"overwrite")
     with pytest.raises(FootageWriteError):
-        write_text(target, "overwrite", footage_dirs)
+        write_text(target, "overwrite")
     assert _snapshot(footage) == before
 
 
-def test_refuses_absolute_file_in_footage(dirs):
-    footage, _ = dirs
-    _assert_refused(footage / "DSC0001.ARW", [footage], footage)
+# PRJ-AC1
 
 
-def test_refuses_relative_path(dirs, monkeypatch):
-    footage, project = dirs
+def test_refuses_absolute_file_in_footage(ready):
+    footage, _ = ready
+    _assert_refused(footage / "DSC0001.ARW", footage)
+
+
+def test_refuses_relative_path(ready, monkeypatch):
+    footage, project = ready
     monkeypatch.chdir(project)
-    _assert_refused(Path("..") / "footage" / "DSC0001.ARW", [footage], footage)
+    _assert_refused(Path("..") / "shoot" / "footage" / "DSC0001.ARW", footage)
     monkeypatch.chdir(footage)
-    _assert_refused("DSC0001.ARW", [footage], footage)
+    _assert_refused("DSC0001.ARW", footage)
 
 
-def test_refuses_dotdot_back_into_footage(dirs):
-    footage, project = dirs
-    _assert_refused(project / ".." / "footage" / "DSC0001.ARW", [footage], footage)
+def test_refuses_dotdot_back_into_footage(ready):
+    footage, project = ready
+    _assert_refused(project / ".." / "shoot" / "footage" / "DSC0001.ARW", footage)
 
 
-def test_refuses_footage_folder_itself(dirs):
-    footage, project = dirs
+def test_refuses_footage_folder_itself(ready):
+    footage, project = ready
     with pytest.raises(FootageWriteError):
-        check_write(footage, [footage])
+        check_write(footage)
     with pytest.raises(FootageWriteError):
-        check_write(project / ".." / "footage", [footage])
+        check_write(project / ".." / "shoot" / "footage")
 
 
-def test_refuses_case_only_difference_when_case_insensitive(dirs, monkeypatch):
-    footage, _ = dirs
-    monkeypatch.setattr(guard, "CASE_INSENSITIVE", True)
-    _assert_refused(footage.parent / "FOOTAGE" / "dsc0001.arw", [footage], footage)
+def test_refuses_case_only_difference_when_windows(ready, monkeypatch):
+    footage, _ = ready
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    _assert_refused(footage.parent / "FOOTAGE" / "dsc0001.arw", footage)
 
 
-def test_allows_case_only_difference_when_case_sensitive(tmp_path, monkeypatch):
+def test_allows_case_only_difference_when_not_windows(tmp_path, monkeypatch):
     # Folders that don't exist, so resolve() on Windows cannot normalise the case.
-    footage = tmp_path / "missing_footage"
-    monkeypatch.setattr(guard, "CASE_INSENSITIVE", False)
+    guard.init([tmp_path / "missing_footage"])
+    monkeypatch.setattr(guard, "WINDOWS", False)
     target = tmp_path / "MISSING_FOOTAGE" / "dsc0001.arw"
-    assert check_write(target, [footage]) == target.resolve()
-    monkeypatch.setattr(guard, "CASE_INSENSITIVE", True)
+    assert check_write(target) == target.resolve()
+    monkeypatch.setattr(guard, "WINDOWS", True)
     with pytest.raises(FootageWriteError):
-        check_write(target, [footage])
+        check_write(target)
 
 
-def test_refuses_symlink_into_footage(dirs):
-    footage, project = dirs
+def test_refuses_symlink_into_footage(ready):
+    footage, project = ready
     link = project / "link"
     try:
         os.symlink(footage, link, target_is_directory=True)
     except OSError:
         pytest.skip("cannot create symlinks here")
-    _assert_refused(link / "DSC0001.ARW", [footage], footage)
-    _assert_refused(link / "new.bin", [footage], footage)
+    _assert_refused(link / "DSC0001.ARW", footage)
+    _assert_refused(link / "new.bin", footage)
 
 
 def test_refuses_second_of_several_footage_folders(dirs, tmp_path):
     footage, _ = dirs
     other = tmp_path / "other_footage"
     other.mkdir()
-    _assert_refused(footage / "DSC0001.ARW", [other, footage], footage)
+    guard.init([other, footage])
+    _assert_refused(footage / "DSC0001.ARW", footage)
 
 
-def test_refused_new_file_leaves_no_trace(dirs):
-    footage, _ = dirs
+def test_refused_new_file_leaves_no_trace(ready):
+    footage, _ = ready
     with pytest.raises(FootageWriteError) as exc:
-        write_bytes(footage / "new.bin", b"x", [footage])
+        write_bytes(footage / "new.bin", b"x")
     assert not (footage / "new.bin").exists()
     assert str((footage / "new.bin").resolve()) in str(exc.value)
     assert str(footage.resolve()) in str(exc.value)
 
 
-def test_allows_writes_in_project_folder(dirs):
-    footage, project = dirs
-    out = write_text(project / "a.txt", "hi", [footage])
+def test_allows_writes_in_project_folder(ready):
+    _, project = ready
+    out = write_text(project / "a.txt", "hi")
     assert out == (project / "a.txt").resolve()
     assert out.read_text(encoding="utf-8") == "hi"
-    out = write_bytes(project / "b.bin", b"\x00\x01", [footage])
+    out = write_bytes(project / "b.bin", b"\x00\x01")
     assert out == (project / "b.bin").resolve()
     assert out.read_bytes() == b"\x00\x01"
 
 
-def test_allows_sibling_with_footage_name_prefix(dirs, tmp_path):
-    footage, _ = dirs
-    sibling = tmp_path / "footage2"
+def test_allows_sibling_with_footage_name_prefix(ready):
+    footage, _ = ready
+    sibling = footage.parent / "footage2"
     sibling.mkdir()
-    out = write_bytes(sibling / "a.bin", b"ok", [footage])
+    out = write_bytes(sibling / "a.bin", b"ok")
     assert out.read_bytes() == b"ok"
 
 
-def test_empty_footage_dirs_refuses_nothing(dirs):
+# PRJ-AC6
+
+
+def _every_operation(project):
+    """Each guard operation and check_write, aimed at the project folder."""
+    return [
+        lambda: check_write(project / "x.bin"),
+        lambda: write_bytes(project / "x.bin", b"x"),
+        lambda: write_text(project / "x.txt", "x"),
+        lambda: delete(project / "a.bin"),
+        lambda: remove_dir(project / "sub"),
+        lambda: make_dir(project / "new" / "deeper", parents=True),
+        lambda: move(project / "a.bin", project / "moved.bin"),
+        lambda: replace(project / "a.bin", project / "replaced.bin"),
+        lambda: save_image(Image.new("RGB", (2, 2)), project / "x.png"),
+        lambda: save_npy(project / "x.npy", np.zeros(3)),
+    ]
+
+
+def test_uninitialised_refuses_every_operation(dirs, tmp_path):
     _, project = dirs
-    assert check_write(project / "a.txt", []) == (project / "a.txt").resolve()
+    (project / "sub").mkdir()
+    before = _snapshot(tmp_path)
+    for operation in _every_operation(project):
+        with pytest.raises(GuardNotInitialisedError):
+            operation()
+    assert _snapshot(tmp_path) == before
 
 
-def _is_write_mode(mode):
-    return any(c in mode for c in "wax+")
-
-
-def test_no_write_bypasses_check(dirs, monkeypatch):
-    """PRJ-AC4: every write primitive reached by the writer targets a path check_write approved."""
+def test_init_with_empty_list_raises(dirs):
     footage, project = dirs
-    approved, written = [], []
+    with pytest.raises(ValueError):
+        guard.init([])
+    with pytest.raises(GuardNotInitialisedError):
+        write_bytes(project / "x.bin", b"x")
+    guard.init([footage])
+    with pytest.raises(ValueError):
+        guard.init([])
+    with pytest.raises(FootageWriteError):
+        write_bytes(footage / "x.bin", b"x")
+
+
+def test_allows_write_with_explicit_empty_list(dirs):
+    _, project = dirs
+    guard.init([], allow_empty=True)
+    assert write_bytes(project / "x.bin", b"x").read_bytes() == b"x"
+
+
+def test_allows_project_write_after_init_and_refuses_after_reset(dirs):
+    footage, project = dirs
+    guard.init([footage])
+    assert write_bytes(project / "x.bin", b"x").read_bytes() == b"x"
+    guard.reset()
+    with pytest.raises(GuardNotInitialisedError):
+        write_bytes(project / "y.bin", b"y")
+    assert not (project / "y.bin").exists()
+
+
+# PRJ-AC7
+
+
+def test_refuses_data_streams_when_windows(ready, tmp_path, monkeypatch):
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    for target in ["D:\\项目\\a.json:stream", "C:\\x:y\\a.json", tmp_path / "a.json:stream"]:
+        with pytest.raises(FootageWriteError, match="data stream"):
+            check_write(target)
+    assert check_write(tmp_path / "a.json") == (tmp_path / "a.json").resolve()
+    # The drive colon alone passes the data-stream rule.
+    guard._check_stream("C:\\x\\a.json")
+    guard._check_stream("C:")
+    with pytest.raises(FootageWriteError):
+        guard._check_stream("C:\\x\\a.json:stream")
+
+
+def test_allows_colon_when_not_windows(ready, tmp_path, monkeypatch):
+    monkeypatch.setattr(guard, "WINDOWS", False)
+    target = tmp_path / "a.json:stream"
+    assert check_write(target) == target.resolve()
+
+
+# PRJ-AC8
+
+
+def _refused_operations(footage, project):
+    shoot = footage.parent
+    return {
+        "write_bytes": lambda: write_bytes(footage / "DSC0001.ARW", b"x"),
+        "write_bytes_new": lambda: write_bytes(footage / "new.bin", b"x"),
+        "write_text": lambda: write_text(footage / "DSC0001.ARW", "x"),
+        "write_text_new": lambda: write_text(footage / "new.txt", "x"),
+        "delete": lambda: delete(footage / "DSC0001.ARW"),
+        "remove_dir": lambda: remove_dir(footage / "empty"),
+        "remove_dir_footage": lambda: remove_dir(footage),
+        "make_dir": lambda: make_dir(footage / "new"),
+        "make_dir_parents": lambda: make_dir(footage / "a" / "b", parents=True),
+        "move_src": lambda: move(footage / "DSC0001.ARW", project / "moved.ARW"),
+        "move_dst": lambda: move(project / "a.bin", footage / "a.bin"),
+        "move_contains": lambda: move(shoot, project / "shoot"),
+        "replace_src": lambda: replace(footage / "DSC0001.ARW", project / "a.bin"),
+        "replace_dst": lambda: replace(project / "a.bin", footage / "DSC0001.ARW"),
+        "replace_contains": lambda: replace(shoot, project / "shoot"),
+        "save_image": lambda: save_image(Image.new("RGB", (2, 2)), footage / "x.png"),
+        "save_image_over": lambda: save_image(
+            Image.new("RGB", (2, 2)), footage / "DSC0001.ARW", format="PNG"
+        ),
+        "save_npy": lambda: save_npy(footage / "x.npy", np.zeros(3)),
+    }
+
+
+REFUSED_IDS = list(_refused_operations(Path("f"), Path("p")))
+
+
+@pytest.mark.parametrize("name", REFUSED_IDS)
+def test_refuses_operation_in_footage(ready, tmp_path, name):
+    footage, project = ready
+    before = _snapshot(tmp_path)
+    with pytest.raises(FootageWriteError):
+        _refused_operations(footage, project)[name]()
+    assert _snapshot(tmp_path) == before
+
+
+def test_allows_delete_in_project(ready):
+    _, project = ready
+    delete(project / "a.bin")
+    assert not (project / "a.bin").exists()
+
+
+def test_allows_remove_dir_in_project(ready):
+    _, project = ready
+    (project / "empty").mkdir()
+    remove_dir(project / "empty")
+    assert not (project / "empty").exists()
+
+
+def test_allows_make_dir_in_project(ready):
+    _, project = ready
+    assert make_dir(project / "new") == (project / "new").resolve()
+    assert (project / "new").is_dir()
+    with pytest.raises(FileExistsError):
+        make_dir(project / "new")
+    make_dir(project / "new", exist_ok=True)
+    with pytest.raises(FileNotFoundError):
+        make_dir(project / "x" / "y")
+    make_dir(project / "a" / "b" / "c", parents=True)
+    assert (project / "a" / "b" / "c").is_dir()
+
+
+def test_allows_move_in_project(ready):
+    _, project = ready
+    assert move(project / "a.bin", project / "b.bin") == (project / "b.bin").resolve()
+    assert not (project / "a.bin").exists()
+    assert (project / "b.bin").read_bytes() == b"a"
+    (project / "dir").mkdir()
+    (project / "dir" / "f.txt").write_text("f")
+    move(project / "dir", project / "dir2")
+    assert not (project / "dir").exists()
+    assert (project / "dir2" / "f.txt").read_text() == "f"
+
+
+def test_move_refuses_existing_destination(ready):
+    _, project = ready
+    (project / "b.bin").write_bytes(b"b")
+    (project / "dir").mkdir()
+    before = _snapshot(project)
+    with pytest.raises(FileExistsError):
+        move(project / "a.bin", project / "b.bin")
+    with pytest.raises(FileExistsError):
+        move(project / "a.bin", project / "dir")
+    assert _snapshot(project) == before
+
+
+def test_allows_replace_in_project(ready):
+    _, project = ready
+    (project / "b.bin").write_bytes(b"b")
+    assert replace(project / "a.bin", project / "b.bin") == (project / "b.bin").resolve()
+    assert not (project / "a.bin").exists()
+    assert (project / "b.bin").read_bytes() == b"a"
+
+
+def test_allows_save_image_in_project(ready):
+    _, project = ready
+    image = Image.new("RGB", (3, 2), (10, 20, 30))
+    out = save_image(image, project / "x.png")
+    with Image.open(out) as saved:
+        assert saved.format == "PNG"
+        assert saved.size == (3, 2)
+        assert saved.getpixel((1, 1)) == (10, 20, 30)
+
+
+def test_allows_save_npy_in_project(ready):
+    _, project = ready
+    array = np.arange(6, dtype=np.float32).reshape(2, 3)
+    out = save_npy(project / "arr.data", array)
+    assert out == (project / "arr.data").resolve()
+    assert not (project / "arr.data.npy").exists()
+    np.testing.assert_array_equal(np.load(out), array)
+
+
+# PRJ-AC4 part 1
+
+
+def _recorded_path(arg):
+    if isinstance(arg, int):
+        return None
+    if not isinstance(arg, (str, os.PathLike)):
+        arg = arg.name
+    return Path(os.fspath(arg))
+
+
+def test_no_write_bypasses_check(ready, tmp_path, monkeypatch):
+    """PRJ-AC4: every primitive the guard reaches targets a path check_write approved."""
+    footage, project = ready
+    approved, recorded = [], []
 
     real_check = guard.check_write
 
-    def recording_check(target, footage_dirs):
-        resolved = real_check(target, footage_dirs)
+    def recording_check(target):
+        resolved = real_check(target)
         approved.append(resolved)
         return resolved
 
     monkeypatch.setattr(guard, "check_write", recording_check)
 
-    real_open = builtins.open
-    real_os_open = os.open
-    real_path_open = pathlib.Path.open
-    real_path_write_bytes = pathlib.Path.write_bytes
-    real_path_write_text = pathlib.Path.write_text
+    def record(real, *path_args):
+        """Wrap `real` so the arguments at positions `path_args` are recorded on each call."""
 
-    def fake_open(file, mode="r", *args, **kwargs):
-        if _is_write_mode(mode) and not isinstance(file, int):
-            written.append(Path(file))
-        return real_open(file, mode, *args, **kwargs)
+        def fake(*args, **kwargs):
+            for index in path_args:
+                if index < len(args) and (path := _recorded_path(args[index])) is not None:
+                    recorded.append(path)
+            return real(*args, **kwargs)
 
-    def fake_os_open(path, flags, *args, **kwargs):
-        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC):
-            written.append(Path(path))
-        return real_os_open(path, flags, *args, **kwargs)
+        return fake
 
-    def fake_path_open(self, mode="r", *args, **kwargs):
-        if _is_write_mode(mode):
-            written.append(Path(self))
-        return real_path_open(self, mode, *args, **kwargs)
+    patches = [
+        (builtins, "open", 0),
+        (io, "open", 0),
+        (os, "open", 0),
+        (os, "replace", 0, 1),
+        (os, "rename", 0, 1),
+        (shutil, "move", 0, 1),
+        (np, "save", 0),
+        (pathlib.Path, "open", 0),
+        (pathlib.Path, "write_bytes", 0),
+        (pathlib.Path, "write_text", 0),
+        (pathlib.Path, "unlink", 0),
+        (pathlib.Path, "rmdir", 0),
+        (pathlib.Path, "mkdir", 0),
+        (PIL.Image.Image, "save", 1),
+    ]
+    for owner, name, *path_args in patches:
+        monkeypatch.setattr(owner, name, record(getattr(owner, name), *path_args))
 
-    def fake_path_write_bytes(self, data):
-        written.append(Path(self))
-        return real_path_write_bytes(self, data)
+    (project / "sub").mkdir()
+    (project / "dir").mkdir()
+    (project / "old.bin").write_bytes(b"o")
+    image = Image.new("RGB", (2, 2))
+    write_bytes(project / "a.bin", b"a")
+    write_text(project / "sub" / ".." / "b.txt", "b")
+    delete(project / "b.txt")
+    remove_dir(project / "sub")
+    make_dir(project / "new" / "deeper", parents=True)
+    move(project / "a.bin", project / "moved.bin")
+    move(project / "dir", project / "dir2")
+    replace(project / "moved.bin", project / "old.bin")
+    save_image(image, project / "x.png")
+    save_npy(project / "x.npy", np.zeros(3))
 
-    def fake_path_write_text(self, data, *args, **kwargs):
-        written.append(Path(self))
-        return real_path_write_text(self, data, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "open", fake_open)
-    monkeypatch.setattr(io, "open", fake_open)
-    monkeypatch.setattr(os, "open", fake_os_open)
-    monkeypatch.setattr(pathlib.Path, "open", fake_path_open)
-    monkeypatch.setattr(pathlib.Path, "write_bytes", fake_path_write_bytes)
-    monkeypatch.setattr(pathlib.Path, "write_text", fake_path_write_text)
-
-    write_bytes(project / "a.bin", b"a", [footage])
-    write_text(project / "sub" / ".." / "b.txt", "b", [footage])
-    refused = [footage / "DSC0001.ARW", footage / "new.bin", project / ".." / "footage" / "x"]
-    for target in refused:
+    refused = [
+        footage / "DSC0001.ARW",
+        footage / "new.bin",
+        footage / "empty",
+        footage / "a" / "b",
+        footage.parent,
+        project / ".." / "shoot" / "footage" / "x",
+    ]
+    refused_calls = [
+        lambda: write_bytes(footage / "DSC0001.ARW", b"x"),
+        lambda: write_bytes(footage / "new.bin", b"x"),
+        lambda: write_text(project / ".." / "shoot" / "footage" / "x", "x"),
+        lambda: delete(footage / "DSC0001.ARW"),
+        lambda: remove_dir(footage / "empty"),
+        lambda: make_dir(footage / "a" / "b", parents=True),
+        lambda: move(footage / "DSC0001.ARW", project / "m.ARW"),
+        lambda: move(project / "old.bin", footage / "new.bin"),
+        lambda: move(footage.parent, project / "shoot"),
+        lambda: replace(footage / "DSC0001.ARW", project / "old.bin"),
+        lambda: replace(project / "old.bin", footage / "DSC0001.ARW"),
+        lambda: replace(footage.parent, project / "shoot"),
+        lambda: save_image(image, footage / "new.bin", format="PNG"),
+        lambda: save_npy(footage / "new.bin", np.zeros(3)),
+    ]
+    for call in refused_calls:
         with pytest.raises(FootageWriteError):
-            write_bytes(target, b"x", [footage])
-        with pytest.raises(FootageWriteError):
-            write_text(target, "x", [footage])
+            call()
 
     monkeypatch.undo()
 
-    assert written, "the writer reached no patched primitive"
-    assert {p.resolve() for p in written} <= set(approved)
-    assert set(approved) == {(project / "a.bin").resolve(), (project / "b.txt").resolve()}
-    refused_resolved = {t.resolve() for t in refused}
-    assert not refused_resolved & {p.resolve() for p in written}
+    assert recorded, "the guard reached no patched primitive"
+    recorded_resolved = {p.resolve() for p in recorded}
+    assert recorded_resolved <= set(approved)
+    assert not {t.resolve() for t in refused} & recorded_resolved
+    assert _snapshot(footage) == {"DSC0001.ARW": b"raw", "empty": None}
 
 
-WRITE_CALL = re.compile(
-    r"""\bopen\([^)]*["'][rbtwax+]*[wax+][rbtwax+]*["']"""
-    r"|\.write_text\(|\.write_bytes\(|\bos\.open\(|\bos\.replace\(|\bos\.rename\("
-    r"|\bshutil\.copy|\bshutil\.move|\.touch\(|\.mkdir\("
-)
+# PRJ-AC4 part 2
+
+OS_CALLS = {
+    "open",
+    "remove",
+    "unlink",
+    "rmdir",
+    "removedirs",
+    "rename",
+    "renames",
+    "replace",
+    "mkdir",
+    "makedirs",
+    "link",
+    "symlink",
+    "truncate",
+    "system",
+    "popen",
+}
+SHUTIL_CALLS = {
+    "copy",
+    "copy2",
+    "copyfile",
+    "copytree",
+    "copymode",
+    "copystat",
+    "move",
+    "rmtree",
+    "make_archive",
+    "unpack_archive",
+    "chown",
+}
+CHANGING_METHODS = {
+    "write_text",
+    "write_bytes",
+    "unlink",
+    "rmdir",
+    "mkdir",
+    "touch",
+    "symlink_to",
+    "hardlink_to",
+    "save",
+    "tofile",
+}
+BANNED_IMPORTS = {"tifffile", "subprocess"}
+
+
+def _module_call_flagged(module, name):
+    if module == "os":
+        return name in OS_CALLS or name.startswith(("spawn", "exec"))
+    if module == "shutil":
+        return name in SHUTIL_CALLS
+    if module == "numpy":
+        return name.startswith("save") or name == "tofile"
+    return False
+
+
+def _mode_arg(call, index):
+    """The open mode argument at positional `index` or `mode=`; a `*`/`**` counts as one."""
+    for i, arg in enumerate(call.args):
+        if isinstance(arg, ast.Starred) or i == index:
+            return arg
+    for keyword in call.keywords:
+        if keyword.arg in ("mode", None):
+            return keyword.value
+    return None
+
+
+def _writes(mode):
+    if mode is None:
+        return False
+    if isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+        return any(c in mode.value for c in "wax+")
+    return True
+
+
+def _call_flagged(call, modules):
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id == "open" and _writes(_mode_arg(call, 1))
+    if not isinstance(func, ast.Attribute):
+        return False
+    module = modules.get(func.value.id) if isinstance(func.value, ast.Name) else None
+    if module == "io" and func.attr == "open":
+        return _writes(_mode_arg(call, 1))
+    if _module_call_flagged(module, func.attr):
+        return True
+    if func.attr == "open":
+        return _writes(_mode_arg(call, 0))
+    if func.attr in CHANGING_METHODS:
+        return True
+    return func.attr in ("rename", "replace") and len(call.args) == 1
+
+
+def _node_flagged(node, modules):
+    if isinstance(node, ast.Import):
+        return any(alias.name.split(".")[0] in BANNED_IMPORTS for alias in node.names)
+    if isinstance(node, ast.ImportFrom):
+        module = (node.module or "").split(".")[0]
+        if module in BANNED_IMPORTS:
+            return True
+        return node.module in ("os", "shutil", "numpy") and any(
+            _module_call_flagged(node.module, alias.name) for alias in node.names
+        )
+    if isinstance(node, ast.Name):
+        return node.id == "allow_empty"
+    if isinstance(node, ast.Attribute) and node.attr == "allow_empty":
+        return True
+    if isinstance(node, (ast.keyword, ast.arg)):
+        return node.arg == "allow_empty"
+    if isinstance(node, ast.Call):
+        return _call_flagged(node, modules)
+    return False
+
+
+def scan_source(source, filename="<snippet>"):
+    """`file:line` of every direct filesystem change PRJ-AC4 forbids outside the guard."""
+    tree = ast.parse(source, filename)
+    modules = {"os": "os", "shutil": "shutil", "io": "io", "numpy": "numpy", "np": "numpy"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    modules[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".")[0]
+                    modules[top] = top
+    return sorted(
+        {f"{filename}:{node.lineno}" for node in ast.walk(tree) if _node_flagged(node, modules)}
+    )
 
 
 def test_no_writes_outside_guard():
-    """PRJ-AC4: no module in lapse/ other than lapse/guard.py calls a file-write primitive."""
-    offenders = [
-        p.relative_to(ROOT).as_posix()
-        for p in (ROOT / "lapse").rglob("*.py")
-        if p != ROOT / "lapse" / "guard.py" and WRITE_CALL.search(p.read_text(encoding="utf-8"))
-    ]
-    assert offenders == []
+    """PRJ-AC4: no module in lapse/ other than lapse/guard.py changes the filesystem directly."""
+    hits = []
+    for path in sorted((ROOT / "lapse").rglob("*.py")):
+        if path != ROOT / "lapse" / "guard.py":
+            source = path.read_text(encoding="utf-8")
+            hits += scan_source(source, path.relative_to(ROOT).as_posix())
+    assert hits == []
+
+
+FLAGGED_SNIPPETS = [
+    'open(p, "w")',
+    "open(p, mode)",
+    'Path(p).open("a")',
+    'p.write_text("x")',
+    "p.unlink()",
+    "p.rename(q)",
+    "os.remove(p)",
+    "shutil.rmtree(p)",
+    "img.save(p)",
+    "np.save(p, a)",
+    "import tifffile",
+    "import subprocess",
+    "guard.init([], allow_empty=True)",
+    'io.open(p, "wb")',
+    'open(p, mode="x")',
+    "os.open(p, os.O_RDONLY)",
+    "p.replace(q)",
+    "os.replace(p, q)",
+    "os.makedirs(p)",
+    "os.execv(p, a)",
+    "shutil.copy2(p, q)",
+    "np.savez(p, a)",
+    "a.tofile(p)",
+    "from subprocess import run",
+    "from os import remove",
+    "from shutil import move",
+    "import os as o\no.unlink(p)",
+    "import shutil as sh\nsh.move(p, q)",
+    "import numpy as n\nn.save(p, a)",
+]
+CLEAN_SNIPPETS = [
+    'open(p, "rb")',
+    "open(p)",
+    's.replace("a", "b")',
+    "arr.copy()",
+    'Path(p).open("r")',
+    "os.path.join(p, q)",
+    "from os import path",
+]
+
+
+@pytest.mark.parametrize("snippet", FLAGGED_SNIPPETS)
+def test_scanner_flags_filesystem_change(snippet):
+    assert scan_source(snippet) != []
+
+
+@pytest.mark.parametrize("snippet", CLEAN_SNIPPETS)
+def test_scanner_passes_reads_and_non_filesystem_calls(snippet):
+    assert scan_source(snippet) == []
+
+
+def test_scanner_reports_file_and_line():
+    assert scan_source('x = 1\nPath("x").unlink()\n', "lapse/core/a.py") == ["lapse/core/a.py:2"]
