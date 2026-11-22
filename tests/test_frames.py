@@ -1,0 +1,245 @@
+"""SEQ-R1/SEQ-R2 folder listing, EXIF parsing, sort order and camera exposure E on stub tags."""
+
+import math
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from lapse.core.frames import (
+    FrameMeta,
+    camera_exposure,
+    list_arw,
+    load_folder,
+    natural_key,
+    parse_tags,
+    read_tags,
+    sort_frames,
+)
+
+FULL = {
+    "EXIF DateTimeOriginal": "2026:10:10 15:55:21",
+    "EXIF SubSecTimeOriginal": "611",
+    "EXIF ExposureTime": "1/250",
+    "EXIF FNumber": "28/5",
+    "EXIF ISOSpeedRatings": "100",
+    "EXIF ExposureProgram": "Aperture Priority",
+    "Image Model": "ILCE-7M5",
+}
+REQUIRED = (
+    "EXIF DateTimeOriginal",
+    "EXIF ExposureTime",
+    "EXIF FNumber",
+    "EXIF ISOSpeedRatings",
+    "EXIF ExposureProgram",
+    "Image Model",
+)
+
+
+def _folder(tmp_path, tags_by_name):
+    for name in tags_by_name:
+        (tmp_path / name).write_bytes(b"")
+    return tmp_path
+
+
+def _stub(tags_by_name):
+    return lambda path: tags_by_name[path.name]
+
+
+def _tags(time=None, sub=None, **extra):
+    tags = {
+        k: v
+        for k, v in FULL.items()
+        if k not in ("EXIF DateTimeOriginal", "EXIF SubSecTimeOriginal")
+    }
+    if time is not None:
+        tags["EXIF DateTimeOriginal"] = time
+    if sub is not None:
+        tags["EXIF SubSecTimeOriginal"] = sub
+    tags.update(extra)
+    return tags
+
+
+def _names(loaded):
+    return [f.path.name for f in loaded.frames]
+
+
+def _exposure(shutter, iso, aperture):
+    return FrameMeta(Path("x.ARW"), None, shutter, aperture, iso, None, None, True, math.nan)
+
+
+def test_seq_ac4_sort_by_capture_time(tmp_path):
+    """SEQ-AC4: time order, with one pair differing only in sub-seconds."""
+    tags = {
+        "DSC3.ARW": _tags("2026:10:10 12:00:00", "100"),
+        "DSC1.ARW": _tags("2026:10:10 12:00:00", "900"),
+        "DSC2.ARW": _tags("2026:10:10 11:59:59", "500"),
+    }
+    loaded = load_folder(_folder(tmp_path, tags), reader=_stub(tags))
+    assert _names(loaded) == ["DSC2.ARW", "DSC3.ARW", "DSC1.ARW"]
+    assert loaded.summary.sort_basis == "capture_time"
+
+
+def test_seq_ac4_natural_order_without_times(tmp_path):
+    """SEQ-AC4: natural filename order when there are no capture times."""
+    tags = {"DSC10.ARW": _tags(), "DSC9.ARW": _tags(), "DSC100.ARW": _tags()}
+    loaded = load_folder(_folder(tmp_path, tags), reader=_stub(tags))
+    assert _names(loaded) == ["DSC9.ARW", "DSC10.ARW", "DSC100.ARW"]
+    assert loaded.summary.sort_basis == "filename"
+
+
+def test_equal_times_fall_back_to_natural_name(tmp_path):
+    tags = {
+        "DSC10.ARW": _tags("2026:10:10 12:00:00", "500"),
+        "DSC9.ARW": _tags("2026:10:10 12:00:00", "500"),
+    }
+    loaded = load_folder(_folder(tmp_path, tags), reader=_stub(tags))
+    assert _names(loaded) == ["DSC9.ARW", "DSC10.ARW"]
+    assert loaded.summary.sort_basis == "capture_time"
+
+
+def test_natural_key_is_case_insensitive():
+    assert natural_key("dsc9.arw") < natural_key("DSC10.ARW")
+    assert natural_key("DSC9.ARW") == natural_key("dsc9.arw")
+
+
+def test_list_arw_scan_scope(tmp_path):
+    for name in ("a.ARW", "b.arw", "c.jpg"):
+        (tmp_path / name).write_bytes(b"")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "d.ARW").write_bytes(b"")
+    (tmp_path / "e.ARW").mkdir()
+    assert sorted(p.name for p in list_arw(tmp_path)) == ["a.ARW", "b.arw"]
+
+
+def test_parse_tags_full_metadata():
+    meta = parse_tags(Path("DSC1.ARW"), FULL)
+    assert meta.capture_time == datetime(2026, 10, 10, 15, 55, 21, 611000)
+    assert meta.capture_time.tzinfo is None
+    assert meta.shutter_s == 0.004
+    assert meta.aperture == 5.6
+    assert meta.iso == 100
+    assert meta.exposure_mode == "Aperture Priority"
+    assert meta.camera_model == "ILCE-7M5"
+    assert meta.metadata_missing is False
+    assert math.isnan(meta.camera_ev)
+
+
+@pytest.mark.parametrize("dropped", REQUIRED)
+def test_dropping_a_required_tag_flags_missing(dropped):
+    tags = {k: v for k, v in FULL.items() if k != dropped}
+    assert parse_tags(Path("DSC1.ARW"), tags).metadata_missing is True
+
+
+def test_missing_subseconds_is_not_missing_metadata():
+    tags = {k: v for k, v in FULL.items() if k != "EXIF SubSecTimeOriginal"}
+    meta = parse_tags(Path("DSC1.ARW"), tags)
+    assert meta.metadata_missing is False
+    assert meta.capture_time == datetime(2026, 10, 10, 15, 55, 21)
+
+
+@pytest.mark.parametrize(
+    ("tag", "value", "field", "expected"),
+    [
+        (
+            "EXIF SubSecTimeOriginal",
+            "6",
+            "capture_time",
+            datetime(2026, 10, 10, 15, 55, 21, 600000),
+        ),
+        ("EXIF SubSecTimeOriginal", "x", "capture_time", datetime(2026, 10, 10, 15, 55, 21)),
+        ("EXIF ExposureTime", "0.5s", "shutter_s", 0.5),
+        ("EXIF ExposureTime", "30", "shutter_s", 30.0),
+        ("EXIF ExposureTime", "1/0", "shutter_s", None),
+        ("EXIF ExposureTime", "0", "shutter_s", None),
+        ("EXIF FNumber", "8", "aperture", 8.0),
+        ("EXIF FNumber", "abc", "aperture", None),
+        ("EXIF ISOSpeedRatings", "[100, 0]", "iso", 100),
+        ("EXIF ISOSpeedRatings", "0", "iso", None),
+        ("EXIF DateTimeOriginal", "2026:13:40 99:00:00", "capture_time", None),
+        ("EXIF DateTimeOriginal", "garbage", "capture_time", None),
+        ("EXIF ExposureProgram", "  ", "exposure_mode", None),
+        ("Image Model", " ILCE-7M5 ", "camera_model", "ILCE-7M5"),
+    ],
+)
+def test_parse_tags_values(tag, value, field, expected):
+    meta = parse_tags(Path("DSC1.ARW"), {**FULL, tag: value})
+    assert getattr(meta, field) == expected
+
+
+def test_bad_files_do_not_stop_the_load(tmp_path):
+    tags = {"DSC1.ARW": FULL, "DSC2.ARW": {}, "DSC3.ARW": None}
+
+    def reader(path):
+        if tags[path.name] is None:
+            raise OSError("unreadable")
+        return tags[path.name]
+
+    loaded = load_folder(_folder(tmp_path, tags), reader=reader)
+    assert _names(loaded) == ["DSC1.ARW", "DSC2.ARW", "DSC3.ARW"]
+    assert [f.metadata_missing for f in loaded.frames] == [False, True, True]
+    assert loaded.summary.missing_metadata == 2
+
+
+def test_read_tags_on_non_raw_file(tmp_path):
+    path = tmp_path / "DSC1.ARW"
+    path.write_bytes(b"not a raw")
+    assert isinstance(read_tags(path), dict)
+
+
+def test_camera_exposure_relative_to_first_frame():
+    frames = [_exposure(1 / 100, 100, 8), _exposure(1 / 50, 100, 8), _exposure(1 / 100, 400, 8)]
+    assert camera_exposure(frames) == pytest.approx([0.0, 1.0, 2.0], abs=1e-9)
+
+
+def test_camera_exposure_nan_frame_leaves_others_alone():
+    frames = [_exposure(1 / 100, 100, 8), _exposure(None, 100, 8), _exposure(1 / 100, 400, 8)]
+    e = camera_exposure(frames)
+    assert e[0] == pytest.approx(0.0, abs=1e-9)
+    assert math.isnan(e[1])
+    assert e[2] == pytest.approx(2.0, abs=1e-9)
+
+
+def test_camera_exposure_reference_skips_frames_without_values():
+    frames = [_exposure(None, 100, 8), _exposure(1 / 50, 100, 8), _exposure(1 / 100, 400, 8)]
+    e = camera_exposure(frames)
+    assert math.isnan(e[0])
+    assert e[1] == 0.0
+    assert e[2] == pytest.approx(1.0, abs=1e-9)
+
+
+def test_camera_exposure_all_nan():
+    assert all(math.isnan(e) for e in camera_exposure([_exposure(None, None, None)] * 2))
+
+
+def test_load_fills_camera_ev(tmp_path):
+    tags = {
+        "DSC1.ARW": _tags("2026:10:10 12:00:00", "0", **{"EXIF ExposureTime": "1/100"}),
+        "DSC2.ARW": _tags("2026:10:10 12:00:01", "0", **{"EXIF ExposureTime": "1/50"}),
+    }
+    loaded = load_folder(_folder(tmp_path, tags), reader=_stub(tags))
+    assert [f.camera_ev for f in loaded.frames] == pytest.approx([0.0, 1.0], abs=1e-9)
+
+
+def test_summary_with_one_frame_missing_time(tmp_path):
+    tags = {
+        "DSC1.ARW": _tags("2026:10:10 12:00:03", "0"),
+        "DSC2.ARW": _tags("2026:10:10 12:00:02", "0"),
+        "DSC3.ARW": _tags(),
+        "DSC4.ARW": _tags("2026:10:10 12:00:01", "0"),
+    }
+    loaded = load_folder(_folder(tmp_path, tags), reader=_stub(tags))
+    assert loaded.summary.frame_count == 4
+    assert loaded.summary.sort_basis == "filename"
+    assert loaded.summary.missing_metadata == 1
+    assert _names(loaded) == ["DSC1.ARW", "DSC2.ARW", "DSC3.ARW", "DSC4.ARW"]
+
+
+def test_sort_frames_empty():
+    assert sort_frames([]) == ([], "filename")
+
+
+def test_load_empty_folder(tmp_path):
+    loaded = load_folder(tmp_path)
+    assert loaded.frames == []
+    assert loaded.summary.frame_count == 0
