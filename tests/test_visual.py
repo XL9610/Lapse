@@ -1,11 +1,21 @@
-"""VIS-R3 jump score on synthetic frames and VIS-R5 threshold on the fixture render_bands.csv."""
+"""VIS-R3 score and VIS-R6 to R8 deflicker LUTs on synthetic frames; VIS-R5 on render_bands.csv."""
 
 import csv
 
 import numpy as np
 import pytest
 
-from lapse.core.visual import DEFAULT_THRESHOLD, RADIUS, band_scores, flagged, luma
+from lapse.core.visual import (
+    DEFAULT_THRESHOLD,
+    RADIUS,
+    apply_lut,
+    band_scores,
+    fit_luts,
+    flagged,
+    level_offsets,
+    luma,
+    recheck,
+)
 
 
 def _scores(fixtures_dir, name):
@@ -116,3 +126,126 @@ def test_luma_downscales_to_long_edge():
     rgb[..., 0], rgb[..., 1], rgb[..., 2] = 100, 200, 50
     expected = 0.2126 * 100 + 0.7152 * 200 + 0.0722 * 50
     np.testing.assert_allclose(luma(rgb), expected, rtol=1e-6)
+
+
+def _gradient(shape=(540, 960), top=255.0):
+    """A smooth horizontal gray gradient from 0 to ``top``, as float RGB."""
+    row = np.linspace(0, top, shape[1])
+    return np.repeat(np.broadcast_to(row, shape)[..., None], 3, axis=2)
+
+
+def _ac3_frames():
+    """21 identical gradients; in frames 9-11 the 100-150 pixels are raised by 8%."""
+    base = np.rint(_gradient()).astype(np.uint8)
+    bumped = base.astype(float)
+    band = (base >= 100) & (base <= 150)
+    bumped[band] *= 1.08
+    bumped = np.clip(np.rint(bumped), 0, 255).astype(np.uint8)
+    return [bumped if i in (9, 10, 11) else base for i in range(21)]
+
+
+def test_vis_ac3_deflicker_removes_the_jump():
+    """VIS-AC3: the 3 bumped frames score over 0.04 before and under 0.02 after the fit."""
+    frames = _ac3_frames()
+    before, after = recheck(frames, fit_luts(frames))
+    jumped = [9, 10, 11]
+    others = [i for i in range(21) if i not in jumped]
+    assert (before.score[jumped] > 0.04).all()
+    assert (before.score[others] < 0.01).all()
+    assert (after.score[jumped] < 0.02).all()
+
+
+def test_vis_ac4_even_ramp_keeps_its_brightness():
+    """VIS-AC4: an even 0.045 EV-per-frame ramp keeps every frame's mean luma within 0.005 EV."""
+    base = _gradient(top=100.0)
+    frames = [np.rint(base * 2 ** (0.045 * i)).astype(np.uint8) for i in range(30)]
+    assert max(f.max() for f in frames) < 255
+    luts = fit_luts(frames)
+    change = np.array(
+        [
+            abs(np.log2(luma(apply_lut(f, lut)).mean()) - np.log2(luma(f).mean()))
+            for f, lut in zip(frames, luts, strict=True)
+        ]
+    )
+    assert (change <= 0.005).all(), change
+
+
+def test_vis_ac5_luts_are_monotonic():
+    """VIS-AC5: every LUT is non-decreasing, even where the raw per-level fit is not."""
+    rng = np.random.default_rng(0)
+    gradient = np.rint(_gradient((200, 256))).astype(np.uint8)
+    inverted = 255 - gradient
+    frames = [inverted, inverted, gradient, inverted, inverted]
+    raw = np.arange(256) + level_offsets(gradient[..., 0], inverted[..., 0])
+    assert (np.diff(raw) < 0).any()
+    noisy = [rng.integers(0, 256, (60, 80, 3), dtype=np.uint8) for _ in range(9)]
+    for sequence in (frames, noisy):
+        luts = fit_luts(sequence)
+        assert np.all(np.diff(luts, axis=2) >= 0)
+
+
+def test_vis_ac5_strength_zero_is_identity():
+    """VIS-AC5: at 0% strength every frame comes out pixel for pixel unchanged."""
+    frames = _ac3_frames()
+    luts = fit_luts(frames, strength=0)
+    for frame, lut in zip(frames, luts, strict=True):
+        assert np.array_equal(apply_lut(frame, lut), frame)
+
+
+def test_end_frames_get_identity_luts():
+    """VIS-R6 step 1: the window shrinks at both ends, so the first and last LUTs are identity."""
+    identity = np.broadcast_to(np.arange(256.0), (3, 256))
+    frames = _ac3_frames()[8:13]
+    assert not np.array_equal(frames[0], frames[1])
+    assert not np.array_equal(frames[-1], frames[-2])
+    luts = fit_luts(frames)
+    np.testing.assert_allclose(luts[0], identity, atol=1e-6)
+    np.testing.assert_allclose(luts[-1], identity, atol=1e-6)
+    single = fit_luts([frames[1]])
+    assert single.shape == (1, 3, 256)
+    np.testing.assert_allclose(single[0], identity, atol=1e-6)
+
+
+def test_level_offsets_weights_and_interpolation():
+    """VIS-R6 step 3: 200 pixels take the full offset, 100 take half, under 20 are interpolated."""
+    values = np.repeat(np.array([50, 75, 100], np.uint8), [200, 10, 100])
+    reference = np.full(values.shape, 128.0)
+    offsets = level_offsets(values, reference)
+    full = 128 - 50
+    half = (128 - 100) * 0.5
+    assert offsets[50] == pytest.approx(full)
+    assert offsets[100] == pytest.approx(half)
+    assert offsets[75] == pytest.approx((full + half) / 2)
+    assert offsets[0] == pytest.approx(full)
+    assert offsets[255] == pytest.approx(half)
+    assert (level_offsets(values[200:210], reference[200:210]) == 0).all()
+
+
+def test_apply_lut_at_any_resolution():
+    """VIS-R7: LUTs fitted on small frames map an image of another size, rounded per pixel."""
+    rng = np.random.default_rng(1)
+    frames = [rng.integers(0, 256, (40, 60, 3), dtype=np.uint8) for _ in range(5)]
+    lut = fit_luts(frames)[2]
+    image = rng.integers(0, 256, (123, 77, 3), dtype=np.uint8)
+    out = apply_lut(image, lut)
+    assert out.shape == image.shape
+    assert out.dtype == np.uint8
+    for c in range(3):
+        expected = np.clip(np.rint(lut[c][image[..., c]]), 0, 255)
+        assert np.array_equal(out[..., c], expected)
+    with pytest.raises(ValueError):
+        apply_lut(image[..., 0], lut)
+    with pytest.raises(ValueError):
+        apply_lut(image, lut[:2])
+
+
+@pytest.mark.parametrize("kwargs", [{"radius": -1}, {"strength": -1}, {"strength": 101}])
+def test_fit_luts_rejects_bad_parameters(kwargs):
+    """fit_luts refuses a negative radius and a strength outside 0-100."""
+    with pytest.raises(ValueError):
+        fit_luts([_gray(100)], **kwargs)
+
+
+def test_fit_luts_rejects_no_frames():
+    with pytest.raises(ValueError):
+        fit_luts([])

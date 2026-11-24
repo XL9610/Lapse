@@ -1,6 +1,6 @@
-"""Visual jump score per frame (VIS-R3) and the hint threshold T (VIS-R5).
+"""Visual jump score (VIS-R3), hint threshold T (VIS-R5) and the deflicker LUTs (VIS-R6 to R8).
 
-A pure core function over numpy RGB frames (VIS-R9). No Qt, no disk I/O.
+Pure core functions over numpy RGB frames (VIS-R9). No Qt, no disk I/O.
 """
 
 from collections.abc import Sequence
@@ -15,6 +15,10 @@ BAND_WIDTH = 32
 BANDS = 8
 MIN_SHARE = 0.02
 DEFAULT_THRESHOLD = 0.04
+DEFAULT_STRENGTH = 100.0
+MIN_PIXELS = 20
+FULL_PIXELS = 200
+SMOOTH_WIDTH = 9
 
 _WEIGHTS = np.array([0.2126, 0.7152, 0.0722], np.float32)
 
@@ -66,3 +70,72 @@ def flagged(
     """Whether any score exceeds ``threshold``, and the frames that do (strictly greater)."""
     over = np.flatnonzero(np.asarray(scores, dtype=float) > threshold)
     return bool(len(over)), [int(i) for i in over]
+
+
+def level_offsets(values: np.ndarray, reference: np.ndarray) -> np.ndarray:
+    """VIS-R6 steps 2-3 for one channel: the weighted offset per level, before smoothing.
+
+    Levels with ``MIN_PIXELS`` or more pixels take (fit - v) * min(n / ``FULL_PIXELS``, 1);
+    the others are interpolated from those levels and held flat past the outermost ones.
+    """
+    v = np.asarray(values).ravel().astype(np.intp)
+    counts = np.bincount(v, minlength=256)
+    sums = np.bincount(v, weights=np.asarray(reference, np.float64).ravel(), minlength=256)
+    good = np.flatnonzero(counts >= MIN_PIXELS)
+    if not len(good):
+        return np.zeros(256)
+    weight = np.minimum(counts[good] / FULL_PIXELS, 1.0)
+    offset = (sums[good] / counts[good] - good) * weight
+    return np.interp(np.arange(256), good, offset)
+
+
+def fit_luts(
+    frames: Sequence[np.ndarray], radius: int = RADIUS, strength: float = DEFAULT_STRENGTH
+) -> np.ndarray:
+    """Per-frame R, G, B LUTs of shape ``(N, 3, 256)`` against the shrinking median window.
+
+    Frame i is fitted against the median of frames i-k to i+k with k = min(radius, i, N-1-i),
+    so the first and last frames get identity LUTs. ``strength`` is a percentage.
+    """
+    if not len(frames):
+        raise ValueError("frames must not be empty")
+    if radius < 0:
+        raise ValueError("radius must not be negative")
+    if not 0 <= strength <= 100:
+        raise ValueError("strength must be within 0-100")
+    stack = np.stack([np.asarray(f, np.uint8) for f in frames])
+    if stack.ndim != 4 or stack.shape[3] != 3:
+        raise ValueError("frames must be HxWx3 RGB arrays")
+    n = len(stack)
+    identity = np.arange(256, dtype=np.float64)
+    pad = SMOOTH_WIDTH // 2
+    kernel = np.full(SMOOTH_WIDTH, 1.0 / SMOOTH_WIDTH)
+    luts = np.empty((n, 3, 256))
+    for i in range(n):
+        k = min(radius, i, n - 1 - i)
+        ref = stack[i] if k == 0 else np.median(stack[i - k : i + k + 1], axis=0)
+        for c in range(3):
+            offset = level_offsets(stack[i, ..., c], ref[..., c])
+            smooth = np.convolve(np.pad(offset, pad, mode="edge"), kernel, mode="valid")
+            lut = np.maximum.accumulate(np.clip(identity + smooth, 0, 255))
+            luts[i, c] = identity + strength / 100 * (lut - identity)
+    return luts
+
+
+def apply_lut(image: np.ndarray, lut: np.ndarray) -> np.ndarray:
+    """Map each channel of an 8-bit RGB image of any size through one frame's ``(3, 256)`` LUT."""
+    rgb = np.asarray(image)
+    table = np.asarray(lut)
+    if rgb.ndim != 3 or rgb.shape[2] != 3:
+        raise ValueError("image must be an HxWx3 RGB array")
+    if table.shape != (3, 256):
+        raise ValueError("lut must have shape (3, 256)")
+    table = np.clip(np.rint(table), 0, 255).astype(np.uint8)
+    rgb = rgb.astype(np.uint8)
+    return np.stack([table[c][rgb[..., c]] for c in range(3)], axis=-1)
+
+
+def recheck(frames: Sequence[np.ndarray], luts: np.ndarray) -> tuple[BandScores, BandScores]:
+    """VIS-R3 scores before and after each frame is passed through its own LUT (VIS-R8)."""
+    after = [apply_lut(f, lut) for f, lut in zip(frames, luts, strict=True)]
+    return band_scores(frames), band_scores(after)
