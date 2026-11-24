@@ -1,0 +1,151 @@
+"""The project model persisted in project.json (PRJ-R2, PRJ-R3) and its JSON codec.
+
+No Qt, no disk I/O. Tuples are stored as ``{"$tuple": [...]}``; a dict whose only key is a tag
+is wrapped as ``{"$dict": {...}}`` so it never reads back as a tagged value. Enums are stored by
+member name.
+"""
+
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from lapse.core.visual import DEFAULT_STRENGTH, DEFAULT_THRESHOLD, RADIUS
+from lapse.core.workflow import Change, Status, StepRecord, Workflow
+
+SCHEMA_VERSION = 1
+
+_TUPLE = "$tuple"
+_DICT = "$dict"
+
+
+class NewerSchemaError(ValueError):
+    """project.json was written by a newer Lapse with a higher schema version."""
+
+
+@dataclass
+class LevelSettings:
+    """TR-R4: level is on by default; strength is a percentage."""
+
+    enabled: bool = True
+    strength: float = 100.0
+
+
+@dataclass
+class DeflickerSettings:
+    """VIS-R5 threshold T and VIS-R6 window radius and strength."""
+
+    threshold: float = DEFAULT_THRESHOLD
+    radius: int = RADIUS
+    strength: float = DEFAULT_STRENGTH
+
+
+@dataclass
+class ExportSettings:
+    """EXP-R2. ``size`` is (width, height); ``engine`` is "lightcraft" or "fallback"."""
+
+    size: tuple[int, int] = (1920, 1080)
+    fps: int = 30
+    crf: int = 18
+    apply_deflicker: bool = False
+    engine: str = "lightcraft"
+    output: str | None = None
+
+
+@dataclass
+class Project:
+    footage: Path
+    clip_range: tuple[int, int] | None = None
+    keyframes: dict[str, dict] = field(default_factory=dict)
+    level: LevelSettings = field(default_factory=LevelSettings)
+    deflicker: DeflickerSettings = field(default_factory=DeflickerSettings)
+    export: ExportSettings = field(default_factory=ExportSettings)
+    workflow: Workflow = field(default_factory=Workflow)
+
+
+def _encode(value: Any) -> Any:
+    """A JSON-ready copy of ``value``; raises TypeError for anything outside the plain types."""
+    kind = type(value)
+    if value is None or kind in (bool, int, float, str):
+        return value
+    if kind is list:
+        return [_encode(item) for item in value]
+    if kind is tuple:
+        return {_TUPLE: [_encode(item) for item in value]}
+    if kind is dict:
+        for key in value:
+            if type(key) is not str:
+                raise TypeError(f"cannot save a dict key of type {type(key).__name__}: {key!r}")
+        encoded = {key: _encode(item) for key, item in value.items()}
+        if len(encoded) == 1 and next(iter(encoded)) in (_TUPLE, _DICT):
+            return {_DICT: encoded}
+        return encoded
+    raise TypeError(f"cannot save a value of type {kind.__name__} in project.json")
+
+
+def _decode(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_decode(item) for item in value]
+    if isinstance(value, dict):
+        if len(value) == 1 and _TUPLE in value:
+            return tuple(_decode(item) for item in value[_TUPLE])
+        if len(value) == 1 and _DICT in value:
+            return {key: _decode(item) for key, item in value[_DICT].items()}
+        return {key: _decode(item) for key, item in value.items()}
+    return value
+
+
+def _encode_changes(values: dict[Change, Any]) -> dict[str, Any]:
+    return {change.name: _encode(value) for change, value in values.items()}
+
+
+def _decode_changes(data: dict[str, Any]) -> dict[Change, Any]:
+    return {Change[name]: _decode(value) for name, value in data.items()}
+
+
+def to_dict(project: Project) -> dict:
+    """``project`` as a JSON-serialisable dict with a top-level ``schema_version``."""
+    workflow = project.workflow
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "footage": str(project.footage),
+        "clip_range": _encode(project.clip_range),
+        "keyframes": _encode(project.keyframes),
+        "level": _encode(asdict(project.level)),
+        "deflicker": _encode(asdict(project.deflicker)),
+        "export": _encode(asdict(project.export)),
+        "workflow": {
+            "inputs": _encode_changes(workflow.inputs),
+            "steps": {
+                str(step): {"status": record.status.name, "basis": _encode_changes(record.basis)}
+                for step, record in workflow.steps.items()
+            },
+        },
+    }
+
+
+def from_dict(data: dict) -> Project:
+    """The Project stored in ``data``; refuses a schema newer than ``SCHEMA_VERSION``."""
+    version = data.get("schema_version")
+    if type(version) is not int or version < 1:
+        raise ValueError(f"project.json has an invalid schema_version: {version!r}")
+    if version > SCHEMA_VERSION:
+        raise NewerSchemaError(
+            f"project.json has schema version {version}, but this Lapse reads up to version "
+            f"{SCHEMA_VERSION}; a newer Lapse is needed to open it"
+        )
+    workflow = data["workflow"]
+    return Project(
+        footage=Path(data["footage"]),
+        clip_range=_decode(data["clip_range"]),
+        keyframes=_decode(data["keyframes"]),
+        level=LevelSettings(**_decode(data["level"])),
+        deflicker=DeflickerSettings(**_decode(data["deflicker"])),
+        export=ExportSettings(**_decode(data["export"])),
+        workflow=Workflow(
+            inputs=_decode_changes(workflow["inputs"]),
+            steps={
+                int(step): StepRecord(Status[record["status"]], _decode_changes(record["basis"]))
+                for step, record in workflow["steps"].items()
+            },
+        ),
+    )
