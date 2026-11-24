@@ -1,9 +1,19 @@
-"""KF-R1 suggested keyframes on synthetic luminance."""
+"""KF-R1 suggested keyframes on synthetic luminance; KF-R3 to KF-R5 keyframe model."""
+
+import copy
+import json
 
 import numpy as np
 import pytest
 
-from lapse.core.keyframes import suggest_keyframes
+import lapse.core.keyframes as keyframes_module
+from lapse.core.keyframes import (
+    frame_params,
+    resolve_keyframes,
+    suggest_keyframes,
+    transition_keys,
+)
+from lapse.core.transition import interpolate
 
 
 def test_kf_ac1_linear_ramp():
@@ -83,3 +93,112 @@ def test_invalid_input(lum, first, last):
     """KF-R1 invalid input raises ValueError (job spec criterion 6; no KF-AC id)."""
     with pytest.raises(ValueError):
         suggest_keyframes(lum, first, last)
+
+
+NAMES = [f"F{i:02d}.ARW" for i in range(10)]
+EXPOSURES = {"F02.ARW": -3.0, "F05.ARW": 1.0, "F08.ARW": 2.0}
+
+
+@pytest.fixture
+def base(fixtures_dir):
+    path = fixtures_dir / "lightcraft" / "camera_defaults_fuji_sunset.json"
+    return json.loads(path.read_text(encoding="utf-8"))["result"]
+
+
+@pytest.fixture
+def keyframes(base):
+    out = {}
+    for name, ev in EXPOSURES.items():
+        params = copy.deepcopy(base)
+        params["light"]["exposure"] = ev
+        out[name] = params
+    return out
+
+
+def test_kf_ac3_same_files_after_range_change(keyframes):
+    """KF-AC3."""
+    for first, last in [(0, 9), (3, 9)]:
+        result = resolve_keyframes(keyframes, NAMES, first, last)
+        assert {k.name for k in result} == set(EXPOSURES)
+        for k in result:
+            assert k.position == NAMES.index(k.name)
+    in_range = {k.name: k.in_range for k in resolve_keyframes(keyframes, NAMES, 3, 9)}
+    assert in_range == {"F02.ARW": False, "F05.ARW": True, "F08.ARW": True}
+
+
+def test_kf_ac3_out_of_range_keyframes_excluded(keyframes, base):
+    """KF-AC3."""
+    keys = transition_keys(keyframes, NAMES, 3, 9)
+    assert [p for p, _ in keys] == [5, 8]
+    without_f02 = [(5, keyframes["F05.ARW"]), (8, keyframes["F08.ARW"])]
+    result = frame_params(keyframes, NAMES, 3, 9, base)
+    assert result == [interpolate(without_f02, p) for p in range(3, 10)]
+    assert [r["light"]["exposure"] for r in result[:3]] == [1.0, 1.0, 1.0]
+    assert all(r["light"]["exposure"] != -3.0 for r in result)
+
+    assert [p for p, _ in transition_keys(keyframes, NAMES, 0, 9)] == [2, 5, 8]
+    widened = frame_params(keyframes, NAMES, 0, 9, base)
+    assert [r["light"]["exposure"] for r in widened[:3]] == [-3.0, -3.0, -3.0]
+
+
+def test_kf_r5_resorted_frames(keyframes):
+    """KF-R5 (job spec criterion 3; no KF-AC id)."""
+    for names in [NAMES[::-1], [NAMES[i] for i in (7, 2, 9, 0, 5, 1, 8, 3, 6, 4)]]:
+        for k in resolve_keyframes(keyframes, names, 0, 9):
+            assert k.position == names.index(k.name)
+        positions = [p for p, _ in transition_keys(keyframes, names, 0, 9)]
+        assert positions == sorted(positions)
+        assert len(positions) == 3
+
+
+def test_kf_r3_missing_file(keyframes, base):
+    """KF-R3 (job spec criterion 4; no KF-AC id)."""
+    keyframes = {**keyframes, "A_GONE.ARW": copy.deepcopy(base)}
+    result = resolve_keyframes(keyframes, NAMES, 0, 9)
+    assert len(result) == 4
+    assert result[-1].name == "A_GONE.ARW"
+    assert result[-1].position is None
+    assert result[-1].in_range is False
+    assert all(k.position is not None for k in result[:-1])
+    assert [p for p, _ in transition_keys(keyframes, NAMES, 0, 9)] == [2, 5, 8]
+    assert len(frame_params(keyframes, NAMES, 0, 9, base)) == 10
+
+
+@pytest.mark.parametrize(
+    ("kf_names", "first", "last"),
+    [([], 2, 6), (["F00.ARW", "F01.ARW", "F09.ARW"], 2, 6)],
+    ids=["empty", "all_out_of_range"],
+)
+def test_kf_r4_no_keyframes_uses_base(base, monkeypatch, kf_names, first, last):
+    """KF-R4 (job spec criterion 5; no KF-AC id)."""
+    keyframes = {name: {"light": {"exposure": 9.0}} for name in kf_names}
+    original = copy.deepcopy(base)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("interpolate must not be called")
+
+    monkeypatch.setattr(keyframes_module, "interpolate", fail)
+    result = frame_params(keyframes, NAMES, first, last, base)
+    assert len(result) == last - first + 1
+    assert all(r == base for r in result)
+    result[0]["light"]["exposure"] = 5.0
+    assert base == original
+    assert all(r == base for r in result[1:])
+
+
+@pytest.mark.parametrize("func", [resolve_keyframes, transition_keys, frame_params])
+@pytest.mark.parametrize(
+    ("names", "first", "last"),
+    [
+        (NAMES, 5, 4),
+        (NAMES, -1, 5),
+        (NAMES, 0, 10),
+        (["F00.ARW", "F01.ARW", "F00.ARW"], 0, 2),
+    ],
+    ids=["last_before_first", "first_negative", "last_past_end", "duplicate_names"],
+)
+def test_model_invalid_input(func, names, first, last, keyframes, base):
+    """KF-R3 range validation (job spec criterion 6; no KF-AC id)."""
+    args = (keyframes, names, first, last) + ((base,) if func is frame_params else ())
+    with pytest.raises(ValueError):
+        func(*args)

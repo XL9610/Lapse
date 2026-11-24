@@ -1,10 +1,15 @@
-"""Suggested keyframes from cumulative luminance change (KF-R1). No Qt, no disk I/O."""
+"""Keyframes: suggestions from cumulative luminance change (KF-R1) and the file-name keyed
+model resolved against the clip range (KF-R3, KF-R4, KF-R5). No Qt, no disk I/O."""
 
+import copy
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.signal import savgol_filter
+
+from lapse.core.transition import interpolate
 
 WINDOW = 31
 ORDER = 2
@@ -36,3 +41,61 @@ def suggest_keyframes(lum: Sequence[float] | np.ndarray, first: int, last: int) 
         target = k * s_total / (k_count - 1)
         positions.add(int(np.argmin(np.abs(s - target))))
     return sorted(first + p for p in positions)
+
+
+@dataclass(frozen=True)
+class ResolvedKeyframe:
+    """A keyframe's place in the current sequence; ``position`` is None when its file is missing."""
+
+    name: str
+    position: int | None
+    in_range: bool
+
+
+def _index(names: Sequence[str], first: int, last: int) -> dict[str, int]:
+    if not (0 <= first <= last < len(names)):
+        raise ValueError("range must satisfy 0 <= first <= last < len(names)")
+    index = {name: i for i, name in enumerate(names)}
+    if len(index) != len(names):
+        raise ValueError("names must be unique")
+    return index
+
+
+def resolve_keyframes(
+    keyframes: Mapping[str, Mapping], names: Sequence[str], first: int, last: int
+) -> list[ResolvedKeyframe]:
+    """One entry per keyframe: resolved ones by ascending position, then missing ones by name.
+
+    Keyframes keyed by RAW file name; ``first..last`` is inclusive. Nothing is dropped.
+    """
+    index = _index(names, first, last)
+    resolved = sorted((index[n], n) for n in keyframes if n in index)
+    missing = sorted(n for n in keyframes if n not in index)
+    return [ResolvedKeyframe(n, p, first <= p <= last) for p, n in resolved] + [
+        ResolvedKeyframe(n, None, False) for n in missing
+    ]
+
+
+def transition_keys(
+    keyframes: Mapping[str, Mapping], names: Sequence[str], first: int, last: int
+) -> list[tuple[int, Mapping]]:
+    """``(position, params)`` of the in-range keyframes, ascending, as ``interpolate`` takes."""
+    return [
+        (k.position, keyframes[k.name])
+        for k in resolve_keyframes(keyframes, names, first, last)
+        if k.in_range
+    ]
+
+
+def frame_params(
+    keyframes: Mapping[str, Mapping],
+    names: Sequence[str],
+    first: int,
+    last: int,
+    base: Mapping,
+) -> list[dict]:
+    """Params of frames ``first..last``; ``base`` everywhere when no keyframe is in range."""
+    keys = transition_keys(keyframes, names, first, last)
+    if not keys:
+        return [copy.deepcopy(dict(base)) for _ in range(first, last + 1)]
+    return [interpolate(keys, p) for p in range(first, last + 1)]
