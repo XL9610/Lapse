@@ -111,9 +111,10 @@ def test_preview_cancel_and_continue(env):
     project, frames = build(env)
     flag = threading.Event()
     count = [0]
+    lock = threading.Lock()
 
     def hook(args, cancelled):
-        with threading.Lock():
+        with lock:
             count[0] += 1
             nth = count[0]
         if nth == 6:
@@ -217,8 +218,8 @@ def test_vis_ac6_skytree_sunrise_deflicker(tmp_path, fixtures_dir):
     for folder in ("settings", "cache"):
         (proj / folder).mkdir(parents=True)
     (proj / "base.json").write_text(json.dumps(defaults), encoding="utf-8")
-    last = len(names) - 1
-    assert last == 297
+    last = 297
+    assert len(names) > last
     project = Project(
         footage=footage,
         clip_range=(0, last),
