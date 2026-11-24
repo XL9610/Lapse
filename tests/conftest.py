@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from lapse.env import load_env_local
+
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 FOOTAGE_VARS = (
@@ -14,17 +16,7 @@ FOOTAGE_VARS = (
 )
 
 
-def _load_env_local() -> None:
-    # ponytail: test-only copy of the loader; the app gets its own when spec 92 §1 is built.
-    path = ROOT / ".env.local"
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            key, sep, value = line.strip().partition("=")
-            if sep and not key.startswith("#"):
-                os.environ.setdefault(key.strip(), value.strip())
-
-
-_load_env_local()
+load_env_local()
 
 
 def pytest_addoption(parser):
