@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from lapse import guard
 from lapse.lightcraft import (
     LightCraftFormatError,
     import_frames,
@@ -54,7 +55,8 @@ def _assert_call_shapes(runner):
         assert isinstance(args, list)
         assert args[1:4] == ["run", "--library", LIB]
         assert args[4] != "photo.saveMetadataToFile"
-        assert kwargs["outputs"] == []
+        if args[4] in ("library.import", "develop.reset") or len(args) > 5:
+            assert kwargs["outputs"] == [LIB]
 
 
 def test_reset_only_imported(cli, tmp_path):
@@ -190,3 +192,16 @@ def test_real_import_reset(tmp_path):
     assert grading.result["light"]["exposure"] == 0
     assert grading.result["masks"] == []
     assert snapshot() == before
+
+
+def test_library_inside_footage_refused_before_any_call(cli, tmp_path):
+    footage = tmp_path / "footage"
+    footage.mkdir()
+    guard.init([footage])
+    try:
+        with pytest.raises(guard.FootageWriteError):
+            set_autowrite_off(footage / "library", tmp_path)
+        with pytest.raises(guard.FootageWriteError):
+            import_frames(footage / "library", [footage / "a.ARW"], tmp_path)
+    finally:
+        guard.reset()

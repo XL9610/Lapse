@@ -199,10 +199,20 @@ def _check_fields(
         raise LightCraftFormatError(f"{command}: {prefix}{name} 是未知字段")
 
 
-def _call(runner: Callable[..., Any], cli: Path, library: PathArg, cwd: PathArg, *args: str):
-    """Run one command and return its parsed `result` (the last JSON line of stdout)."""
+def _call(
+    runner: Callable[..., Any],
+    cli: Path,
+    library: PathArg,
+    cwd: PathArg,
+    *args: str,
+    outputs: list[PathArg] | None = None,
+):
+    """Run one command and return its parsed `result` (the last JSON line of stdout).
+
+    Commands that write the library pass `outputs=[library]` so the guard checks it (LC-R10).
+    """
     command = args[0]
-    result = runner([cli, "run", "--library", library, *args], outputs=[], cwd=cwd)
+    result = runner([cli, "run", "--library", library, *args], outputs=outputs or [], cwd=cwd)
     if result.returncode != 0:
         raise LightCraftFormatError(f"{command}: 退出码为 {result.returncode}")
     lines = [
@@ -403,7 +413,15 @@ def set_autowrite_off(
     if config.cli is None:
         return AutowriteResult("not_configured", config.status)
     command = "library.xmpPreferences"
-    _call(runner, config.cli, library, cwd, command, json.dumps({"autoWrite": False}))
+    _call(
+        runner,
+        config.cli,
+        library,
+        cwd,
+        command,
+        json.dumps({"autoWrite": False}),
+        outputs=[library],
+    )
     result = _call(runner, config.cli, library, cwd, command)
     _expect(command, "result", result, dict)
     if result.get("autoWrite") is not False:
@@ -430,10 +448,18 @@ def import_frames(
         return ImportResult("not_configured", config.status, (), (), (), 0)
     arg = json.dumps({"paths": [str(p) for p in paths], "mode": "add"}, ensure_ascii=False)
     imported, duplicates, warnings = _parse_import(
-        _call(runner, config.cli, library, cwd, "library.import", arg)
+        _call(runner, config.cli, library, cwd, "library.import", arg, outputs=[library])
     )
     if imported:
-        _call(runner, config.cli, library, cwd, "develop.reset", json.dumps({"ids": imported}))
+        _call(
+            runner,
+            config.cli,
+            library,
+            cwd,
+            "develop.reset",
+            json.dumps({"ids": imported}),
+            outputs=[library],
+        )
     return ImportResult(
         "ok", "", tuple(imported), tuple(duplicates), tuple(warnings), _count_xmp(paths)
     )
