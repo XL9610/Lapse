@@ -5,8 +5,10 @@ operation is refused (default deny). `check_write` refuses any target that is a 
 or lies inside one, and on Windows any path with a colon other than the drive colon (NTFS data
 streams). The operations `write_bytes`, `write_text`, `delete`, `remove_dir`, `make_dir`,
 `move`, `replace`, `save_image` and `save_npy` call it first and act only on the paths it
-approved. `run` is the only way to start an external program: it checks every declared output
-path and the working directory first, takes the arguments as a list and never uses a shell.
+approved. `remove_link` removes a symlink or junction itself without following it, after checking
+both the link's target and the link's own location. `run` is the only way to start an external
+program: it checks every declared output path and the working directory first, takes the
+arguments as a list and never uses a shell.
 Given a `cancelled` check, `run` polls it while the program runs and on cancel terminates the
 program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`.
 """
@@ -14,6 +16,7 @@ program, kills it if it outlives a bounded wait, reaps it and raises `RunCancell
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Sequence
@@ -134,6 +137,29 @@ def delete(target: PathArg) -> None:
 def remove_dir(target: PathArg) -> None:
     """Remove the empty directory `target` after `check_write` approves it."""
     check_write(target).rmdir()
+
+
+def remove_link(target: PathArg) -> None:
+    """Remove the symlink or junction `target` itself, never what it points to.
+
+    Both the resolved link target and the link's own location must pass `check_write`. Raises
+    `ValueError` if `target` is neither a symlink nor a junction.
+    """
+    check_write(target)
+    path = Path(target)
+    location = check_write(path.parent) / path.name
+    for folder in _footage_folders():
+        if _within(location, folder):
+            raise FootageWriteError(
+                f"refusing to write {location}: it is inside the footage folder {folder}"
+            )
+    if not (location.is_symlink() or location.is_junction()):
+        raise ValueError(f"{location} is neither a symlink nor a junction")
+    # Windows removes directory symlinks and junctions with rmdir, not unlink.
+    if WINDOWS and location.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
+        location.rmdir()
+    else:
+        location.unlink()
 
 
 def make_dir(target: PathArg, *, parents: bool = False, exist_ok: bool = False) -> Path:

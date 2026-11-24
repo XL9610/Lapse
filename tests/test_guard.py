@@ -27,6 +27,7 @@ from lapse.guard import (
     make_dir,
     move,
     remove_dir,
+    remove_link,
     replace,
     run,
     save_image,
@@ -197,6 +198,7 @@ def _every_operation(project):
         lambda: write_text(project / "x.txt", "x"),
         lambda: delete(project / "a.bin"),
         lambda: remove_dir(project / "sub"),
+        lambda: remove_link(project / "a.bin"),
         lambda: make_dir(project / "new" / "deeper", parents=True),
         lambda: move(project / "a.bin", project / "moved.bin"),
         lambda: replace(project / "a.bin", project / "replaced.bin"),
@@ -318,6 +320,61 @@ def test_allows_remove_dir_in_project(ready):
     (project / "empty").mkdir()
     remove_dir(project / "empty")
     assert not (project / "empty").exists()
+
+
+def _link_file(src, link):
+    try:
+        os.symlink(src, link)
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+
+
+def test_remove_link_removes_link_not_target(ready):
+    _, project = ready
+    link = project / "link.bin"
+    _link_file(project / "a.bin", link)
+    remove_link(link)
+    assert not link.is_symlink() and not link.exists()
+    assert (project / "a.bin").read_bytes() == b"a"
+
+
+def test_remove_link_removes_directory_link(ready):
+    _, project = ready
+    (project / "sub").mkdir()
+    (project / "sub" / "b.bin").write_bytes(b"b")
+    link = project / "dirlink"
+    _link_dir(project / "sub", link)
+    remove_link(link)
+    assert not link.is_symlink() and not link.is_junction() and not link.exists()
+    assert (project / "sub" / "b.bin").read_bytes() == b"b"
+
+
+def test_remove_link_refuses_regular_file(ready):
+    _, project = ready
+    with pytest.raises(ValueError):
+        remove_link(project / "a.bin")
+    assert (project / "a.bin").read_bytes() == b"a"
+
+
+def test_remove_link_refuses_link_into_footage(ready, tmp_path):
+    footage, project = ready
+    link = project / "raw.ARW"
+    _link_file(footage / "DSC0001.ARW", link)
+    before = _snapshot(footage)
+    with pytest.raises(FootageWriteError):
+        remove_link(link)
+    assert link.is_symlink()
+    assert _snapshot(footage) == before
+
+
+def test_remove_link_refuses_link_located_in_footage(ready, tmp_path):
+    footage, project = ready
+    link = footage / "link.bin"
+    _link_file(project / "a.bin", link)
+    with pytest.raises(FootageWriteError):
+        remove_link(link)
+    assert link.is_symlink()
+    assert (project / "a.bin").read_bytes() == b"a"
 
 
 def test_allows_make_dir_in_project(ready):
