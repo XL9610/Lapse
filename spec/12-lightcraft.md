@@ -30,6 +30,7 @@
 - **自动回写 XMP。**
   - 资料库有 `library.xmpPreferences {autoWrite}` 开关，新建资料库默认是 `false`；
   - `photo.saveMetadataToFile` 会在原片旁边写 XMP。
+  - 2026-11-24 用拷到临时目录的 DSC00180 实测：`autoWrite` 为 `false` 时，导入后用 `develop.set` 改曝光，照片旁边不出现 XMP；为 `true` 时立刻多出一个 `.xmp`。开关存在资料库里，换一次运行重新打开同一个资料库仍然生效。只测了命令行，图形界面里调色是否同样遵守，由 LC-AC6 检查。
 - **相机默认和出厂默认不同。** 无 XMP 的 RAW 导入后（即相机默认），和演示资料库 reset 后的出厂默认比，有以下差别：锐化 40 对 0，彩色降噪 25 对 0，镜头校正开对关，`nr_outliers` 为 true。
 - **结构上的两处差别**（LC-R8 解析时要接受）：
   - 导入结果可能带 `warnings` 字段（`cameraProfile`、`unmappedXmp`）；
@@ -64,7 +65,7 @@
 - **LC-AC3** [自动]　版本不是 0.21.1 时给出警告；未配置 LightCraft 时，与之相关的步骤显示"未配置"，不抛异常。
 - **LC-AC4** [lightcraft]　在临时资料库里导入一帧 ARW，调用 `develop.get`、渲染一张 512 像素的 JPEG。之后素材文件夹的文件列表和修改时间都没有变化。
 - **LC-AC5** [lightcraft]　原相机白平衡反推：对 DSC00180（富士山日落），求出的色温在 6533 K ± 100 K 以内。
-- **LC-AC6** [人工]　在富士山日落项目里点"在 LightCraft 中编辑"，LightCraft 打开的是项目资料库，里面恰好是这几个关键帧。调色之后点"读回并过渡"，Lapse 显示读到的参数变化。
+- **LC-AC6** [人工]　在富士山日落项目里点"在 LightCraft 中编辑"，LightCraft 打开的是项目资料库，里面恰好是这几个关键帧。调色之后点"读回并过渡"，Lapse 显示读到的参数变化。在 LightCraft 界面里调完色之后，素材文件夹里没有新增 `.xmp`，已有的 XMP 没有被改动。
 - **LC-AC7** [自动]　用替身 CLI：导入后只对 `imported` 里的编号调用 `develop.reset`，`duplicates` 里的不调用；导入结果带 `warnings` 时能正常解析，并在摘要里给出提示。
 - **LC-AC8** [lightcraft]　晴空树日出 DSC02764：
   - 在临时资料库里按 LC-R11 导入后，`develop.get` 的曝光为 0、没有蒙版；

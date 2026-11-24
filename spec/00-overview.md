@@ -68,6 +68,7 @@ Lapse 自己不提供调色滑杆。自研 RAW 解码只用于测光和浏览图
 
 - `spec/`：本规格，唯一的需求依据。对 agent 只读，在 factory 中列为受保护路径。
 - `reference/`：从 REA 拷来的旧代码，只供移植时参考。对 agent 只读，在 factory 中列为受保护路径；不被 import，ruff 和 pytest 都排除。全部移植完之后由所有者手动删除。
+- `ui/`：所有者定的界面设计稿（UI-R10），只供实现界面时对照外观。对 agent 只读，在 factory 中列为受保护路径；不被 import。
 - `tests/fixtures/`：用 REA 旧代码在 Windows 上从真实素材和 LightCraft 导出的数据，作为独立于新代码的参考答案，见 92-footage.md 和 LC-R9。
 - `tools/review.py`：[人工] 验收产物的统一入口，`uv run python tools/review.py <验收编号>`。各验收项的出片逻辑由对应的票补上。
 - `.gitattributes`：统一换行（`* text=auto`，脚本强制 LF），因为仓库同时 clone 在 Windows 和 WSL 两边。
