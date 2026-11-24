@@ -93,6 +93,18 @@ def lum_ev(lin: np.ndarray) -> float:
     return float(np.mean(np.log2(valid))) if valid.size else float("nan")
 
 
+def camera_wb(raw) -> list[float] | None:
+    """The frame's camera WB multipliers, or None when none is recorded."""
+    wb = [float(v) for v in raw.camera_whitebalance]
+    return wb if wb[0] > 0.00001 else None
+
+
+def decode_frame(path) -> tuple[np.ndarray, list[float] | None]:
+    """One ``rawpy.imread`` and one decode: the linear image and its camera WB."""
+    with rawpy.imread(str(path)) as raw:
+        return decode_linear_half(raw), camera_wb(raw)
+
+
 def meter_frame(path) -> float:
     """``lum`` of one ARW; NaN on any failure, never raises."""
     try:

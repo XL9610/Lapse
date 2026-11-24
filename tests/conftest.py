@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from lapse import guard
 from lapse.env import load_env_local
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,3 +43,23 @@ def pytest_collection_modifyitems(config, items):
 @pytest.fixture
 def fixtures_dir() -> Path:
     return FIXTURES
+
+
+def init_guard_for(node) -> bool:
+    """Init the guard with the configured footage folders for a `lightcraft` test; return whether it did."""
+    if node.get_closest_marker("lightcraft") is None:
+        return False
+    folders = [os.environ[v] for v in FOOTAGE_VARS if os.environ.get(v)]
+    if not folders:
+        return False
+    guard.init(folders)
+    return True
+
+
+@pytest.fixture(autouse=True)
+def _lightcraft_guard(request):
+    """Real LightCraft tests write through the guard, which refuses until it is initialised."""
+    initialised = init_guard_for(request.node)
+    yield
+    if initialised:
+        guard.reset()
