@@ -7,6 +7,8 @@ streams). The operations `write_bytes`, `write_text`, `delete`, `remove_dir`, `m
 `move`, `replace`, `save_image` and `save_npy` call it first and act only on the paths it
 approved. `run` is the only way to start an external program: it checks every declared output
 path and the working directory first, takes the arguments as a list and never uses a shell.
+Given a `cancelled` check, `run` polls it while the program runs and on cancel terminates the
+program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`.
 """
 
 import os
@@ -14,7 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +30,9 @@ _DRIVE = re.compile(r"[A-Za-z]:")
 
 _footage_dirs: tuple[Path, ...] | None = None
 
+_POLL_SECONDS = 0.05
+_TERMINATE_SECONDS = 5
+
 
 class FootageWriteError(PermissionError):
     """A write was refused because the target is inside a footage folder (PRJ-R5)."""
@@ -35,6 +40,10 @@ class FootageWriteError(PermissionError):
 
 class GuardNotInitialisedError(PermissionError):
     """A write was refused because `init` has not been called (PRJ-R5 default deny)."""
+
+
+class RunCancelled(Exception):
+    """`run` stopped the program, or never started it, because its cancel check turned true."""
 
 
 def init(footage_dirs: Iterable[PathArg], *, allow_empty: bool = False) -> None:
@@ -176,11 +185,18 @@ def save_npy(target: PathArg, array: np.ndarray) -> Path:
 
 
 def run(
-    args: Sequence[PathArg], *, outputs: Iterable[PathArg], cwd: PathArg, shell: bool = False
+    args: Sequence[PathArg],
+    *,
+    outputs: Iterable[PathArg],
+    cwd: PathArg,
+    shell: bool = False,
+    cancelled: Callable[[], bool] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Start the program `args` in `cwd` after every path in `outputs` and `cwd` are checked.
 
-    Never uses a shell. Returns the finished process with its exit code and raw output.
+    Never uses a shell. Returns the finished process with its exit code and raw output. With
+    `cancelled`, the check is polled while the program runs; once it is true the program is
+    terminated (killed after a bounded wait), reaped, and `RunCancelled` is raised.
     """
     if shell:
         raise ValueError("guard.run never starts a shell")
@@ -191,10 +207,41 @@ def run(
     for output in outputs:
         check_write(output)
     resolved_cwd = check_write(cwd)
-    return subprocess.run(
-        [os.fspath(arg) for arg in args],
+    argv = [os.fspath(arg) for arg in args]
+    if cancelled is None:
+        return subprocess.run(
+            argv,
+            shell=False,
+            cwd=resolved_cwd,
+            capture_output=True,
+            check=False,
+        )
+    if cancelled():
+        raise RunCancelled(f"cancelled before starting {argv[0]}")
+    process = subprocess.Popen(
+        argv,
         shell=False,
         cwd=resolved_cwd,
-        capture_output=True,
-        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
+    try:
+        while True:
+            if cancelled():
+                process.terminate()
+                try:
+                    process.communicate(timeout=_TERMINATE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                raise RunCancelled(f"cancelled while running {argv[0]}")
+            try:
+                stdout, stderr = process.communicate(timeout=_POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                continue
+            return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            process.communicate()
