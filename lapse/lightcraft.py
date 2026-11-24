@@ -513,6 +513,8 @@ def edit_in_lightcraft(
         return EditResult("not_configured", config.status, None, None)
     set_autowrite_off(library, cwd, runner=runner)
     imported = import_frames(library, files, cwd, runner=runner)
+    if imported.state != "ok":
+        return EditResult(imported.state, imported.message, imported, None)
     result = runner([config.app, "--library", library, *files], outputs=[library], cwd=cwd)
     return EditResult("ok", "", imported, result.returncode)
 

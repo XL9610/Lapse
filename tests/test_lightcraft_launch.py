@@ -11,6 +11,7 @@ from PIL import Image
 from lapse import guard
 from lapse.lightcraft import (
     Grading,
+    ImportResult,
     LightCraftFormatError,
     RenderRequest,
     WhiteBalance,
@@ -150,6 +151,15 @@ def test_autowrite_not_confirmed_imports_and_launches_nothing(cli, tmp_path):
     with pytest.raises(LightCraftFormatError, match="autoWrite"):
         edit_in_lightcraft(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
     assert set(runner.labels()) == {"library.xmpPreferences"}
+
+
+def test_import_not_ok_does_not_launch(cli, monkeypatch, tmp_path):
+    not_ok = ImportResult("not_configured", "未配置", (), (), (), 0)
+    monkeypatch.setattr("lapse.lightcraft.import_frames", lambda *a, **k: not_ok)
+    runner = Runner()
+    got = edit_in_lightcraft(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
+    assert got.state == "not_configured" and got.returncode is None
+    assert APP_PATH not in [c[0][0] for c in runner.calls]
 
 
 def test_nonzero_exit_is_reported(cli, tmp_path):
