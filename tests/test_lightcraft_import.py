@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -55,8 +56,8 @@ def _assert_call_shapes(runner):
         assert isinstance(args, list)
         assert args[1:4] == ["run", "--library", LIB]
         assert args[4] != "photo.saveMetadataToFile"
-        if args[4] in ("library.import", "develop.reset") or len(args) > 5:
-            assert kwargs["outputs"] == [LIB]
+        writing = args[4] in ("library.import", "develop.reset") or len(args) > 5
+        assert kwargs["outputs"] == ([LIB] if writing else [])
 
 
 def test_reset_only_imported(cli, tmp_path):
@@ -175,8 +176,6 @@ def test_not_configured(monkeypatch, tmp_path):
 @pytest.mark.footage
 def test_real_import_reset(tmp_path):
     """LC-AC8: DSC02764 into a temp library: reset, autowrite false, footage untouched."""
-    from pathlib import Path
-
     footage = Path(os.environ["LAPSE_FOOTAGE_SKYTREE_SUNRISE"])
     frame = footage / "DSC02764.ARW"
 

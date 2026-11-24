@@ -392,7 +392,7 @@ def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any
 
 
 def _count_xmp(paths: list[PathArg]) -> int:
-    """`.xmp` files (any case) directly in the folders of `paths`; only lists, never writes."""
+    """`.xmp` files (any case) directly in the folders of the file `paths`; only lists, never writes."""
     count = 0
     for folder in {Path(p).parent for p in paths}:
         count += sum(
