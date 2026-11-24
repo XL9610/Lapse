@@ -3,9 +3,11 @@
 import argparse
 
 from lapse import __version__
+from lapse.env import load_env_local
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_local()
     parser = argparse.ArgumentParser(prog="lapse")
     parser.add_argument("--version", action="version", version=f"lapse {__version__}")
     parser.parse_args(argv)
