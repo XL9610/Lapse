@@ -7,6 +7,8 @@ import io
 import os
 import pathlib
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -123,13 +125,25 @@ def test_allows_case_only_difference_when_not_windows(tmp_path, monkeypatch):
         check_write(target)
 
 
+def _link_dir(src, link):
+    """Point `link` at directory `src`. Falls back to a Windows junction (no elevation
+    needed, unlike symlinks) so this runs on Windows CI instead of silently skipping."""
+    try:
+        os.symlink(src, link, target_is_directory=True)
+        return
+    except OSError:
+        pass
+    if sys.platform == "win32":
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(src)], capture_output=True)
+        if r.returncode == 0:
+            return
+    pytest.skip("cannot create symlinks or junctions here")
+
+
 def test_refuses_symlink_into_footage(ready):
     footage, project = ready
     link = project / "link"
-    try:
-        os.symlink(footage, link, target_is_directory=True)
-    except OSError:
-        pytest.skip("cannot create symlinks here")
+    _link_dir(footage, link)
     _assert_refused(link / "DSC0001.ARW", footage)
     _assert_refused(link / "new.bin", footage)
 
