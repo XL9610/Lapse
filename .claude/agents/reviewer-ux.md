@@ -77,4 +77,7 @@ Non-blocking observations. Optional.
   skim on the dashboard. The detail goes in the sections below it.
 - Under Findings, write "None." when there are none.
 
-When you're done, reply with one line: the first line of review-ux.md.
+Writing `round-<N>/review-ux.md` with the Write tool is required: the
+factory reads your verdict only from that file, and a reply without it
+counts as no review. Write the file even when the verdict is PASS and
+there are no findings, then reply with one line: its first line.
