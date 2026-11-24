@@ -1,11 +1,11 @@
-"""TR-R1/TR-R2 interpolation between keyframes on the fuji_sunset camera defaults."""
+"""TR-R1/TR-R2 interpolation and TR-R4 level on the fuji_sunset camera defaults."""
 
 import copy
 import json
 
 import pytest
 
-from lapse.core.transition import interpolate
+from lapse.core.transition import apply_level, interpolate
 
 
 @pytest.fixture
@@ -136,3 +136,70 @@ def test_invalid_keys(defaults, positions):
     keys = [(p, copy.deepcopy(defaults)) for p in positions]
     with pytest.raises(ValueError):
         interpolate(keys, 0)
+
+
+def test_tr_ac6_strength_zero(defaults):
+    """TR-AC6."""
+    params = _params(defaults, light__exposure=0.7)
+    result = apply_level(params, 0.25, strength=0)
+    assert result["light"]["exposure"] == 0.7
+    assert result == params
+
+
+def test_tr_r4_strength(defaults):
+    """TR-R4 default, full and intermediate strength (job spec criterion 2; no TR-AC id)."""
+    params = _params(defaults, light__exposure=0.7)
+    default = apply_level(params, 0.25)["light"]["exposure"]
+    assert default == pytest.approx(0.7 + 0.25)
+    assert apply_level(params, 0.25, strength=100)["light"]["exposure"] == default
+    assert apply_level(params, 0.25, strength=40)["light"]["exposure"] == pytest.approx(0.7 + 0.1)
+
+
+def test_tr_r4_disabled(defaults):
+    """TR-R4 level off (job spec criterion 3; no TR-AC id)."""
+    params = _params(defaults, light__exposure=0.7)
+    result = apply_level(params, 0.25, enabled=False)
+    assert result == params
+    assert result["light"]["exposure"] == 0.7
+
+
+def test_tr_r4_no_clamp(defaults):
+    """TR-R4 no exposure clamp (job spec requirement 7; no TR-AC id)."""
+    params = _params(defaults, light__exposure=4.5)
+    assert apply_level(params, 1.0)["light"]["exposure"] == pytest.approx(5.5)
+
+
+def test_tr_r4_fresh_copy(defaults):
+    """TR-R4 input not mutated, result shares nothing (job spec criterion 4; no TR-AC id)."""
+    params = _params(defaults, light__exposure=0.7, curve__master=[[0, 0]])
+    before = copy.deepcopy(params)
+    result = apply_level(params, 0.25)
+    assert params == before
+    expected = copy.deepcopy(params)
+    expected["light"]["exposure"] = result["light"]["exposure"]
+    assert result == expected
+    result["light"]["exposure"] = 99
+    result["curve"]["master"].append(1)
+    result["wb"]["mode"] = "changed"
+    assert params == before
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("strength", [-1, 100.5, float("nan")])
+def test_tr_r4_invalid_strength(defaults, strength, enabled):
+    """TR-R4 strength outside 0-100 (job spec criterion 5; no TR-AC id)."""
+    with pytest.raises(ValueError, match="strength"):
+        apply_level(defaults, 0.25, enabled=enabled, strength=strength)
+
+
+@pytest.mark.parametrize("strength", [0, 100])
+def test_tr_r4_strength_bounds(defaults, strength):
+    """TR-R4 strength bounds accepted (job spec criterion 5; no TR-AC id)."""
+    apply_level(defaults, 0.25, strength=strength)
+
+
+@pytest.mark.parametrize("corr", [float("nan"), float("inf")])
+def test_tr_r4_non_finite_corr(defaults, corr):
+    """TR-R4 non-finite corr (job spec criterion 6; no TR-AC id)."""
+    with pytest.raises(ValueError, match="corr"):
+        apply_level(defaults, corr)

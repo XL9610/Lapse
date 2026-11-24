@@ -1,8 +1,9 @@
-"""Parameters between keyframes (TR-R1, TR-R2). No Qt, no disk I/O."""
+"""Parameters between keyframes (TR-R1, TR-R2) and level correction (TR-R4). No Qt, no disk I/O."""
 
 import bisect
 import copy
 import itertools
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -47,3 +48,23 @@ def interpolate(keys: Sequence[tuple[int, Mapping]], position: int) -> dict:
     if position == p0:
         return copy.deepcopy(dict(a))
     return _mix(a, b, (position - p0) / (p1 - p0), "")
+
+
+def apply_level(
+    params: Mapping, corr: float, *, enabled: bool = True, strength: float = 100.0
+) -> dict:
+    """Copy of ``params`` with ``corr × strength`` added to ``light.exposure`` (TR-R4).
+
+    ``strength`` is a percentage from 0 to 100. With level off or strength 0 the
+    exposure is the interpolated value unchanged (TR-AC6). No clamp is applied.
+    The result is a fresh copy that shares nothing with ``params``.
+    """
+    if not math.isfinite(strength) or not 0 <= strength <= 100:
+        raise ValueError(f"strength must be within 0-100 (percent), got {strength}")
+    out = copy.deepcopy(dict(params))
+    if not enabled or strength == 0:
+        return out
+    if not math.isfinite(corr):
+        raise ValueError(f"corr must be finite, got {corr}")
+    out["light"]["exposure"] = params["light"]["exposure"] + corr * strength / 100
+    return out
