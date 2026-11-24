@@ -4,6 +4,7 @@ import copy
 import csv
 import json
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -217,9 +218,18 @@ def test_unset_cli_writes_and_calls_nothing(env, monkeypatch):
     assert list((proj / "settings").iterdir()) == []
 
 
-def test_runner_arguments(env):
+@pytest.mark.parametrize(
+    "name",
+    [
+        "my shot 写真 1.ARW",
+        pytest.param(
+            'my "shot" 写真 1.ARW',
+            marks=pytest.mark.skipif(sys.platform == "win32", reason='Windows forbids " in names'),
+        ),
+    ],
+)
+def test_runner_arguments(env, name):
     footage, proj = env
-    name = 'my "shot" 写真 1.ARW'
     project = Project(footage=footage, clip_range=(0, 0), keyframes={name: make_params(1.0)})
     frames = build_frames(proj, project, [name], [0.5], [0.0], runner=Runner())
     runner = Runner()
