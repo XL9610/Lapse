@@ -30,7 +30,8 @@
     "factory/config.json",
     "spec/*",
     "reference/*",
-    "tests/fixtures/*"
+    "tests/fixtures/*",
+    "ui/*"
   ],
   "ports": {
     "base": 5100,
