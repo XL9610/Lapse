@@ -30,9 +30,7 @@ NAMES = [
     "a b.ARW",
     "it's .ARW",
     "照片 1.ARW",
-    pytest.param(
-        'it\'s "q".ARW', marks=pytest.mark.skipif(sys.platform == "win32", reason="posix")
-    ),
+    'it\'s "q".ARW',
 ]
 
 
