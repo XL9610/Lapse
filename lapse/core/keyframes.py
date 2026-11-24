@@ -20,7 +20,9 @@ def suggest_keyframes(lum: Sequence[float] | np.ndarray, first: int, last: int) 
     """Absolute indices into ``lum``, ascending and unique; ``first..last`` is inclusive.
 
     Values outside the range are ignored and may be NaN. Duplicate positions collapse,
-    so the list can be shorter than K.
+    so the list can be shorter than K. Non-finite values inside the range are filled by
+    interpolation, ends taking the nearest valid value (KF-R1 step 0); with fewer than 2
+    valid values only the range ends are returned.
     """
     values = np.asarray(lum, dtype=float)
     if values.ndim != 1:
@@ -28,8 +30,11 @@ def suggest_keyframes(lum: Sequence[float] | np.ndarray, first: int, last: int) 
     if not (0 <= first <= last < len(values)):
         raise ValueError("range must satisfy 0 <= first <= last < len(lum)")
     raw = values[first : last + 1]
-    if not np.isfinite(raw).all():
-        raise ValueError("lum must be finite inside the range")
+    finite = np.isfinite(raw)
+    if finite.sum() < 2:
+        return sorted({first, last})
+    frames = np.arange(len(raw))
+    raw = np.interp(frames, frames[finite], raw[finite])
     n = len(raw)
     width = min(WINDOW, n if n % 2 else n - 1)
     smooth = savgol_filter(raw, width, ORDER, mode="interp") if width >= 3 else raw

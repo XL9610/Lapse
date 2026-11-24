@@ -64,6 +64,47 @@ def test_one_frame_range():
     assert suggest_keyframes([1.0], 0, 0) == [0]
 
 
+def _kf_ac7_series():
+    lum = np.linspace(0, 6, 300)
+    lum[[0, 50, 150]] = np.nan
+    return lum
+
+
+def test_kf_ac7_nan_in_range_filled():
+    """KF-AC7."""
+    result = suggest_keyframes(_kf_ac7_series(), 0, 299)
+    assert len(result) == 4
+    assert result[0] == 0
+    assert result[-1] == 299
+    assert abs(result[1] - 100) <= 1
+    assert abs(result[2] - 200) <= 1
+
+
+def test_kf_ac7_range_offset():
+    """KF-AC7 with NaN outside the range and at its first frame (job spec criterion 5)."""
+    expected = suggest_keyframes(_kf_ac7_series(), 0, 299)
+    lum = np.full(400, np.nan)
+    lum[50:350] = _kf_ac7_series()
+    assert suggest_keyframes(lum, 50, 349) == [i + 50 for i in expected]
+
+
+def test_kf_ac7_all_nan_range():
+    """KF-AC7 fewer than 2 valid values: only the range ends (job spec criterion 2)."""
+    assert suggest_keyframes(np.full(10, np.nan), 0, 9) == [0, 9]
+
+
+def test_kf_ac7_one_valid_value():
+    """KF-AC7 fewer than 2 valid values: only the range ends (job spec criterion 3)."""
+    lum = np.full(10, np.nan)
+    lum[4] = 2.0
+    assert suggest_keyframes(lum, 0, 9) == [0, 9]
+
+
+def test_kf_ac7_one_frame_nan():
+    """KF-AC7 one-frame range whose only value is NaN (job spec criterion 4)."""
+    assert suggest_keyframes([np.nan], 0, 0) == [0]
+
+
 def test_two_frame_jump():
     """KF-R1 two-frame range is not smoothed (job spec criterion 5; no KF-AC id)."""
     assert suggest_keyframes([0.0, 10.0], 0, 1) == [0, 1]
@@ -85,9 +126,8 @@ def test_short_ramp_uses_smaller_window():
         (np.zeros(10), 0, 10),
         (np.zeros(10), -1, 5),
         (np.zeros((2, 5)), 0, 1),
-        (np.array([0.0, 1.0, np.nan, 3.0]), 0, 3),
     ],
-    ids=["last_before_first", "last_past_end", "first_negative", "two_d", "nan_in_range"],
+    ids=["last_before_first", "last_past_end", "first_negative", "two_d"],
 )
 def test_invalid_input(lum, first, last):
     """KF-R1 invalid input raises ValueError (job spec criterion 6; no KF-AC id)."""
