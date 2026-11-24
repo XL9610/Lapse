@@ -1,0 +1,399 @@
+"""Export encode: EXP-AC1 ffprobe, EXP-AC2 centre crop, EXP-AC3 cancel, and finding ffmpeg (EXP-R9).
+
+ffmpeg and ffprobe must be installed (CI installs them); these tests fail, not skip, without them.
+"""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from lapse import export, guard
+from lapse.export import (
+    ExportCancelled,
+    ExportError,
+    FfmpegNotFoundError,
+    encode_mp4,
+    find_ffmpeg,
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_guard():
+    yield
+    guard.reset()
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A project folder, with the guard initialised against a footage folder next to it."""
+    footage = tmp_path / "footage"
+    project = tmp_path / "project"
+    footage.mkdir()
+    project.mkdir()
+    guard.init([footage])
+    return project
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Every process `subprocess.Popen` starts, recorded in order."""
+    processes = []
+    real_popen = guard.subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(guard.subprocess, "Popen", recording_popen)
+    return processes
+
+
+@pytest.fixture
+def no_launch(monkeypatch):
+    def fail(*args, **kwargs):
+        pytest.fail("a program was started")
+
+    monkeypatch.setattr(guard.subprocess, "run", fail)
+    monkeypatch.setattr(guard.subprocess, "Popen", fail)
+
+
+def _snapshot(folder):
+    return {
+        p.relative_to(folder).as_posix(): (p.read_bytes() if p.is_file() else None)
+        for p in folder.rglob("*")
+    }
+
+
+def _gradient_frames(folder, count, size=(1600, 1200)):
+    folder.mkdir()
+    width, height = size
+    x = np.linspace(0, 255, width, dtype=np.float32)[None, :]
+    y = np.linspace(0, 255, height, dtype=np.float32)[:, None]
+    paths = []
+    for i in range(count):
+        rgb = np.stack(
+            [
+                np.broadcast_to(x, (height, width)),
+                np.broadcast_to(y, (height, width)),
+                np.full((height, width), i * 255 / max(count - 1, 1), np.float32),
+            ],
+            axis=-1,
+        )
+        path = folder / f"frame_{i:03d}.jpg"
+        Image.fromarray(rgb.astype(np.uint8)).save(path, quality=90)
+        paths.append(path)
+    return paths
+
+
+def _ffprobe(path):
+    ffprobe = shutil.which("ffprobe")
+    assert ffprobe, "ffprobe is not on PATH"
+    out = subprocess.run(
+        [
+            ffprobe,
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=codec_name,pix_fmt,bits_per_raw_sample,color_space,color_primaries,"
+            "color_transfer,nb_read_frames,width,height",
+            "-of",
+            "json",
+            path,
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(out.stdout)["streams"][0]
+
+
+def _first_frame_rgb(path, width, height):
+    out = subprocess.run(
+        [
+            str(find_ffmpeg()),
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-i",
+            path,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return np.frombuffer(out.stdout, np.uint8).reshape(height, width, 3)
+
+
+# EXP-AC1
+
+
+def test_ac1_encode_is_h264_bt709_1080p(project, tmp_path):
+    frames = _gradient_frames(tmp_path / "frames", 20)
+    target = project / "out.mp4"
+    result = encode_mp4(frames, target, width=1920, height=1080, fps=25, crf=18)
+    assert result == target.resolve()
+    stream = _ffprobe(target)
+    assert stream["codec_name"] == "h264"
+    assert stream["pix_fmt"] == "yuv420p"
+    assert stream["bits_per_raw_sample"] == "8"
+    assert stream["color_space"] == "bt709"
+    assert stream["color_primaries"] == "bt709"
+    assert stream["color_transfer"] == "bt709"
+    assert stream["nb_read_frames"] == "20"
+    assert (stream["width"], stream["height"]) == (1920, 1080)
+    assert sorted(p.name for p in project.iterdir()) == ["out.mp4"]
+
+
+# EXP-AC2
+
+MARKER_COLOURS = {
+    "red": (255, 0, 0),
+    "green": (0, 255, 0),
+    "blue": (0, 0, 255),
+    "yellow": (255, 255, 0),
+    "magenta": (255, 0, 255),
+}
+
+# (source size, marker side, kept markers, cut markers); a marker is (colour, centre x, centre y).
+CROP_CASES = {
+    # 4:3 wide: scaled x1.2 to 1920x1440, cropped 180 px top and bottom.
+    "wide": (
+        (1600, 1200),
+        60,
+        [("red", 400, 600), ("green", 1200, 300), ("blue", 800, 900)],
+        [("yellow", 800, 60), ("magenta", 800, 1140)],
+    ),
+    # 3:4 tall: scaled x1.6 to 1920x2560, cropped 740 px top and bottom.
+    "tall": (
+        (1200, 1600),
+        40,
+        [("red", 300, 600), ("green", 900, 800), ("blue", 600, 1000)],
+        [("yellow", 600, 200), ("magenta", 600, 1400)],
+    ),
+    # 8:3 ultra-wide: scaled x1.2 to 2880x1080, cropped 480 px left and right.
+    "ultrawide": (
+        (2400, 900),
+        60,
+        [("red", 600, 450), ("green", 1200, 200), ("blue", 1800, 700)],
+        [("yellow", 150, 450), ("magenta", 2250, 450)],
+    ),
+}
+
+
+def _predicted(size, x, y, width=1920, height=1080):
+    """Where source point (x, y) lands after scaling to cover width x height and centre crop."""
+    scale = max(width / size[0], height / size[1])
+    return (
+        x * scale - (size[0] * scale - width) / 2,
+        y * scale - (size[1] * scale - height) / 2,
+    )
+
+
+def _mask(rgb, colour):
+    distance = np.abs(rgb.astype(np.int16) - np.array(colour, np.int16)).max(axis=-1)
+    return distance < 70
+
+
+@pytest.mark.parametrize("case", list(CROP_CASES))
+def test_ac2_centre_crop_keeps_markers_in_place(project, tmp_path, case):
+    size, side, kept, cut = CROP_CASES[case]
+    image = Image.new("RGB", size, (128, 128, 128))
+    for colour, cx, cy in kept + cut:
+        box = (cx - side // 2, cy - side // 2, cx + side // 2 - 1, cy + side // 2 - 1)
+        image.paste(MARKER_COLOURS[colour], box)
+    (tmp_path / "frames").mkdir()
+    frame = tmp_path / "frames" / "marker.jpg"
+    image.save(frame, quality=95)
+    target = project / "out.mp4"
+    encode_mp4([frame, frame], target, width=1920, height=1080, fps=25, crf=12)
+
+    rgb = _first_frame_rgb(target, 1920, 1080)
+    expected_side = side * max(1920 / size[0], 1080 / size[1])
+    for colour, cx, cy in kept:
+        ys, xs = np.nonzero(_mask(rgb, MARKER_COLOURS[colour]))
+        assert xs.size, f"{colour} marker missing"
+        px, py = _predicted(size, cx, cy)
+        assert abs(xs.mean() - px) <= 6, colour
+        assert abs(ys.mean() - py) <= 6, colour
+        marker_width = xs.max() - xs.min() + 1
+        marker_height = ys.max() - ys.min() + 1
+        assert abs(marker_width - marker_height) <= 2, colour
+        assert abs(marker_width - expected_side) <= 4, colour
+    for colour, _, _ in cut:
+        assert not _mask(rgb, MARKER_COLOURS[colour]).any(), f"{colour} band was not cut"
+
+
+# EXP-AC3
+
+
+def test_ac3_cancel_during_encode_leaves_nothing(project, tmp_path, started):
+    frames = _gradient_frames(tmp_path / "frames", 20)
+    before = _snapshot(project)
+    with pytest.raises(ExportCancelled):
+        encode_mp4(
+            frames,
+            project / "out.mp4",
+            width=1920,
+            height=1080,
+            fps=25,
+            crf=18,
+            cancelled=lambda: bool(started),
+        )
+    assert len(started) == 1
+    assert started[0].returncode is not None
+    assert _snapshot(project) == before
+
+
+def test_ac3_cancel_during_encode_keeps_existing_target(project, tmp_path, started):
+    frames = _gradient_frames(tmp_path / "frames", 20)
+    target = project / "out.mp4"
+    target.write_bytes(b"the previous export")
+    before = _snapshot(project)
+    with pytest.raises(ExportCancelled):
+        encode_mp4(
+            frames,
+            target,
+            width=1920,
+            height=1080,
+            fps=25,
+            crf=18,
+            cancelled=lambda: bool(started),
+        )
+    assert len(started) == 1
+    assert started[0].returncode is not None
+    assert _snapshot(project) == before
+    assert target.read_bytes() == b"the previous export"
+
+
+def test_cancel_from_start_starts_nothing(project, tmp_path, no_launch):
+    frames = _gradient_frames(tmp_path / "frames", 3)
+    before = _snapshot(project)
+    with pytest.raises(ExportCancelled):
+        encode_mp4(
+            frames,
+            project / "out.mp4",
+            width=1920,
+            height=1080,
+            fps=25,
+            crf=18,
+            cancelled=lambda: True,
+        )
+    assert _snapshot(project) == before
+
+
+def test_cancel_after_staging_starts_nothing(project, tmp_path, no_launch):
+    frames = _gradient_frames(tmp_path / "frames", 3)
+    before = _snapshot(project)
+    calls = []
+
+    def cancel_after_last_frame():
+        calls.append(None)
+        return len(calls) > len(frames)
+
+    with pytest.raises(ExportCancelled):
+        encode_mp4(
+            frames,
+            project / "out.mp4",
+            width=1920,
+            height=1080,
+            fps=25,
+            crf=18,
+            cancelled=cancel_after_last_frame,
+        )
+    assert _snapshot(project) == before
+
+
+def test_encode_replaces_existing_target(project, tmp_path):
+    frames = _gradient_frames(tmp_path / "frames", 3)
+    target = project / "out.mp4"
+    target.write_bytes(b"old")
+    encode_mp4(frames, target, width=1920, height=1080, fps=25, crf=18, cancelled=lambda: False)
+    assert _ffprobe(target)["nb_read_frames"] == "3"
+    assert sorted(p.name for p in project.iterdir()) == ["out.mp4"]
+
+
+def test_ffmpeg_failure_raises_and_leaves_nothing(project, tmp_path):
+    (tmp_path / "frames").mkdir()
+    frames = [tmp_path / "frames" / f"{i}.jpg" for i in range(3)]
+    for frame in frames:
+        frame.write_bytes(b"not a jpeg")
+    target = project / "out.mp4"
+    target.write_bytes(b"old")
+    before = _snapshot(project)
+    with pytest.raises(ExportError) as error:
+        encode_mp4(frames, target, width=1920, height=1080, fps=25, crf=18)
+    assert error.value.returncode != 0
+    assert error.value.stderr_tail
+    assert len(error.value.stderr_tail) <= 500
+    assert _snapshot(project) == before
+
+
+# EXP-R9
+
+
+def test_find_ffmpeg_uses_configured_file(tmp_path, monkeypatch):
+    program = tmp_path / "my-ffmpeg"
+    program.write_bytes(b"")
+    monkeypatch.setenv("LAPSE_FFMPEG", str(program))
+    monkeypatch.setattr(export.shutil, "which", lambda name: pytest.fail("looked on PATH"))
+    assert find_ffmpeg() == program
+
+
+def test_find_ffmpeg_refuses_missing_configured_file(tmp_path, monkeypatch):
+    missing = tmp_path / "missing-ffmpeg"
+    monkeypatch.setenv("LAPSE_FFMPEG", str(missing))
+    monkeypatch.setattr(export.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    with pytest.raises(FfmpegNotFoundError) as error:
+        find_ffmpeg()
+    assert "LAPSE_FFMPEG" in str(error.value)
+    assert str(missing) in str(error.value)
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_find_ffmpeg_reports_nothing_on_path(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("LAPSE_FFMPEG", raising=False)
+    else:
+        monkeypatch.setenv("LAPSE_FFMPEG", value)
+    monkeypatch.setattr(export.shutil, "which", lambda name: None)
+    with pytest.raises(FfmpegNotFoundError) as error:
+        find_ffmpeg()
+    assert "LAPSE_FFMPEG" in str(error.value)
+    assert "PATH" in str(error.value)
+
+
+def test_find_ffmpeg_uses_path(monkeypatch):
+    monkeypatch.delenv("LAPSE_FFMPEG", raising=False)
+    monkeypatch.setattr(export.shutil, "which", lambda name: f"/opt/bin/{name}")
+    assert find_ffmpeg() == Path("/opt/bin/ffmpeg")
+
+
+def test_encode_refuses_bad_arguments(project, tmp_path, no_launch):
+    frames = _gradient_frames(tmp_path / "frames", 2)
+    (project / "folder.mp4").mkdir()
+    before = _snapshot(tmp_path)
+    bad = [
+        ([], project / "out.mp4", 1920, 1080),
+        (frames, project / "out.mp4", 1280, 720),
+        (frames, project / "out.mp4", 1080, 1920),
+        (frames, project / "missing" / "out.mp4", 1920, 1080),
+        (frames, project / "folder.mp4", 1920, 1080),
+    ]
+    for frame_list, target, width, height in bad:
+        with pytest.raises(ValueError):
+            encode_mp4(frame_list, target, width=width, height=height, fps=25, crf=18)
+    assert _snapshot(tmp_path) == before
