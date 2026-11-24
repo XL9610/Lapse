@@ -5,14 +5,16 @@ operation is refused (default deny). `check_write` refuses any target that is a 
 or lies inside one, and on Windows any path with a colon other than the drive colon (NTFS data
 streams). The operations `write_bytes`, `write_text`, `delete`, `remove_dir`, `make_dir`,
 `move`, `replace`, `save_image` and `save_npy` call it first and act only on the paths it
-approved.
+approved. `run` is the only way to start an external program: it checks every declared output
+path and the working directory first, takes the arguments as a list and never uses a shell.
 """
 
 import os
 import re
 import shutil
+import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -171,3 +173,28 @@ def save_npy(target: PathArg, array: np.ndarray) -> Path:
     with open(resolved, "wb") as f:
         np.save(f, array, allow_pickle=False)
     return resolved
+
+
+def run(
+    args: Sequence[PathArg], *, outputs: Iterable[PathArg], cwd: PathArg, shell: bool = False
+) -> subprocess.CompletedProcess[bytes]:
+    """Start the program `args` in `cwd` after every path in `outputs` and `cwd` are checked.
+
+    Never uses a shell. Returns the finished process with its exit code and raw output.
+    """
+    if shell:
+        raise ValueError("guard.run never starts a shell")
+    if isinstance(args, (str, bytes, os.PathLike)):
+        raise TypeError("guard.run takes the arguments as a list, not a command string")
+    if not args:
+        raise ValueError("guard.run needs a program to start")
+    for output in outputs:
+        check_write(output)
+    resolved_cwd = check_write(cwd)
+    return subprocess.run(
+        [os.fspath(arg) for arg in args],
+        shell=False,
+        cwd=resolved_cwd,
+        capture_output=True,
+        check=False,
+    )

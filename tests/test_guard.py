@@ -26,6 +26,7 @@ from lapse.guard import (
     move,
     remove_dir,
     replace,
+    run,
     save_image,
     save_npy,
     write_bytes,
@@ -381,6 +382,120 @@ def test_allows_save_npy_in_project(ready):
     np.testing.assert_array_equal(np.load(out), array)
 
 
+# PRJ-AC9
+
+EXIT_CODE = 7
+STDOUT_LINE = "stand-in ran"
+STAND_IN = f"""import sys
+from pathlib import Path
+
+Path(sys.argv[1]).write_text("started")
+Path(sys.argv[2]).write_text("output")
+print("{STDOUT_LINE}")
+sys.exit({EXIT_CODE})
+"""
+
+
+@pytest.fixture
+def stand_in(dirs, tmp_path):
+    """A stand-in program in the project folder, and the marker it creates when it starts."""
+    _, project = dirs
+    script = project / "stand_in.py"
+    script.write_text(STAND_IN, encoding="utf-8")
+    return script, tmp_path / "marker.txt"
+
+
+@pytest.fixture
+def no_launch(monkeypatch):
+    """Fail the test if the guard reaches subprocess at all."""
+
+    def fail(*args, **kwargs):
+        pytest.fail("guard.run started a program after a refusal")
+
+    monkeypatch.setattr(guard.subprocess, "run", fail)
+    monkeypatch.setattr(guard.subprocess, "Popen", fail)
+
+
+def _stand_in_args(stand_in, output):
+    script, marker = stand_in
+    return [sys.executable, script, marker, output]
+
+
+def test_run_refuses_output_in_footage(ready, stand_in, no_launch):
+    footage, project = ready
+    before = _snapshot(footage)
+    output = footage / "out.txt"
+    with pytest.raises(FootageWriteError):
+        run(_stand_in_args(stand_in, output), outputs=[output], cwd=project)
+    assert not stand_in[1].exists()
+    assert _snapshot(footage) == before
+
+
+def test_run_refuses_cwd_in_footage(ready, stand_in, no_launch):
+    footage, project = ready
+    before = _snapshot(footage)
+    output = project / "out.txt"
+    with pytest.raises(FootageWriteError):
+        run(_stand_in_args(stand_in, output), outputs=[output], cwd=footage)
+    assert not stand_in[1].exists()
+    assert _snapshot(footage) == before
+
+
+def test_run_refuses_dotdot_output_and_refused_second_output(ready, stand_in, no_launch):
+    footage, project = ready
+    before = _snapshot(footage)
+    sneaky = project / ".." / "shoot" / "footage" / "out.txt"
+    allowed = project / "out.txt"
+    for outputs in ([sneaky], [allowed, footage / "out.txt"]):
+        with pytest.raises(FootageWriteError):
+            run(_stand_in_args(stand_in, outputs[-1]), outputs=outputs, cwd=project)
+    assert not stand_in[1].exists()
+    assert not allowed.exists()
+    assert _snapshot(footage) == before
+
+
+def test_run_refuses_when_uninitialised(dirs, stand_in, no_launch):
+    _, project = dirs
+    output = project / "out.txt"
+    for outputs in ([output], []):
+        with pytest.raises(GuardNotInitialisedError):
+            run(_stand_in_args(stand_in, output), outputs=outputs, cwd=project)
+    assert not stand_in[1].exists()
+    assert not output.exists()
+
+
+def test_run_refuses_string_args_and_shell(ready, stand_in, no_launch):
+    _, project = ready
+    output = project / "out.txt"
+    command = " ".join(os.fspath(arg) for arg in _stand_in_args(stand_in, output))
+    with pytest.raises(TypeError):
+        run(command, outputs=[output], cwd=project)
+    with pytest.raises(ValueError):
+        run(_stand_in_args(stand_in, output), outputs=[output], cwd=project, shell=True)
+    with pytest.raises(ValueError):
+        run([], outputs=[output], cwd=project)
+    assert not stand_in[1].exists()
+    assert not output.exists()
+
+
+def test_run_starts_program_in_project(ready, stand_in):
+    _, project = ready
+    output = project / "out.txt"
+    result = run(_stand_in_args(stand_in, output), outputs=[output], cwd=project)
+    assert stand_in[1].read_text() == "started"
+    assert output.read_text() == "output"
+    assert result.returncode == EXIT_CODE
+    assert STDOUT_LINE.encode() in result.stdout
+
+
+def test_run_starts_read_only_program(ready, stand_in):
+    _, project = ready
+    script, marker = stand_in
+    result = run([sys.executable, script, marker, project / "out.txt"], outputs=[], cwd=project)
+    assert marker.exists()
+    assert result.returncode == EXIT_CODE
+
+
 # PRJ-AC4 part 1
 
 
@@ -533,6 +648,13 @@ CHANGING_METHODS = {
     "tofile",
 }
 BANNED_IMPORTS = {"tifffile", "subprocess"}
+ASYNCIO_CALLS = {
+    "create_subprocess_exec",
+    "create_subprocess_shell",
+    "subprocess_exec",
+    "subprocess_shell",
+}
+ASYNCIO_IMPORTS = {"subprocess", "create_subprocess_exec", "create_subprocess_shell"}
 
 
 def _module_call_flagged(module, name):
@@ -570,6 +692,8 @@ def _call_flagged(call, modules):
         return func.id == "open" and _writes(_mode_arg(call, 1))
     if not isinstance(func, ast.Attribute):
         return False
+    if func.attr in ASYNCIO_CALLS:
+        return True
     module = modules.get(func.value.id) if isinstance(func.value, ast.Name) else None
     if module == "io" and func.attr == "open":
         return _writes(_mode_arg(call, 1))
@@ -584,10 +708,15 @@ def _call_flagged(call, modules):
 
 def _node_flagged(node, modules):
     if isinstance(node, ast.Import):
-        return any(alias.name.split(".")[0] in BANNED_IMPORTS for alias in node.names)
+        return any(
+            alias.name.split(".")[0] in BANNED_IMPORTS or alias.name == "asyncio.subprocess"
+            for alias in node.names
+        )
     if isinstance(node, ast.ImportFrom):
         module = (node.module or "").split(".")[0]
-        if module in BANNED_IMPORTS:
+        if module in BANNED_IMPORTS or node.module == "asyncio.subprocess":
+            return True
+        if node.module == "asyncio" and any(alias.name in ASYNCIO_IMPORTS for alias in node.names):
             return True
         return node.module in ("os", "shutil", "numpy") and any(
             _module_call_flagged(node.module, alias.name) for alias in node.names
@@ -660,6 +789,19 @@ FLAGGED_SNIPPETS = [
     "import os as o\no.unlink(p)",
     "import shutil as sh\nsh.move(p, q)",
     "import numpy as n\nn.save(p, a)",
+    "asyncio.create_subprocess_exec(p)",
+    "asyncio.create_subprocess_shell(c)",
+    "loop.subprocess_exec(f, p)",
+    "loop.subprocess_shell(f, c)",
+    "import asyncio.subprocess",
+    "from asyncio import subprocess",
+    "from asyncio import create_subprocess_exec",
+    "from asyncio import create_subprocess_shell",
+    "from asyncio.subprocess import PIPE",
+    "os.system(c)",
+    "os.popen(c)",
+    "os.spawnv(m, p, a)",
+    "import subprocess as sp",
 ]
 CLEAN_SNIPPETS = [
     'open(p, "rb")',
@@ -669,6 +811,8 @@ CLEAN_SNIPPETS = [
     'Path(p).open("r")',
     "os.path.join(p, q)",
     "from os import path",
+    "import asyncio",
+    "asyncio.run(main())",
 ]
 
 
