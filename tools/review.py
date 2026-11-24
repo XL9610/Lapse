@@ -7,6 +7,7 @@ item registers a function in RECIPES that writes its video or screenshot and
 returns the output path.
 """
 
+import math
 import os
 import sys
 import tempfile
@@ -34,7 +35,7 @@ def seq_ac7() -> Path:
     frames = load_folder(footage).frames
     result = meter_frames(project_dir, frames)
     elapsed = time.perf_counter() - start
-    failed = sum(1 for v in result.lum.values() if v != v)
+    failed = sum(1 for v in result.lum.values() if math.isnan(v))
     print(f"SEQ-AC7 elapsed: {elapsed:.1f} s, {len(frames)} frames, {failed} decode failures")
     return project_dir
 

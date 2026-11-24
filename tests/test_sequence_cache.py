@@ -140,6 +140,7 @@ def test_progress_callback(proj):
 
 
 def test_write_refused_before_init(tmp_path):
+    guard.reset()
     with pytest.raises(guard.GuardNotInitialisedError):
         meter_frames(tmp_path, make_frames(1), decoder=Stub())
 
@@ -150,6 +151,9 @@ def test_clip_frames():
     assert clip_frames(frames, None) == frames
     assert clip_frames(frames, (0, 19)) == frames
     assert clip_frames(frames, (5, 5)) == [5]
+    for bad in [(0, 20), (-1, 3), (6, 2)]:
+        with pytest.raises(ValueError):
+            clip_frames(frames, bad)
 
 
 def test_set_clip_range_staleness(proj):

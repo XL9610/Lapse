@@ -10,10 +10,15 @@ from lapse.core.workflow import Change
 
 
 def clip_frames[T](frames: Sequence[T], clip_range: tuple[int, int] | None) -> list[T]:
-    """The frames with index in ``[in, out]`` inclusive, in order; ``None`` keeps all."""
+    """The frames with index in ``[in, out]`` inclusive, in order; ``None`` keeps all.
+
+    Raises ValueError for a range that does not fit the sequence; nothing is clamped.
+    """
     if clip_range is None:
         return list(frames)
     first, last = clip_range
+    if first < 0 or first > last or last >= len(frames):
+        raise ValueError(f"clip range {clip_range} does not fit the {len(frames)} frames")
     return list(frames[first : last + 1])
 
 
