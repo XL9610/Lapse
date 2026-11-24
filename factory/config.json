@@ -13,7 +13,7 @@
       "code": "haiku"
     },
     "medium": {
-      "code": "sonnet"
+      "code": "haiku"
     },
     "high": {
       "code": "sonnet"
@@ -22,7 +22,7 @@
   "surface_reviewers": {
     "ui": {},
     "security": {
-      "security": "opus"
+      "security": "sonnet"
     }
   },
   "protected_paths": [
