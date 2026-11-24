@@ -10,6 +10,15 @@ Read-back (LC-R5, LC-R8): `read_back` finds each keyframe's photo id by `fileNam
 `catalog.query`, then reads its grading with `develop.get {"id": N}`. Only known JSON structures
 are accepted; anything else raises `LightCraftFormatError` naming the command and the field.
 `compare_read_backs` reports which keyframes and parameters changed between two read-backs.
+
+As-shot white balance (LC-R6, LC-AC12): an "asShot" keyframe only reports the placeholder 6500 / 0
+(KI-4). `resolve_white_balance` finds the temp and tint whose 480 px trial render has the same
+mean linear channel ratios as the keyframe's as-shot render (log-space bisection for temp, linear
+for tint, two alternating passes). The render is an injected callable taking a `RenderRequest`
+and returning an RGB array of 0 to 255; `make_render` builds the real one, which runs
+`lightcraft-cli render` through `guard.run` with the keyframe's whole `develop.get` result as
+`--settings`. Solved values are cached per file in `wb_cache.json` in the work folder, keyed by
+file name, size and mtime. Other white balance modes return their own values with no render.
 """
 
 import json
@@ -20,8 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from PIL.Image import open as open_image
+
 from lapse import guard
-from lapse.guard import PathArg
+from lapse.guard import PathArg, write_text
 
 CLI_VAR = "LAPSE_LIGHTCRAFT_CLI"
 APP_VAR = "LAPSE_LIGHTCRAFT_APP"
@@ -323,3 +335,154 @@ def compare_read_backs(previous: ReadBack | None, new: ReadBack) -> ReadBackChan
         if paths:
             changes[name] = tuple(paths)
     return ReadBackChanges(changes)
+
+
+class LightCraftNotConfigured(RuntimeError):
+    """`LAPSE_LIGHTCRAFT_CLI` is not set, so nothing can be rendered (LC-R2)."""
+
+
+@dataclass(frozen=True)
+class RenderRequest:
+    """A trial render of `source`; `temp` and `tint` override the keyframe's white balance."""
+
+    source: Path
+    temp: float | None = None
+    tint: float | None = None
+
+
+RenderFn = Callable[[RenderRequest], np.ndarray]
+
+_WB_CACHE = "wb_cache.json"
+_PROBE_SIZE = 480
+_TEMP_RANGE = (2500.0, 20000.0)
+_TINT_RANGE = (-100.0, 100.0)
+_TEMP_STEPS = 9
+_TINT_STEPS = 7
+_PASSES = 2
+
+
+def make_render(
+    grading: Grading, work: PathArg, *, runner: Callable[..., Any] = guard.run
+) -> RenderFn:
+    """The real render callable for one keyframe: `lightcraft-cli render` into `work`.
+
+    Writes `grading.result` to `work/_wb_settings.json` (through `guard.write_text`) and renders
+    with `--settings`; the probe JPEG is declared in `outputs`, read, then deleted through the
+    guard. Raises `LightCraftNotConfigured` before writing anything or calling any program.
+    """
+    config = lightcraft_config()
+    if config.cli is None:
+        raise LightCraftNotConfigured(config.status)
+    cli = config.cli
+    work_dir = Path(work)
+    settings = work_dir / "_wb_settings.json"
+    probe = work_dir / "_wb_probe.jpg"
+    guard.make_dir(work_dir, parents=True, exist_ok=True)
+    write_text(settings, json.dumps(grading.result))
+
+    def render(request: RenderRequest) -> np.ndarray:
+        args: list[PathArg] = [
+            cli,
+            "render",
+            request.source,
+            "-o",
+            probe,
+            "--size",
+            str(_PROBE_SIZE),
+            "--settings",
+            settings,
+        ]
+        if request.temp is not None:
+            args += ["--set", f"wb.temp={request.temp}"]
+        if request.tint is not None:
+            args += ["--set", f"wb.tint={request.tint}"]
+        result = runner(args, outputs=[probe], cwd=work_dir)
+        if result.returncode != 0:
+            raise LightCraftFormatError(f"render: 退出码为 {result.returncode}")
+        try:
+            with open_image(probe) as image:
+                return np.asarray(image.convert("RGB"), dtype=float)
+        finally:
+            if probe.exists():
+                guard.delete(probe)
+
+    return render
+
+
+def _ratios(image: np.ndarray) -> tuple[float, float]:
+    """(log2 B/R, log2 G^2/(R*B)) of the mean linear (gamma 2.2) channels."""
+    mean = ((np.asarray(image, dtype=float) / 255) ** 2.2).reshape(-1, 3).mean(0)
+    return float(np.log2(mean[2] / mean[0])), float(np.log2(mean[1] ** 2 / (mean[0] * mean[2])))
+
+
+def _bisect(f: Callable[[float], float], lo: float, hi: float, target: float, n: int) -> float:
+    flo = f(lo) - target
+    for _ in range(n):
+        mid = (lo + hi) / 2
+        fm = f(mid) - target
+        if (fm > 0) == (flo > 0):
+            lo, flo = mid, fm
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def _file_key(file: Path) -> dict[str, Any]:
+    stat = file.stat()
+    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def _read_cache(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def resolve_white_balance(
+    file: PathArg, grading: Grading, render: RenderFn, work: PathArg
+) -> WhiteBalance:
+    """The effective white balance of a keyframe (LC-R6).
+
+    Any mode other than "asShot" returns the keyframe's own `wb` with no render and no cache
+    access. For "asShot", the cached result for `file` (same name, size and mtime) is returned
+    when there is one; otherwise temp and tint are solved by trial renders and cached. A corrupt
+    or unreadable cache is ignored. The result has mode "custom".
+    """
+    if grading.wb.mode != "asShot":
+        return grading.wb
+    source = Path(file)
+    key = _file_key(source)
+    cache_path = Path(work) / _WB_CACHE
+    cache = _read_cache(cache_path)
+    entry = cache.get(source.name)
+    if (
+        isinstance(entry, dict)
+        and all(entry.get(k) == v for k, v in key.items())
+        and all(isinstance(entry.get(k), _NUMBER) for k in ("temp", "tint"))
+    ):
+        return WhiteBalance("custom", entry["temp"], entry["tint"], grading.wb.scale)
+
+    def ratios(temp: float, tint: float) -> tuple[float, float]:
+        return _ratios(render(RenderRequest(source, temp, tint)))
+
+    ref = _ratios(render(RenderRequest(source)))
+    temp, tint = 6500.0, 0.0
+    for _ in range(_PASSES):
+        temp = float(
+            np.exp(
+                _bisect(
+                    lambda lt, tint=tint: ratios(float(np.exp(lt)), tint)[0],
+                    float(np.log(_TEMP_RANGE[0])),
+                    float(np.log(_TEMP_RANGE[1])),
+                    ref[0],
+                    _TEMP_STEPS,
+                )
+            )
+        )
+        tint = _bisect(lambda t, temp=temp: ratios(temp, t)[1], *_TINT_RANGE, ref[1], _TINT_STEPS)
+    cache[source.name] = {**key, "temp": temp, "tint": tint}
+    guard.make_dir(work, parents=True, exist_ok=True)
+    write_text(cache_path, json.dumps(cache))
+    return WhiteBalance("custom", temp, tint, grading.wb.scale)
