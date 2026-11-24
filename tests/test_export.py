@@ -326,6 +326,19 @@ def test_encode_replaces_existing_target(project, tmp_path):
     assert sorted(p.name for p in project.iterdir()) == ["out.mp4"]
 
 
+def test_percent_in_target_and_folder_names(tmp_path):
+    footage = tmp_path / "footage"
+    project = tmp_path / "50% project %d"
+    footage.mkdir()
+    project.mkdir()
+    guard.init([footage])
+    frames = _gradient_frames(tmp_path / "frames", 3)
+    target = project / "100% a%%b%d.mp4"
+    encode_mp4(frames, target, width=1920, height=1080, fps=25, crf=18)
+    assert _ffprobe(target)["nb_read_frames"] == "3"
+    assert [p.name for p in project.iterdir()] == [target.name]
+
+
 def test_ffmpeg_failure_raises_and_leaves_nothing(project, tmp_path):
     (tmp_path / "frames").mkdir()
     frames = [tmp_path / "frames" / f"{i}.jpg" for i in range(3)]

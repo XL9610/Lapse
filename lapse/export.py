@@ -121,7 +121,8 @@ def encode_mp4(
             "-framerate",
             str(fps),
             "-i",
-            staging / "%06d.jpg",
+            # Relative to cwd=staging: ffmpeg reads every % in the input as pattern syntax.
+            "%06d.jpg",
             "-frames:v",
             str(len(frames)),
             "-vf",
