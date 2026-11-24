@@ -46,7 +46,7 @@ def fixtures_dir() -> Path:
 
 
 def init_guard_for(node) -> bool:
-    """Init the guard with the configured footage folders for a `lightcraft` test; return whether it did."""
+    """Init the guard with the footage folders for a `lightcraft` test; True if it did."""
     if node.get_closest_marker("lightcraft") is None:
         return False
     folders = [os.environ[v] for v in FOOTAGE_VARS if os.environ.get(v)]
