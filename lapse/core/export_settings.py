@@ -30,7 +30,11 @@ def _is_int(value: object) -> bool:
 
 
 def validate_export_settings(settings: ExportSettings, workflow: Workflow) -> None:
-    """Raise `ExportSettingsError` unless every field of ``settings`` is legal (EXP-R2)."""
+    """Raise `ExportSettingsError` unless every field of ``settings`` is legal (EXP-R2).
+
+    A stored `apply_deflicker=True` is not checked against step 6: the choice is kept when the
+    step goes stale. `update_export_settings` checks it when the value is being set.
+    """
     size = settings.size
     if not isinstance(size, tuple) or size not in RESOLUTIONS:
         raise ExportSettingsError(f"size: {size!r} 不是可选分辨率 {RESOLUTIONS}")
@@ -46,8 +50,6 @@ def validate_export_settings(settings: ExportSettings, workflow: Workflow) -> No
     deflicker = settings.apply_deflicker
     if not isinstance(deflicker, bool):
         raise ExportSettingsError(f"apply_deflicker: {deflicker!r} 不是布尔值")
-    if deflicker and (workflow.status(6) is not Status.DONE or workflow.is_stale(6)):
-        raise ExportSettingsError("apply_deflicker: True 需要步骤 6 已完成且未过期")
     if settings.output is not None and not isinstance(settings.output, str):
         raise ExportSettingsError(f"output: {settings.output!r} 不是 None 或字符串")
 
@@ -75,6 +77,10 @@ def update_export_settings(
         )
         if value is not _NOT_PASSED
     }
+    if passed.get("apply_deflicker") is True and (
+        project.workflow.status(6) is not Status.DONE or project.workflow.is_stale(6)
+    ):
+        raise ExportSettingsError("apply_deflicker: True 需要步骤 6 已完成且未过期")
     new = replace(project.export, **passed)
     validate_export_settings(new, project.workflow)
     project.export = new

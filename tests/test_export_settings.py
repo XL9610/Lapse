@@ -77,6 +77,8 @@ def test_stale_deflicker_is_kept_and_reported():
     p.workflow.set_input(Change.DEFLICKER_PARAMS, "changed")
     assert p.export.apply_deflicker
     assert 6 in export_check(p.workflow, True).rerun
+    update_export_settings(p, fps=25)
+    assert p.export.fps == 25 and p.export.apply_deflicker
 
 
 def test_rejected_call_changes_nothing():

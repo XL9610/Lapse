@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from lapse.core.export_settings import ExportSettingsError, update_export_settings
+from lapse.core.workflow import Change
 from lapse.render import render_export_frames
 from tests.test_render import Runner, build, env, make_params  # noqa: F401
 
@@ -59,3 +60,14 @@ def test_invalid_size_raises_first(env):  # noqa: F811
     assert runner.calls == []
     assert list((proj / "settings").iterdir()) == []
     assert list((proj / "render").iterdir()) == []
+
+
+def test_kept_stale_deflicker_still_renders(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env)
+    project.workflow.complete(6)
+    update_export_settings(project, apply_deflicker=True)
+    project.workflow.set_input(Change.DEFLICKER_PARAMS, "changed")
+    runner = Runner()
+    render_export_frames(proj, project, frames, runner=runner)
+    assert len(runner.render_calls()) == 12
