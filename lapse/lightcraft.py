@@ -16,6 +16,10 @@ refuses it unless the read-back confirms `false`. `import_frames` runs `library.
 mode), then one `develop.reset` on the `imported` ids only, which drops any XMP the import read.
 Footage folders are only listed for `.xmp` files; no sidecar-writing command is ever called.
 
+Edit in LightCraft (LC-R4): `edit_in_lightcraft` confirms autowrite off, imports the in-range
+keyframes in add mode, then launches `lightcraft.exe --library <library> <files>` through
+`guard.run`, which blocks until LightCraft is closed.
+
 As-shot white balance (LC-R6, LC-AC12): an "asShot" keyframe only reports the placeholder 6500 / 0
 (KI-4). `resolve_white_balance` finds the temp and tint whose 480 px trial render has the same
 mean linear channel ratios as the keyframe's as-shot render (log-space bisection for temp, linear
@@ -475,6 +479,42 @@ def import_frames(
     return ImportResult(
         "ok", "", tuple(imported), tuple(duplicates), tuple(warnings), _count_xmp(paths)
     )
+
+
+@dataclass(frozen=True)
+class EditResult:
+    state: str  # "ok" or "not_configured"
+    message: str
+    imported: ImportResult | None
+    returncode: int | None  # the LightCraft exit code; not treated as an error
+
+
+def edit_in_lightcraft(
+    library: PathArg,
+    files: list[PathArg],
+    cwd: PathArg,
+    *,
+    runner: Callable[..., Any] = guard.run,
+) -> EditResult:
+    """Import `files` and open them in LightCraft (LC-R4). Blocks until LightCraft is closed.
+
+    `files` are the in-range keyframes, chosen by the caller. Every call first turns autowrite
+    off and confirms it (LC-R12), then imports (add mode), then launches
+    `[app, "--library", library, *files]`; if the confirmation or the import fails, nothing
+    further is imported or launched. `guard.run` waits for the program, so the caller runs this
+    on a background thread (`lapse.tasks`, not the heavy lane). When it returns, LightCraft has
+    closed and "读回并过渡" can be offered. A non-zero exit code is reported, not raised.
+    Raises `LightCraftFormatError`; a program that can't be started raises `OSError`.
+    Without both `LAPSE_LIGHTCRAFT_CLI` and `LAPSE_LIGHTCRAFT_APP` it returns "not_configured"
+    and calls no program.
+    """
+    config = lightcraft_config()
+    if not config.configured:
+        return EditResult("not_configured", config.status, None, None)
+    set_autowrite_off(library, cwd, runner=runner)
+    imported = import_frames(library, files, cwd, runner=runner)
+    result = runner([config.app, "--library", library, *files], outputs=[library], cwd=cwd)
+    return EditResult("ok", "", imported, result.returncode)
 
 
 class LightCraftNotConfigured(RuntimeError):
