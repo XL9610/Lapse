@@ -7,13 +7,25 @@ the footage folder before anything is written.
 
 import copy
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from lapse.core.project import Project, from_dict, to_dict
-from lapse.guard import init, make_dir, replace, write_text
+from lapse.guard import init, make_dir, replace, run, write_text
+from lapse.lightcraft import (
+    LightCraftFormatError,
+    LightCraftNotConfigured,
+    _call,
+    _parse_develop,
+    import_frames,
+    lightcraft_config,
+    set_autowrite_off,
+)
 
 PROJECT_FILE = "project.json"
+BASE_FILE = "base.json"
 FOLDERS = (
     "lightcraft-library",
     "cache",
@@ -25,6 +37,7 @@ FOLDERS = (
 )
 
 _TEMP_FILE = PROJECT_FILE + ".tmp"
+_BASE_TEMP_FILE = BASE_FILE + ".tmp"
 
 
 @dataclass
@@ -75,3 +88,39 @@ def relocate_footage(project_dir: Path, project: Project, new_footage: Path) -> 
     relocated.footage = new_footage.resolve()
     save(project_dir, relocated)
     return relocated
+
+
+def read_base(project_dir: Path) -> dict[str, Any]:
+    """The stored base parameters (the camera defaults) of the project (TR-R3)."""
+    return json.loads((Path(project_dir) / BASE_FILE).read_text(encoding="utf-8"))
+
+
+def ensure_base(
+    project_dir: Path, first_frame: Path, *, runner: Callable[..., Any] = run
+) -> dict[str, Any]:
+    """Store the reset camera defaults of the first frame in base.json once (TR-R3, PRJ-R2).
+
+    An existing base.json is returned untouched, with no LightCraft call. Raises
+    `LightCraftNotConfigured` without writing when the CLI path is unset, and
+    `LightCraftFormatError` for an unknown `develop.get` structure or a first frame that was
+    already in the library (it was not reset, so its grading is not the camera default).
+    """
+    project_dir = Path(project_dir)
+    if (project_dir / BASE_FILE).exists():
+        return read_base(project_dir)
+    config = lightcraft_config()
+    if config.cli is None:
+        raise LightCraftNotConfigured(config.status)
+    library = project_dir / "lightcraft-library"
+    set_autowrite_off(library, project_dir, runner=runner)
+    imported = import_frames(library, [first_frame], project_dir, runner=runner).imported
+    if not imported:
+        raise LightCraftFormatError(f"library.import: 首帧 {Path(first_frame).name} 已在图库中")
+    result = _call(
+        runner, config.cli, library, project_dir, "develop.get", json.dumps({"id": imported[0]})
+    )
+    _parse_develop(result, imported[0], Path(first_frame).name)
+    text = json.dumps(result, ensure_ascii=False, indent=2)
+    temp = write_text(project_dir / _BASE_TEMP_FILE, text, encoding="utf-8")
+    replace(temp, project_dir / BASE_FILE)
+    return result
