@@ -134,13 +134,13 @@ def _raw_exposure(f: FrameMeta) -> float:
 
 
 def camera_exposure(frames: Sequence[FrameMeta]) -> list[float]:
-    """E per frame relative to the first frame with complete metadata and a finite E."""
+    """E per frame relative to the first frame with shutter, aperture and ISO and a finite E."""
     raw = [_raw_exposure(f) for f in frames]
     ref = next(
         (
             e
             for f, e in zip(frames, raw, strict=True)
-            if not f.metadata_missing and math.isfinite(e)
+            if None not in (f.shutter_s, f.aperture, f.iso) and math.isfinite(e)
         ),
         math.nan,
     )
