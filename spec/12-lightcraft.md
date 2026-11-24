@@ -6,7 +6,7 @@
 
 - 安装后有两个程序：`lightcraft.exe`（图形界面）和 `lightcraft-cli.exe`（命令行）。
 - `lightcraft.exe [--library 目录] 文件…`：用指定的资料库打开，并导入这些文件。
-- `lightcraft-cli render 输入 -o 输出 --settings 参数.json --size 长边 --quality 质量`：按一份调色参数渲染一帧。不会在 RAW 旁边写任何文件，但会**读取** RAW 旁边的 XMP（见下面的 sidecar 一节）。
+- `lightcraft-cli render 输入 -o 输出 --settings 参数.json --size 长边 --quality 质量`：按一份调色参数渲染一帧。不会在 RAW 旁边写任何文件，但会**读取** RAW 旁边的 XMP（见下面的 sidecar 一节）。`render` 直接读 RAW 文件和参数文件，不经过资料库，没有 `--library` 选项；0.21.1 的帮助里它的选项只有 `--set`、`--settings`、`--preset`、`--size`、`--quality`、`--opt`（2026-11-24 核对）。
 - `lightcraft-cli run --library 目录 命令…`：不开界面执行引擎命令，每行输出一个 JSON 结果。用到的命令：
   - `catalog.query`：列出照片的编号、文件名（`fileName`）和拍摄时间，不含完整路径；
   - `develop.get {id}`：取一张照片的调色参数；
@@ -40,7 +40,7 @@
 
 - **LC-R1　版本锁定。** 启动时用 `lightcraft-cli --version` 检查版本。不是 0.21.1 时显示警告，但仍允许继续。
 - **LC-R2　路径配置。** 两个程序的路径来自 `LAPSE_LIGHTCRAFT_CLI` 和 `LAPSE_LIGHTCRAFT_APP`（见 92-footage.md）。未配置时，与 LightCraft 相关的步骤显示"未配置"，其余步骤照常可用。
-- **LC-R3　项目专用资料库。** 每个项目在自己的目录里有一个 LightCraft 资料库（PRJ-R2），所有调用都显式传入 `--library`，不使用用户平时的资料库。
+- **LC-R3　项目专用资料库。** 每个项目在自己的目录里有一个 LightCraft 资料库（PRJ-R2），所有 `run` 调用都显式传入 `--library`，不使用用户平时的资料库。`render` 不经过资料库，不带 `--library`（§1）。
 - **LC-R4　在 LightCraft 中编辑（步骤 3）。** 把剪辑范围内的关键帧以 add 模式导入项目资料库，然后启动 `lightcraft.exe --library 项目资料库 关键帧文件…`。
 - **LC-R5　读回（步骤 4 的第一部分）。** 用 `catalog.query` 按文件名（`fileName`）找到每个关键帧的编号（项目资料库只含一个素材文件夹的照片，文件名唯一；如果出现重名，明确报错），再用 `develop.get` 取出调色参数。和上一次读回的结果比较，有变化就触发 WF-R3 中的过期。
 - **LC-R6　原相机白平衡。** 关键帧的白平衡是"原相机"时，先用试渲染求出等效的色温和色调，再参与插值。求得的值按文件缓存。
@@ -73,6 +73,6 @@
   - 素材文件夹的文件列表和修改时间都没有变化，302 个 XMP 都没有被改动。
 - **LC-AC9** [人工]　用晴空树日出建项目，点"在 LightCraft 中编辑"。LightCraft 里的关键帧显示相机默认，没有 `LRT Mask` 蒙版，也没有 −0.41 的曝光。
 - **LC-AC10** [自动]　用替身 CLI 检查 LC-R7：写出的参数 JSON 包含 `develop.get` 录制数据里的全部顶层字段；同时进行的渲染不超过 4 个；已存在且参数没变的帧被跳过，参数变了的帧重新渲染；取消之后不再开始新的帧。
-- **LC-AC11** [自动]　用替身 CLI 检查 LC-R3 和 LC-R4：每一次调用都带 `--library 项目资料库`，从不省略；只有剪辑范围内的关键帧被以 add 模式导入，然后用这些文件启动 `lightcraft.exe`；参数全部以列表传入，文件名里有空格、引号或非 ASCII 字符时命令不变形；未配置 LightCraft 时返回"未配置"，不调用任何程序。
+- **LC-AC11** [自动]　用替身 CLI 检查 LC-R3 和 LC-R4：每一次 `run` 调用都带 `--library 项目资料库`，从不省略；`render` 调用不带 `--library`；只有剪辑范围内的关键帧被以 add 模式导入，然后用这些文件启动 `lightcraft.exe`；参数全部以列表传入，文件名里有空格、引号或非 ASCII 字符时命令不变形；未配置 LightCraft 时返回"未配置"，不调用任何程序。
 - **LC-AC12** [自动]　用替身渲染函数检查 LC-R6：替身的渲染结果是已知的（色温, 色调）的函数，求出的值与真实值的差在容许范围内；同一个文件第二次求值不再调用渲染；白平衡不是"原相机"的关键帧不做试渲染。
 - **LC-AC13** [自动]　用替身 CLI 检查步骤 3、4 的衔接：读回结果与上一次相比有变化时，步骤 4、5、6 变为过期，并列出哪些关键帧的哪些参数变了；没有变化时不变为过期。
