@@ -13,6 +13,7 @@ from lapse import guard
 from lapse.lightcraft import (
     Grading,
     LightCraftNotConfigured,
+    LightCraftRenderError,
     RenderRequest,
     WhiteBalance,
     make_render,
@@ -195,3 +196,12 @@ def test_dsc00180_as_shot(tmp_path):
     work = tmp_path / "work"
     wb = resolve_white_balance(source, grading_, make_render(grading_, work), work)
     assert wb.temp == pytest.approx(6533, abs=100)
+
+
+def test_failed_render_removes_probe(photo, tmp_path, monkeypatch):
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", CLI)
+    runner = Runner(returncode=1)
+    render = make_render(grading("asShot"), tmp_path / "work", runner=runner)
+    with pytest.raises(LightCraftRenderError):
+        render(RenderRequest(photo))
+    assert not (tmp_path / "work" / "_wb_probe.jpg").exists()

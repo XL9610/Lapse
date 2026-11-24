@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL.Image import open as open_image
+from PIL import Image
 
 from lapse import guard
 from lapse.guard import PathArg, write_text
@@ -338,7 +338,14 @@ def compare_read_backs(previous: ReadBack | None, new: ReadBack) -> ReadBackChan
 
 
 class LightCraftNotConfigured(RuntimeError):
-    """`LAPSE_LIGHTCRAFT_CLI` is not set, so nothing can be rendered (LC-R2)."""
+    """`LAPSE_LIGHTCRAFT_CLI` is not set, so nothing can be rendered (LC-R2).
+
+    Raised by `make_render`; the caller must catch it (`read_back` returns a state instead).
+    """
+
+
+class LightCraftRenderError(RuntimeError):
+    """A trial render exited with a non-zero code."""
 
 
 @dataclass(frozen=True)
@@ -397,10 +404,10 @@ def make_render(
         if request.tint is not None:
             args += ["--set", f"wb.tint={request.tint}"]
         result = runner(args, outputs=[probe], cwd=work_dir)
-        if result.returncode != 0:
-            raise LightCraftFormatError(f"render: 退出码为 {result.returncode}")
         try:
-            with open_image(probe) as image:
+            if result.returncode != 0:
+                raise LightCraftRenderError(f"render: 退出码为 {result.returncode}")
+            with Image.open(fp=probe) as image:
                 return np.asarray(image.convert("RGB"), dtype=float)
         finally:
             if probe.exists():
