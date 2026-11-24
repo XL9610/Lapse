@@ -1,11 +1,14 @@
-"""Export encode: EXP-AC1 ffprobe, EXP-AC2 centre crop, EXP-AC3 cancel, and finding ffmpeg (EXP-R9).
+"""Export encode: EXP-AC1 ffprobe, EXP-AC2 centre crop, EXP-AC3 cancel, finding ffmpeg (EXP-R9)
+and EXP-AC4 render clean-up.
 
 ffmpeg and ffprobe must be installed (CI installs them); these tests fail, not skip, without them.
 """
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +20,7 @@ from lapse.export import (
     ExportCancelled,
     ExportError,
     FfmpegNotFoundError,
+    clean_render,
     encode_mp4,
     find_ffmpeg,
 )
@@ -410,3 +414,82 @@ def test_encode_refuses_bad_arguments(project, tmp_path, no_launch):
         with pytest.raises(ValueError):
             encode_mp4(frame_list, target, width=width, height=height, fps=25, crf=18)
     assert _snapshot(tmp_path) == before
+
+
+# EXP-AC4 / EXP-R7
+
+
+def _fill(folder, files):
+    for name, data in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+
+
+def _render_project(project):
+    _fill(
+        project / "render",
+        {"000001.tif": b"a" * 100, "000002.tif": b"b" * 250, "sub/deeper/000003.tif": b"c" * 7},
+    )
+    (project / "render" / "empty").mkdir()
+    _fill(project / "preview", {"000001.jpg": b"p" * 30, "sub/000002.jpg": b"q" * 40})
+    _fill(project / "deflicker", {"curve.npy": b"d" * 50})
+    (project / "project.json").write_text("{}")
+
+
+def _symlink(src, link, directory=False):
+    try:
+        os.symlink(src, link, target_is_directory=directory)
+    except OSError:
+        if directory and sys.platform == "win32":
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(src)])
+            if r.returncode == 0:
+                return
+        pytest.skip("cannot create symlinks or junctions here")
+
+
+def test_clean_render_removes_render_and_keeps_preview_and_deflicker(project):
+    _render_project(project)
+    preview, deflicker = _snapshot(project / "preview"), _snapshot(project / "deflicker")
+    expected = sum(p.stat().st_size for p in (project / "render").rglob("*") if p.is_file())
+    assert clean_render(project) == expected == 357
+    assert not (project / "render").exists()
+    assert _snapshot(project / "preview") == preview
+    assert _snapshot(project / "deflicker") == deflicker
+    assert (project / "project.json").read_text() == "{}"
+
+
+def test_clean_render_without_render_changes_nothing(project):
+    _fill(project / "preview", {"000001.jpg": b"p"})
+    before = _snapshot(project)
+    assert clean_render(project) == 0
+    assert _snapshot(project) == before
+
+
+def test_clean_render_removes_links_without_following_them(project):
+    _render_project(project)
+    _symlink(project / "project.json", project / "render" / "file_link")
+    _symlink(project / "preview", project / "render" / "dir_link", directory=True)
+    preview = _snapshot(project / "preview")
+    assert clean_render(project) == 357
+    assert not (project / "render").exists()
+    assert (project / "project.json").read_text() == "{}"
+    assert _snapshot(project / "preview") == preview
+
+
+def test_clean_render_when_render_is_a_link(project, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    _fill(elsewhere, {"000001.tif": b"a" * 100, "sub/000002.tif": b"b"})
+    before = _snapshot(elsewhere)
+    _symlink(elsewhere, project / "render", directory=True)
+    assert clean_render(project) == 0
+    assert not os.path.lexists(project / "render")
+    assert _snapshot(elsewhere) == before
+
+
+def test_clean_render_refused_when_guard_uninitialised(project):
+    _render_project(project)
+    before = _snapshot(project)
+    guard.reset()
+    with pytest.raises(guard.GuardNotInitialisedError):
+        clean_render(project)
+    assert _snapshot(project) == before

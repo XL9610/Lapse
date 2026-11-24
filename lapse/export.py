@@ -1,5 +1,6 @@
-"""MP4 export (spec 15): centre crop (EXP-R4), H.264 encode (EXP-R5), atomic publish (EXP-R6)
-and finding ffmpeg (EXP-R9). The one module that calls ffmpeg (OV-R3).
+"""MP4 export (spec 15): centre crop (EXP-R4), H.264 encode (EXP-R5), atomic publish (EXP-R6),
+cleaning the project's render/ folder of intermediate frames (EXP-R7) and finding ffmpeg (EXP-R9).
+The one module that calls ffmpeg (OV-R3).
 
 The frames are staged as `000001.jpg`, `000002.jpg`, ... in a staging folder next to the target,
 so gaps in the source numbering don't matter. ffmpeg writes a temporary file next to the target,
@@ -20,6 +21,7 @@ from lapse.guard import (
     delete,
     make_dir,
     remove_dir,
+    remove_link,
     replace,
     run,
     write_bytes,
@@ -160,3 +162,45 @@ def encode_mp4(
         remove_dir(staging)
         if part.exists():
             delete(part)
+
+
+def _is_link(entry: os.DirEntry[str] | Path) -> bool:
+    return entry.is_symlink() or entry.is_junction()
+
+
+def _clear_folder(folder: PathArg) -> int:
+    """Remove everything inside `folder`, deepest first, and return the bytes of files deleted.
+
+    Links are removed as links and never followed; they, their targets and folders count 0.
+    """
+    freed = 0
+    with os.scandir(folder) as scan:
+        entries = list(scan)
+    for entry in entries:
+        if _is_link(entry):
+            remove_link(entry.path)
+        elif entry.is_dir(follow_symlinks=False):
+            freed += _clear_folder(entry.path)
+            remove_dir(entry.path)
+        else:
+            size = entry.stat(follow_symlinks=False).st_size
+            delete(entry.path)
+            freed += size
+    return freed
+
+
+def clean_render(project: PathArg) -> int:
+    """Remove `<project>/render` and everything in it (EXP-R7) and return the bytes freed.
+
+    Leaves `preview/`, `deflicker/` and the rest of the project alone. If `render` is a link, only
+    the link is removed and 0 is returned; if it does not exist, nothing changes and 0 is returned.
+    """
+    render = Path(project) / "render"
+    if _is_link(render):
+        remove_link(render)
+        return 0
+    if not render.exists():
+        return 0
+    freed = _clear_folder(render)
+    remove_dir(render)
+    return freed
