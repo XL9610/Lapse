@@ -11,6 +11,11 @@ Read-back (LC-R5, LC-R8): `read_back` finds each keyframe's photo id by `fileNam
 are accepted; anything else raises `LightCraftFormatError` naming the command and the field.
 `compare_read_backs` reports which keyframes and parameters changed between two read-backs.
 
+Import (LC-R10 to LC-R12): `set_autowrite_off` turns off XMP write-back for a new library and
+refuses it unless the read-back confirms `false`. `import_frames` runs `library.import` (add
+mode), then one `develop.reset` on the `imported` ids only, which drops any XMP the import read.
+Footage folders are only listed for `.xmp` files; no sidecar-writing command is ever called.
+
 As-shot white balance (LC-R6, LC-AC12): an "asShot" keyframe only reports the placeholder 6500 / 0
 (KI-4). `resolve_white_balance` finds the temp and tint whose 480 px trial render has the same
 mean linear channel ratios as the keyframe's as-shot render (log-space bisection for temp, linear
@@ -206,10 +211,20 @@ def _check_fields(
         raise LightCraftFormatError(f"{command}: {prefix}{name} 是未知字段")
 
 
-def _call(runner: Callable[..., Any], cli: Path, library: PathArg, cwd: PathArg, *args: str):
-    """Run one command and return its parsed `result` (the last JSON line of stdout)."""
+def _call(
+    runner: Callable[..., Any],
+    cli: Path,
+    library: PathArg,
+    cwd: PathArg,
+    *args: str,
+    outputs: list[PathArg] | None = None,
+):
+    """Run one command and return its parsed `result` (the last JSON line of stdout).
+
+    Commands that write the library pass `outputs=[library]` so the guard checks it (LC-R10).
+    """
     command = args[0]
-    result = runner([cli, "run", "--library", library, *args], outputs=[], cwd=cwd)
+    result = runner([cli, "run", "--library", library, *args], outputs=outputs or [], cwd=cwd)
     if result.returncode != 0:
         raise LightCraftFormatError(f"{command}: 退出码为 {result.returncode}")
     lines = [
@@ -335,6 +350,131 @@ def compare_read_backs(previous: ReadBack | None, new: ReadBack) -> ReadBackChan
         if paths:
             changes[name] = tuple(paths)
     return ReadBackChanges(changes)
+
+
+@dataclass(frozen=True)
+class AutowriteResult:
+    state: str  # "ok" or "not_configured"
+    message: str
+
+
+@dataclass(frozen=True)
+class ImportResult:
+    state: str  # "ok" or "not_configured"
+    message: str
+    imported: tuple[int, ...]
+    duplicates: tuple[int, ...]
+    warnings: tuple[dict[str, Any], ...]
+    xmp_count: int
+
+    @property
+    def xmp_notice(self) -> str | None:
+        """The load-summary line about XMP files in the footage folder, or None (LC-R11)."""
+        if self.xmp_count > 0 or any(w["code"] == "unmappedXmp" for w in self.warnings):
+            return f"素材文件夹里有 {self.xmp_count} 个 XMP，已忽略"
+        return None
+
+
+_IMPORT_FIELDS = {
+    "imported": list,
+    "duplicates": list,
+    "failed": list,
+    "scanned": int,
+    "sidecars": int,
+}
+
+
+def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any]]]:
+    command = "library.import"
+    _expect(command, "result", result, dict)
+    _check_fields(command, "result.", result, set(_IMPORT_FIELDS), {"warnings"})
+    for name, kind in _IMPORT_FIELDS.items():
+        _expect(command, f"result.{name}", result[name], kind)
+    for name in ("imported", "duplicates"):
+        for index, value in enumerate(result[name]):
+            _expect(command, f"result.{name}[{index}]", value, int)
+    warnings = result.get("warnings", [])
+    _expect(command, "result.warnings", warnings, list)
+    for index, warning in enumerate(warnings):
+        _expect(command, f"result.warnings[{index}]", warning, dict)
+        if "code" not in warning:
+            raise LightCraftFormatError(f"{command}: result.warnings[{index}].code 缺失")
+        _expect(command, f"result.warnings[{index}].code", warning["code"], str)
+    return result["imported"], result["duplicates"], warnings
+
+
+def _count_xmp(paths: list[PathArg]) -> int:
+    """`.xmp` files (any case) directly in the folders of the file `paths`; lists only."""
+    count = 0
+    for folder in {Path(p).parent for p in paths}:
+        count += sum(
+            1 for entry in folder.iterdir() if entry.is_file() and entry.suffix.lower() == ".xmp"
+        )
+    return count
+
+
+def set_autowrite_off(
+    library: PathArg, cwd: PathArg, *, runner: Callable[..., Any] = guard.run
+) -> AutowriteResult:
+    """Turn XMP write-back off for a new library and confirm it by reading it back (LC-R12).
+
+    Raises `LightCraftFormatError` when the read-back `autoWrite` is not exactly `false`: the
+    library is refused. A missing CLI path is returned as "not_configured" without any call.
+    """
+    config = lightcraft_config()
+    if config.cli is None:
+        return AutowriteResult("not_configured", config.status)
+    command = "library.xmpPreferences"
+    _call(
+        runner,
+        config.cli,
+        library,
+        cwd,
+        command,
+        json.dumps({"autoWrite": False}),
+        outputs=[library],
+    )
+    result = _call(runner, config.cli, library, cwd, command)
+    _expect(command, "result", result, dict)
+    if result.get("autoWrite") is not False:
+        raise LightCraftFormatError(
+            f"{command}: 读回的 autoWrite 不是 false ({result.get('autoWrite')!r})，拒绝使用该图库"
+        )
+    return AutowriteResult("ok", "")
+
+
+def import_frames(
+    library: PathArg,
+    paths: list[PathArg],
+    cwd: PathArg,
+    *,
+    runner: Callable[..., Any] = guard.run,
+) -> ImportResult:
+    """Import `paths` in add mode, then reset only the newly imported photos (LC-R10, LC-R11).
+
+    Raises `LightCraftFormatError` for an unknown structure or a failed command. A missing CLI
+    path is returned as "not_configured" without any call.
+    """
+    config = lightcraft_config()
+    if config.cli is None:
+        return ImportResult("not_configured", config.status, (), (), (), 0)
+    arg = json.dumps({"paths": [str(p) for p in paths], "mode": "add"}, ensure_ascii=False)
+    imported, duplicates, warnings = _parse_import(
+        _call(runner, config.cli, library, cwd, "library.import", arg, outputs=[library])
+    )
+    if imported:
+        _call(
+            runner,
+            config.cli,
+            library,
+            cwd,
+            "develop.reset",
+            json.dumps({"ids": imported}),
+            outputs=[library],
+        )
+    return ImportResult(
+        "ok", "", tuple(imported), tuple(duplicates), tuple(warnings), _count_xmp(paths)
+    )
 
 
 class LightCraftNotConfigured(RuntimeError):
