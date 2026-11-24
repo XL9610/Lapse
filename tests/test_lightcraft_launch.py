@@ -3,10 +3,10 @@
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from lapse import guard
 from lapse.lightcraft import (
@@ -201,8 +201,12 @@ def test_real_library_roundtrip(tmp_path):
         outputs=[out],
         cwd=tmp_path,
     )
-    assert result.returncode == 0 and out.stat().st_size > 0
-    print(f"render: {out} ({out.stat().st_size} bytes)")
+    print(f"render: {out} ({out.stat().st_size if out.exists() else 0} bytes)")
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert out.exists() and out.stat().st_size > 0
+    with Image.open(out) as image:
+        assert image.format == "JPEG"
+        assert max(image.size) == 512
     assert snapshot() == before
 
 
