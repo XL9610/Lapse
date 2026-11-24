@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Lapse 导出对话框</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#ececea}a:hover{color:#ffffff}
+.ex{-webkit-font-smoothing:antialiased}
+.ex label,.ex a,.ex button,.ex span{white-space:nowrap}
+.ex button,.ex input{font:inherit;color:inherit;margin:0}
+.ex input[type=range]{accent-color:#ececea}
+</style>
+</helmet>
+<div class="ex" data-theme="dark" style="width: 760px; height: 640px; box-sizing: border-box; padding: 40px; background: linear-gradient(180deg, #3b4a78 0%, #f19a5a 58%, #7a5a62 58%, #2e2a3c 100%); display: grid; place-items: center; font-family: -apple-system, BlinkMacSystemFont, &quot;SF Pro Text&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei UI&quot;, &quot;Segoe UI&quot;, system-ui, sans-serif; font-size: 13px; line-height: 18px; color: #ececea; font-variant-numeric: tabular-nums">
+  <div role="dialog" aria-labelledby="exp-title" style="width: 560px; border-radius: 26px; overflow: hidden; background: rgba(28,28,30,0.78); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6); box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(255,255,255,0.08), 0 20px 50px -12px rgba(0,0,0,0.7); display: flex; flex-direction: column">
+    <div style="padding: 16px 16px 12px; display: flex; align-items: baseline; gap: 10px; border-bottom: 1px solid #2c2c30">
+      <h1 id="exp-title" style="margin: 0; font-size: 15px; line-height: 20px; font-weight: 600">渲染导出</h1>
+      <span style="font-size: 12px; color: #adadb3">富士山日落 · 剪辑 0017–1061 · 1,045 帧</span>
+    </div>
+
+    <div style="margin: 16px 16px 0; padding: 10px 12px; border-radius: 14px; background: #3a2910; display: flex; flex-direction: column; gap: 4px">
+      <div style="font-size: 12px; font-weight: 600; color: #f2a12e">需要先重跑 2 个步骤</div>
+      <div style="font-size: 12px; color: #ececea">4 读回并过渡、5 视觉预览已过期：关键帧有改动。直接导出会用旧的每帧参数。</div>
+    </div>
+
+    <div style="padding: 16px; display: grid; grid-template-columns: 96px 1fr; row-gap: 14px; column-gap: 12px; align-items: center">
+      <span style="font-size: 12px; font-weight: 500; color: #adadb3">分辨率</span>
+      <div role="radiogroup" aria-label="分辨率" style="display: flex; width: max-content; padding: 2px; border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1)">
+        <sc-for list="{{res}}" as="o" hint-placeholder-count="2">
+          <button role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
+        </sc-for>
+      </div>
+
+      <span style="font-size: 12px; font-weight: 500; color: #adadb3">帧率</span>
+      <div role="radiogroup" aria-label="帧率" style="display: flex; width: max-content; padding: 2px; border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1)">
+        <sc-for list="{{fps}}" as="o" hint-placeholder-count="3">
+          <button role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
+        </sc-for>
+      </div>
+
+      <label for="q" style="font-size: 12px; font-weight: 500; color: #adadb3">质量</label>
+      <div style="display: flex; align-items: center; gap: 10px">
+        <span style="font-size: 11px; color: #adadb3">低</span>
+        <input id="q" type="range" min="14" max="28" step="1" value="{{qVal}}" onChange="{{onQ}}" style="flex: 1">
+        <span style="font-size: 11px; color: #adadb3">高</span>
+        <span style="width: 64px; text-align: right; font-size: 12px">CRF {{crf}}</span>
+      </div>
+
+      <span style="font-size: 12px; font-weight: 500; color: #adadb3">渲染引擎</span>
+      <div role="radiogroup" aria-label="渲染引擎" style="display: flex; width: max-content; padding: 2px; border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1)">
+        <sc-for list="{{engines}}" as="o" hint-placeholder-count="2">
+          <button role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
+        </sc-for>
+      </div>
+
+      <span style="font-size: 12px; font-weight: 500; color: #adadb3">视觉去闪</span>
+      <label style="display: flex; align-items: center; gap: 8px; color: #6e6e75">
+        <input type="checkbox" disabled style="margin: 0">
+        <span style="color: #adadb3">套用视觉去闪 · 步骤 6 当前不需要，没有可套用的结果</span>
+      </label>
+
+      <label for="out" style="font-size: 12px; font-weight: 500; color: #adadb3">输出文件</label>
+      <div style="display: flex; gap: 8px">
+        <input id="out" type="text" value="fuji-sunset_1080p25.mp4" readonly style="flex: 1; height: 28px; box-sizing: border-box; padding: 0 12px; border-radius: 999px; border: 1px solid #727279; background: #252528; font-size: 12px">
+        <button style="height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #727279; background: #252528; font-size: 12px; font-weight: 500; cursor: pointer">选择位置…</button>
+      </div>
+    </div>
+
+    <div style="padding: 12px 16px; border-top: 1px solid #2c2c30; display: flex; align-items: center; gap: 8px">
+      <span style="font-size: 11px; color: #adadb3; flex: 1">H.264 · yuv420p · BT.709 · 中心裁成 16:9</span>
+      <a href="Main.dc.html" style="height: 32px; padding: 0 16px; border-radius: 999px; border: 1px solid #727279; background: #252528; font-size: 12px; font-weight: 500; text-decoration: none; display: flex; align-items: center">取消</a>
+      <a href="Main.dc.html" style="height: 32px; padding: 0 16px; border-radius: 999px; background: #ececea; color: #151516; font-size: 12px; font-weight: 600; text-decoration: none; display: flex; align-items: center">重跑 4、5 并导出</a>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":760,"height":640}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { res: '1080p', fps: 25, crf: 18, engine: 'lc' }; }
+  renderVals() {
+    const s = this.state;
+    const seg = (on) => 'height: 26px; padding: 0 12px; border: none; border-radius: 999px; font-size: 12px; font-weight: 500; cursor: pointer; background: ' + (on ? '#2f2f34' : 'transparent') + '; color: ' + (on ? '#ececea' : '#adadb3') + ';';
+    const opts = (key, list) => list.map(([v, label]) => ({ label, on: s[key] === v, style: seg(s[key] === v), pick: () => this.setState({ [key]: v }) }));
+    return {
+      res: opts('res', [['1080p', '1080p · 1920×1080'], ['4k', '4K · 3840×2160']]),
+      fps: opts('fps', [[24, '24 fps'], [25, '25 fps'], [30, '30 fps']]),
+      engines: opts('engine', [['lc', 'LightCraft'], ['fallback', '备用渲染（无调色）']]),
+      qVal: 42 - s.crf, crf: s.crf,
+      onQ: (e) => this.setState({ crf: 42 - Number(e.target.value) })
+    };
+  }
+}
+</script>
+</body>
+</html>
