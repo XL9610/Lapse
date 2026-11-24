@@ -77,8 +77,10 @@ def update_export_settings(
         )
         if value is not _NOT_PASSED
     }
-    if passed.get("apply_deflicker") is True and (
-        project.workflow.status(6) is not Status.DONE or project.workflow.is_stale(6)
+    if (
+        passed.get("apply_deflicker") is True
+        and not project.export.apply_deflicker
+        and (project.workflow.status(6) is not Status.DONE or project.workflow.is_stale(6))
     ):
         raise ExportSettingsError("apply_deflicker: True 需要步骤 6 已完成且未过期")
     new = replace(project.export, **passed)

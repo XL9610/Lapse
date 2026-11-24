@@ -79,6 +79,19 @@ def test_stale_deflicker_is_kept_and_reported():
     assert 6 in export_check(p.workflow, True).rerun
     update_export_settings(p, fps=25)
     assert p.export.fps == 25 and p.export.apply_deflicker
+    update_export_settings(
+        p,
+        size=(1920, 1080),
+        fps=24,
+        crf=18,
+        apply_deflicker=True,
+        engine="lightcraft",
+        output=None,
+    )
+    assert p.export.fps == 24 and p.export.apply_deflicker
+    update_export_settings(p, apply_deflicker=False)
+    with pytest.raises(ExportSettingsError, match="apply_deflicker"):
+        update_export_settings(p, apply_deflicker=True)
 
 
 def test_rejected_call_changes_nothing():
