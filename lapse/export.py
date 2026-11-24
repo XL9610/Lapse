@@ -1,0 +1,162 @@
+"""MP4 export (spec 15): centre crop (EXP-R4), H.264 encode (EXP-R5), atomic publish (EXP-R6)
+and finding ffmpeg (EXP-R9). The one module that calls ffmpeg (OV-R3).
+
+The frames are staged as `000001.jpg`, `000002.jpg`, ... in a staging folder next to the target,
+so gaps in the source numbering don't matter. ffmpeg writes a temporary file next to the target,
+which is renamed onto the target only when ffmpeg succeeded and nobody cancelled. Every exit path
+removes the staged frames, the staging folder and the temporary file. Every filesystem change and
+the ffmpeg start go through `lapse.guard`.
+"""
+
+import os
+import secrets
+import shutil
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+from lapse.guard import (
+    PathArg,
+    RunCancelled,
+    delete,
+    make_dir,
+    remove_dir,
+    replace,
+    run,
+    write_bytes,
+)
+
+SIZES = ((1920, 1080), (3840, 2160))
+
+
+class FfmpegNotFoundError(RuntimeError):
+    """ffmpeg is neither at `LAPSE_FFMPEG` nor on PATH (EXP-R9)."""
+
+
+class ExportError(RuntimeError):
+    """ffmpeg exited with a non-zero code; carries the code and the tail of its stderr."""
+
+    def __init__(self, returncode: int, stderr_tail: str):
+        super().__init__(f"ffmpeg failed with exit code {returncode}: {stderr_tail}")
+        self.returncode = returncode
+        self.stderr_tail = stderr_tail
+
+
+class ExportCancelled(Exception):
+    """The export was cancelled; the target is left as it was."""
+
+
+def find_ffmpeg() -> Path:
+    """The ffmpeg named by `LAPSE_FFMPEG` when set, otherwise the one on PATH (spec 92 §1)."""
+    configured = os.environ.get("LAPSE_FFMPEG", "")
+    if configured:
+        if Path(configured).is_file():
+            return Path(configured)
+        raise FfmpegNotFoundError(
+            f"找不到 ffmpeg:环境变量 LAPSE_FFMPEG 指向的文件 {configured} 不存在。"
+            "请把 LAPSE_FFMPEG 改为 ffmpeg 的路径,或删掉它并把 ffmpeg 加入 PATH。"
+        )
+    found = shutil.which("ffmpeg")
+    if found is None:
+        raise FfmpegNotFoundError(
+            "找不到 ffmpeg:环境变量 LAPSE_FFMPEG 未设置,PATH 中也没有 ffmpeg。"
+            "请安装 ffmpeg 并加入 PATH,或把 LAPSE_FFMPEG 设为 ffmpeg 的路径。"
+        )
+    return Path(found)
+
+
+def _raise_if_cancelled(cancelled: Callable[[], bool] | None, when: str) -> None:
+    if cancelled is not None and cancelled():
+        raise ExportCancelled(f"export cancelled {when}")
+
+
+def encode_mp4(
+    frames: Sequence[PathArg],
+    target: PathArg,
+    *,
+    width: int,
+    height: int,
+    fps: int,
+    crf: int,
+    cancelled: Callable[[], bool] | None = None,
+) -> Path:
+    """Encode the JPEG `frames`, in list order, to an H.264 MP4 at `target` and return it.
+
+    Each frame is scaled to cover `width`x`height` and cropped to it from the centre, so it is
+    never stretched. Raises `ExportCancelled` when `cancelled` turns true and `ExportError` when
+    ffmpeg fails; either way the target is left as it was.
+    """
+    frames = [Path(frame) for frame in frames]
+    if not frames:
+        raise ValueError("encode_mp4 needs at least one frame")
+    if (width, height) not in SIZES:
+        raise ValueError(f"unsupported resolution {width}x{height}; use 1920x1080 or 3840x2160")
+    target = Path(target).resolve()
+    if not target.parent.is_dir():
+        raise ValueError(f"the folder {target.parent} does not exist")
+    if target.is_dir():
+        raise ValueError(f"{target} is a folder")
+    ffmpeg = find_ffmpeg()
+
+    token = secrets.token_hex(8)
+    staging = target.parent / f".{target.name}.{token}.staging"
+    part = target.parent / f".{target.name}.{token}.part"
+    make_dir(staging)
+    try:
+        for number, frame in enumerate(frames, start=1):
+            _raise_if_cancelled(cancelled, "while staging frames")
+            write_bytes(staging / f"{number:06d}.jpg", frame.read_bytes())
+        _raise_if_cancelled(cancelled, "before starting ffmpeg")
+        # Newer ffmpeg takes the stream's colour tags from the frames, so setparams tags them too.
+        video_filter = (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase"
+            ":out_color_matrix=bt709:out_range=tv,"
+            f"crop={width}:{height},setsar=1,"
+            "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+        )
+        args = [
+            ffmpeg,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-framerate",
+            str(fps),
+            "-i",
+            # Relative to cwd=staging: ffmpeg reads every % in the input as pattern syntax.
+            "%06d.jpg",
+            "-frames:v",
+            str(len(frames)),
+            "-vf",
+            video_filter,
+            "-c:v",
+            "libx264",
+            "-crf",
+            str(crf),
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            part,
+        ]
+        try:
+            result = run(args, outputs=[part, staging], cwd=staging, cancelled=cancelled)
+        except RunCancelled as cancel:
+            raise ExportCancelled("export cancelled while encoding") from cancel
+        if result.returncode != 0:
+            tail = result.stderr.decode("utf-8", "replace").strip()[-500:]
+            raise ExportError(result.returncode, tail)
+        _raise_if_cancelled(cancelled, "before publishing")
+        return replace(part, target)
+    finally:
+        for staged in staging.iterdir():
+            delete(staged)
+        remove_dir(staging)
+        if part.exists():
+            delete(part)

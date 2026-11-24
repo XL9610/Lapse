@@ -9,6 +9,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,7 @@ from lapse import guard
 from lapse.guard import (
     FootageWriteError,
     GuardNotInitialisedError,
+    RunCancelled,
     check_write,
     delete,
     make_dir,
@@ -494,6 +496,113 @@ def test_run_starts_read_only_program(ready, stand_in):
     result = run([sys.executable, script, marker, project / "out.txt"], outputs=[], cwd=project)
     assert marker.exists()
     assert result.returncode == EXIT_CODE
+
+
+# PRJ-AC9: cancellable run
+
+SLEEPER = """import sys
+import time
+from pathlib import Path
+
+Path(sys.argv[1]).write_text("started")
+time.sleep(30)
+"""
+
+
+@pytest.fixture
+def sleeper(dirs, tmp_path):
+    """A program that writes a marker when it starts and then sleeps for 30 s."""
+    _, project = dirs
+    script = project / "sleeper.py"
+    script.write_text(SLEEPER, encoding="utf-8")
+    return [sys.executable, script, tmp_path / "sleeper_marker.txt"]
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Every process `subprocess.Popen` starts, recorded in order."""
+    processes = []
+    real_popen = guard.subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(guard.subprocess, "Popen", recording_popen)
+    return processes
+
+
+def test_run_cancelled_before_start_starts_nothing(ready, sleeper, no_launch):
+    _, project = ready
+    with pytest.raises(RunCancelled):
+        run(sleeper, outputs=[], cwd=project, cancelled=lambda: True)
+    assert not sleeper[2].exists()
+
+
+def test_run_cancel_terminates_and_reaps(ready, sleeper, started):
+    _, project = ready
+    marker = sleeper[2]
+    begin = time.monotonic()
+    with pytest.raises(RunCancelled):
+        run(sleeper, outputs=[], cwd=project, cancelled=marker.exists)
+    assert time.monotonic() - begin < 10
+    assert marker.exists()
+    assert len(started) == 1
+    assert started[0].returncode is not None
+
+
+def test_run_reaps_when_cancel_check_raises(ready, sleeper, started):
+    _, project = ready
+    marker = sleeper[2]
+
+    def broken():
+        if marker.exists():
+            raise KeyError("broken check")
+        return False
+
+    with pytest.raises(KeyError):
+        run(sleeper, outputs=[], cwd=project, cancelled=broken)
+    assert len(started) == 1
+    assert started[0].returncode is not None
+
+
+def test_run_with_cancel_check_returns_result(ready, stand_in):
+    _, project = ready
+    output = project / "out.txt"
+    result = run(
+        _stand_in_args(stand_in, output), outputs=[output], cwd=project, cancelled=lambda: False
+    )
+    assert stand_in[1].read_text() == "started"
+    assert output.read_text() == "output"
+    assert result.returncode == EXIT_CODE
+    assert STDOUT_LINE.encode() in result.stdout
+    assert isinstance(result.stderr, bytes)
+
+
+def test_run_with_cancel_check_still_refuses(dirs, stand_in, no_launch):
+    footage, project = dirs
+    before = _snapshot(footage)
+    output = project / "out.txt"
+    with pytest.raises(GuardNotInitialisedError):
+        run(
+            _stand_in_args(stand_in, output),
+            outputs=[output],
+            cwd=project,
+            cancelled=lambda: False,
+        )
+    guard.init([footage])
+    refused = footage / "out.txt"
+    with pytest.raises(FootageWriteError):
+        run(
+            _stand_in_args(stand_in, refused),
+            outputs=[refused],
+            cwd=project,
+            cancelled=lambda: False,
+        )
+    assert not stand_in[1].exists()
+    assert not output.exists()
+    assert _snapshot(footage) == before
 
 
 # PRJ-AC4 part 1
