@@ -1,0 +1,323 @@
+/* Design tokens and component styles of the workbench shell, written from ui/Main.dc.html (UI-R10).
+   Values are the design's: #0e0e0f ground, #ececea text, #adadb3 secondary, #f2a12e amber (only
+   for 过期), 12 px outer gap, 88 px bar, 28 px bar radius, 999px pills. The design is 1600x1000;
+   widths are percentages of that and the band starts at 70% of the height. */
+:root {
+  --ground: #0e0e0f;
+  --text: #ececea;
+  --text-label: #c8c8cc;
+  --text-secondary: #adadb3;
+  --text-muted: #8e8e95;
+  --ring: #727279;
+  --pill-ink: #151516;
+  --amber: #f2a12e;
+  --amber-ink: #1b1204;
+  --hairline: rgba(255, 255, 255, 0.12);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--ground);
+}
+
+.lg {
+  -webkit-font-smoothing: antialiased;
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  background: var(--ground);
+}
+
+.lg span,
+.lg button {
+  white-space: nowrap;
+}
+
+.lg button {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  line-height: inherit;
+}
+
+.lg button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px #1c1c1e, 0 0 0 3px var(--text);
+}
+
+.glass {
+  background: rgba(24, 24, 27, 0.62);
+  backdrop-filter: blur(34px) saturate(1.8);
+  -webkit-backdrop-filter: blur(34px) saturate(1.8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 14px 40px -12px rgba(0, 0, 0, 0.55);
+}
+
+.clear {
+  background: rgba(10, 10, 12, 0.32);
+  backdrop-filter: blur(16px) saturate(1.8);
+  -webkit-backdrop-filter: blur(16px) saturate(1.8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 10px 30px -10px rgba(0, 0, 0, 0.5);
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 1280px;
+  overflow: hidden;
+}
+
+.photo {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 70%;
+  overflow: hidden;
+  background: var(--ground);
+}
+
+.bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 12px;
+  height: 88px;
+  border-radius: 28px;
+  box-sizing: border-box;
+  padding: 0 12px 0 26px;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+
+.head {
+  flex-shrink: 0;
+}
+
+.head-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.title {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+}
+
+.info {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.rule {
+  width: 1px;
+  height: 40px;
+  background: var(--hairline);
+}
+
+.steps {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  row-gap: 6px;
+  column-gap: 8px;
+}
+
+.step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.dot {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--ring);
+  color: var(--text-secondary);
+}
+
+.lbl {
+  font-size: 13px;
+  color: var(--text-label);
+}
+
+.step:hover .lbl {
+  color: #ffffff;
+}
+
+.chip {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.detail {
+  font-size: 12px;
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.step[data-state="可用"] .chip {
+  color: var(--text-secondary);
+}
+
+.step[data-state="运行中"] .dot {
+  background: var(--text);
+  color: var(--pill-ink);
+  box-shadow: none;
+}
+
+.step[data-state="运行中"] .chip {
+  color: var(--text);
+}
+
+.step[data-state="已完成"] .dot {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.step[data-state="过期"] .dot {
+  background: var(--amber);
+  color: var(--amber-ink);
+  box-shadow: none;
+}
+
+.step[data-state="过期"] .chip {
+  color: var(--amber);
+}
+
+.step[data-state="不需要"] .dot,
+.step[data-state="不需要"] .lbl {
+  color: var(--text-muted);
+}
+
+.lg .export,
+.lg .pill {
+  height: 30px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.lg .export,
+.lg .pill-light {
+  background: var(--text);
+  color: var(--pill-ink);
+}
+
+.export {
+  justify-self: start;
+}
+
+.lg .pill-outline {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ring);
+}
+
+.side {
+  position: absolute;
+  left: 12px;
+  top: 112px;
+  width: 41.25%;
+  height: calc(70% - 124px);
+  border-radius: 24px;
+}
+
+.source {
+  position: absolute;
+  left: 43.5%;
+  top: 112px;
+  width: 234px;
+  height: 40px;
+  box-sizing: border-box;
+  border-radius: 999px;
+}
+
+.band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 70%;
+  bottom: 0;
+  padding: 18px 28px 14px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.clockrow {
+  height: 44px;
+  flex-shrink: 0;
+}
+
+.strip {
+  flex: 1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.keys {
+  height: 16px;
+}
+
+.curve {
+  flex: 1;
+  background-image: linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 100% 33.33%;
+}
+
+.ribbon {
+  height: 30px;
+  margin-top: 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.ticks {
+  height: 18px;
+}
+
+.tasks {
+  height: 18px;
+  flex-shrink: 0;
+}
