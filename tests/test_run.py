@@ -4,6 +4,7 @@
 import copy
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -498,3 +499,51 @@ def test_headless_module_conventions():
     text = (Path(headless.__file__)).read_text(encoding="utf-8")
     assert "subprocess" not in text
     assert not re.search(r"guard.* as ", text)
+
+
+def stored(tmp_path):
+    project = load_project(tmp_path)
+    return project.clip_range, project.level.strength, project.export.fps
+
+
+def test_rerun_without_options_keeps_stored_settings(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--range", "2,13", "--level", "40", "--fps", "24") == 0
+    capsys.readouterr()
+    assert go(rig, tmp_path) == 0
+    assert "剪辑范围: 2–13" in capsys.readouterr().out
+    assert stored(tmp_path) == ((2, 13), 40.0, 24)
+    assert probe_frames(tmp_path / "out" / "x.mp4") == 12
+
+
+def test_rerun_with_given_options_overrides_and_keeps_the_rest(rig, tmp_path):
+    assert go(rig, tmp_path, "--range", "2,13", "--level", "40", "--fps", "24") == 0
+    assert go(rig, tmp_path, "--range", "5,10", "--level", "70") == 0
+    assert stored(tmp_path) == ((5, 10), 70.0, 24)
+    assert probe_frames(tmp_path / "out" / "x.mp4") == 6
+
+
+def test_given_default_values_override_stored(rig, tmp_path):
+    assert go(rig, tmp_path, "--range", "2,13", "--level", "40", "--fps", "24") == 0
+    assert go(rig, tmp_path, "--level", "100", "--fps", "30") == 0
+    assert stored(tmp_path) == ((2, 13), 100.0, 30)
+
+
+def test_output_is_utf8_under_a_non_utf8_locale(tmp_path):
+    footage = tmp_path / "empty"
+    footage.mkdir()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PYTHONIOENCODING", "LC_ALL", "LANG", "LC_CTYPE")
+    }
+    env.update({"PYTHONUTF8": "0", "LC_ALL": "C"})
+    done = subprocess.run(
+        [sys.executable, "-m", "lapse", "run", str(footage)]
+        + ["--project", str(tmp_path / "proj"), "-o", str(tmp_path / "x.mp4")],
+        capture_output=True,
+        env=env,
+        cwd=Path(__file__).parent.parent,
+    )
+    assert done.returncode == 1
+    assert "步骤 1/7 打开文件夹: 开始" in done.stdout.decode("utf-8")
+    assert "步骤 1 失败" in done.stderr.decode("utf-8")
