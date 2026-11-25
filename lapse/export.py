@@ -1,6 +1,11 @@
-"""MP4 export (spec 15): centre crop (EXP-R4), H.264 encode (EXP-R5), atomic publish (EXP-R6),
-cleaning the project's render/ folder of intermediate frames (EXP-R7) and finding ffmpeg (EXP-R9).
+"""MP4 export (spec 15): orientation-following centre crop (EXP-R4), H.264 encode (EXP-R5), atomic
+publish (EXP-R6), cleaning the project's render/ folder of intermediate frames (EXP-R7) and
+finding ffmpeg (EXP-R9).
 The one module that calls ffmpeg (OV-R3).
+
+The output is landscape when the first frame is at least as wide as it is tall, otherwise portrait
+with the preset's width and height swapped (`output_size`); every frame is scaled to cover that
+size and cropped from the centre.
 
 The frames are staged as `000001.jpg`, `000002.jpg`, ... in a staging folder next to the target,
 so gaps in the source numbering don't matter. ffmpeg writes a temporary file next to the target,
@@ -15,6 +20,8 @@ import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from PIL import Image
+
 from lapse.guard import (
     PathArg,
     RunCancelled,
@@ -28,6 +35,14 @@ from lapse.guard import (
 )
 
 SIZES = ((1920, 1080), (3840, 2160))
+_ACCEPTED = SIZES + tuple((h, w) for w, h in SIZES)
+
+
+def output_size(first_frame: PathArg, size: tuple[int, int]) -> tuple[int, int]:
+    """The landscape preset `size` when the frame is at least as wide as tall, else swapped."""
+    with Image.open(fp=first_frame) as image:
+        width, height = image.size
+    return size if width >= height else (size[1], size[0])
 
 
 class FfmpegNotFoundError(RuntimeError):
@@ -83,15 +98,19 @@ def encode_mp4(
 ) -> Path:
     """Encode the JPEG `frames`, in list order, to an H.264 MP4 at `target` and return it.
 
-    Each frame is scaled to cover `width`x`height` and cropped to it from the centre, so it is
+    `width`x`height` is a preset from `SIZES` in either orientation; the caller picks it with
+    `output_size`. Each frame is scaled to cover it and cropped to it from the centre, so it is
     never stretched. Raises `ExportCancelled` when `cancelled` turns true and `ExportError` when
     ffmpeg fails; either way the target is left as it was.
     """
     frames = [Path(frame) for frame in frames]
     if not frames:
         raise ValueError("encode_mp4 needs at least one frame")
-    if (width, height) not in SIZES:
-        raise ValueError(f"unsupported resolution {width}x{height}; use 1920x1080 or 3840x2160")
+    if (width, height) not in _ACCEPTED:
+        raise ValueError(
+            f"unsupported resolution {width}x{height}; use 1920x1080, 1080x1920, "
+            "3840x2160 or 2160x3840"
+        )
     target = Path(target).resolve()
     if not target.parent.is_dir():
         raise ValueError(f"the folder {target.parent} does not exist")

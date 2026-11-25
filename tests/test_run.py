@@ -41,6 +41,7 @@ class Rig:
         self.gradings = {}
         self.jumps = {}
         self.fail_render_in = None
+        self.portrait = False
         self.result = None
 
     def times(self, index):
@@ -89,6 +90,8 @@ class Rig:
         x = np.linspace(0, 40, 96)[None, :, None]
         gray = self.brightness(int(Path(args[2]).stem[3:])) + x
         image = np.broadcast_to(gray, (64, 96, 3)).astype(np.uint8)
+        if self.portrait:
+            image = image.transpose(1, 0, 2)
         Image.fromarray(np.ascontiguousarray(image), "RGB").save(out, quality=95)
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
@@ -323,6 +326,44 @@ def test_lut_frames_feed_the_encoder_once(rig, tmp_path, monkeypatch):
     assert {p.name: p.read_bytes() for p in render.glob("*.jpg")} == plain
     assert [(render / "lut" / f"DSC{i:04d}.jpg").read_bytes() for i in range(4, 34)] == first_pass
     assert len(rig.calls_of("render")) == 60
+
+
+def probe_size(path):
+    out = subprocess.run(
+        [
+            shutil.which("ffprobe"),
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "json",
+            path,
+        ],
+        capture_output=True,
+        check=True,
+    )
+    stream = json.loads(out.stdout)["streams"][0]
+    return stream["width"], stream["height"]
+
+
+@pytest.mark.parametrize("jump", [False, True])
+def test_portrait_frames_give_portrait_output(rig, tmp_path, jump):
+    rig.portrait = True
+    if jump:
+        rig.jumps = {18: 30}
+    assert go(rig, tmp_path, "--resolution", "1080p") == 0
+    assert rig.result.deflicker_ran is jump
+    out = tmp_path / "out" / "x.mp4"
+    assert probe_size(out) == (1080, 1920)
+    assert probe_frames(out) == SUGGESTED[1] - SUGGESTED[0] + 1
+    proj = tmp_path / "proj"
+    if jump:
+        with Image.open(proj / "render" / "lut" / "DSC0018.jpg") as lut:
+            assert lut.size == (64, 96)
+    assert load_project(tmp_path).export.size == (1920, 1080)
 
 
 def assert_failed(tmp_path, capsys, code, step, name):

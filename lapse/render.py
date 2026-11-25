@@ -261,7 +261,10 @@ def render_export_frames(
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
 ) -> None:
-    """Render the frames at the export size, long edge = width, JPEG quality 95 (EXP-R3).
+    """Render the frames at the export size, JPEG quality 95 (EXP-R3).
+
+    The stored size is a landscape preset and its width is the LightCraft `--size`, which is the
+    long edge whether the frames come out landscape or portrait.
 
     Raises `ExportSettingsError` before any write or program run when the export settings are
     invalid.
