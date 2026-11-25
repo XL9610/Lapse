@@ -194,19 +194,27 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
             kept = (export.output, export.apply_deflicker)
     guard.init([Path(footage).resolve()])
     guard.make_dir(out_dir, parents=True, exist_ok=True)
-    run_headless(
-        RunOptions(
-            footage=Path(footage).resolve(),
-            project=project_dir,
-            output=out_dir / "vis-ac7.mp4",
-            clip_range=(0, 297),
-            deflicker="on",
+    try:
+        run_headless(
+            RunOptions(
+                footage=Path(footage).resolve(),
+                project=project_dir,
+                output=out_dir / "vis-ac7.mp4",
+                clip_range=(0, 297),
+                deflicker="on",
+            )
         )
-    )
-    if kept is not None:
-        opened = project_store.open_project(project_dir).project
-        opened.export.output, opened.export.apply_deflicker = kept
-        project_store.save(project_dir, opened)
+    finally:
+        if kept is not None:
+            try:
+                opened = project_store.open_project(project_dir).project
+                opened.export.output, opened.export.apply_deflicker = kept
+                project_store.save(project_dir, opened)
+            except Exception as error:
+                # a failed restore must not hide the error from the run
+                if sys.exc_info()[0] is None:
+                    raise
+                print(f"VIS-AC7 could not put back the project's export settings: {error}")
     return vis_ac7_compare(project_dir, crop, CANDIDATES, out_dir)
 
 

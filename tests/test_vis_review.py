@@ -265,3 +265,29 @@ def test_project_option_restores_export_settings(review, monkeypatch, tmp_path):
     export = project_store.open_project(project_dir).project.export
     assert export.output == str(tmp_path / "mine.mp4")
     assert export.apply_deflicker is False
+
+
+def test_project_option_restores_export_settings_when_the_run_fails(review, monkeypatch, tmp_path):
+    from lapse import project as project_store
+
+    (tmp_path / "footage").mkdir()
+    project_dir = tmp_path / "mine"
+    created = project_store.create(project_dir, tmp_path / "footage")
+    created.export.output = str(tmp_path / "mine.mp4")
+    created.export.apply_deflicker = False
+    project_store.save(project_dir, created)
+
+    def fake(options, *args, **kwargs):
+        _write_project(options.project)
+        opened = project_store.open_project(options.project).project
+        opened.export.output = str(options.output)
+        opened.export.apply_deflicker = True
+        project_store.save(options.project, opened)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("lapse.headless.run_headless", fake)
+    with pytest.raises(KeyboardInterrupt):
+        review.vis_ac7(project=project_dir)
+    export = project_store.open_project(project_dir).project.export
+    assert export.output == str(tmp_path / "mine.mp4")
+    assert export.apply_deflicker is False
