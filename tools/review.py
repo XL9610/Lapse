@@ -1,10 +1,14 @@
 """Produce the artifact for one [人工] acceptance item (spec/00-overview.md §6 rule 3).
 
-    uv run python tools/review.py <acceptance id> [--crop x,y,w,h] [--project DIR]  e.g. VIS-AC7
+    uv run python tools/review.py <acceptance id> [--crop x,y,w,h] [--project DIR] [--frames a,b]
+
+e.g. VIS-AC7.
 
 `--crop` is the region of the rendered frame, in pixels, that a comparison recipe also writes at
 native size (TR-AC7, VIS-AC7); the recipe has a default region. `--project` is a project folder
 that VIS-AC7 reuses (cached metering, previews, renders) and writes its `comparison` folder into.
+VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
+`--frames first,last` is its inclusive position range (default 225,297).
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -111,6 +115,8 @@ def _vis_ac7_default_crop(size: tuple[int, int]) -> CropRegion:
 
 CANDIDATES: dict[str, Callable[[Path, list[str]], list[Path]]] = {}
 VIS_AC7_RANGE = (225, 297)
+FIT_LONG_EDGE = 960
+FIT_QUALITY = 95
 
 
 def _vis_ac7_frames(project_dir: Path) -> list[str]:
@@ -128,6 +134,69 @@ def _vis_ac7_frames(project_dir: Path) -> list[str]:
     if sorted(rows) != list(range(first, last + 1)):
         raise SystemExit(f"VIS-AC7: frames.csv lacks positions {first} to {last}")
     return [rows[position] for position in range(first, last + 1)]
+
+
+def _positions(project_dir: Path, name: str) -> dict[int, str]:
+    """Position to frame stem of every row of `frames.csv`."""
+    import csv
+
+    path = project_dir / "frames.csv"
+    if not path.is_file():
+        raise SystemExit(f"{name}: {path} is missing (the run did not reach step 4)")
+    rows = csv.DictReader(path.read_text(encoding="utf-8").splitlines())
+    return {int(row["position"]): Path(row["file"]).stem for row in rows}
+
+
+def export_fit_candidate(project_dir: Path, stems: list[str]) -> list[Path]:
+    """The 导出帧拟合 column: LUTs fitted on export frames shrunk to long edge 960 (KI-8).
+
+    Fits every clip frame's LUT over its VIS-R6 window of the shrunk frames, applies it to the
+    full-size export frame and saves `render/lut-export-fit/<stem>.jpg` for the asked stems only.
+    """
+    import numpy as np
+    from PIL import Image
+
+    from lapse import guard
+    from lapse.core.visual import RADIUS, apply_lut, fit_lut, window_bounds
+
+    by_position = _positions(project_dir, "VIS-AC7")
+    order = [by_position[position] for position in sorted(by_position)]
+    wanted = set(stems)
+    out_dir = project_dir / "render" / "lut-export-fit"
+    guard.make_dir(out_dir, parents=True, exist_ok=True)
+
+    def shrunk(stem: str) -> np.ndarray:
+        path = project_dir / "render" / f"{stem}.jpg"
+        if not path.is_file():
+            raise SystemExit(f"VIS-AC7: {path} is missing")
+        with Image.open(fp=path) as im:
+            im = im.convert("RGB")
+            im.thumbnail((FIT_LONG_EDGE, FIT_LONG_EDGE))
+            return np.asarray(im, np.uint8)
+
+    n = len(order)
+    window: dict[int, np.ndarray] = {}
+    for i, stem in enumerate(order):
+        lo, hi = window_bounds(i, n, RADIUS)
+        for j in [j for j in window if j < lo]:
+            del window[j]
+        if stem not in wanted:
+            continue
+        for j in range(lo, hi):
+            if j not in window:
+                window[j] = shrunk(order[j])
+        lut = fit_lut([window[j] for j in range(lo, hi)], i - lo)
+        with Image.open(fp=project_dir / "render" / f"{stem}.jpg") as im:
+            full = np.asarray(im.convert("RGB"), np.uint8)
+        guard.save_image(
+            Image.fromarray(apply_lut(full, lut), "RGB"),
+            out_dir / f"{stem}.jpg",
+            quality=FIT_QUALITY,
+        )
+    return [out_dir / f"{stem}.jpg" for stem in stems]
+
+
+CANDIDATES["导出帧拟合"] = export_fit_candidate
 
 
 def vis_ac7_compare(
@@ -222,6 +291,115 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
 RECIPES["VIS-AC7"] = vis_ac7
 
 
+VIS_AC14_SOURCES = (
+    ("preview", "preview"),
+    ("export", "render"),
+    ("export_lut", "render/lut"),
+)
+
+
+def vis_ac14(project: Path | None = None, frames: tuple[int, int] = VIS_AC7_RANGE) -> Path:
+    """Per-frame, per-band mean log luminance of previews, export frames and LUT frames (KI-8)."""
+    import numpy as np
+    from PIL import Image
+
+    from lapse import guard
+    from lapse.core.visual import (
+        BAND_WIDTH,
+        BANDS,
+        MIN_SHARE,
+        RADIUS,
+        luma,
+        window_bounds,
+    )
+    from lapse.env import load_env_local
+
+    if project is None:
+        raise SystemExit("VIS-AC14 needs --project (a finished skytree project folder)")
+    load_env_local()
+    footage = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
+    if not footage:
+        raise SystemExit("VIS-AC14 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
+    project_dir = Path(project).resolve()
+    by_position = _positions(project_dir, "VIS-AC14")
+    first, last = frames
+    positions = [p for p in sorted(by_position) if first <= p <= last]
+    if not positions:
+        raise SystemExit(f"VIS-AC14: frames.csv has no position in {first} to {last}")
+    n = len(positions)
+    lumas: dict[str, list[np.ndarray]] = {name: [] for name, _ in VIS_AC14_SOURCES}
+    for position in positions:
+        for name, folder in VIS_AC14_SOURCES:
+            path = project_dir / folder / f"{by_position[position]}.jpg"
+            if not path.is_file():
+                raise SystemExit(f"VIS-AC14: {path} is missing")
+            with Image.open(fp=path) as im:
+                lumas[name].append(luma(np.asarray(im.convert("RGB"), np.uint8)))
+    export = lumas["export"]
+    for name in lumas:
+        for position, y, ref in zip(positions, lumas[name], export, strict=True):
+            if y.shape != ref.shape:
+                raise SystemExit(
+                    f"VIS-AC14: {name} frame of position {position} is {y.shape[::-1]} after "
+                    f"reduction, the export frame is {ref.shape[::-1]}"
+                )
+    values = {name: np.full((n, BANDS - 1), np.nan) for name in lumas}
+    for i in range(n):
+        lo, hi = window_bounds(i, n, RADIUS)
+        ref = np.median(np.stack(export[lo:hi]), axis=0)
+        band = np.minimum((ref // BAND_WIDTH).astype(int), BANDS - 1)
+        for b in range(1, BANDS):
+            mask = band == b
+            if mask.mean() >= MIN_SHARE:
+                for name in lumas:
+                    values[name][i, b - 1] = np.log2(lumas[name][i][mask].mean() + 1)
+    deviations = {}
+    for name, v in values.items():
+        dev = np.full_like(v, np.nan)
+        if n > 2:
+            dev[1:-1] = v[1:-1] - (v[:-2] + v[2:]) / 2
+        deviations[name] = dev
+    rows = ["position,file,source,band,value,deviation"]
+    for i, position in enumerate(positions):
+        for name in lumas:
+            for b in range(1, BANDS):
+                value, dev = values[name][i, b - 1], deviations[name][i, b - 1]
+                rows.append(
+                    f"{position},{by_position[position]}.jpg,{name},{b},"
+                    f"{'' if np.isnan(value) else f'{value:.6f}'},"
+                    f"{'' if np.isnan(dev) else f'{dev:.6f}'}"
+                )
+    guard.init([Path(footage).resolve()])
+    out_dir = project_dir / "comparison"
+    guard.make_dir(out_dir, parents=True, exist_ok=True)
+    out = out_dir / "vis-ac14.csv"
+    guard.write_text(out, "\n".join(rows) + "\n", encoding="utf-8")
+    for name in lumas:
+        for b in range(1, BANDS):
+            dev = deviations[name][:, b - 1]
+            have = np.flatnonzero(~np.isnan(dev))
+            if not len(have):
+                continue
+            top = have[np.argsort(-np.abs(dev[have]), kind="stable")[:5]]
+            listing = ", ".join(f"{positions[i]}: {dev[i]:+.4f}" for i in top)
+            print(f"VIS-AC14 {name} band {b} largest deviations (EV): {listing}")
+    print(f"VIS-AC14 table: {out}")
+    return out
+
+
+RECIPES["VIS-AC14"] = vis_ac14
+
+
+def _frames(text: str) -> tuple[int, int]:
+    try:
+        first, last = (int(part) for part in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not first,last") from None
+    if first > last:
+        raise argparse.ArgumentTypeError(f"{text!r}: first is after last")
+    return first, last
+
+
 def _crop(text: str) -> CropRegion:
     try:
         x, y, w, h = (int(part) for part in text.split(","))
@@ -274,6 +452,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("key")
     parser.add_argument("--crop", type=_crop)
     parser.add_argument("--project", type=Path)
+    parser.add_argument("--frames", type=_frames)
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -296,6 +475,11 @@ def main(argv: list[str]) -> int:
             print(f"{key} takes no --project.")
             return 2
         kwargs["project"] = args.project
+    if args.frames is not None:
+        if "frames" not in inspect.signature(recipe).parameters:
+            print(f"{key} takes no --frames.")
+            return 2
+        kwargs["frames"] = args.frames
     print(f"{key}: {recipe(**kwargs)}")
     return 0
 

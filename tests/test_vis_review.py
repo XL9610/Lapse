@@ -129,6 +129,7 @@ def test_registered_needs_footage_and_project_flag(review, monkeypatch, tmp_path
 
 
 def test_temp_run_videos(review, renderer, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(review, "CANDIDATES", {})
     import lapse.export
 
     seen = []
@@ -169,7 +170,8 @@ def test_temp_run_videos(review, renderer, tmp_path, monkeypatch, capsys):
     assert "VIS-AC7 slow:" in capsys.readouterr().out
 
 
-def test_crop_override_changes_size(review, renderer):
+def test_crop_override_changes_size(review, renderer, monkeypatch):
+    monkeypatch.setattr(review, "CANDIDATES", {})
     out = review.vis_ac7(crop=(0, 0, 40, 30))
     crop = _probe(out / "comparison-crop.mp4")
     assert (crop["width"], crop["height"]) == (80, LABEL_BAND + 30)
@@ -192,6 +194,8 @@ def test_slow_failure_keeps_full_and_crop(review, renderer, monkeypatch, capsys)
 
 
 def test_candidate_adds_a_third_column(review, renderer, monkeypatch):
+    monkeypatch.setattr(review, "CANDIDATES", {})
+
     def third(project, stems):
         folder = project / "third"
         folder.mkdir()
@@ -310,3 +314,175 @@ def test_project_option_raises_when_restore_fails_after_a_good_run(review, monke
     monkeypatch.setattr("lapse.headless.run_headless", fake)
     with pytest.raises(OSError, match="disk full"):
         review.vis_ac7(project=project_dir)
+
+
+def _gradient(offset=0.0, size=(96, 64)):
+    """Horizontal gradient, grey level 0..255 across the width, plus `offset` in the band."""
+    row = np.linspace(0, 255, size[0])
+    return np.tile(row, (size[1], 1)), offset
+
+
+def _save_gray(path, y):
+    rgb = np.repeat(np.clip(np.rint(y), 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+    Image.fromarray(rgb, "RGB").save(path, quality=100, subsampling=0)
+
+
+def _ac14_project(project, raise_by=0.0, positions=range(225, 298)):
+    for folder in ("preview", "render/lut"):
+        (project / folder).mkdir(parents=True, exist_ok=True)
+    lines = ["position,file"]
+    for position in positions:
+        lines.append(f"{position},{_name(position)}.jpg")
+        y = _gradient()[0]
+        for folder in ("render", "render/lut"):
+            _save_gray(project / folder / f"{_name(position)}.jpg", y)
+        raised = y.copy()
+        if position % 2:
+            raised[(y >= 64) & (y < 96)] += raise_by
+        _save_gray(project / "preview" / f"{_name(position)}.jpg", raised)
+    (project / "frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _rows(project):
+    import csv
+
+    path = project / "comparison" / "vis-ac14.csv"
+    return list(csv.DictReader(path.read_text(encoding="utf-8").splitlines()))
+
+
+def test_ac14_isolates_the_preview_band(review, tmp_path, capsys):
+    project = tmp_path / "p"
+    _ac14_project(project, raise_by=20)
+    out = review.main(["VIS-AC14", "--project", str(project)])
+    assert out == 0
+    rows = _rows(project)
+    assert list(rows[0]) == ["position", "file", "source", "band", "value", "deviation"]
+    assert {r["source"] for r in rows} == {"preview", "export", "export_lut"}
+    assert {int(r["band"]) for r in rows} == set(range(1, 8))
+    # Every position x source x band row is there; range ends have no deviation.
+    assert len(rows) == 73 * 3 * 7
+    expected = np.log2(80 + 20 + 1) - np.log2(80 + 1)
+    tolerance = 0.05  # EV: the band's mean Y moves a little with JPEG and the band edges
+    for r in rows:
+        position = int(r["position"])
+        if r["deviation"] == "":
+            assert position in (225, 297) or r["value"] == ""
+            continue
+        dev = float(r["deviation"])
+        if r["source"] == "preview" and int(r["band"]) == 2:
+            sign = 1 if position % 2 else -1
+            assert dev == pytest.approx(sign * expected, abs=tolerance)
+        else:
+            assert dev == pytest.approx(0, abs=1e-6)
+    # Band 2 (Y 64-95) exists for the export frames; a band they lack stays empty everywhere.
+    assert all(r["value"] != "" for r in rows if r["band"] == "2")
+    assert all(r["deviation"] == "" for r in rows if r["position"] in ("225", "297"))
+    printed = capsys.readouterr().out
+    for source in ("preview", "export", "export_lut"):
+        for band in range(1, 8):
+            line = [ln for ln in printed.splitlines() if f"{source} band {band} " in ln]
+            assert len(line) == 1 and line[0].count(": ") == 6  # label colon plus 5 frames
+    assert "vis-ac14.csv" in printed
+
+
+def test_ac14_bands_follow_the_export_frames(review, tmp_path):
+    project = tmp_path / "p"
+    _ac14_project(project)
+    for position in range(225, 298):  # previews all black: no band of their own
+        _save_gray(project / "preview" / f"{_name(position)}.jpg", np.zeros((64, 96)))
+    review.vis_ac14(project=project)
+    rows = _rows(project)
+    previews = [r for r in rows if r["source"] == "preview" and r["band"] == "3"]
+    assert previews and all(r["value"] == "0.000000" for r in previews)
+
+
+def test_ac14_small_band_is_empty(review, tmp_path):
+    project = tmp_path / "p"
+    _ac14_project(project)
+    for position in range(225, 298):  # export frames: only Y 0-31 and 224-255 (bands 0 and 7)
+        y = np.where(_gradient()[0] < 128, 10.0, 240.0)
+        _save_gray(project / "render" / f"{_name(position)}.jpg", y)
+    review.vis_ac14(project=project, frames=(225, 240))
+    rows = _rows(project)
+    assert len(rows) == 16 * 3 * 7
+    band = {int(r["band"]): r for r in rows if r["source"] == "export" and r["position"] == "230"}
+    assert band[1]["value"] == "" and band[4]["value"] == "" and band[7]["value"] != ""
+
+
+def test_ac14_frames_option_and_errors(review, tmp_path, capsys):
+    assert review.main(["UI-AC11", "--frames", "1,2"]) == 2
+    assert "UI-AC11 takes no --frames." in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="needs --project"):
+        review.main(["VIS-AC14"])
+    with pytest.raises(SystemExit, match="frames.csv is missing"):
+        review.main(["VIS-AC14", "--project", str(tmp_path / "none")])
+    project = tmp_path / "p"
+    _ac14_project(project, positions=range(225, 230))
+    assert review.main(["VIS-AC14", "--project", str(project), "--frames", "226,228"]) == 0
+    assert {int(r["position"]) for r in _rows(project)} == {226, 227, 228}
+    (project / "render" / f"{_name(227)}.jpg").unlink()
+    with pytest.raises(SystemExit, match=f"{_name(227)}.jpg is missing"):
+        review.vis_ac14(project=project, frames=(225, 229))
+    assert review.main(["VIS-AC14", "--frames", "5"]) == 2
+
+
+def test_ac14_shape_mismatch(review, tmp_path):
+    project = tmp_path / "p"
+    _ac14_project(project, positions=range(225, 228))
+    _save_gray(project / "preview" / f"{_name(226)}.jpg", np.zeros((32, 48)))
+    with pytest.raises(SystemExit, match="preview frame of position 226"):
+        review.vis_ac14(project=project, frames=(225, 227))
+
+
+def _export_project(project, size=(1200, 700), flicker=None):
+    """298 export frames of `size`; `flicker` maps a position to a grey-level offset."""
+    (project / "render").mkdir(parents=True)
+    lines = ["position,file"]
+    ramp = np.linspace(20, 230, size[0])
+    for position in range(298):
+        lines.append(f"{position},{_name(position)}.jpg")
+        y = np.tile(ramp, (size[1], 1)) + (flicker or {}).get(position, 0)
+        _save_gray(project / "render" / f"{_name(position)}.jpg", y)
+    (project / "frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_candidate_registered_and_fits_on_960_copies(review, tmp_path, monkeypatch):
+    assert "导出帧拟合" in review.CANDIDATES
+    import lapse.core.visual as visual
+
+    project = tmp_path / "p"
+    _export_project(project, flicker={260: 12})
+    real = visual.fit_lut
+    shapes = []
+
+    def spy(window, k, *args, **kwargs):
+        shapes.extend(f.shape for f in window)
+        return real(window, k, *args, **kwargs)
+
+    monkeypatch.setattr(visual, "fit_lut", spy)
+    stems = review._vis_ac7_frames(project)
+    paths = review.CANDIDATES["导出帧拟合"](project, stems)
+    assert len(paths) == 73 and all(
+        p.parent == project / "render" / "lut-export-fit" for p in paths
+    )
+    assert len(list((project / "render" / "lut-export-fit").glob("*.jpg"))) == 73
+    assert shapes and all(max(s[:2]) == 960 for s in shapes)
+    with Image.open(paths[0]) as im:
+        assert im.size == (1200, 700)
+
+    # Frame 260 carries +12 against its neighbours; the fit pulls it back towards them.
+    def mean(position, folder):
+        with Image.open(project / folder / f"{_name(position)}.jpg") as im:
+            return np.asarray(im, float).mean()
+
+    assert abs(mean(260, "render") - mean(259, "render")) > 10
+    gap = abs(mean(260, "render/lut-export-fit") - mean(259, "render/lut-export-fit"))
+    assert gap < 4
+    assert not (project / "render" / "lut").exists()
+
+
+def test_default_candidate_makes_a_third_column(review, renderer):
+    out = review.vis_ac7()
+    assert _probe(out / "comparison.mp4")["width"] == 3 * SIZE[0]
+    frame = _decode(out / "comparison.mp4", 0)
+    assert frame[:LABEL_BAND, 2 * SIZE[0] :].max() > 200
