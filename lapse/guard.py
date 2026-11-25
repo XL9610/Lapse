@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
@@ -36,6 +37,8 @@ _footage_dirs: tuple[Path, ...] | None = None
 
 _POLL_SECONDS = 0.05
 _TERMINATE_SECONDS = 5
+_RETRY_INTERVAL = 0.05
+_RETRY_LIMIT = 1.0
 
 
 class FootageWriteError(PermissionError):
@@ -178,13 +181,25 @@ def make_dir(target: PathArg, *, parents: bool = False, exist_ok: bool = False) 
     return resolved
 
 
+def _retry_busy[T](operation: Callable[[], T]) -> T:
+    """PRJ-R8: call `operation`, retrying a PermissionError every 50 ms for up to 1 s."""
+    deadline = time.monotonic() + _RETRY_LIMIT
+    while True:
+        try:
+            return operation()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(_RETRY_INTERVAL)
+
+
 def move(src: PathArg, dst: PathArg) -> Path:
     """Move `src` to `dst`, which must not exist yet, after both are checked."""
     src_resolved = _check_source(src)
     dst_resolved = check_write(dst)
     if dst_resolved.exists():
         raise FileExistsError(f"refusing to move onto {dst_resolved}: it already exists")
-    shutil.move(src_resolved, dst_resolved)
+    _retry_busy(lambda: shutil.move(src_resolved, dst_resolved))
     return dst_resolved
 
 
@@ -192,7 +207,7 @@ def replace(src: PathArg, dst: PathArg) -> Path:
     """Rename `src` to `dst`, overwriting it atomically, after both are checked."""
     src_resolved = _check_source(src)
     dst_resolved = check_write(dst)
-    os.replace(src_resolved, dst_resolved)
+    _retry_busy(lambda: os.replace(src_resolved, dst_resolved))
     return dst_resolved
 
 

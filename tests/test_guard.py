@@ -9,6 +9,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -994,3 +995,123 @@ def test_scanner_passes_reads_and_non_filesystem_calls(snippet):
 
 def test_scanner_reports_file_and_line():
     assert scan_source('x = 1\nPath("x").unlink()\n', "lapse/core/a.py") == ["lapse/core/a.py:2"]
+
+
+class _Flaky:
+    """Stub for os.replace / shutil.move: raises `errors` in turn, then succeeds."""
+
+    def __init__(self, errors):
+        self.errors = list(errors)
+        self.calls = 0
+
+    def __call__(self, *args, **kwargs):
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+
+
+class _FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    fake = _FakeClock()
+    monkeypatch.setattr(guard.time, "monotonic", fake.monotonic)
+    monkeypatch.setattr(guard.time, "sleep", fake.sleep)
+    return fake
+
+
+def _retry_cases(monkeypatch, stub, name):
+    """The guard operation named `name` with its underlying call replaced by `stub`."""
+    if name == "replace":
+        monkeypatch.setattr(os, "replace", stub)
+        return replace
+    monkeypatch.setattr(shutil, "move", stub)
+    return move
+
+
+@pytest.mark.parametrize("name", ["replace", "move"])
+def test_retry_succeeds_after_two_permission_errors(ready, monkeypatch, clock, name):
+    """PRJ-AC10: two PermissionErrors then success returns the destination."""
+    _, project = ready
+    stub = _Flaky([PermissionError("busy"), PermissionError("busy")])
+    operation = _retry_cases(monkeypatch, stub, name)
+    (project / "src.bin").write_bytes(b"s")
+    result = operation(project / "src.bin", project / "dst.bin")
+    assert result == (project / "dst.bin").resolve()
+    assert stub.calls == 3
+
+
+@pytest.mark.parametrize("name", ["replace", "move"])
+def test_retry_gives_up_after_one_second(ready, monkeypatch, clock, name):
+    """PRJ-AC10: a persistent PermissionError is re-raised after about 1 s."""
+    _, project = ready
+    error = PermissionError("busy")
+    stub = _Flaky([error] * 1000)
+    operation = _retry_cases(monkeypatch, stub, name)
+    (project / "src.bin").write_bytes(b"s")
+    with pytest.raises(PermissionError) as raised:
+        operation(project / "src.bin", project / "dst.bin")
+    assert raised.value is error
+    assert stub.calls > 5
+    assert clock.now == pytest.approx(1.0, abs=0.06)
+
+
+@pytest.mark.parametrize("name", ["replace", "move"])
+def test_retry_not_called_for_footage_destination(ready, monkeypatch, clock, name):
+    """PRJ-AC10: a refused destination never reaches the underlying call."""
+    footage, project = ready
+    stub = _Flaky([])
+    operation = _retry_cases(monkeypatch, stub, name)
+    (project / "src.bin").write_bytes(b"s")
+    with pytest.raises(FootageWriteError):
+        operation(project / "src.bin", footage / "new.bin")
+    assert stub.calls == 0
+
+
+@pytest.mark.parametrize("name", ["replace", "move"])
+def test_retry_ignores_other_errors(ready, monkeypatch, clock, name):
+    """PRJ-AC10: an error other than PermissionError is not retried."""
+    _, project = ready
+    stub = _Flaky([FileNotFoundError("gone")])
+    operation = _retry_cases(monkeypatch, stub, name)
+    (project / "src.bin").write_bytes(b"s")
+    with pytest.raises(FileNotFoundError):
+        operation(project / "src.bin", project / "dst.bin")
+    assert stub.calls == 1
+    assert clock.now == 0.0
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows-only: only Windows refuses to replace a file another handle holds open",
+)
+def test_replace_waits_for_open_handle(ready):
+    """PRJ-AC10: replace onto a file held open for 0.2 s succeeds once it is closed."""
+    _, project = ready
+    target = project / "target.bin"
+    target.write_bytes(b"old")
+    (project / "new.bin").write_bytes(b"new")
+    opened = threading.Event()
+
+    def hold():
+        with open(target, "rb"):
+            opened.set()
+            time.sleep(0.2)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    opened.wait()
+    try:
+        replace(project / "new.bin", target)
+    finally:
+        thread.join()
+    assert target.read_bytes() == b"new"
