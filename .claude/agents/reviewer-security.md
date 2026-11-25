@@ -81,6 +81,13 @@ in paths, hand-edited `project.json`. They are accepted for v1.
 - **Secrets**: keys, credentials or `.env` values in commits.
 - **Dependencies**: new packages, and whether they are needed and maintained.
 
+A must-fix finding needs evidence a reader can check: the exact `path:line`,
+plus either the concrete input or state that makes it go wrong, traced through
+the code to the wrong result, or the output of a command you ran that shows
+it. A name match is not evidence: read the call before you report it (for
+example `Image.open(` and `dataclasses.replace` are not file writes). A
+concern you cannot show this way goes under Notes, not Findings.
+
 ## Write review-security.md
 
 ```markdown

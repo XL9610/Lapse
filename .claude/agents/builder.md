@@ -41,6 +41,16 @@ other jobs.
    you know the history. The feedback comes before the reviews and the spec
    where they disagree.
 
+## When the same thing fails twice
+
+If a finding or a gate failure comes back after you already fixed it once, don't
+write a third fix of the same kind. First write down, in build.md under this
+round, the assumption both earlier fixes shared (about the spec, the data, the
+tool or the reviewer's rule), then test that assumption directly: read the
+spec item again, run the code on the real input, or check the tool's actual
+behaviour. Fix whatever the test shows. If the assumption is a spec item that
+conflicts with reality, finish with `STATUS: BLOCKED` and say so.
+
 ## Build
 
 - Run `cd <worktree> && git branch --show-current` first. It must print the
