@@ -8,6 +8,10 @@ LUT-corrected frames in `render/lut/` (VIS-R7), through `lapse.guard`; `render/<
 never changed in place, because a re-run would apply the LUT twice. The stored export size is the
 landscape preset; the MP4 is portrait (width and height swapped) when the first rendered frame is
 taller than wide (EXP-R4), and the LUT frames keep the rendered frames' pixel size.
+
+On an existing project the stored clip range, level and export settings are kept; only the options
+given on the command line change them, and they are saved back. A new project gets the `Project`
+defaults (level 100, 1080p, 30 fps, CRF 18, lightcraft). `__main__` prints every line as UTF-8.
 """
 
 import copy
@@ -46,18 +50,21 @@ SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
 
 @dataclass(frozen=True)
 class RunOptions:
-    """The parsed arguments of `run`; the three paths are already absolute."""
+    """The parsed arguments of `run`; the three paths are already absolute.
+
+    `None` in `clip_range`, `level`, `resolution`, `fps`, `crf` or `engine` keeps the stored value.
+    """
 
     footage: Path
     project: Path
     output: Path
     clip_range: tuple[int, int] | None = None
-    level: int = 100
+    level: int | None = None
     deflicker: str = "auto"
-    resolution: str = "1080p"
-    fps: int = 30
-    crf: int = 18
-    engine: str = "lightcraft"
+    resolution: str | None = None
+    fps: int | None = None
+    crf: int | None = None
+    engine: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,7 +168,7 @@ class _Run:
             assert report.suggested is not None
             suggested = report.suggested
         self.suggested = suggested
-        set_clip_range(self.project, o.clip_range or suggested, count)
+        set_clip_range(self.project, o.clip_range or self.project.clip_range or suggested, count)
         self.store()
         return (
             f"{count} 帧,间隙 {len(gaps)} 处,杂散帧 {len(stray)} 帧,"
@@ -214,7 +221,8 @@ class _Run:
 
     def transition(self) -> str:
         o, project = self.options, self.project
-        project.level = LevelSettings(enabled=o.level > 0, strength=float(o.level))
+        if o.level is not None:
+            project.level = LevelSettings(enabled=o.level > 0, strength=float(o.level))
         project.workflow.set_input(Change.LEVEL, (project.level.enabled, project.level.strength))
         self.frames = build_frames(
             self.folder, project, self.names, self.lum, self.exposure, runner=self.runner
@@ -262,19 +270,23 @@ class _Run:
 
     def export(self) -> str:
         o, project = self.options, self.project
-        if o.engine == "fallback":
+        if (o.engine or project.export.engine) == "fallback":
             raise NotImplementedError("fallback 渲染尚未实现 (EXP-R8)")
-        size = SIZES[o.resolution]
+        given = {
+            "size": SIZES[o.resolution] if o.resolution else None,
+            "fps": o.fps,
+            "crf": o.crf,
+            "engine": o.engine,
+        }
         update_export_settings(
             project,
-            size=size,
-            fps=o.fps,
-            crf=o.crf,
             apply_deflicker=self.deflicker_ran,
-            engine=o.engine,
             output=str(o.output),
+            **{key: value for key, value in given.items() if value is not None},
         )
         self.store()
+        export = project.export
+        size = export.size
         render_export_frames(self.folder, project, self.frames, runner=self.runner)
         render_dir = self.folder / "render"
         stems = [Path(f.file).stem for f in self.frames]
@@ -292,7 +304,7 @@ class _Run:
                 corrected.append(target)
             files = corrected
         width, height = output_size(files[0], size)
-        encode_mp4(files, o.output, width=width, height=height, fps=o.fps, crf=o.crf)
+        encode_mp4(files, o.output, width=width, height=height, fps=export.fps, crf=export.crf)
         return f"{len(files)} 帧 -> {o.output}"
 
 

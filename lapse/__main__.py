@@ -3,7 +3,10 @@
 `python -m lapse run FOOTAGE --project PROJECT -o OUT.mp4` runs the seven workflow steps with no
 UI (WF-R7); see `lapse.headless`. Options: `--range FIRST,LAST`, `--level 0-100`,
 `--deflicker {auto,on,off}`, `--resolution {1080p,4k}`, `--fps {24,25,30}`, `--crf 14-28`,
-`--engine {lightcraft,fallback}`. Exit status: 0 success, 1 a step failed, 2 bad arguments.
+`--engine {lightcraft,fallback}`. Options left out keep an existing project's stored values (a new
+project gets level 100, 1080p, 30 fps, CRF 18, lightcraft); given ones override and are saved.
+`main` forces stdout and stderr to UTF-8 whatever the locale.
+Exit status: 0 success, 1 a step failed, 2 bad arguments.
 """
 
 import argparse
@@ -45,22 +48,24 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--project", required=True, help="project folder (created if missing)")
     run.add_argument("-o", dest="output", required=True, help="output MP4")
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
-    run.add_argument("--level", type=_level, default=100, metavar="0-100")
+    run.add_argument("--level", type=_level, metavar="0-100")
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default="auto")
-    run.add_argument("--resolution", choices=tuple(SIZES), default="1080p")
-    run.add_argument("--fps", type=int, choices=FRAME_RATES, default=30)
+    run.add_argument("--resolution", choices=tuple(SIZES))
+    run.add_argument("--fps", type=int, choices=FRAME_RATES)
     run.add_argument(
         "--crf",
         type=int,
         choices=range(CRF_HIGH_QUALITY, CRF_LOW_QUALITY + 1),
-        default=18,
         metavar=f"{CRF_HIGH_QUALITY}-{CRF_LOW_QUALITY}",
     )
-    run.add_argument("--engine", choices=ENGINES, default="lightcraft")
+    run.add_argument("--engine", choices=ENGINES)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     load_env_local()
     args = _parser().parse_args(argv)
     if args.command != "run":
