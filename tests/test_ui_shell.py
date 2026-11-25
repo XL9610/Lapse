@@ -22,7 +22,27 @@ def sample(words: tuple[str, ...]) -> dict:
         {"step": n, "name": f"步骤{n}", "state": word, "detail": "X" if n == 3 else ""}
         for n, word in enumerate(words, start=1)
     ]
-    return {"project": None, "steps": steps}
+    return {"project": None, "steps": steps, "recent": [], "notice": None}
+
+
+def with_project(state: dict) -> dict:
+    info = {"name": "p", "footage": "f", "frame_count": 9, "clip_range": None, "caption": "9 帧"}
+    return {**state, "project": info}
+
+
+def wait(app, seconds: float) -> None:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+
+
+def evaluate(app, window, script: str):
+    got: list = []
+    window.view.page().runJavaScript(script, got.append)
+    deadline = time.monotonic() + 5
+    while not got and time.monotonic() < deadline:
+        app.processEvents()
+    return got[0] if got else None
 
 
 def read(app, window, expected: int) -> list:
@@ -50,13 +70,46 @@ def test_toolbar_shows_pushed_states():
     window = MainWindow()
     first = (*STATES, "可用")
     second = ("过期", "不需要", "未配置", "运行中", "已完成", "可用", "过期")
-    window.state_changed.emit(sample(first))
+    window.state_changed.emit(with_project(sample(first)))
     window.show()
     shown = read(app, window, 0)
     assert [(n, state) for n, state, _ in shown] == list(enumerate(first, start=1))
     assert all(has_text for _, _, has_text in shown[:6])
-    window.state_changed.emit(sample(second))
+    window.state_changed.emit(with_project(sample(second)))
     shown = read(app, window, 3)
     assert [(n, state) for n, state, _ in shown] == list(enumerate(second, start=1))
     window.close()
     assert Path(window.view.url().toLocalFile()).name == "index.html"
+
+
+def test_no_project_hides_steps_and_menu_is_outside_glass():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.state_changed.emit(sample(("可用",) * 7))
+    window.show()
+    wait(app, 1.5)
+    steps = json.loads(
+        evaluate(
+            app,
+            window,
+            "JSON.stringify(Array.from(document.querySelectorAll('[data-step]'))"
+            ".map(e => [Number(e.dataset.step), e.disabled]))",
+        )
+    )
+    assert steps == [[7, True]]
+    window.state_changed.emit(with_project(sample(("可用",) * 7)))
+    wait(app, 0.5)
+    evaluate(app, window, "document.querySelector('.name').click()")
+    wait(app, 0.5)
+    inside = evaluate(
+        app,
+        window,
+        "(() => { const m = document.querySelector('[role=menu]');"
+        " return m !== null && m.parentElement.closest('.glass') === null; })()",
+    )
+    assert inside is True
+    window.close()

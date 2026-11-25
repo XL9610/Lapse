@@ -1,8 +1,9 @@
 """Entry point: `uv run lapse` or `python -m lapse`.
 
 `python -m lapse ui` opens the workbench window (`lapse.app`: a QWebEngine view of `lapse/web/`
-fed with the JSON state of `lapse.ui_state`). It takes no arguments and shows the no-project state;
-PySide6 is imported only on that path. The shell has no actions yet.
+fed with the JSON state of `lapse.ui_state`). It takes no arguments and starts with no project; the
+project menu opens, creates and re-opens projects (`lapse.ui_session`). PySide6 is imported only
+on that path.
 
 `python -m lapse run FOOTAGE --project PROJECT -o OUT.mp4` runs the seven workflow steps with no
 UI (WF-R7); see `lapse.headless`. Options: `--range FIRST,LAST`, `--level 0-100`,

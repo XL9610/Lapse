@@ -56,7 +56,7 @@ body {
 }
 
 .glass {
-  background: rgba(24, 24, 27, 0.62);
+  background: rgba(24, 24, 27, 0.74);
   backdrop-filter: blur(34px) saturate(1.8);
   -webkit-backdrop-filter: blur(34px) saturate(1.8);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.07),
@@ -113,6 +113,9 @@ body {
 }
 
 .title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 17px;
   line-height: 22px;
   font-weight: 600;
@@ -122,7 +125,38 @@ body {
   font-size: 12px;
   line-height: 16px;
   color: var(--text-secondary);
-  margin-top: 2px;
+}
+
+.head {
+  position: relative;
+}
+
+.title svg {
+  color: var(--text-secondary);
+}
+
+.lg .name {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 5px 10px;
+  margin: 0 -10px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 120ms ease-out;
+}
+
+.lg .name:hover,
+.lg .name[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.lg .name:active {
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .rule {
@@ -171,6 +205,21 @@ body {
   color: var(--text-label);
 }
 
+.step {
+  padding: 0 8px;
+  margin: 0 -8px;
+  border-radius: 10px;
+  transition: background-color 120ms ease-out;
+}
+
+.step:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.step:active {
+  background: rgba(255, 255, 255, 0.1);
+}
+
 .step:hover .lbl {
   color: #ffffff;
 }
@@ -216,8 +265,9 @@ body {
 }
 
 .lg .export,
-.lg .pill {
-  height: 30px;
+.lg .pb,
+.lg .sb {
+  height: 32px;
   padding: 0 18px;
   border: none;
   border-radius: 999px;
@@ -230,18 +280,202 @@ body {
 }
 
 .lg .export,
-.lg .pill-light {
+.lg .pb {
   background: var(--text);
   color: var(--pill-ink);
+  transition: background-color 120ms ease-out;
+}
+
+.lg .export:hover:not(:disabled),
+.lg .pb:hover {
+  background: #ffffff;
+}
+
+.lg .export:active:not(:disabled),
+.lg .pb:active {
+  background: #d4d4d2;
+}
+
+.lg .export:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .export {
   justify-self: start;
 }
 
-.lg .pill-outline {
+.lg .sb {
+  padding: 0 16px;
+  font-weight: 500;
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--ring);
+  transition: background-color 120ms ease-out;
+}
+
+.lg .sb:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.lg .sb:active {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.none {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 112px;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.none-title {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.none-hint {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-muted);
+}
+
+.lg .kc {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: #d4d4d8;
+}
+
+/* The top-level layer on <body> (UI-R12): menus and the notice, outside every glass container. */
+.layer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  background: transparent;
+}
+
+.scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.menu {
+  position: absolute;
+  width: 272px;
+  border-radius: 16px;
+  padding: 6px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lg .mi {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 120ms ease-out;
+}
+
+.lg .mi:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.lg .mi:active {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.grow {
+  flex: 1;
+}
+
+.lg .ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.mh {
+  padding: 4px 10px 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.empty {
+  padding: 6px 10px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.notice {
+  position: absolute;
+  left: 50%;
+  top: 112px;
+  transform: translateX(-50%);
+  max-width: 640px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 18px;
+  border-radius: 16px;
+  pointer-events: auto;
+}
+
+.lg .notice .text {
+  white-space: normal;
+}
+
+.lg .close {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+.lg .close:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.lg .close:active {
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .side {

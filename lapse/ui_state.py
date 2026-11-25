@@ -13,7 +13,8 @@ not needed 不需要, done 已完成, anything else 可用. With no project open
 """
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
+from pathlib import Path
 from typing import Any
 
 from lapse.core.project import Project
@@ -30,6 +31,7 @@ STEP_NAMES = (
     "渲染导出…",
 )
 LIGHTCRAFT_STEPS = frozenset({3, 4, 5})
+RECENT_LIMIT = 8
 STATES = ("可用", "运行中", "已完成", "过期", "不需要", "未配置")
 
 
@@ -49,6 +51,16 @@ def _step_state(
     return "可用", ""
 
 
+def caption(frame_count: int | None, clip_range: tuple[int, int] | None) -> str:
+    """UI-R14: "N 帧 · 剪辑 A–B" with N the frames in the clip and 4-digit absolute numbers."""
+    if frame_count is None:
+        return ""
+    if clip_range is None:
+        return f"{frame_count} 帧"
+    first, last = clip_range
+    return f"{last - first + 1} 帧 · 剪辑 {first:04d}–{last:04d}"
+
+
 def build_state(
     project: Project | None,
     lightcraft: LightCraftConfig,
@@ -56,8 +68,14 @@ def build_state(
     *,
     name: str = "",
     frame_count: int | None = None,
+    recent: Sequence[str] = (),
+    notice: str | None = None,
 ) -> dict[str, Any]:
-    """The state for the page. `name` and `frame_count` describe the open project's header line."""
+    """The state for the page. `name` and `frame_count` describe the open project's header line.
+
+    `recent` is the recent project paths, newest first (at most 8 are kept). `notice` is the text
+    of a refused open (UI-R11), or None.
+    """
     workflow = Workflow() if project is None else project.workflow
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
@@ -70,8 +88,10 @@ def build_state(
             "footage": str(project.footage),
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
+            "caption": caption(frame_count, project.clip_range),
         }
-    return {"project": info, "steps": steps}
+    entries = [{"name": Path(path).name, "path": str(path)} for path in recent[:RECENT_LIMIT]]
+    return {"project": info, "steps": steps, "recent": entries, "notice": notice}
 
 
 def state_json(state: dict[str, Any]) -> str:
