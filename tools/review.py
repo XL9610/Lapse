@@ -1,9 +1,10 @@
 """Produce the artifact for one [人工] acceptance item (spec/00-overview.md §6 rule 3).
 
-    uv run python tools/review.py <acceptance id> [--crop x,y,w,h]     e.g. VIS-AC7
+    uv run python tools/review.py <acceptance id> [--crop x,y,w,h] [--project DIR]  e.g. VIS-AC7
 
 `--crop` is the region of the rendered frame, in pixels, that a comparison recipe also writes at
-native size (TR-AC7); the recipe has a default centre region.
+native size (TR-AC7, VIS-AC7); the recipe has a default region. `--project` is a project folder
+that VIS-AC7 reuses (cached metering, previews, renders) and writes its `comparison` folder into.
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -102,6 +103,94 @@ def tr_ac7(crop: CropRegion | None = None) -> Path:
 RECIPES["TR-AC7"] = tr_ac7
 
 
+VIS_AC7_CROP: CropRegion = (0, 1280, 1080, 640)  # the dark city area, bottom of the 1080x1920 frame
+CANDIDATES: dict[str, Callable[[Path, list[str]], list[Path]]] = {}
+VIS_AC7_RANGE = (225, 297)
+
+
+def _vis_ac7_frames(project_dir: Path) -> list[str]:
+    """The render names of positions 225 to 297, in `frames.csv` order."""
+    import csv
+
+    path = project_dir / "frames.csv"
+    if not path.is_file():
+        raise SystemExit(f"VIS-AC7: {path} is missing (the run did not reach step 4)")
+    first, last = VIS_AC7_RANGE
+    rows = {}
+    for row in csv.DictReader(path.read_text(encoding="utf-8").splitlines()):
+        if first <= int(row["position"]) <= last:
+            rows[int(row["position"])] = Path(row["file"]).stem
+    if sorted(rows) != list(range(first, last + 1)):
+        raise SystemExit(f"VIS-AC7: frames.csv lacks positions {first} to {last}")
+    return [rows[position] for position in range(first, last + 1)]
+
+
+def vis_ac7_compare(
+    project_dir: Path,
+    crop: CropRegion,
+    candidates: dict[str, Callable[[Path, list[str]], list[Path]]],
+    out_dir: Path,
+) -> Path:
+    """Encode the 去闪前 / 去闪后 (and candidate) videos of frames 225-297 of a finished project."""
+    from lapse.export import ExportError, encode_comparison
+    from lapse.guard import make_dir
+
+    stems = _vis_ac7_frames(project_dir)
+    before = [project_dir / "render" / f"{stem}.jpg" for stem in stems]
+    after = [project_dir / "render" / "lut" / f"{stem}.jpg" for stem in stems]
+    for frame in before + after:
+        if not frame.is_file():
+            raise SystemExit(f"VIS-AC7: {frame} is missing (was the deflicker step run?)")
+    versions = [("去闪前", before), ("去闪后", after)]
+    versions += [(name, list(find(project_dir, stems))) for name, find in candidates.items()]
+    make_dir(out_dir, exist_ok=True)
+    try:
+        files = encode_comparison(versions, fps=25, out_dir=out_dir, crop=crop, slow_factor=None)
+    except ValueError as error:
+        raise SystemExit(f"VIS-AC7: cannot encode the comparison: {error}") from None
+    for key, path in files.items():
+        print(f"VIS-AC7 {key}: {path}")
+    slow_dir = out_dir / "slow"
+    try:
+        make_dir(slow_dir, exist_ok=True)
+        slow = encode_comparison(versions, fps=25, out_dir=slow_dir, slow_factor=5)
+        print(f"VIS-AC7 slow: {slow['slow']}")
+    except (ExportError, ValueError) as error:
+        print(f"VIS-AC7 slow version failed, full and crop are kept: {error}")
+    return out_dir
+
+
+def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path:
+    """Run the pipeline once with deflicker on and compare render/ with render/lut/ (VIS-AC7)."""
+    from lapse.env import load_env_local
+    from lapse.headless import RunOptions, run_headless
+
+    load_env_local()
+    footage = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
+    if not footage:
+        raise SystemExit("VIS-AC7 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
+    if project is None:
+        work = Path(tempfile.mkdtemp(prefix="lapse-vis-ac7-"))
+        project_dir = work / "project"
+        out_dir = work / "comparison"
+    else:
+        work = project_dir = Path(project).resolve()
+        out_dir = project_dir / "comparison"
+    run_headless(
+        RunOptions(
+            footage=Path(footage).resolve(),
+            project=project_dir,
+            output=work / "vis-ac7.mp4",
+            clip_range=(0, 297),
+            deflicker="on",
+        )
+    )
+    return vis_ac7_compare(project_dir, crop or VIS_AC7_CROP, CANDIDATES, out_dir)
+
+
+RECIPES["VIS-AC7"] = vis_ac7
+
+
 def _crop(text: str) -> CropRegion:
     try:
         x, y, w, h = (int(part) for part in text.split(","))
@@ -153,6 +242,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="review.py", add_help=False)
     parser.add_argument("key")
     parser.add_argument("--crop", type=_crop)
+    parser.add_argument("--project", type=Path)
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -170,6 +260,11 @@ def main(argv: list[str]) -> int:
             print(f"{key} takes no --crop.")
             return 2
         kwargs["crop"] = args.crop
+    if args.project is not None:
+        if "project" not in inspect.signature(recipe).parameters:
+            print(f"{key} takes no --project.")
+            return 2
+        kwargs["project"] = args.project
     print(f"{key}: {recipe(**kwargs)}")
     return 0
 
