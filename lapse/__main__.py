@@ -1,4 +1,8 @@
-"""Entry point: `uv run lapse` or `python -m lapse`. The workbench is not built yet.
+"""Entry point: `uv run lapse` or `python -m lapse`.
+
+`python -m lapse ui` opens the workbench window (`lapse.app`: a QWebEngine view of `lapse/web/`
+fed with the JSON state of `lapse.ui_state`). It takes no arguments and shows the no-project state;
+PySide6 is imported only on that path. The shell has no actions yet.
 
 `python -m lapse run FOOTAGE --project PROJECT -o OUT.mp4` runs the seven workflow steps with no
 UI (WF-R7); see `lapse.headless`. Options: `--range FIRST,LAST`, `--level 0-100`,
@@ -127,6 +131,7 @@ def _parser() -> argparse.ArgumentParser:
     status = commands.add_parser("status", help="show the step states of a project (read-only)")
     status.add_argument("project", help="project folder")
     status.add_argument("--json", action="store_true", help="print one JSON object")
+    commands.add_parser("ui", help="open the workbench window")
     commands.add_parser("mcp", help="serve the tools status, run, cancel, scores, frame over stdio")
     return parser
 
@@ -203,8 +208,12 @@ def main(argv: list[str] | None = None) -> int:
 
         serve()
         return 0
+    if args.command == "ui":
+        from lapse.app import run_ui
+
+        return run_ui()
     if args.command != "run":
-        print(f"lapse {__version__}: the workbench is not implemented yet (see spec/).")
+        parser.print_help()
         return 0
     options = RunOptions(
         footage=Path(args.footage).resolve(),

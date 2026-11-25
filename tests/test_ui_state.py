@@ -1,0 +1,153 @@
+"""UI-AC9: the Qt-free UI state and the front-end files (UI-R1, UI-R1a, UI-R2, UI-R7)."""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from lapse.core.project import Project
+from lapse.core.workflow import Change
+from lapse.lightcraft import LightCraftConfig
+from lapse.ui_state import STATES, build_state, state_json
+
+WEB = Path(__file__).resolve().parent.parent / "lapse" / "web"
+CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+UNCONFIGURED = LightCraftConfig(
+    cli=None, app=None, missing=("LAPSE_LIGHTCRAFT_CLI", "LAPSE_LIGHTCRAFT_APP")
+)
+BANNED = ("源亮度", "视觉层", "圣杯", "未实现")
+
+
+def project(**fields) -> Project:
+    return Project(footage=Path("footage"), **fields)
+
+
+def states(state) -> list[str]:
+    return [s["state"] for s in state["steps"]]
+
+
+def check_complete(state) -> None:
+    assert [s["step"] for s in state["steps"]] == [1, 2, 3, 4, 5, 6, 7]
+    assert all(s["state"] in STATES for s in state["steps"])
+    assert all(isinstance(s["detail"], str) for s in state["steps"])
+    state_json(state)
+
+
+def test_complete_state_for_several_situations():
+    opened = project(clip_range=(3, 90))
+    done = project()
+    done.workflow.complete(1)
+    done.workflow.mark_not_needed(6)
+    for state in (
+        build_state(None, CONFIGURED),
+        build_state(None, UNCONFIGURED),
+        build_state(opened, CONFIGURED, name="p", frame_count=100),
+        build_state(done, UNCONFIGURED, {2}),
+    ):
+        check_complete(state)
+    assert build_state(None, CONFIGURED)["project"] is None
+    info = build_state(opened, CONFIGURED, name="p", frame_count=100)["project"]
+    assert info == {"name": "p", "footage": "footage", "frame_count": 100, "clip_range": [3, 90]}
+
+
+def test_equal_inputs_give_identical_text():
+    def make():
+        p = project(clip_range=(1, 5))
+        p.workflow.complete(4)
+        return build_state(p, UNCONFIGURED, [3], name="x", frame_count=9)
+
+    assert state_json(make()) == state_json(make())
+
+
+def test_no_project_states():
+    assert states(build_state(None, CONFIGURED)) == ["可用"] * 7
+    assert states(build_state(None, UNCONFIGURED)) == [
+        "可用",
+        "可用",
+        "未配置",
+        "未配置",
+        "未配置",
+        "可用",
+        "可用",
+    ]
+
+
+def test_all_six_states():
+    p = project()
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    p.workflow.complete(1)
+    p.workflow.complete(4)
+    p.workflow.mark_not_needed(6)
+    p.workflow.set_input(Change.KEYFRAMES, ["a", "b"])
+    assert states(build_state(p, CONFIGURED, {2})) == [
+        "已完成",
+        "运行中",
+        "可用",
+        "过期",
+        "可用",
+        "不需要",
+        "可用",
+    ]
+    assert states(build_state(p, UNCONFIGURED))[2:5] == ["未配置"] * 3
+
+
+def test_lightcraft_detail_and_stale_propagation():
+    steps = build_state(project(), UNCONFIGURED)["steps"]
+    for step in steps:
+        if step["step"] in (3, 4, 5):
+            assert step["detail"] == "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"
+        else:
+            assert step["detail"] == ""
+    assert "未配置" not in states(build_state(project(), CONFIGURED))
+    p = project()
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    for step in (4, 5, 6):
+        p.workflow.complete(step)
+    assert states(build_state(p, CONFIGURED))[3:6] == ["已完成"] * 3
+    p.workflow.set_input(Change.KEYFRAMES, ["b"])
+    assert states(build_state(p, CONFIGURED))[3:6] == ["过期"] * 3
+
+
+def test_importing_ui_state_does_not_import_pyside6():
+    code = "import lapse.ui_state, sys; print('PySide6' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
+    code = "import lapse.__main__, sys; print('PySide6' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
+
+
+def test_index_html_uses_file_references_only():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)
+    assert not re.search(r"<script[^>]*\bsrc=[^>]*>\s*[^<\s]", html)
+    assert "<style" not in html and "style=" not in html and "data:" not in html
+    refs = re.findall(r'<script[^>]*\bsrc="([^"]+)"', html) + re.findall(
+        r'<link[^>]*\bhref="([^"]+)"', html
+    )
+    assert refs
+    for ref in refs:
+        assert not ref.startswith(("/", "http")) and ":" not in ref
+        assert (WEB / ref).is_file(), ref
+    vendor = WEB / "vendor"
+    for name in ("react.production.min.js", "react-dom.production.min.js", "htm.umd.js"):
+        assert (vendor / name).is_file()
+    for name in ("LICENSE-react.txt", "LICENSE-react-dom.txt", "LICENSE-htm.txt", "VERSIONS.md"):
+        assert (vendor / name).is_file()
+
+
+def own_files():
+    for path in WEB.rglob("*"):
+        if path.is_file() and "vendor" not in path.relative_to(WEB).parts:
+            yield path
+
+
+def test_no_network_references_and_no_banned_words():
+    paths = list(own_files())
+    assert {p.name for p in paths} >= {"index.html", "app.js", "lapse.css"}
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"https?://", text), path
+        assert not any(word in text for word in BANNED), path
+    for path in (WEB / "vendor").glob("*.js"):
+        assert not any(word in path.read_text(encoding="utf-8") for word in BANNED), path
