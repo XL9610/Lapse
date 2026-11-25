@@ -1,6 +1,7 @@
 """MP4 export (spec 15): orientation-following centre crop (EXP-R4), H.264 encode (EXP-R5), atomic
 publish (EXP-R6), cleaning the project's render/ folder of intermediate frames (EXP-R7) and
-finding ffmpeg (EXP-R9).
+finding ffmpeg (EXP-R9). `encode_comparison` writes the side-by-side review videos of spec 00 §6
+rule 9 (full, crop and slow-motion).
 The one module that calls ffmpeg (OV-R3).
 
 The output is landscape when the first frame is at least as wide as it is tall, otherwise portrait
@@ -14,13 +15,14 @@ removes the staged frames, the staging folder and the temporary file. Every file
 the ffmpeg start go through `lapse.guard`.
 """
 
+import functools
 import os
 import secrets
 import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from lapse.guard import (
     PathArg,
@@ -31,6 +33,7 @@ from lapse.guard import (
     remove_link,
     replace,
     run,
+    save_image,
     write_bytes,
 )
 
@@ -223,3 +226,224 @@ def clean_render(project: PathArg) -> int:
     freed = _clear_folder(render)
     remove_dir(render)
     return freed
+
+
+# Review videos (spec 00 §6 rule 9).
+COMPARISON_LOOPS = 4
+COMPARISON_CRF = 18  # near visually lossless: the owner judges flicker, so no encoder artefacts
+LABEL_BAND = 48  # height in pixels of the version-name band above each column
+_NUMBER_SIZE = 24
+_BAND_COLOUR = (32, 32, 32)
+_CJK_FONTS = (
+    "msyh.ttc",
+    "msyh.ttf",
+    "simhei.ttf",
+    "simsun.ttc",
+    "NotoSansCJK-Regular.ttc",
+    "NotoSansCJKsc-Regular.otf",
+    "NotoSansSC-Regular.otf",
+    "wqy-microhei.ttc",
+    "PingFang.ttc",
+    "DejaVuSans.ttf",
+)
+
+
+@functools.cache
+def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """A font found by name through Pillow, preferring CJK ones, else Pillow's default."""
+    for name in _CJK_FONTS:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
+
+
+def _draw_text(draw: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, size: int, **kw) -> None:
+    try:
+        draw.text(xy, text, font=_font(size), **kw)
+    except UnicodeEncodeError:  # Pillow's bitmap font cannot draw these glyphs
+        draw.text(xy, text.encode("ascii", "replace").decode(), font=_font(size), **kw)
+
+
+def _compose(
+    images: Sequence[Image.Image],
+    names: Sequence[str],
+    number: int,
+    region: tuple[int, int, int, int],
+    canvas_size: tuple[int, int],
+) -> Image.Image:
+    """One side-by-side picture: name band above each column, frame number on the picture."""
+    x, y, w, h = region
+    canvas = Image.new("RGB", canvas_size, (0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    for column, (image, name) in enumerate(zip(images, names, strict=True)):
+        left = column * w
+        canvas.paste(image.convert("RGB").crop((x, y, x + w, y + h)), (left, LABEL_BAND))
+        draw.rectangle((left, 0, left + w - 1, LABEL_BAND - 1), fill=_BAND_COLOUR)
+        _draw_text(
+            draw, (left + w // 2, LABEL_BAND // 2), name, 28, fill=(255, 255, 255), anchor="mm"
+        )
+        label = str(number)
+        box = draw.textbbox((0, 0), label, font=_font(_NUMBER_SIZE))
+        pad = 4
+        draw.rectangle(
+            (left, LABEL_BAND, left + box[2] + 2 * pad, LABEL_BAND + box[3] + 2 * pad),
+            fill=(0, 0, 0),
+        )
+        _draw_text(draw, (left + pad, LABEL_BAND + pad), label, _NUMBER_SIZE, fill=(255, 255, 255))
+    return canvas
+
+
+def _comparison_args(ffmpeg: Path, rate: str, count: int, part: Path) -> list:
+    video_filter = (
+        "scale=iw:ih:out_color_matrix=bt709:out_range=tv,"
+        "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+    )
+    return [
+        ffmpeg,
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-framerate",
+        rate,
+        "-i",
+        "%06d.jpg",
+        "-frames:v",
+        str(count),
+        "-vf",
+        video_filter,
+        "-c:v",
+        "libx264",
+        "-crf",
+        str(COMPARISON_CRF),
+        "-pix_fmt",
+        "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-movflags",
+        "+faststart",
+        "-f",
+        "mp4",
+        part,
+    ]
+
+
+def _run_ffmpeg(ffmpeg: Path, rate: str, count: int, staging: Path, part: Path) -> None:
+    result = run(_comparison_args(ffmpeg, rate, count, part), outputs=[part, staging], cwd=staging)
+    if result.returncode != 0:
+        raise ExportError(
+            result.returncode, result.stderr.decode("utf-8", "replace").strip()[-500:]
+        )
+
+
+def _stage_comparison(
+    sources: Sequence[Sequence[Path]],
+    names: Sequence[str],
+    region: tuple[int, int, int, int],
+    staging: Path,
+) -> int:
+    """Write the looped composite pictures into `staging` and return how many there are."""
+    length = len(sources[0])
+    canvas_size = (region[2] * len(sources), LABEL_BAND + region[3])
+    canvas_size = (canvas_size[0] + canvas_size[0] % 2, canvas_size[1] + canvas_size[1] % 2)
+    for index in range(length):
+        images = [Image.open(fp=version[index]) for version in sources]
+        try:
+            canvas = _compose(images, names, index + 1, region, canvas_size)
+        finally:
+            for image in images:
+                image.close()
+        first = staging / f"{index + 1:06d}.jpg"
+        save_image(canvas, first, quality=95, subsampling=0)
+        data = first.read_bytes()
+        for loop in range(1, COMPARISON_LOOPS):
+            write_bytes(staging / f"{loop * length + index + 1:06d}.jpg", data)
+    return length * COMPARISON_LOOPS
+
+
+def encode_comparison(
+    versions: Sequence[tuple[str, Sequence[PathArg]]],
+    *,
+    fps: int,
+    out_dir: PathArg,
+    crop: tuple[int, int, int, int] | None = None,
+    slow_factor: int | None = 4,
+) -> dict[str, Path]:
+    """Write side-by-side comparison videos of the named frame sequences into `out_dir`.
+
+    `versions` is a list of `(name, frame paths)`; every sequence has the same length and every
+    frame the same pixel size. One column per version, left to right, with the name in a band of
+    `LABEL_BAND` pixels above it and the frame number drawn at the column's top-left on the
+    picture. The sequence is looped `COMPARISON_LOOPS` times, so the frame number counts within
+    the loop (1 to N) and restarts at each loop. Returns the files written, by key:
+
+    - `"full"` (`comparison.mp4`): whole frames, played at `fps`.
+    - `"crop"` (`comparison-crop.mp4`), only when `crop` is `(x, y, w, h)` in frame pixels: that
+      region at native size, never scaled.
+    - `"slow"` (`comparison-slow.mp4`), unless `slow_factor` is None: the full pictures at
+      `fps / slow_factor`.
+
+    An odd canvas size is padded by one black pixel for H.264. Raises `ValueError` for no
+    versions, different lengths, differing frame sizes, a bad crop or a missing `out_dir`,
+    `ExportError` when ffmpeg fails; staging and temporary files are always removed.
+    """
+    if not versions:
+        raise ValueError("encode_comparison needs at least one version")
+    names = [name for name, _ in versions]
+    sources = [[Path(frame) for frame in frames] for _, frames in versions]
+    length = len(sources[0])
+    if length == 0 or any(len(version) != length for version in sources):
+        raise ValueError("every version needs the same, non-zero number of frames")
+    out_dir = Path(out_dir).resolve()
+    if not out_dir.is_dir():
+        raise ValueError(f"the folder {out_dir} does not exist")
+    sizes = set()
+    for version in sources:
+        for frame in version:
+            with Image.open(fp=frame) as image:
+                sizes.add(image.size)
+    if len(sizes) != 1:
+        raise ValueError("every frame must have the same pixel size")
+    width, height = next(iter(sizes))
+    if crop is not None:
+        x, y, w, h = crop
+        if w < 1 or h < 1 or x < 0 or y < 0 or x + w > width or y + h > height:
+            raise ValueError(f"crop {crop} is not inside the {width}x{height} frame")
+    ffmpeg = find_ffmpeg()
+
+    token = secrets.token_hex(8)
+    plan = [("full", "comparison", (0, 0, width, height), f"{fps}")]
+    if slow_factor is not None:
+        plan.append(("slow", "comparison-slow", (0, 0, width, height), f"{fps}/{slow_factor}"))
+    if crop is not None:
+        plan.append(("crop", "comparison-crop", crop, f"{fps}"))
+    parts: dict[str, Path] = {}
+    staged: dict[tuple[int, int, int, int], tuple[Path, int]] = {}
+    created: list[Path] = []
+    try:
+        for key, stem, region, rate in plan:
+            if region not in staged:
+                staging = out_dir / f".{stem}.{token}.staging"
+                make_dir(staging)
+                created.append(staging)
+                count = _stage_comparison(sources, names, region, staging)
+                staged[region] = (staging, count)
+            staging, count = staged[region]
+            part = out_dir / f".{stem}.mp4.{token}.part"
+            parts[key] = part
+            _run_ffmpeg(ffmpeg, rate, count, staging, part)
+        stems = {key: stem for key, stem, _, _ in plan}
+        return {key: replace(part, out_dir / f"{stems[key]}.mp4") for key, part in parts.items()}
+    finally:
+        for staging in created:
+            for entry in staging.iterdir():
+                delete(entry)
+            remove_dir(staging)
+        for part in parts.values():
+            if part.exists():
+                delete(part)
