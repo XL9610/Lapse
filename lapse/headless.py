@@ -29,6 +29,7 @@ leaves no MP4. The summary has only the fields the executed steps produced. The 
 
 import copy
 import math
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -47,7 +48,7 @@ from lapse.core.project import LevelSettings, Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
-from lapse.core.workflow import Change, Status
+from lapse.core.workflow import Change, Status, Workflow
 from lapse.deflicker import load_lut
 from lapse.export import ExportCancelled, encode_mp4, output_size
 from lapse.guard import RunCancelled, make_dir, run, save_image
@@ -127,6 +128,15 @@ class RunCancelledError(Exception):
         self.name = name
 
 
+class BadArgs(Exception):
+    """The options contradict each other; ``step`` is the step they belong to, or `None`."""
+
+    def __init__(self, step: int | None, message: str):
+        super().__init__(message)
+        self.step = step
+        self.code = "bad_args"
+
+
 class NotReady(Exception):
     """Step ``step`` must be run first; ``code`` is `not_run` or `stale_step`."""
 
@@ -134,6 +144,55 @@ class NotReady(Exception):
         super().__init__(message)
         self.step = step
         self.code = code
+
+
+def check_options(options: RunOptions) -> None:
+    """Refuse options that contradict the step range; raises `BadArgs`. Nothing is written."""
+    if options.from_step > options.to_step:
+        raise BadArgs(None, "--from 不能大于 --to")
+    belongs = (
+        ("--range", options.clip_range, 1),
+        ("--level", options.level, 4),
+        ("--resolution", options.resolution, 7),
+        ("--fps", options.fps, 7),
+        ("--crf", options.crf, 7),
+        ("--engine", options.engine, 7),
+    )
+    for flag, value, step in belongs:
+        if value is not None and not options.from_step <= step <= options.to_step:
+            raise BadArgs(
+                step,
+                f"{flag} 属于步骤 {step} {STEP_NAMES[step - 1]},不在 --from {options.from_step} "
+                f"到 --to {options.to_step} 之内",
+            )
+    if options.deflicker is not None and options.to_step < 6:
+        raise BadArgs(
+            6,
+            f"--deflicker 属于步骤 6 {STEP_NAMES[5]} 和步骤 7 {STEP_NAMES[6]},不在 "
+            f"--from {options.from_step} 到 --to {options.to_step} 之内",
+        )
+
+
+def step_state(workflow: Workflow, step: int) -> str:
+    """The state text of one step: 不需要, 已过期, 已完成 or 未执行."""
+    if workflow.status(step) is Status.NOT_NEEDED:
+        return "不需要"
+    if workflow.is_stale(step):
+        return "已过期"
+    return "已完成" if workflow.status(step) is Status.DONE else "未执行"
+
+
+def project_status(project: Project) -> dict[str, Any]:
+    """The content of `lapse status --json`: step states, clip range, keyframes and output."""
+    return {
+        "steps": [
+            {"step": n, "name": STEP_NAMES[n - 1], "state": step_state(project.workflow, n)}
+            for n in range(1, 8)
+        ],
+        "clip_range": list(project.clip_range) if project.clip_range else None,
+        "keyframes": sorted(project.keyframes),
+        "output": project.export.output,
+    }
 
 
 def check_ready(options: RunOptions) -> None:
@@ -493,17 +552,30 @@ def run_headless(
     out: Callable[[str], None] = print,
     emit: Callable[[dict[str, Any]], None] | None = None,
     cancelled: Callable[[], bool] = lambda: False,
+    progress: Callable[[int, int, int | None], None] | None = None,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
     Raises `StepFailed` on the first failure and `RunCancelledError` once `cancelled` is true.
     The text lines go to `out`; with `emit` the same facts go to it as event dicts instead.
+    `progress(step, frames_done, total)` is called each time a LightCraft render finishes (the
+    frames already up to date are not counted); `total` is the clip-range frame count once known.
     """
     started = time.monotonic()
+    current = 0
+    rendered = 0
+    count_lock = threading.Lock()
 
     def cancellable_runner(args, **kwargs):
+        nonlocal rendered
         kwargs.setdefault("cancelled", cancelled)
-        return runner(args, **kwargs)
+        result = runner(args, **kwargs)
+        if progress and len(args) > 1 and args[1] == "render":
+            with count_lock:
+                rendered += 1
+                frames = getattr(state, "frames", None)
+                progress(current, rendered, len(frames) if frames else None)
+        return result
 
     state = _Run(options, reader, decoder, cancellable_runner, cancelled)
     steps = (
@@ -519,6 +591,7 @@ def run_headless(
         name, step = STEP_NAMES[number - 1], steps[number - 1]
         if cancelled():
             raise RunCancelledError(number, name)
+        current, rendered = number, 0
         if emit:
             emit({"event": "start", "step": number, "name": name})
         else:

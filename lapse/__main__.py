@@ -16,6 +16,8 @@ states, the clip range, the keyframes and the latest output; it only reads, take
 ignores one. `run` holds the project lock `lapse.lock` (opener `cli`, PRJ-R7) while it runs.
 Ctrl+C cancels: the running program is stopped, rendered frames stay, no MP4 is left and the
 lock is released.
+`python -m lapse mcp` serves the WF-R8 MCP tools `status`, `run`, `cancel`, `scores` and `frame`
+over stdio (see `lapse.mcp_server`); `mcp` is imported only on that path.
 Exit status: 0 success, 1 a step failed, 2 bad arguments or refused (project locked, an earlier
 step not done or stale), 130 cancelled.
 """
@@ -30,17 +32,18 @@ from typing import Any
 
 from lapse import __version__
 from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINES, FRAME_RATES
-from lapse.core.workflow import Status
 from lapse.env import load_env_local
 from lapse.guard import init
 from lapse.headless import (
     SIZES,
-    STEP_NAMES,
+    BadArgs,
     NotReady,
     RunCancelledError,
     RunOptions,
     StepFailed,
+    check_options,
     check_ready,
+    project_status,
     run_headless,
 )
 from lapse.lock import ProjectLocked, lock
@@ -124,15 +127,8 @@ def _parser() -> argparse.ArgumentParser:
     status = commands.add_parser("status", help="show the step states of a project (read-only)")
     status.add_argument("project", help="project folder")
     status.add_argument("--json", action="store_true", help="print one JSON object")
+    commands.add_parser("mcp", help="serve the tools status, run, cancel, scores, frame over stdio")
     return parser
-
-
-def _state(workflow, step: int) -> str:
-    if workflow.status(step) is Status.NOT_NEEDED:
-        return "不需要"
-    if workflow.is_stale(step):
-        return "已过期"
-    return "已完成" if workflow.status(step) is Status.DONE else "未执行"
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -142,28 +138,13 @@ def _status(args: argparse.Namespace) -> int:
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"无法读取项目 {folder}: {error}", file=sys.stderr)
         return 2
-    states = [_state(project.workflow, step) for step in range(1, 8)]
-    clip_range = list(project.clip_range) if project.clip_range else None
-    keyframes = sorted(project.keyframes)
+    status = project_status(project)
     if args.json:
-        steps = [
-            {"step": n, "name": STEP_NAMES[n - 1], "state": state}
-            for n, state in enumerate(states, start=1)
-        ]
-        print(
-            json.dumps(
-                {
-                    "steps": steps,
-                    "clip_range": clip_range,
-                    "keyframes": keyframes,
-                    "output": project.export.output,
-                },
-                ensure_ascii=False,
-            )
-        )
+        print(json.dumps(status, ensure_ascii=False))
         return 0
-    for number, state in enumerate(states, start=1):
-        print(f"步骤 {number}/7 {STEP_NAMES[number - 1]}: {state}")
+    clip_range, keyframes = status["clip_range"], status["keyframes"]
+    for step in status["steps"]:
+        print(f"步骤 {step['step']}/7 {step['name']}: {step['state']}")
     print(f"剪辑范围: {'无' if clip_range is None else f'{clip_range[0]}–{clip_range[1]}'}")
     print(f"关键帧: {len(keyframes)} 个 ({', '.join(keyframes)})")
     print(f"最近输出: {project.export.output or '无'}")
@@ -178,33 +159,10 @@ def _run(args: argparse.Namespace, options: RunOptions) -> int:
             print(message, file=sys.stderr)
         return exit_code
 
-    if options.from_step > options.to_step:
-        return refuse(None, "bad_args", "--from 不能大于 --to", 2)
-    belongs = (
-        ("--range", options.clip_range, 1),
-        ("--level", options.level, 4),
-        ("--resolution", options.resolution, 7),
-        ("--fps", options.fps, 7),
-        ("--crf", options.crf, 7),
-        ("--engine", options.engine, 7),
-    )
-    for flag, value, step in belongs:
-        if value is not None and not options.from_step <= step <= options.to_step:
-            return refuse(
-                step,
-                "bad_args",
-                f"{flag} 属于步骤 {step} {STEP_NAMES[step - 1]},不在 --from {options.from_step} "
-                f"到 --to {options.to_step} 之内",
-                2,
-            )
-    if options.deflicker is not None and options.to_step < 6:
-        return refuse(
-            6,
-            "bad_args",
-            f"--deflicker 属于步骤 6 {STEP_NAMES[5]} 和步骤 7 {STEP_NAMES[6]},不在 "
-            f"--from {options.from_step} 到 --to {options.to_step} 之内",
-            2,
-        )
+    try:
+        check_options(options)
+    except BadArgs as bad:
+        return refuse(bad.step, bad.code, str(bad), 2)
     try:
         check_ready(options)
     except NotReady as refusal:
@@ -240,6 +198,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "status":
         return _status(args)
+    if args.command == "mcp":
+        from lapse.mcp_server import serve
+
+        serve()
+        return 0
     if args.command != "run":
         print(f"lapse {__version__}: the workbench is not implemented yet (see spec/).")
         return 0
