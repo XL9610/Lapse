@@ -65,7 +65,8 @@ SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
 class RunOptions:
     """The parsed arguments of `run`; the three paths are already absolute.
 
-    `None` in `clip_range`, `level`, `resolution`, `fps`, `crf` or `engine` keeps the stored value.
+    `None` in `clip_range`, `level`, `resolution`, `fps`, `crf` or `engine` keeps the stored value;
+    `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
     """
 
     footage: Path
@@ -73,7 +74,7 @@ class RunOptions:
     output: Path
     clip_range: tuple[int, int] | None = None
     level: int | None = None
-    deflicker: str = "auto"
+    deflicker: str | None = None
     resolution: str | None = None
     fps: int | None = None
     crf: int | None = None
@@ -155,6 +156,13 @@ def check_ready(options: RunOptions) -> None:
         name = STEP_NAMES[step - 1]
         if workflow.is_stale(step):
             raise NotReady(step, "stale_step", f"步骤 {step} {name} 已过期,需要先执行步骤 {step}")
+        if step == 6 and options.deflicker == "on" and workflow.status(6) is not Status.DONE:
+            raise NotReady(
+                6,
+                "bad_args",
+                f"步骤 6 {name} 没有可用的去闪结果,--deflicker on 无法生效;"
+                "请先执行 --from 6 --deflicker on",
+            )
         if workflow.status(step) is Status.NOT_DONE:
             raise NotReady(step, "not_run", f"需要先执行步骤 {step} {name}")
 
@@ -370,7 +378,7 @@ class _Run:
         settings = project.deflicker
         if o.deflicker == "off":
             return "未执行 (--deflicker off)"
-        if o.deflicker == "auto" and not flagged(self.before, settings.threshold)[0]:
+        if (o.deflicker or "auto") == "auto" and not flagged(self.before, settings.threshold)[0]:
             project.workflow.mark_not_needed(6)
             self.store()
             return "不需要 (没有帧的分数超过阈值)"

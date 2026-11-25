@@ -108,7 +108,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("-o", dest="output", required=True, help="output MP4")
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
     run.add_argument("--level", type=_level, metavar="0-100")
-    run.add_argument("--deflicker", choices=("auto", "on", "off"), default="auto")
+    run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
     run.add_argument("--fps", type=int, choices=FRAME_RATES)
     run.add_argument(
@@ -197,6 +197,14 @@ def _run(args: argparse.Namespace, options: RunOptions) -> int:
                 f"到 --to {options.to_step} 之内",
                 2,
             )
+    if options.deflicker is not None and options.to_step < 6:
+        return refuse(
+            6,
+            "bad_args",
+            f"--deflicker 属于步骤 6 {STEP_NAMES[5]} 和步骤 7 {STEP_NAMES[6]},不在 "
+            f"--from {options.from_step} 到 --to {options.to_step} 之内",
+            2,
+        )
     try:
         check_ready(options)
     except NotReady as refusal:

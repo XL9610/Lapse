@@ -874,3 +874,40 @@ def test_json_argparse_error_is_an_error_line(rig, tmp_path, capsys):
     event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert event["event"] == "error" and event["code"] == "bad_args"
     assert not (tmp_path / "proj").exists()
+
+
+def test_stage_from_7_deflicker_on_without_a_result_is_refused(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.NOT_NEEDED
+    capsys.readouterr()
+    before = listing(tmp_path)
+    assert go(rig, tmp_path, "--from", "7", "--deflicker", "on", "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and event["step"] == 6
+    assert "--from 6 --deflicker on" in event["message"]
+    assert listing(tmp_path) == before
+    assert not (tmp_path / "proj" / "lapse.lock").exists()
+
+
+def test_stage_deflicker_outside_steps_6_and_7_is_refused(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    before = listing(tmp_path)
+    assert go(rig, tmp_path, "--to", "5", "--deflicker", "off", "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and "--deflicker" in event["message"]
+    assert listing(tmp_path) == before
+    assert not (tmp_path / "proj" / "lapse.lock").exists()
+
+
+def test_stage_from_6_then_from_7_deflicker_on_exports_corrected_frames(rig, tmp_path):
+    rig.jumps = {18: 30}
+    assert go(rig, tmp_path, "--to", "5") == 0
+    assert go(rig, tmp_path, "--from", "6", "--to", "6", "--deflicker", "on") == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
+    assert go(rig, tmp_path, "--from", "7", "--deflicker", "on") == 0
+    assert rig.result.deflicker_ran
+    staged = (tmp_path / "out" / "x.mp4").read_bytes()
+    full = tmp_path / "full"
+    assert go(rig, tmp_path, "--deflicker", "on", project=full) == 0
+    assert (tmp_path / "out" / "x.mp4").read_bytes() == staged
