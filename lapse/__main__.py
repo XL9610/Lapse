@@ -93,7 +93,7 @@ class _Parser(argparse.ArgumentParser):
     json_output = False
 
     def error(self, message: str):
-        if self.json_output:
+        if _Parser.json_output:
             _error_event(None, "bad_args", message)
         super().error(message)
 
@@ -180,6 +180,23 @@ def _run(args: argparse.Namespace, options: RunOptions) -> int:
 
     if options.from_step > options.to_step:
         return refuse(None, "bad_args", "--from 不能大于 --to", 2)
+    belongs = (
+        ("--range", options.clip_range, 1),
+        ("--level", options.level, 4),
+        ("--resolution", options.resolution, 7),
+        ("--fps", options.fps, 7),
+        ("--crf", options.crf, 7),
+        ("--engine", options.engine, 7),
+    )
+    for flag, value, step in belongs:
+        if value is not None and not options.from_step <= step <= options.to_step:
+            return refuse(
+                step,
+                "bad_args",
+                f"{flag} 属于步骤 {step} {STEP_NAMES[step - 1]},不在 --from {options.from_step} "
+                f"到 --to {options.to_step} 之内",
+                2,
+            )
     try:
         check_ready(options)
     except NotReady as refusal:
@@ -211,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8")
     load_env_local()
     parser = _parser()
-    parser.json_output = "--json" in (sys.argv[1:] if argv is None else argv)
+    _Parser.json_output = "--json" in (sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     if args.command == "status":
         return _status(args)

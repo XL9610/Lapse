@@ -138,8 +138,10 @@ class NotReady(Exception):
 def check_ready(options: RunOptions) -> None:
     """Refuse, before anything is written, when a step before `from_step` is not done or stale.
 
-    A step the project marks "不需要" counts as done (WF-R5). Raises `NotReady` naming the first
-    such step. A missing project with `from_step` above 1 is a refusal naming step 1.
+    A step the project marks "不需要" counts as done (WF-R5). Step 6 is not required with
+    `--deflicker off`: the export applies no correction (EXP-R2, WF-R4). Raises `NotReady`
+    naming the first such step. A missing project with `from_step` above 1 is a refusal naming
+    step 1.
     """
     if options.from_step == 1:
         return
@@ -148,6 +150,8 @@ def check_ready(options: RunOptions) -> None:
     except FileNotFoundError:
         raise NotReady(1, "not_run", f"需要先执行步骤 1 {STEP_NAMES[0]}: 项目还不存在") from None
     for step in range(1, options.from_step):
+        if step == 6 and options.deflicker == "off":
+            continue
         name = STEP_NAMES[step - 1]
         if workflow.is_stale(step):
             raise NotReady(step, "stale_step", f"步骤 {step} {name} 已过期,需要先执行步骤 {step}")
@@ -268,7 +272,11 @@ class _Run:
         if first >= 6:
             self.before = score_previews(self.folder, self.frames, self.project.deflicker.radius)
             self.after = self.before
-        if first >= 7 and self.project.workflow.status(6) is Status.DONE:
+        if (
+            first >= 7
+            and self.options.deflicker != "off"
+            and self.project.workflow.status(6) is Status.DONE
+        ):
             settings = self.project.deflicker
             self.after = fit_and_recheck(
                 self.folder,

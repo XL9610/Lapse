@@ -815,3 +815,62 @@ def test_help_lists_the_new_options(capsys):
     with pytest.raises(SystemExit) as stop:
         entry.main(["status", "--help"])
     assert stop.value.code == 0
+
+
+def test_stage_deflicker_off_run_then_from_7_needs_no_luts(rig, tmp_path):
+    rig.jumps = {18: 30}
+    assert go(rig, tmp_path, "--deflicker", "off") == 0
+    off = (tmp_path / "out" / "x.mp4").read_bytes()
+    (tmp_path / "out" / "x.mp4").unlink()
+    assert load_project(tmp_path).workflow.status(6) is Status.NOT_DONE
+    assert go(rig, tmp_path, "--from", "7", "--deflicker", "off") == 0
+    assert not rig.result.deflicker_ran
+    assert (tmp_path / "out" / "x.mp4").read_bytes() == off
+    assert not load_project(tmp_path).export.apply_deflicker
+
+
+def test_stage_from_7_deflicker_off_ignores_earlier_luts(rig, tmp_path):
+    rig.jumps = {18: 30}
+    full = tmp_path / "full"
+    assert go(rig, tmp_path, "--deflicker", "off", project=full) == 0
+    uncorrected = (tmp_path / "out" / "x.mp4").read_bytes()
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    corrected = (tmp_path / "out" / "x.mp4").read_bytes()
+    assert corrected != uncorrected
+    assert go(rig, tmp_path, "--from", "7", "--deflicker", "off") == 0
+    assert not rig.result.deflicker_ran
+    assert (tmp_path / "out" / "x.mp4").read_bytes() == uncorrected
+    assert not load_project(tmp_path).export.apply_deflicker
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
+
+
+@pytest.mark.parametrize(
+    ("extra", "flag", "step"),
+    [
+        (["--from", "4", "--range", "10,20"], "--range", 1),
+        (["--from", "5", "--level", "50"], "--level", 4),
+        (["--to", "6", "--fps", "24"], "--fps", 7),
+        (["--to", "6", "--crf", "20"], "--crf", 7),
+        (["--to", "3", "--resolution", "4k"], "--resolution", 7),
+        (["--from", "2", "--to", "3", "--engine", "lightcraft"], "--engine", 7),
+    ],
+)
+def test_stage_option_outside_its_step_is_bad_args(extra, flag, step, rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    before = listing(tmp_path)
+    assert go(rig, tmp_path, *extra, "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and event["step"] == step
+    assert flag in event["message"] and f"步骤 {step}" in event["message"]
+    assert listing(tmp_path) == before
+    assert not (tmp_path / "proj" / "lapse.lock").exists()
+
+
+def test_json_argparse_error_is_an_error_line(rig, tmp_path, capsys):
+    with pytest.raises(SystemExit) as stop:
+        go(rig, tmp_path, "--from", "9", "--json")
+    assert stop.value.code == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["event"] == "error" and event["code"] == "bad_args"
+    assert not (tmp_path / "proj").exists()
