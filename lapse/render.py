@@ -7,6 +7,8 @@ the calling thread (`resolve_white_balance` shares probe files, so it never runs
 at most 4 at a time, into `render/<stem>.jpg` through a `<stem>.part.jpg` sibling. A frame is
 up to date when its image exists, its settings file is byte-identical to the new parameters and
 `render/<stem>.stamp` records the same size and quality. `write_frames_csv` writes `frames.csv`.
+`render_preview` is the VIS-R1 preview: the same render at long edge 960, quality 90, into
+`preview/`.
 `render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3).
 Every write goes through `lapse.guard`.
 """
@@ -38,6 +40,8 @@ from lapse.project import read_base
 
 FRAMES_FILE = "frames.csv"
 MAX_PARALLEL = 4
+PREVIEW_SIZE = 960
+PREVIEW_QUALITY = 90
 EXPORT_JPEG_QUALITY = 95
 
 
@@ -135,6 +139,7 @@ def render_frames(
     *,
     size: int,
     quality: int,
+    folder: str = "render",
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
 ) -> None:
@@ -142,7 +147,8 @@ def render_frames(
 
     Raises `LightCraftNotConfigured` before writing anything, `LightCraftRenderError` naming the
     frame and exit code for a failed render (frames not yet started are then not started), and
-    `guard.RunCancelled` once `cancelled` is true, after every worker has stopped.
+    `guard.RunCancelled` once `cancelled` is true, after every worker has stopped. The images,
+    `.part.jpg` files and stamps go into the project sub-folder `folder`; `settings/` is shared.
     """
     config = lightcraft_config()
     if config.cli is None:
@@ -150,8 +156,8 @@ def render_frames(
     cli = config.cli
     for frame in frames:
         _check_complete(frame.params, frame.file)
-    project_dir = Path(project_dir)
-    settings_dir, render_dir = project_dir / "settings", project_dir / "render"
+    project_dir = Path(project_dir).absolute()
+    settings_dir, render_dir = project_dir / "settings", project_dir / folder
     make_dir(settings_dir, exist_ok=True)
     make_dir(render_dir, exist_ok=True)
     stamp_text = f"size={size} quality={quality}"
@@ -224,6 +230,27 @@ def render_frames(
             raise error
     if errors:
         raise errors[0]
+
+
+def render_preview(
+    project_dir: PathArg,
+    project: Project,
+    frames: Sequence[FrameResult],
+    *,
+    cancelled: Callable[[], bool] = lambda: False,
+    runner: Callable[..., Any] = run,
+) -> None:
+    """Render every frame at long edge 960, quality 90, into `preview/` (VIS-R1)."""
+    render_frames(
+        project_dir,
+        project,
+        frames,
+        size=PREVIEW_SIZE,
+        quality=PREVIEW_QUALITY,
+        folder="preview",
+        cancelled=cancelled,
+        runner=runner,
+    )
 
 
 def render_export_frames(

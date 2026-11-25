@@ -3,11 +3,13 @@
 Pure core functions over numpy RGB frames (VIS-R9). No Qt, no disk I/O.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 from PIL import Image
+
+from lapse.core.meter import lum_ev
 
 RADIUS = 7
 LONG_EDGE = 480
@@ -145,3 +147,20 @@ def recheck(frames: Sequence[np.ndarray], luts: np.ndarray) -> tuple[BandScores,
     """VIS-R3 scores before and after each frame is passed through its own LUT (VIS-R8)."""
     after = [apply_lut(f, lut) for f, lut in zip(frames, luts, strict=True)]
     return band_scores(frames), band_scores(after)
+
+
+def mean_log_brightness(frame: np.ndarray) -> float:
+    """Mean log2 brightness (SEQ-R3 ``lum_ev``) of an 8-bit sRGB frame; NaN if no pixel is valid."""
+    rgb = np.asarray(frame)
+    if rgb.ndim != 3 or rgb.shape[2] != 3:
+        raise ValueError("frame must be an HxWx3 RGB array")
+    v = rgb.astype(np.float32) / 255.0
+    lin = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+    return lum_ev(lin.astype(np.float32))
+
+
+def brightness_curve(frames: Iterable[np.ndarray | None]) -> np.ndarray:
+    """One ``mean_log_brightness`` per frame, taking one frame at a time; None gives NaN."""
+    return np.array(
+        [float("nan") if f is None else mean_log_brightness(f) for f in frames], np.float64
+    )
