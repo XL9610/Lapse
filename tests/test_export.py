@@ -294,11 +294,11 @@ def test_ac11_landscape_3_2_centre_crop(project, tmp_path):
 
 
 def test_ac11_portrait_2_3_centre_crop(project, tmp_path):
-    # 2:3 scaled x1.08 to 1080x1620, cropped 270 px top and bottom; no side bands are cut.
+    # 2:3 scaled x1.28 to 1280x1920, cropped 100 px left and right (source x < 78 or > 922).
     size = (1000, 1500)
     kept = [("red", 500, 750), ("green", 300, 500)]
-    cut = [("yellow", 500, 40), ("magenta", 500, 1460)]
-    frame = _marker_frame(tmp_path / "frames" / "m.jpg", size, 40, kept + cut)
+    cut = [("yellow", 20, 750), ("magenta", 980, 750)]
+    frame = _marker_frame(tmp_path / "frames" / "m.jpg", size, 30, kept + cut)
     target = project / "out.mp4"
     encode_mp4([frame, frame], target, width=1080, height=1920, fps=25, crf=12)
     rgb = _first_frame_rgb(target, 1080, 1920)
@@ -308,6 +308,8 @@ def test_ac11_portrait_2_3_centre_crop(project, tmp_path):
     px, py = _predicted(size, 300, 500, 1080, 1920)
     assert abs(xs.mean() - px) <= 6 and abs(ys.mean() - py) <= 6
     assert (xs.max() - xs.min() + 1) - (ys.max() - ys.min() + 1) <= 2
+    for colour, _, _ in cut:
+        assert not _mask(rgb, MARKER_COLOURS[colour]).any(), colour
 
 
 def test_ac11_portrait_crop_cuts_side_bands(project, tmp_path):
