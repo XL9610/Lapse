@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Lapse 状态与组件参考</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#ececea}a:hover{color:#ffffff}
+.st{-webkit-font-smoothing:antialiased}
+.st span,.st button,.st kbd{white-space:nowrap}
+.st button{font:inherit;color:inherit;margin:0}
+.st .glass{background:rgba(24,24,27,0.74);backdrop-filter:blur(34px) saturate(1.8);-webkit-backdrop-filter:blur(34px) saturate(1.8);box-shadow:inset 0 1px 0 rgba(255,255,255,0.14),inset 0 0 0 1px rgba(255,255,255,0.07),0 14px 40px -12px rgba(0,0,0,0.55)}
+.st .kc{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:6px;background:rgba(255,255,255,0.07);box-shadow:inset 0 0 0 1px rgba(255,255,255,0.12),inset 0 -1px 0 rgba(255,255,255,0.05);font-family:inherit;font-size:11px;font-weight:500;line-height:1;color:#d4d4d8}
+</style>
+</helmet>
+<div class="st" data-theme="dark" style="width: 1600px; height: 300px; box-sizing: border-box; padding: 24px 28px; background: #0e0e0f; color: #ececea; font-family: -apple-system, BlinkMacSystemFont, &quot;SF Pro Text&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei UI&quot;, &quot;Segoe UI&quot;, system-ui, sans-serif; font-size: 13px; line-height: 18px; display: flex; flex-direction: column; gap: 20px">
+
+  <!-- ===== UI-R2: the seven looks of a step button ===== -->
+  <div class="glass" style="border-radius: 20px; padding: 16px 20px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); column-gap: 16px; row-gap: 8px; align-items: center">
+    <div style="display: flex; align-items: center; gap: 10px; height: 30px">
+      <span style="flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; box-shadow: inset 0 0 0 1px #727279; color: #adadb3">1</span>
+      <span style="color: #c8c8cc">打开文件夹</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; height: 30px">
+      <span style="flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(#ececea 126deg, rgba(255,255,255,0.14) 0)"><span style="width: 18px; height: 18px; border-radius: 50%; background: #1d1d20; display: grid; place-items: center; font-size: 12px; font-weight: 600; color: #ececea">4</span></span>
+      <span style="color: #c8c8cc">读回并过渡</span>
+      <span style="font-size: 12px; color: #ececea">35%</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; height: 30px">
+      <span style="flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.16); color: #ececea">✓</span>
+      <span style="color: #c8c8cc">关键帧</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; height: 30px">
+      <span style="flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: #f2a12e; color: #1b1204">5</span>
+      <span style="color: #c8c8cc">视觉预览</span>
+      <span style="font-size: 12px; color: #f2a12e">过期 · 关键帧有改动</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; height: 30px">
+      <span style="flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; box-shadow: inset 0 0 0 1px #4a4a50; color: #6e6e75">6</span>
+      <span style="color: #8e8e95">视觉去闪</span>
+      <span style="font-size: 12px; color: #8e8e95">不需要</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; height: 30px">
+      <span style="flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; box-shadow: inset 0 0 0 1px #4a4a50; color: #6e6e75; background: linear-gradient(135deg, transparent 45%, #4a4a50 45%, #4a4a50 55%, transparent 55%)">3</span>
+      <span style="color: #8e8e95">在 LightCraft 中编辑</span>
+      <span style="font-size: 12px; color: #8e8e95">未配置 · LAPSE_LIGHTCRAFT_CLI</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 8px; margin: 0 -8px; border-radius: 10px; background: rgba(255,255,255,0.06)">
+      <span style="flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: #ececea; color: #151516">4</span>
+      <span style="color: #ffffff; font-weight: 600">读回并过渡</span>
+    </div>
+    <span style="font-size: 11px; color: #8e8e95">可用 · 描边</span>
+    <span style="font-size: 11px; color: #8e8e95">运行中 · 环形进度 + 百分比</span>
+    <span style="font-size: 11px; color: #8e8e95">已完成 · 淡灰实心 + ✓，无标签</span>
+    <span style="font-size: 11px; color: #8e8e95">过期 / 建议 · 琥珀实心 + 原因</span>
+    <span style="font-size: 11px; color: #8e8e95">不需要 · 描边更暗</span>
+    <span style="font-size: 11px; color: #8e8e95">未配置 · 描边更暗 + 斜线 + 缺什么</span>
+    <span style="font-size: 11px; color: #8e8e95">当前选中 · 白实心；悬停 6% 白底</span>
+  </div>
+
+  <!-- ===== UI-R12 tooltip, UI-R15 stale pill and card buttons, UI-R17 back-to-current, disabled icon button ===== -->
+  <div style="display: grid; grid-template-columns: 300px 260px 180px 200px 1fr; column-gap: 28px; row-gap: 8px; align-items: start">
+    <div class="glass" style="width: max-content; max-width: 260px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 16px; white-space: pre-line">读回关键帧的调色参数，在关键帧之间过渡，并自动平滑曝光
+过期 · 关键帧有改动</div>
+    <button style="display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; padding: 5px 12px; border: none; border-radius: 999px; background: #3a2910; color: #f2a12e; cursor: pointer; width: max-content">过期 · 视觉预览需要重跑 <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6a3.5 3.5 0 0 1 6-2.5M9.5 6a3.5 3.5 0 0 1-6 2.5"></path><path d="M8.5 1.5v2h-2M3.5 10.5v-2h2"></path></svg></button>
+    <div style="display: flex; gap: 8px">
+      <button style="height: 32px; padding: 0 16px; border: none; border-radius: 999px; background: #ececea; color: #151516; font-size: 13px; font-weight: 600; cursor: pointer">重跑</button>
+      <button style="height: 32px; padding: 0 16px; border: 1px solid #727279; border-radius: 999px; background: transparent; color: #ececea; font-size: 13px; font-weight: 500; cursor: pointer">取消</button>
+    </div>
+    <button style="height: 24px; padding: 0 10px; border: 1px solid #727279; border-radius: 999px; background: transparent; color: #ececea; font-size: 12px; font-weight: 500; cursor: pointer; width: max-content">回到当前帧</button>
+    <div style="display: flex; gap: 2px; align-items: center">
+      <span style="width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,0.14)"><svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg></span>
+      <span style="width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; opacity: 0.4"><svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor" stroke-width="1"></path></svg></span>
+      <span style="margin-left: 12px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: #8e8e95"><kbd class="kc">Esc</kbd>关闭对话框</span>
+    </div>
+    <span style="font-size: 11px; color: #8e8e95">悬停说明 · 500 ms 后出现，120 ms 淡入</span>
+    <span style="font-size: 11px; color: #8e8e95">过期胶囊 · 可点，等于卡片里的「重跑」</span>
+    <span style="font-size: 11px; color: #8e8e95">卡片主按钮 · 运行 / 重跑 / 取消</span>
+    <span style="font-size: 11px; color: #8e8e95">表格跟随暂停时出现</span>
+    <span style="font-size: 11px; color: #8e8e95">图标按钮 · 悬停 14% 白底；禁用 40% 不透明</span>
+  </div>
+
+  <div style="font-size: 11px; color: #8e8e95; display: flex; gap: 24px">
+    <span><span style="display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: #f2a12e; vertical-align: -1px; margin-right: 6px"></span>琥珀 #f2a12e · 只表示「需要处理」：过期、建议、超过阈值</span>
+    <span><span style="display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: #ff7d52; vertical-align: -1px; margin-right: 6px"></span>橙红 #ff7d52 · 只表示数据标记：疑似乱帧、断档</span>
+    <span><span style="display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: #34c79c; vertical-align: -1px; margin-right: 6px"></span>绿 #34c79c · 渲染后曲线</span>
+    <span><span style="display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: #6bb9ee; vertical-align: -1px; margin-right: 6px"></span>蓝 #6bb9ee · 去闪后曲线</span>
+    <span>过渡：悬停 120 ms、选中 180 ms，ease-out（UI-R12）</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1600,"height":300}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

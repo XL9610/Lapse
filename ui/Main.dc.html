@@ -12,19 +12,51 @@
 body{margin:0}
 a{color:#ececea}a:hover{color:#ffffff}
 .lg{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
-.lg span,.lg label,.lg a,.lg button{white-space:nowrap}
+.lg span,.lg label,.lg a,.lg button,.lg kbd{white-space:nowrap}
 .lg button,.lg input{font:inherit;color:inherit;margin:0;line-height:inherit}
 .lg .wrap{white-space:normal}
 .lg button:focus-visible,.lg a:focus-visible,.lg input:focus-visible{outline:none;box-shadow:0 0 0 1px #1c1c1e,0 0 0 3px #ececea}
-.lg .glass{background:rgba(24,24,27,0.62);backdrop-filter:blur(34px) saturate(1.8);-webkit-backdrop-filter:blur(34px) saturate(1.8);box-shadow:inset 0 1px 0 rgba(255,255,255,0.14),inset 0 0 0 1px rgba(255,255,255,0.07),0 14px 40px -12px rgba(0,0,0,0.55)}
+.lg .glass{background:rgba(24,24,27,0.74);backdrop-filter:blur(34px) saturate(1.8);-webkit-backdrop-filter:blur(34px) saturate(1.8);box-shadow:inset 0 1px 0 rgba(255,255,255,0.14),inset 0 0 0 1px rgba(255,255,255,0.07),0 14px 40px -12px rgba(0,0,0,0.55)}
 .lg .clear{background:rgba(10,10,12,0.32);backdrop-filter:blur(16px) saturate(1.8);-webkit-backdrop-filter:blur(16px) saturate(1.8);box-shadow:inset 0 1px 0 rgba(255,255,255,0.24),inset 0 0 0 1px rgba(255,255,255,0.12),0 10px 30px -10px rgba(0,0,0,0.5)}
+.lg .step{transition:background-color 120ms ease-out}
+.lg .step:hover{background:rgba(255,255,255,0.06)}
+.lg .step:active{background:rgba(255,255,255,0.10)}
 .lg .step:hover .lbl{color:#ffffff}
+.lg .dot{transition:background-color 180ms ease-out,box-shadow 180ms ease-out,color 180ms ease-out}
+.lg .name{transition:background-color 120ms ease-out}
+.lg .name:hover{background:rgba(255,255,255,0.06)}
+.lg .mi{transition:background-color 120ms ease-out}
+.lg .mi:hover{background:rgba(255,255,255,0.08)}
+.lg .row{transition:background-color 120ms ease-out}
 .lg .row:hover{background:rgba(255,255,255,0.06)}
+.lg .ib{transition:background-color 120ms ease-out,opacity 120ms ease-out}
 .lg .ib:hover{background:rgba(255,255,255,0.14)}
+.lg .ib:active{background:rgba(255,255,255,0.20)}
+.lg .ib[aria-disabled=true]{opacity:0.4;cursor:default}
+.lg .ib[aria-disabled=true]:hover{background:transparent}
+.lg .seg{transition:background-color 120ms ease-out,color 120ms ease-out}
+.lg .pill{transition:background-color 120ms ease-out}
+.lg .pill:hover{background:#4a3414}
+.lg .sb{transition:background-color 120ms ease-out,border-color 120ms ease-out}
+.lg .sb:hover{background:rgba(255,255,255,0.08)}
+.lg .pb{transition:background-color 120ms ease-out}
+.lg .pb:hover{background:#ffffff}
+.lg .km{transition:transform 120ms ease-out}
+.lg .km:hover{transform:scale(1.35)}
+.lg .ph{transition:width 120ms ease-out,left 120ms ease-out}
+.lg .grab:hover .ph{width:4px;left:3px}
 .lg input[type=range]{accent-color:#ececea}
 .lg .kc{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:6px;background:rgba(255,255,255,0.07);box-shadow:inset 0 0 0 1px rgba(255,255,255,0.12),inset 0 -1px 0 rgba(255,255,255,0.05);font-family:inherit;font-size:11px;font-weight:500;line-height:1;color:#d4d4d8}
+.lg [data-tip]{position:relative}
+.lg [data-tip]::after{content:attr(data-tip);position:absolute;left:0;top:calc(100% + 6px);z-index:40;width:max-content;max-width:260px;white-space:pre-line;padding:6px 10px;border-radius:8px;background:rgba(24,24,27,0.86);backdrop-filter:blur(20px) saturate(1.6);-webkit-backdrop-filter:blur(20px) saturate(1.6);box-shadow:inset 0 1px 0 rgba(255,255,255,0.14),inset 0 0 0 1px rgba(255,255,255,0.07),0 8px 24px -8px rgba(0,0,0,0.6);font-family:inherit;font-size:12px;line-height:16px;font-weight:400;color:#ececea;text-align:left;opacity:0;pointer-events:none;transition:opacity 120ms ease-out 0ms}
+.lg [data-tip]:hover::after{opacity:1;transition-delay:500ms}
+.lg .step:nth-child(-n+4)[data-tip]::after{top:86px}
+.lg .step:nth-child(n+5)[data-tip]::after{top:50px}
+.lg .up[data-tip]::after{top:auto;bottom:calc(100% + 6px)}
+.lg .tr[data-tip]::after{left:auto;right:0}
 </style>
 </helmet>
+<!-- 颜色语义（UI-R19）：琥珀 #f2a12e 只表示「需要处理」（过期、建议、超过阈值）；橙红 #ff7d52 只表示数据标记（疑似乱帧、断档）；绿 #34c79c 只用于渲染后曲线；蓝 #6bb9ee 只用于去闪后曲线。 -->
 <div class="lg" data-theme="dark" style="position: relative; width: 1600px; height: 1000px; overflow: hidden; background: #0e0e0f; color: #ececea; font-family: -apple-system, BlinkMacSystemFont, &quot;SF Pro Text&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei UI&quot;, &quot;Segoe UI&quot;, system-ui, sans-serif; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums">
 
   <!-- ===== CONTENT: the frame, edge to edge ===== -->
@@ -48,7 +80,7 @@ a{color:#ececea}a:hover{color:#ffffff}
         </svg>
         <div style="position: absolute; inset: 0; background: radial-gradient(ellipse at 60% 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.45) 100%)"></div>
       </div>
-      <!-- 16:9 output guides -->
+      <!-- 16:9 output guides: computed from the preview width in the app (UI-R16) -->
       <div style="position: absolute; left: 0; right: 0; top: 0; height: 52px; background: rgba(8,8,10,0.5); border-bottom: 1px solid rgba(255,255,255,0.18)"></div>
       <div style="position: absolute; left: 0; right: 0; bottom: 0; height: 52px; background: rgba(8,8,10,0.5); border-top: 1px solid rgba(255,255,255,0.18)"></div>
     </sc-if>
@@ -62,230 +94,325 @@ a{color:#ececea}a:hover{color:#ffffff}
     </sc-if>
   </div>
 
+  <!-- ===== EMPTY: no project open (UI-R13) ===== -->
+  <sc-if value="{{noProject}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; left: 0; right: 0; top: 112px; bottom: 0; display: grid; place-items: center">
+      <div style="text-align: center; display: flex; flex-direction: column; gap: 8px; align-items: center">
+        <div style="font-size: 22px; line-height: 28px; font-weight: 600; color: #adadb3">没有打开的项目</div>
+        <div style="font-size: 13px; line-height: 20px; color: #8e8e95">打开或新建一个项目开始 · <kbd class="kc">Ctrl</kbd> <kbd class="kc">O</kbd> 打开 · <kbd class="kc">Ctrl</kbd> <kbd class="kc">N</kbd> 新建</div>
+      </div>
+    </div>
+  </sc-if>
+
   <!-- ===== GLASS: toolbar ===== -->
   <div class="glass" style="position: absolute; left: 12px; right: 12px; top: 12px; height: 88px; border-radius: 28px; box-sizing: border-box; padding: 0 12px 0 26px; display: flex; align-items: center; gap: 28px">
-    <div style="flex-shrink: 0">
-      <div style="font-size: 17px; line-height: 22px; font-weight: 600">富士山日落</div>
-      <div style="font-size: 12px; line-height: 16px; color: #adadb3; margin-top: 2px">1,045 帧 · 17:02 – 18:11 · 4 s 间隔</div>
-    </div>
+    <sc-if value="{{hasProject}}" hint-placeholder-val="{{true}}">
+      <div style="flex-shrink: 0; position: relative">
+        <button class="name" onClick="{{toggleMenu}}" aria-haspopup="menu" aria-expanded="{{menuOpen}}" data-tip="项目菜单：新建、打开、最近项目" style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 5px 10px; margin: 0 -10px; border: none; border-radius: 12px; background: transparent; cursor: pointer; text-align: left">
+          <span style="display: flex; align-items: center; gap: 6px; font-size: 17px; line-height: 22px; font-weight: 600">富士山日落 <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: #adadb3"><path d="M3 4.5 6 7.5 9 4.5"></path></svg></span>
+          <span style="font-size: 12px; line-height: 16px; color: #adadb3">1,045 帧 · 剪辑 0017–1061 · 17:02–18:11 · 4 s 间隔</span>
+        </button>
+        <sc-if value="{{menuOpen}}" hint-placeholder-val="{{false}}">
+          <div class="glass" role="menu" aria-label="项目" style="position: absolute; left: -10px; top: 60px; width: 272px; border-radius: 16px; padding: 6px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; z-index: 30">
+            <button class="mi" role="menuitem" onClick="{{closeMenu}}" style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: none; border-radius: 10px; background: transparent; cursor: pointer; text-align: left"><span style="flex: 1">新建项目…</span><kbd class="kc">Ctrl</kbd><kbd class="kc">N</kbd></button>
+            <button class="mi" role="menuitem" onClick="{{closeMenu}}" style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: none; border-radius: 10px; background: transparent; cursor: pointer; text-align: left"><span style="flex: 1">打开项目…</span><kbd class="kc">Ctrl</kbd><kbd class="kc">O</kbd></button>
+            <div style="height: 1px; margin: 4px 6px; background: rgba(255,255,255,0.1)"></div>
+            <div style="padding: 4px 10px 2px; font-size: 11px; color: #8e8e95">最近项目</div>
+            <sc-for list="{{recent}}" as="p" hint-placeholder-count="3">
+              <button class="mi" role="menuitem" onClick="{{p.pick}}" style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: none; border-radius: 10px; background: transparent; cursor: pointer; text-align: left"><span style="flex: 1; overflow: hidden; text-overflow: ellipsis">{{p.name}}</span><span style="font-size: 12px; color: #8e8e95">{{p.meta}}</span></button>
+            </sc-for>
+          </div>
+        </sc-if>
+      </div>
+    </sc-if>
+    <sc-if value="{{noProject}}" hint-placeholder-val="{{false}}">
+      <div style="flex-shrink: 0; display: flex; align-items: center; gap: 8px">
+        <button class="pb" data-tip="打开一个项目文件夹（Ctrl+O）" style="height: 32px; padding: 0 18px; border: none; border-radius: 999px; background: #ececea; color: #151516; font-size: 13px; font-weight: 600; cursor: pointer">打开项目…</button>
+        <button class="sb" data-tip="从素材文件夹新建项目（Ctrl+N）" style="height: 32px; padding: 0 16px; border: 1px solid #727279; border-radius: 999px; background: transparent; font-size: 13px; font-weight: 500; cursor: pointer">新建项目…</button>
+      </div>
+    </sc-if>
     <span style="width: 1px; height: 40px; background: rgba(255,255,255,0.12)"></span>
     <div style="flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 6px; column-gap: 8px">
-      <sc-for list="{{steps}}" as="s" hint-placeholder-count="6">
-        <button class="step" onClick="{{s.click}}" style="position: relative; display: flex; align-items: center; gap: 10px; height: 30px; padding: 0; border: none; background: transparent; cursor: pointer; text-align: left; min-width: 0">
-          <span style="{{s.dotStyle}}">{{s.mark}}</span>
-          <span class="lbl" style="{{s.labelStyle}}">{{s.label}}</span>
-          <sc-if value="{{s.hasStatus}}" hint-placeholder-val="{{false}}">
-            <span style="{{s.chipStyle}}">{{s.status}}</span>
-          </sc-if>
-        </button>
-      </sc-for>
-      <a href="Export.dc.html" style="justify-self: start; height: 30px; padding: 0 18px; border-radius: 999px; background: #ececea; color: #151516; text-decoration: none; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px">渲染导出…</a>
+      <sc-if value="{{hasProject}}" hint-placeholder-val="{{true}}">
+        <sc-for list="{{steps}}" as="s" hint-placeholder-count="6">
+          <button class="step" onClick="{{s.click}}" aria-pressed="{{s.current}}" data-tip="{{s.tip}}" style="position: relative; display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 8px; margin: 0 -8px; border: none; border-radius: 10px; background: transparent; cursor: pointer; text-align: left; min-width: 0">
+            <span class="dot" style="{{s.dotStyle}}"><span style="{{s.dotInnerStyle}}">{{s.mark}}</span></span>
+            <span class="lbl" style="{{s.labelStyle}}">{{s.label}}</span>
+            <sc-if value="{{s.hasStatus}}" hint-placeholder-val="{{false}}">
+              <span style="{{s.chipStyle}}">{{s.status}}</span>
+            </sc-if>
+          </button>
+        </sc-for>
+        <a class="pb" href="Export.dc.html" data-tip="第 7 步：渲染导出。打开导出对话框" style="justify-self: start; height: 30px; padding: 0 18px; border-radius: 999px; background: #ececea; color: #151516; text-decoration: none; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px">渲染导出…</a>
+      </sc-if>
+      <sc-if value="{{noProject}}" hint-placeholder-val="{{false}}">
+        <span aria-disabled="true" style="grid-column: 3; justify-self: start; height: 30px; padding: 0 18px; border-radius: 999px; background: #ececea; color: #151516; font-size: 13px; font-weight: 600; display: flex; align-items: center; opacity: 0.4">渲染导出…</span>
+      </sc-if>
     </div>
   </div>
 
-  <!-- ===== GLASS: sidebar with the frame table (UI-R3) ===== -->
-  <div class="glass" style="position: absolute; left: 12px; top: 112px; width: 660px; height: 576px; border-radius: 24px; overflow: hidden; display: flex; flex-direction: column">
-    <div style="height: 48px; flex-shrink: 0; display: flex; align-items: center; padding: 0 20px; gap: 8px">
-      <span style="font-size: 13px; font-weight: 600">每帧</span>
-      <span style="flex: 1"></span>
-      <span style="font-size: 12px; color: #adadb3">{{keyCount}} 个关键帧</span>
-    </div>
-    <div role="table" aria-label="每帧数据" style="font-size: 12px; line-height: 16px">
-      <div role="row" style="display: grid; grid-template-columns: 46px 104px 62px 54px 36px 44px 22px 54px 52px 54px 56px 1fr; height: 24px; align-items: center; padding: 0 16px 0 20px; color: #8e8e95; font-size: 11px">
-        <span role="columnheader">序号</span><span role="columnheader">文件名</span><span role="columnheader">时间</span><span role="columnheader">快门</span><span role="columnheader">光圈</span><span role="columnheader">ISO</span><span role="columnheader" style="text-align: center">◆</span><span role="columnheader" style="text-align: right">lum</span><span role="columnheader" style="text-align: right">corr</span><span role="columnheader" style="text-align: right">渲染后</span><span role="columnheader" style="text-align: right">分数</span><span role="columnheader" style="padding-left: 10px">标记</span>
-      </div>
-      <sc-for list="{{rows}}" as="r" hint-placeholder-count="19">
-        <button class="row" role="row" onClick="{{r.pick}}" style="{{r.style}}">
-          <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace">{{r.idx}}</span>
-          <span style="color: #adadb3; overflow: hidden; text-overflow: ellipsis">{{r.file}}</span>
-          <span>{{r.time}}</span>
-          <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace">{{r.shutter}}</span>
-          <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace">f/8</span>
-          <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace">{{r.iso}}</span>
-          <span style="text-align: center; font-size: 9px">{{r.key}}</span>
-          <span style="text-align: right">{{r.lum}}</span>
-          <span style="text-align: right; color: #adadb3">{{r.corr}}</span>
-          <span style="text-align: right">{{r.rendered}}</span>
-          <span style="{{r.scoreStyle}}">{{r.score}}</span>
-          <span style="{{r.flagStyle}}">{{r.flag}}</span>
+  <!-- ===== GLASS: sidebar with the frame table (UI-R3, UI-R17) ===== -->
+  <sc-if value="{{hasProject}}" hint-placeholder-val="{{true}}">
+    <div class="glass" style="position: absolute; left: 12px; top: 112px; width: 660px; height: {{sidebarH}}; border-radius: 24px; overflow: hidden; display: flex; flex-direction: column">
+      <div style="height: 48px; flex-shrink: 0; display: flex; align-items: center; padding: 0 14px 0 12px; gap: 8px">
+        <button class="ib" onClick="{{toggleSidebar}}" aria-label="{{sidebarToggleLabel}}" data-tip="{{sidebarToggleLabel}}" style="width: 28px; height: 28px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer; color: #adadb3">
+          <sc-if value="{{sidebarOpen}}" hint-placeholder-val="{{true}}"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 7 5l3.5 3.5"></path></svg></sc-if>
+          <sc-if value="{{sidebarClosed}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.5 7 9l3.5-3.5"></path></svg></sc-if>
         </button>
-      </sc-for>
+        <span style="font-size: 13px; font-weight: 600">每帧</span>
+        <sc-if value="{{sidebarClosed}}" hint-placeholder-val="{{false}}">
+          <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: #adadb3; margin-left: 8px">{{curRowText}}</span>
+        </sc-if>
+        <span style="flex: 1"></span>
+        <sc-if value="{{showBackToCurrent}}" hint-placeholder-val="{{false}}">
+          <button class="sb" onClick="{{backToCurrent}}" data-tip="表格回到当前帧并继续跟随播放" style="height: 24px; padding: 0 10px; border: 1px solid #727279; border-radius: 999px; background: transparent; font-size: 12px; font-weight: 500; cursor: pointer">回到当前帧</button>
+        </sc-if>
+        <span style="font-size: 12px; color: #adadb3">{{keyCount}} 个关键帧</span>
+      </div>
+      <sc-if value="{{sidebarOpen}}" hint-placeholder-val="{{true}}">
+        <div role="table" aria-label="每帧数据" onWheel="{{onTableWheel}}" style="font-size: 12px; line-height: 16px">
+          <div role="row" style="display: grid; grid-template-columns: 46px 96px 56px 50px 36px 40px 22px 56px 56px 50px 56px 1fr; height: 24px; align-items: center; padding: 0 16px 0 20px; color: #adadb3; font-size: 12px">
+            <span role="columnheader" data-tip="全序列的绝对帧号，和文件顺序一致">序号</span><span role="columnheader" data-tip="RAW 文件名">文件名</span><span role="columnheader" data-tip="拍摄时间（EXIF）">时间</span><span role="columnheader" data-tip="快门速度">快门</span><span role="columnheader" data-tip="光圈">光圈</span><span role="columnheader" data-tip="感光度">ISO</span><span role="columnheader" data-tip="关键帧：在 LightCraft 里只调这些帧" style="text-align: center">◆</span><span role="columnheader" data-tip="拍摄亮度：由曝光参数和画面测光得到，单位 EV" style="text-align: right">拍摄亮度</span><span role="columnheader" data-tip="曝光修正：步骤 4 为抹平相邻帧的曝光台阶加的修正，单位 EV" style="text-align: right">曝光修正</span><span role="columnheader" data-tip="渲染后亮度：视觉预览测得的实际亮度" style="text-align: right">渲染后</span><span role="columnheader" data-tip="去闪分数：这一帧相对前后帧的残余闪动，超过阈值时以琥珀色标出" style="text-align: right">去闪分数</span><span role="columnheader" data-tip="标记：疑似乱帧、断档、补值" style="padding-left: 10px">标记</span>
+          </div>
+          <sc-for list="{{rows}}" as="r" hint-placeholder-count="19">
+            <button class="row" role="row" onClick="{{r.pick}}" style="{{r.style}}">
+              <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace">{{r.idx}}</span>
+              <span style="color: #adadb3; overflow: hidden; text-overflow: ellipsis">{{r.file}}</span>
+              <span>{{r.time}}</span>
+              <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace">{{r.shutter}}</span>
+              <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace">f/8</span>
+              <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace">{{r.iso}}</span>
+              <span style="text-align: center; font-size: 9px">{{r.key}}</span>
+              <span style="text-align: right">{{r.lum}}</span>
+              <span style="text-align: right; color: #adadb3">{{r.corr}}</span>
+              <span style="text-align: right">{{r.rendered}}</span>
+              <span style="{{r.scoreStyle}}">{{r.score}}</span>
+              <span style="{{r.flagStyle}}">{{r.flag}}</span>
+            </button>
+          </sc-for>
+        </div>
+      </sc-if>
     </div>
-  </div>
+  </sc-if>
 
   <!-- ===== CLEAR GLASS over the photo: source switch ===== -->
-  <div class="clear" role="radiogroup" aria-label="预览来源" style="position: absolute; left: 696px; top: 112px; display: flex; padding: 4px; border-radius: 999px">
-    <sc-for list="{{sources}}" as="o" hint-placeholder-count="3">
-      <button role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
-    </sc-for>
-  </div>
-  <sc-if value="{{sourceStale}}" hint-placeholder-val="{{false}}">
-    <div style="position: absolute; left: 696px; top: 160px; font-size: 12px; line-height: 16px; padding: 5px 12px; border-radius: 999px; background: #3a2910; color: #f2a12e">过期 · 视觉预览需要重跑</div>
-  </sc-if>
-
-  <!-- ===== GLASS: step settings (UI-R8 / UI-R9) ===== -->
-  <sc-if value="{{showLevel}}" hint-placeholder-val="{{false}}">
-    <div class="glass" style="position: absolute; right: 24px; top: 112px; width: 300px; border-radius: 24px; padding: 18px 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px">
-      <div style="font-size: 13px; font-weight: 600">读回并过渡</div>
-      <label style="display: flex; align-items: center; justify-content: space-between; font-size: 13px; cursor: pointer">
-        自动平滑曝光
-        <input type="checkbox" checked="{{levelOn}}" onChange="{{toggleLevel}}" style="accent-color: #ececea; width: 16px; height: 16px">
-      </label>
-      <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #adadb3">
-        <span style="display: flex; justify-content: space-between">强度 <span style="color: #ececea">{{levelStrengthText}}</span></span>
-        <input type="range" min="0" max="100" step="5" value="{{levelStrength}}" onChange="{{onLevelStrength}}" style="width: 100%">
-      </label>
+  <sc-if value="{{hasProject}}" hint-placeholder-val="{{true}}">
+    <div class="clear" role="radiogroup" aria-label="预览来源" style="position: absolute; left: 696px; top: 112px; display: flex; padding: 4px; border-radius: 999px">
+      <sc-for list="{{sources}}" as="o" hint-placeholder-count="3">
+        <button class="seg" role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" data-tip="{{o.tip}}" style="{{o.style}}">{{o.label}}</button>
+      </sc-for>
     </div>
   </sc-if>
-  <sc-if value="{{showDeflick}}" hint-placeholder-val="{{false}}">
+  <sc-if value="{{sourceStale}}" hint-placeholder-val="{{false}}">
+    <button class="pill" onClick="{{rerunStale}}" data-tip="点击重跑，和卡片里的「重跑」一样" style="position: absolute; left: 696px; top: 160px; display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; padding: 5px 12px; border: none; border-radius: 999px; background: #3a2910; color: #f2a12e; cursor: pointer">{{staleText}} <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6a3.5 3.5 0 0 1 6-2.5M9.5 6a3.5 3.5 0 0 1-6 2.5"></path><path d="M8.5 1.5v2h-2M3.5 10.5v-2h2"></path></svg></button>
+  </sc-if>
+
+  <!-- ===== GLASS: step card (UI-R15; UI-R8 / UI-R9 live in steps 4 and 6) ===== -->
+  <sc-if value="{{showCard}}" hint-placeholder-val="{{true}}">
     <div class="glass" style="position: absolute; right: 24px; top: 112px; width: 300px; border-radius: 24px; padding: 18px 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px">
-      <div style="display: flex; justify-content: space-between; align-items: baseline">
-        <span style="font-size: 13px; font-weight: 600">视觉去闪</span>
-        <span style="font-size: 12px; color: #adadb3">最高分 0.0195</span>
+      <div style="display: flex; align-items: baseline; gap: 8px">
+        <span style="font-size: 13px; font-weight: 600">{{card.title}}</span>
+        <span style="flex: 1"></span>
+        <span style="{{card.chipStyle}}">{{card.status}}</span>
       </div>
-      <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #adadb3">
-        <span style="display: flex; justify-content: space-between">阈值 <span style="color: #ececea">{{thresholdText}}</span></span>
-        <input type="range" min="0.005" max="0.1" step="0.001" value="{{threshold}}" onChange="{{onThreshold}}" style="width: 100%">
-      </label>
-      <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #adadb3">
-        <span style="display: flex; justify-content: space-between">窗口半径 <span style="color: #ececea">{{radiusText}}</span></span>
-        <input type="range" min="1" max="15" step="1" value="{{radius}}" onChange="{{onRadius}}" style="width: 100%">
-      </label>
-      <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #adadb3">
-        <span style="display: flex; justify-content: space-between">强度 <span style="color: #ececea">{{dfStrengthText}}</span></span>
-        <input type="range" min="0" max="100" step="5" value="{{dfStrength}}" onChange="{{onDfStrength}}" style="width: 100%">
-      </label>
+      <sc-if value="{{card.is1}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <span style="font-size: 12px; color: #adadb3">素材文件夹</span>
+          <span style="font-size: 13px">20261012 富士山日落</span>
+          <span class="wrap" style="font-size: 12px; line-height: 16px; color: #adadb3">1,062 张 ARW · 前 17 张试拍 · 断档 0 · 疑似乱帧 17</span>
+        </div>
+      </sc-if>
+      <sc-if value="{{card.is2}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <span style="font-size: 13px">{{keyCount}} 个关键帧</span>
+          <span class="wrap" style="font-size: 12px; line-height: 16px; color: #adadb3">在当前帧按 1 添加、0 移除，或用传输条上的 ◆ 按钮。关键帧有改动时，步骤 4、5、6 会过期。</span>
+        </div>
+      </sc-if>
+      <sc-if value="{{card.is3}}" hint-placeholder-val="{{false}}">
+        <span class="wrap" style="font-size: 12px; line-height: 16px; color: #adadb3">在 LightCraft 中给 {{keyCount}} 个关键帧调色。调完回到这里，运行步骤 4 读回。</span>
+      </sc-if>
+      <sc-if value="{{card.is4}}" hint-placeholder-val="{{false}}">
+        <label style="display: flex; align-items: center; justify-content: space-between; font-size: 13px; cursor: pointer">
+          自动平滑曝光
+          <input type="checkbox" checked="{{levelOn}}" onChange="{{toggleLevel}}" style="accent-color: #ececea; width: 16px; height: 16px">
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #adadb3">
+          <span style="display: flex; justify-content: space-between">强度 <span style="color: #ececea">{{levelStrengthText}}</span></span>
+          <input type="range" min="0" max="100" step="5" value="{{levelStrength}}" onChange="{{onLevelStrength}}" style="width: 100%">
+        </label>
+      </sc-if>
+      <sc-if value="{{card.is5}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <span style="font-size: 13px">已有预览 1,045 / 1,045 帧</span>
+          <span style="font-size: 12px; color: #adadb3">最高分 0.0195 · 阈值 {{thresholdText}}</span>
+        </div>
+      </sc-if>
+      <sc-if value="{{card.is6}}" hint-placeholder-val="{{false}}">
+        <span style="font-size: 12px; color: #adadb3; margin-top: -8px">最高分 0.0195</span>
+        <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #adadb3">
+          <span style="display: flex; justify-content: space-between">阈值 <span style="color: #ececea">{{thresholdText}}</span></span>
+          <input type="range" min="0.005" max="0.1" step="0.001" value="{{threshold}}" onChange="{{onThreshold}}" style="width: 100%">
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #adadb3">
+          <span style="display: flex; justify-content: space-between">窗口半径 <span style="color: #ececea">{{radiusText}}</span></span>
+          <input type="range" min="1" max="15" step="1" value="{{radius}}" onChange="{{onRadius}}" style="width: 100%">
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #adadb3">
+          <span style="display: flex; justify-content: space-between">强度 <span style="color: #ececea">{{dfStrengthText}}</span></span>
+          <input type="range" min="0" max="100" step="5" value="{{dfStrength}}" onChange="{{onDfStrength}}" style="width: 100%">
+        </label>
+      </sc-if>
+      <sc-if value="{{card.hasNote}}" hint-placeholder-val="{{false}}">
+        <span class="wrap" style="font-size: 12px; line-height: 16px; color: #adadb3; white-space: pre-line">{{card.note}}</span>
+      </sc-if>
+      <sc-if value="{{card.hasButton}}" hint-placeholder-val="{{true}}">
+        <button class="{{card.buttonClass}}" onClick="{{card.action}}" style="{{card.buttonStyle}}">{{card.button}}</button>
+      </sc-if>
     </div>
   </sc-if>
 
   <!-- ===== CLEAR GLASS over the photo: transport ===== -->
-  <div class="clear" style="position: absolute; left: 684px; right: 0; margin: 0 auto; top: 624px; width: max-content; height: 52px; box-sizing: border-box; border-radius: 999px; padding: 6px; display: flex; align-items: center; gap: 2px">
-    <button class="ib" onClick="{{prev}}" aria-label="上一帧" title="上一帧（←）" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer">
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"></path></svg>
-    </button>
-    <button onClick="{{togglePlay}}" aria-label="{{playLabel}}" title="播放 / 暂停（空格）" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: #ececea; color: #151516; display: grid; place-items: center; cursor: pointer">
-      <sc-if value="{{playing}}" hint-placeholder-val="{{false}}">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="0.8"></rect><rect x="9.5" y="3" width="3" height="10" rx="0.8"></rect></svg>
-      </sc-if>
-      <sc-if value="{{notPlaying}}" hint-placeholder-val="{{true}}">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>
-      </sc-if>
-    </button>
-    <button class="ib" onClick="{{next}}" aria-label="下一帧" title="下一帧（→）" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer">
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"></path></svg>
-    </button>
-    <span style="width: 1px; height: 22px; background: rgba(255,255,255,0.2); margin: 0 6px"></span>
-    <div role="radiogroup" aria-label="播放帧率" style="display: flex; gap: 2px">
-      <sc-for list="{{fpsOptions}}" as="o" hint-placeholder-count="3">
-        <button role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
-      </sc-for>
-    </div>
-    <span style="width: 1px; height: 22px; background: rgba(255,255,255,0.2); margin: 0 6px"></span>
-    <button class="ib" onClick="{{addKey}}" aria-label="在当前帧添加关键帧" title="添加关键帧 · 1" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer">
-      <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>
-    </button>
-    <button class="ib" onClick="{{removeKey}}" aria-label="移除当前帧的关键帧" title="移除关键帧 · 0" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer">
-      <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor" stroke-width="1"></path></svg>
-    </button>
-  </div>
-
-  <!-- ===== CONTENT: time band ===== -->
-  <div style="position: absolute; left: 0; right: 0; top: 700px; bottom: 0; padding: 18px 28px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px">
-    <div style="display: flex; align-items: flex-end; gap: 28px">
-      <div style="display: flex; align-items: baseline; gap: 14px">
-        <span style="font-size: 40px; line-height: 44px; font-weight: 200; letter-spacing: -0.01em">{{clock}}</span>
-        <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: #adadb3">{{frameText}} / 1061</span>
-        <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: #adadb3">{{exifText}}</span>
-      </div>
-      <span style="flex: 1"></span>
-      <div style="display: flex; align-items: center; gap: 16px; padding-bottom: 4px">
-        <sc-for list="{{curveToggles}}" as="c" hint-placeholder-count="7">
-          <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: {{c.color}}; cursor: pointer">
-            <input type="checkbox" checked="{{c.on}}" onChange="{{c.toggle}}" style="accent-color: #ececea; width: 13px; height: 13px">
-            <span style="{{c.swatch}}"></span>
-            {{c.label}}
-          </label>
+  <sc-if value="{{hasProject}}" hint-placeholder-val="{{true}}">
+    <div class="clear" style="position: absolute; left: 684px; right: 0; margin: 0 auto; top: 624px; width: max-content; height: 52px; box-sizing: border-box; border-radius: 999px; padding: 6px; display: flex; align-items: center; gap: 2px">
+      <button class="ib up" onClick="{{prev}}" aria-label="上一帧" data-tip="上一帧（←）" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"></path></svg>
+      </button>
+      <button class="pb up" onClick="{{togglePlay}}" aria-label="{{playLabel}}" data-tip="播放 / 暂停（空格）" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: #ececea; color: #151516; display: grid; place-items: center; cursor: pointer">
+        <sc-if value="{{playing}}" hint-placeholder-val="{{false}}">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="0.8"></rect><rect x="9.5" y="3" width="3" height="10" rx="0.8"></rect></svg>
+        </sc-if>
+        <sc-if value="{{notPlaying}}" hint-placeholder-val="{{true}}">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>
+        </sc-if>
+      </button>
+      <button class="ib up" onClick="{{next}}" aria-label="下一帧" data-tip="下一帧（→）" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"></path></svg>
+      </button>
+      <span style="width: 1px; height: 22px; background: rgba(255,255,255,0.2); margin: 0 6px"></span>
+      <div role="radiogroup" aria-label="播放帧率" style="display: flex; gap: 2px">
+        <sc-for list="{{fpsOptions}}" as="o" hint-placeholder-count="3">
+          <button class="seg up" role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" data-tip="预览播放速度；导出帧率在导出对话框里另选" style="{{o.style}}">{{o.label}}</button>
         </sc-for>
       </div>
+      <span style="width: 1px; height: 22px; background: rgba(255,255,255,0.2); margin: 0 6px"></span>
+      <button class="ib up" onClick="{{addKey}}" aria-label="在当前帧添加关键帧" aria-disabled="{{addDisabled}}" data-tip="{{addTip}}" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer">
+        <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>
+      </button>
+      <button class="ib up tr" onClick="{{removeKey}}" aria-label="移除当前帧的关键帧" aria-disabled="{{removeDisabled}}" data-tip="{{removeTip}}" style="width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; display: grid; place-items: center; cursor: pointer">
+        <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor" stroke-width="1"></path></svg>
+      </button>
     </div>
+  </sc-if>
 
-    <div style="flex: 1; position: relative; display: flex; flex-direction: column">
-      <div style="height: 16px; position: relative">
-        <sc-if value="{{curves.keys}}" hint-placeholder-val="{{true}}">
-          <sc-for list="{{keyMarks}}" as="k" hint-placeholder-count="8">
-            <button onClick="{{k.pick}}" aria-label="{{k.aria}}" title="{{k.aria}}" style="position: absolute; top: 1px; left: {{k.left}}%; width: 14px; height: 14px; margin-left: -7px; padding: 0; border: none; background: transparent; color: #ececea; cursor: pointer; display: grid; place-items: center">
-              <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>
-            </button>
+  <!-- ===== CONTENT: time band (UI-R4, UI-R18) ===== -->
+  <sc-if value="{{hasProject}}" hint-placeholder-val="{{true}}">
+    <div style="position: absolute; left: 0; right: 0; top: 700px; bottom: 0; padding: 18px 28px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: flex-end; gap: 28px">
+        <div style="display: flex; align-items: baseline; gap: 14px">
+          <span style="font-size: 40px; line-height: 44px; font-weight: 200; letter-spacing: -0.01em">{{clock}}</span>
+          <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: #adadb3">{{frameText}} / 1061</span>
+          <span style="font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: #adadb3">{{exifText}}</span>
+        </div>
+        <span style="flex: 1"></span>
+        <div style="display: flex; align-items: center; gap: 16px; padding-bottom: 4px">
+          <sc-for list="{{curveToggles}}" as="c" hint-placeholder-count="7">
+            <label class="tr" data-tip="{{c.tip}}" style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: {{c.color}}; cursor: pointer">
+              <input type="checkbox" checked="{{c.on}}" onChange="{{c.toggle}}" style="accent-color: #ececea; width: 13px; height: 13px">
+              <span style="{{c.swatch}}"></span>
+              {{c.label}}
+            </label>
           </sc-for>
-        </sc-if>
+        </div>
       </div>
-      <div style="flex: 1; position: relative">
-        <div style="position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.05) 1px, transparent 1px); background-size: 100% 33.33%"></div>
-        <sc-if value="{{curves.range}}" hint-placeholder-val="{{true}}">
-          <div style="position: absolute; left: 0; top: 0; bottom: 0; width: {{rangeLeft}}%; background: repeating-linear-gradient(135deg, rgba(255,255,255,0.07) 0 2px, transparent 2px 6px)"></div>
-        </sc-if>
-        <svg viewBox="0 0 1000 100" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible" role="img" aria-label="亮度曲线">
-          <sc-if value="{{curves.raw}}" hint-placeholder-val="{{true}}">
-            <path d="{{paths.raw}}" fill="none" stroke="#8e8e95" stroke-width="1" vector-effect="non-scaling-stroke"></path>
-          </sc-if>
-          <sc-if value="{{curves.target}}" hint-placeholder-val="{{true}}">
-            <path d="{{paths.target}}" fill="none" stroke="#ececea" stroke-width="1.5" stroke-dasharray="{{targetDash}}" vector-effect="non-scaling-stroke"></path>
-          </sc-if>
-          <sc-if value="{{curves.rendered}}" hint-placeholder-val="{{true}}">
-            <path d="{{paths.rendered}}" fill="none" stroke="#34c79c" stroke-width="2" stroke-dasharray="{{renderedDash}}" vector-effect="non-scaling-stroke"></path>
-          </sc-if>
-          <sc-if value="{{showDeflickCurve}}" hint-placeholder-val="{{false}}">
-            <path d="{{paths.deflick}}" fill="none" stroke="#6bb9ee" stroke-width="1.5" stroke-dasharray="1 3" vector-effect="non-scaling-stroke"></path>
-          </sc-if>
-        </svg>
-        <sc-for list="{{overMarks}}" as="m" hint-placeholder-count="0">
-          <div style="position: absolute; bottom: 0; top: 0; left: {{m.left}}%; width: 2px; margin-left: -1px; background: rgba(242,161,46,0.85)"></div>
-        </sc-for>
-      </div>
-      <!-- colour ribbon: average colour of every frame -->
-      <div style="height: 30px; margin-top: 8px; border-radius: 8px; background: {{ribbon}}; position: relative; overflow: hidden">
-        <sc-if value="{{curves.suspect}}" hint-placeholder-val="{{true}}">
-          <div style="position: absolute; left: 0; top: 0; bottom: 0; width: {{rangeLeft}}%; background: repeating-linear-gradient(135deg, #ff7d52 0 3px, rgba(255,125,82,0.3) 3px 6px)"></div>
-        </sc-if>
-      </div>
-      <div style="height: 18px; position: relative; font-size: 11px; color: #8e8e95" aria-hidden="true">
-        <sc-for list="{{timeTicks}}" as="t" hint-placeholder-count="7">
-          <span style="position: absolute; top: 4px; left: {{t.left}}%; transform: translateX(-50%)">{{t.label}}</span>
-        </sc-for>
-      </div>
-      <button onClick="{{seek}}" aria-label="在时间线上定位帧" style="position: absolute; left: 0; right: 0; top: 16px; bottom: 18px; border: none; padding: 0; background: transparent; cursor: crosshair"></button>
-      <div style="position: absolute; top: 16px; bottom: 14px; left: {{phLeft}}%; width: 2px; margin-left: -1px; border-radius: 1px; background: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none"></div>
-    </div>
 
-    <div style="height: 18px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: #8e8e95">
-      <span style="{{taskStyle}}">{{taskText}}</span>
-      <sc-if value="{{taskRunning}}" hint-placeholder-val="{{false}}">
-        <span style="width: 160px; height: 4px; border-radius: 2px; background: #2f2f34; overflow: hidden"><span style="display: block; height: 100%; background: #ececea; width: {{taskPct}}%"></span></span>
-        <button onClick="{{cancelTask}}" style="height: 20px; padding: 0 10px; border-radius: 999px; border: 1px solid #727279; background: transparent; font-size: 11px; cursor: pointer">取消</button>
-      </sc-if>
-      <span style="flex: 1"></span>
-      <span style="display: flex; align-items: center; gap: 18px; color: #8e8e95">
-        <span style="display: flex; align-items: center; gap: 6px"><kbd class="kc">1</kbd>添加关键帧</span>
-        <span style="display: flex; align-items: center; gap: 6px"><kbd class="kc">0</kbd>移除关键帧</span>
-        <span style="display: flex; align-items: center; gap: 6px"><kbd class="kc" style="padding: 0 8px">空格</kbd>播放</span>
-        <span style="display: flex; align-items: center; gap: 6px"><kbd class="kc">←</kbd><kbd class="kc">→</kbd>逐帧</span>
-      </span>
+      <div style="flex: 1; position: relative; display: flex; flex-direction: column">
+        <div style="height: 24px; position: relative">
+          <sc-if value="{{curves.keys}}" hint-placeholder-val="{{true}}">
+            <sc-for list="{{keyMarks}}" as="k" hint-placeholder-count="8">
+              <button class="km" onClick="{{k.pick}}" aria-label="{{k.aria}}" data-tip="{{k.aria}}" style="position: absolute; top: 0; left: {{k.left}}%; width: 24px; height: 24px; margin-left: -12px; padding: 0; border: none; background: transparent; color: #ececea; cursor: pointer; display: grid; place-items: center">
+                <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>
+              </button>
+            </sc-for>
+          </sc-if>
+        </div>
+        <div style="flex: 1; position: relative">
+          <div style="position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.05) 1px, transparent 1px); background-size: 100% 33.33%"></div>
+          <sc-if value="{{curves.range}}" hint-placeholder-val="{{true}}">
+            <div style="position: absolute; left: 0; top: 0; bottom: 0; width: {{rangeLeft}}%; background: repeating-linear-gradient(135deg, rgba(255,255,255,0.07) 0 2px, transparent 2px 6px)"></div>
+          </sc-if>
+          <svg viewBox="0 0 1000 100" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible" role="img" aria-label="亮度曲线">
+            <sc-if value="{{curves.raw}}" hint-placeholder-val="{{true}}">
+              <path d="{{paths.raw}}" fill="none" stroke="#8e8e95" stroke-width="1" vector-effect="non-scaling-stroke"></path>
+            </sc-if>
+            <sc-if value="{{curves.target}}" hint-placeholder-val="{{true}}">
+              <path d="{{paths.target}}" fill="none" stroke="#ececea" stroke-width="1.5" stroke-dasharray="{{targetDash}}" vector-effect="non-scaling-stroke"></path>
+            </sc-if>
+            <sc-if value="{{curves.rendered}}" hint-placeholder-val="{{true}}">
+              <path d="{{paths.rendered}}" fill="none" stroke="#34c79c" stroke-width="2" stroke-dasharray="{{renderedDash}}" vector-effect="non-scaling-stroke"></path>
+            </sc-if>
+            <sc-if value="{{showDeflickCurve}}" hint-placeholder-val="{{false}}">
+              <path d="{{paths.deflick}}" fill="none" stroke="#6bb9ee" stroke-width="1.5" stroke-dasharray="1 3" vector-effect="non-scaling-stroke"></path>
+            </sc-if>
+          </svg>
+          <sc-for list="{{overMarks}}" as="m" hint-placeholder-count="0">
+            <div style="position: absolute; bottom: 0; top: 0; left: {{m.left}}%; width: 2px; margin-left: -1px; background: rgba(242,161,46,0.85)"></div>
+          </sc-for>
+        </div>
+        <!-- colour ribbon: average colour of every frame -->
+        <div style="height: 30px; margin-top: 8px; border-radius: 8px; background: {{ribbon}}; position: relative; overflow: hidden">
+          <sc-if value="{{curves.suspect}}" hint-placeholder-val="{{true}}">
+            <div style="position: absolute; left: 0; top: 0; bottom: 0; width: {{rangeLeft}}%; background: repeating-linear-gradient(135deg, #ff7d52 0 3px, rgba(255,125,82,0.3) 3px 6px)"></div>
+          </sc-if>
+        </div>
+        <div style="height: 18px; position: relative; font-size: 11px; color: #8e8e95" aria-hidden="true">
+          <sc-for list="{{timeTicks}}" as="t" hint-placeholder-count="7">
+            <span style="position: absolute; top: 4px; left: {{t.left}}%; transform: translateX(-50%)">{{t.label}}</span>
+          </sc-for>
+        </div>
+        <!-- seek surface: press anywhere to locate and drag; the playhead inside it can be grabbed -->
+        <button onMouseDown="{{seekDown}}" onMouseMove="{{seekMove}}" onMouseUp="{{seekUp}}" onMouseLeave="{{seekLeave}}" aria-label="在时间线上定位帧（按住可拖动）" style="position: absolute; left: 0; right: 0; top: 24px; bottom: 18px; border: none; padding: 0; background: transparent; cursor: {{seekCursor}}">
+          <sc-if value="{{hovering}}" hint-placeholder-val="{{false}}">
+            <span style="position: absolute; top: 0; bottom: 4px; left: {{ghostLeft}}%; width: 1px; margin-left: -0.5px; background: rgba(255,255,255,0.45); pointer-events: none"></span>
+          </sc-if>
+          <span class="grab" style="position: absolute; top: 0; bottom: 4px; left: {{phLeft}}%; width: 10px; margin-left: -5px; cursor: ew-resize">
+            <span class="ph" style="position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; border-radius: 1px; background: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.35)"></span>
+          </span>
+        </button>
+        <sc-if value="{{hovering}}" hint-placeholder-val="{{false}}">
+          <div class="glass" style="position: absolute; top: 30px; left: {{ghostLabelLeft}}%; transform: translateX(-50%); padding: 5px 10px; border-radius: 8px; font-size: 12px; line-height: 16px; font-family: &quot;SF Mono&quot;, ui-monospace, Menlo, Consolas, monospace; pointer-events: none; z-index: 5">{{ghostText}}</div>
+        </sc-if>
+      </div>
+
+      <div style="height: 18px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: #8e8e95">
+        <span style="{{taskStyle}}">{{taskText}}</span>
+        <sc-if value="{{taskRunning}}" hint-placeholder-val="{{false}}">
+          <button class="sb" onClick="{{cancelTask}}" style="height: 20px; padding: 0 10px; border-radius: 999px; border: 1px solid #727279; background: transparent; font-size: 11px; cursor: pointer">取消</button>
+        </sc-if>
+        <span style="flex: 1"></span>
+        <span style="display: flex; align-items: center; gap: 18px; color: #8e8e95">
+          <span style="display: flex; align-items: center; gap: 6px"><kbd class="kc">1</kbd>添加关键帧</span>
+          <span style="display: flex; align-items: center; gap: 6px"><kbd class="kc">0</kbd>移除关键帧</span>
+          <span style="display: flex; align-items: center; gap: 6px"><kbd class="kc" style="padding: 0 8px">空格</kbd>播放</span>
+          <span style="display: flex; align-items: center; gap: 6px"><kbd class="kc">←</kbd><kbd class="kc">→</kbd>逐帧</span>
+        </span>
+      </div>
     </div>
-  </div>
+  </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1600,"height":1000}}'>
+<script type="text/x-dc" data-dc-script data-props='{"hasProject":{"editor":"boolean","default":true,"section":"状态"},"lightcraftConfigured":{"editor":"boolean","default":true,"section":"状态"},"$preview":{"width":1600,"height":1000}}'>
 class Component extends DCLogic {
   constructor(props) {
     super(props);
     this.state = {
       frame: 520, playing: false, fps: 25, source: 'browse', current: 4,
       keys: [17, 150, 300, 450, 600, 750, 900, 1061],
-      stale: { 4: '关键帧有改动', 5: '关键帧有改动' }, everDone: { 4: true, 5: true },
-      step6Done: false, incomplete: {},
+      stale: { 4: '关键帧有改动', 5: '关键帧有改动' }, everDone: { 1: true, 2: true, 3: true, 4: true, 5: true },
+      step6Done: false,
       levelOn: true, levelStrength: 100, threshold: 0.04, radius: 7, dfStrength: 100,
       task: null,
-      curves: { raw: true, target: true, rendered: true, deflick: true, keys: true, suspect: true, range: true }
+      curves: { raw: true, target: true, rendered: true, deflick: true, keys: true, suspect: true, range: true },
+      menuOpen: false, sidebarOpen: true, follow: true, tableStart: 0, hover: null, dragging: false
     };
   }
   componentWillUnmount() { clearInterval(this.playTimer); clearInterval(this.taskTimer); }
@@ -373,13 +500,13 @@ class Component extends DCLogic {
     return this._rib;
   }
 
-  setFrame(n) { const { N } = this.data(); this.setState({ frame: Math.max(0, Math.min(N - 1, n)) }); }
+  setFrame(n) { const { N } = this.data(); this.setState({ frame: Math.max(0, Math.min(N - 1, n)), follow: true }); }
 
   togglePlay() {
     if (this.state.playing) { clearInterval(this.playTimer); this.setState({ playing: false }); return; }
     const { IN, OUT } = this.data();
     if (this.state.frame >= OUT) this.setState({ frame: IN });
-    this.setState({ playing: true });
+    this.setState({ playing: true, follow: true });
     this.playTimer = setInterval(() => {
       const f = this.state.frame + 1;
       if (f >= OUT) { clearInterval(this.playTimer); this.setState({ frame: OUT, playing: false }); }
@@ -407,35 +534,37 @@ class Component extends DCLogic {
       if (p >= 1) {
         clearInterval(this.taskTimer);
         const stale = Object.assign({}, this.state.stale); delete stale[n];
-        const incomplete = Object.assign({}, this.state.incomplete); delete incomplete[n];
         const everDone = Object.assign({}, this.state.everDone); everDone[n] = true;
-        this.setState({ task: null, stale, incomplete, everDone, step6Done: n === 6 ? true : this.state.step6Done });
+        this.setState({ task: null, stale, everDone, step6Done: n === 6 ? true : this.state.step6Done });
       } else this.setState({ task: { step: n, p } });
     }, 70);
   }
 
+  // Cancelled: the step goes back to the state it had before (UI-R2); nothing is marked "未完成".
   cancelTask() {
-    const t = this.state.task; if (!t) return;
+    if (!this.state.task) return;
     clearInterval(this.taskTimer);
-    const incomplete = Object.assign({}, this.state.incomplete); incomplete[t.step] = Math.round(t.p * 100);
-    this.setState({ task: null, incomplete });
+    this.setState({ task: null });
   }
 
   stepStatus(n, over) {
     const s = this.state;
+    const lc = this.props.lightcraftConfigured ?? true;
+    if (!lc && (n === 3 || n === 4 || n === 5)) return { kind: 'unconfigured', text: '未配置 · LAPSE_LIGHTCRAFT_CLI' };
     if (s.task && s.task.step === n) return { kind: 'running', text: Math.round(s.task.p * 100) + '%' };
-    if (s.incomplete[n] != null) return { kind: 'warn', text: '未完成' };
-    if (s.stale[n]) return { kind: 'warn', text: '过期' };
+    if (s.stale[n]) return { kind: 'warn', text: '过期 · ' + s.stale[n] };
     if (n === 6) {
       if (s.step6Done) return { kind: 'done', text: '' };
-      return over > 0 ? { kind: 'warn', text: '建议' } : { kind: 'none', text: '不需要' };
+      return over > 0 ? { kind: 'warn', text: '建议 · ' + over + ' 帧超过阈值' } : { kind: 'none', text: '不需要' };
     }
-    return { kind: 'done', text: '' };
+    return s.everDone[n] ? { kind: 'done', text: '' } : { kind: 'avail', text: '' };
   }
 
   renderVals() {
     const s = this.state;
     const { N, IN, OUT, frames, stars } = this.data();
+    const noProject = !(this.props.hasProject ?? true);
+    const hasProject = !noProject;
     const f = frames[s.frame];
     const levelK = s.levelOn ? s.levelStrength / 100 : 0;
     const pad = (n) => String(n).padStart(4, '0');
@@ -443,27 +572,75 @@ class Component extends DCLogic {
     const hms = (sec) => [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map((x) => String(x).padStart(2, '0')).join(':');
     const keySet = new Set(s.keys);
     const overFrames = frames.filter((x) => x.i >= IN && x.score > s.threshold).map((x) => x.i);
+    const clampFrame = (n) => Math.max(0, Math.min(N - 1, n));
 
+    // ---- toolbar steps (UI-R2) ----
     const labels = { 1: '打开文件夹', 2: '关键帧', 3: '在 LightCraft 中编辑', 4: '读回并过渡', 5: '视觉预览', 6: '视觉去闪' };
+    const about = {
+      1: '扫描素材文件夹：读 EXIF、测光、找断档和疑似乱帧',
+      2: '标记关键帧，在 LightCraft 里只调这些帧（1 添加 · 0 移除）',
+      3: '在 LightCraft 中给关键帧调色；调完回来运行步骤 4',
+      4: '读回关键帧的调色参数，在关键帧之间过渡，并自动平滑曝光',
+      5: '用每帧参数渲染小图，得到渲染后亮度曲线',
+      6: '按渲染后亮度去掉残余闪动；有帧超过阈值时建议运行'
+    };
+    const DOT = 'flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; ';
+    const dotFor = (kind, cur, p) => {
+      if (kind === 'running') return DOT + 'background: conic-gradient(#ececea ' + Math.round(p * 360) + 'deg, rgba(255,255,255,0.14) 0); color: #ececea;';
+      if (cur) return DOT + 'background: #ececea; color: #151516;';
+      if (kind === 'warn') return DOT + 'background: #f2a12e; color: #1b1204;';
+      if (kind === 'done') return DOT + 'background: rgba(255,255,255,0.16); color: #ececea; font-size: 11px;';
+      if (kind === 'none') return DOT + 'box-shadow: inset 0 0 0 1px #4a4a50; color: #6e6e75;';
+      if (kind === 'unconfigured') return DOT + 'box-shadow: inset 0 0 0 1px #4a4a50; color: #6e6e75; background: linear-gradient(135deg, transparent 45%, #4a4a50 45%, #4a4a50 55%, transparent 55%);';
+      return DOT + 'box-shadow: inset 0 0 0 1px #727279; color: #adadb3;';
+    };
+    const statusWords = (st) => {
+      if (st.kind === 'running') return '运行中 ' + st.text;
+      if (st.kind === 'done') return '已完成';
+      if (st.kind === 'avail') return '可以运行';
+      if (st.kind === 'none') return '不需要：没有帧超过阈值';
+      if (st.kind === 'unconfigured') return '未配置：需要在 .env.local 里设置 LAPSE_LIGHTCRAFT_CLI 和 LAPSE_LIGHTCRAFT_APP';
+      return st.text;
+    };
     const steps = [1, 2, 3, 4, 5, 6].map((n) => {
       const st = this.stepStatus(n, overFrames.length);
       const cur = s.current === n;
-      const warn = st.kind === 'warn', done = st.kind === 'done';
-      const dot = cur ? 'background: #ececea; color: #151516;'
-        : warn ? 'background: #f2a12e; color: #1b1204;'
-        : done ? 'background: rgba(255,255,255,0.16); color: #ececea;'
-        : 'box-shadow: inset 0 0 0 1px #727279; color: #adadb3;';
+      const warn = st.kind === 'warn', dim = st.kind === 'none' || st.kind === 'unconfigured';
       return {
-        mark: n, label: labels[n], status: st.text, hasStatus: st.kind !== 'done',
-        dotStyle: 'flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; ' + dot,
-        labelStyle: 'font-size: 13px; ' + (cur ? 'font-weight: 600; color: #ffffff;' : 'color: #c8c8cc;'),
-        chipStyle: 'font-size: 12px; ' + (warn ? 'color: #f2a12e;' : 'color: #8e8e95;'),
-        click: () => { this.setState({ current: n }); if (warn) this.runStep(n); }
+        mark: st.kind === 'done' ? '✓' : n, label: labels[n], status: st.text, hasStatus: st.kind !== 'done' && st.kind !== 'avail', current: cur,
+        dotStyle: dotFor(st.kind, cur, s.task ? s.task.p : 0),
+        dotInnerStyle: st.kind === 'running' ? 'width: 18px; height: 18px; border-radius: 50%; background: #1d1d20; display: grid; place-items: center;' : 'display: contents;',
+        labelStyle: 'font-size: 13px; ' + (cur ? 'font-weight: 600; color: #ffffff;' : dim ? 'color: #8e8e95;' : 'color: #c8c8cc;'),
+        chipStyle: 'font-size: 12px; overflow: hidden; text-overflow: ellipsis; ' + (warn ? 'color: #f2a12e;' : st.kind === 'running' ? 'color: #ececea;' : 'color: #8e8e95;'),
+        tip: about[n] + '\n' + statusWords(st),
+        click: () => this.setState({ current: n, menuOpen: false })
       };
     });
 
+    // ---- step card (UI-R15) ----
+    const cur = s.current;
+    const cst = this.stepStatus(cur, overFrames.length);
+    const primary = 'align-self: flex-start; height: 32px; padding: 0 16px; border: none; border-radius: 999px; background: #ececea; color: #151516; font-size: 13px; font-weight: 600; cursor: pointer;';
+    const secondary = 'align-self: flex-start; height: 32px; padding: 0 16px; border: 1px solid #727279; border-radius: 999px; background: transparent; color: #ececea; font-size: 13px; font-weight: 500; cursor: pointer;';
+    let button = '', buttonStyle = primary, buttonClass = 'pb', action = () => {}, note = '';
+    if (cst.kind === 'running') { button = '取消'; buttonStyle = secondary; buttonClass = 'sb'; action = () => this.cancelTask(); note = '正在运行 · ' + cst.text; }
+    else if (cst.kind === 'unconfigured') { note = '需要在 .env.local 里设置：\nLAPSE_LIGHTCRAFT_CLI\nLAPSE_LIGHTCRAFT_APP'; }
+    else if (cur === 2) { button = ''; }
+    else if (cur === 3) { button = '在 LightCraft 中打开'; }
+    else if (cst.kind === 'warn' || cst.kind === 'done') { button = '重跑'; action = () => this.runStep(cur); }
+    else { button = '运行'; action = () => this.runStep(cur); if (cst.kind === 'none') { buttonStyle = secondary; buttonClass = 'sb'; } }
+    const card = {
+      title: cur + ' · ' + labels[cur],
+      status: cst.text || (cst.kind === 'done' ? '已完成' : '可用'),
+      chipStyle: 'font-size: 12px; ' + (cst.kind === 'warn' ? 'color: #f2a12e;' : cst.kind === 'running' ? 'color: #ececea;' : 'color: #8e8e95;'),
+      is1: cur === 1, is2: cur === 2, is3: cur === 3 && cst.kind !== 'unconfigured', is4: cur === 4 && cst.kind !== 'unconfigured', is5: cur === 5 && cst.kind !== 'unconfigured', is6: cur === 6,
+      hasNote: !!note, note, hasButton: !!button, button, buttonStyle, buttonClass, action
+    };
+
+    // ---- table (UI-R3, UI-R17) ----
     const rowsN = 20;
-    const start = Math.max(0, Math.min(N - rowsN, s.frame - 9));
+    const followStart = Math.max(0, Math.min(N - rowsN, s.frame - 9));
+    const start = s.follow ? followStart : s.tableStart;
     const rows = frames.slice(start, start + rowsN).map((x) => {
       const sel = x.i === s.frame, out = x.i < IN;
       return {
@@ -475,22 +652,25 @@ class Component extends DCLogic {
         scoreStyle: 'text-align: right; ' + (x.score > s.threshold && !out ? 'color: #f2a12e; font-weight: 600;' : 'color: #adadb3;'),
         flag: x.flag,
         flagStyle: 'padding-left: 10px; font-size: 11px; ' + (x.flag === '疑似乱帧' || x.flag === '断档' ? 'color: #ff7d52;' : 'color: #adadb3;'),
-        style: 'display: grid; width: calc(100% - 16px); margin: 0 8px; grid-template-columns: 46px 104px 62px 54px 36px 44px 22px 54px 52px 54px 56px 1fr; height: 24px; align-items: center; padding: 0 8px 0 12px; border: none; border-radius: 8px; background: ' + (sel ? 'rgba(255,255,255,0.14)' : 'transparent') + '; text-align: left; cursor: pointer; ' + (out ? 'color: #6e6e75;' : ''),
+        style: 'display: grid; width: calc(100% - 16px); margin: 0 8px; grid-template-columns: 46px 96px 56px 50px 36px 40px 22px 56px 56px 50px 56px 1fr; height: 24px; align-items: center; padding: 0 8px 0 12px; border: none; border-radius: 8px; background: ' + (sel ? 'rgba(255,255,255,0.14)' : 'transparent') + '; text-align: left; cursor: pointer; ' + (out ? 'color: #6e6e75;' : ''),
         pick: () => this.setFrame(x.i)
       };
     });
 
-    let showScene = true, reason = '';
+    // ---- preview ----
+    let showScene = hasProject, reason = '';
     if (s.source === 'visual' && !s.everDone[5]) { showScene = false; reason = '视觉预览还没有运行。'; }
     if (s.source === 'deflick' && !s.step6Done) {
       showScene = false;
       reason = overFrames.length ? '视觉去闪还没有执行。' + overFrames.length + ' 帧超过阈值，建议执行。' : '视觉去闪还没有执行。这段序列当前不需要去闪。';
     }
     const srcLabels = { browse: '浏览图', visual: '视觉预览', deflick: '去闪后' };
+    const srcTips = { browse: '从 RAW 直接出的浏览图，不含调色', visual: '步骤 5 按每帧参数渲染的小图', deflick: '步骤 6 去闪之后的小图' };
     const seg = (on) => 'height: 32px; padding: 0 16px; border: none; border-radius: 999px; font-size: 13px; font-weight: ' + (on ? 600 : 500) + '; cursor: pointer; background: ' + (on ? 'rgba(255,255,255,0.92)' : 'transparent') + '; color: ' + (on ? '#151516' : '#ffffff') + ';';
-    const sources = ['browse', 'visual', 'deflick'].map((k) => ({ label: srcLabels[k], on: s.source === k, style: seg(s.source === k), pick: () => this.setState({ source: k }) }));
+    const sources = ['browse', 'visual', 'deflick'].map((k) => ({ label: srcLabels[k], tip: srcTips[k], on: s.source === k, style: seg(s.source === k), pick: () => this.setState({ source: k }) }));
     const fpsSeg = (on) => 'height: 30px; padding: 0 10px; border: none; border-radius: 999px; font-size: 12px; font-weight: 500; cursor: pointer; background: ' + (on ? 'rgba(255,255,255,0.2)' : 'transparent') + '; color: #ffffff;';
     const fpsOptions = [24, 25, 30].map((v) => ({ label: v + ' fps', on: s.fps === v, style: fpsSeg(s.fps === v), pick: () => this.setState({ fps: v }) }));
+    const staleStep = s.source === 'visual' && s.stale[5] ? 5 : s.source === 'deflick' && s.stale[6] ? 6 : 0;
 
     const u = Math.min(1, Math.max(0, (s.frame - IN) / (OUT - IN)));
     const t = Math.min(1, u * 1.1);
@@ -505,17 +685,18 @@ class Component extends DCLogic {
     });
     const starList = night > 0 ? stars.map((x) => ({ x: x.x, y: x.y, r: x.r, o: (x.w * night).toFixed(2) })) : [];
 
+    // ---- curves (UI-R4) ----
     const curveDefs = [
-      ['raw', '源测光', 'width: 14px; border-top: 1px solid #8e8e95;'],
-      ['target', 'level 目标', 'width: 14px; border-top: 2px solid #ececea;'],
-      ['rendered', '渲染后亮度', 'width: 14px; border-top: 2px solid #34c79c;'],
-      ['deflick', s.step6Done ? '去闪后亮度' : '去闪后（未生成）', 'width: 14px; border-top: 2px dotted #6bb9ee;'],
-      ['keys', '关键帧', 'width: 7px; height: 7px; background: #ececea; transform: rotate(45deg);'],
-      ['suspect', '疑似乱帧', 'width: 10px; height: 8px; border-radius: 2px; background: #ff7d52;'],
-      ['range', '剪辑范围', 'width: 12px; height: 8px; background: repeating-linear-gradient(135deg, rgba(255,255,255,0.4) 0 2px, transparent 2px 5px);']
+      ['raw', '拍摄亮度', 'width: 14px; border-top: 1px solid #8e8e95;', '由曝光参数和画面测光得到的每帧亮度'],
+      ['target', '平滑目标', 'width: 14px; border-top: 2px solid #ececea;', '步骤 4 自动平滑曝光后的目标亮度'],
+      ['rendered', '渲染后亮度', 'width: 14px; border-top: 2px solid #34c79c;', '步骤 5 视觉预览测得的实际亮度'],
+      ['deflick', s.step6Done ? '去闪后亮度' : '去闪后（未生成）', 'width: 14px; border-top: 2px dotted #6bb9ee;', '步骤 6 视觉去闪之后的亮度'],
+      ['keys', '关键帧', 'width: 7px; height: 7px; background: #ececea; transform: rotate(45deg);', '关键帧的位置；点标记跳到那一帧'],
+      ['suspect', '疑似乱帧', 'width: 10px; height: 8px; border-radius: 2px; background: #ff7d52;', '色带上的橙红条纹：疑似乱帧的区间'],
+      ['range', '剪辑范围', 'width: 12px; height: 8px; background: repeating-linear-gradient(135deg, rgba(255,255,255,0.4) 0 2px, transparent 2px 5px);', '斜线部分在剪辑范围之外，不导出']
     ];
-    const curveToggles = curveDefs.map(([id, label, sw]) => ({
-      label, on: s.curves[id], color: s.curves[id] ? '#c8c8cc' : '#6e6e75', swatch: 'display: inline-block; flex-shrink: 0; ' + sw,
+    const curveToggles = curveDefs.map(([id, label, sw, tip]) => ({
+      label, tip, on: s.curves[id], color: s.curves[id] ? '#c8c8cc' : '#6e6e75', swatch: 'display: inline-block; flex-shrink: 0; ' + sw,
       toggle: () => this.setState({ curves: Object.assign({}, s.curves, { [id]: !s.curves[id] }) })
     }));
     const keyMarks = s.keys.map((k) => ({ left: (k / (N - 1) * 100).toFixed(2), aria: '关键帧 ' + pad(k) + ' · ' + frames[k].file, pick: () => this.setFrame(k) }));
@@ -524,11 +705,26 @@ class Component extends DCLogic {
       const idx = frames.findIndex((x) => x.i >= IN && x.sec >= m * 60);
       if (idx > 0) ticks.push({ left: (idx / (N - 1) * 100).toFixed(2), label: String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0') });
     }
-    const prog = s.task ? s.task.p : 0;
+
+    // ---- timeline drag and hover (UI-R18) ----
+    const frameAt = (e) => { const r = e.currentTarget.getBoundingClientRect(); return clampFrame(Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (N - 1))); };
+    const hovering = s.hover != null;
+    const hf = hovering ? frames[s.hover] : f;
+    const ghostLeft = hovering ? s.hover / (N - 1) * 100 : 0;
+    const ghostText = hovering ? pad(hf.i) + ' · ' + hms(hf.sec) + ' · 拍摄 ' + sg(hf.lum, 2) + ' · 目标 ' + sg(hf.lum + hf.corr * levelK, 2) + ' · 渲染后 ' + (0.42 * (hf.lum + hf.corr * levelK) + 1.4 + hf.bump * 8).toFixed(2) : '';
 
     return {
+      hasProject, noProject,
       steps,
-      showLevel: s.current === 4, showDeflick: s.current === 6,
+      menuOpen: s.menuOpen,
+      toggleMenu: () => this.setState({ menuOpen: !s.menuOpen }),
+      closeMenu: () => this.setState({ menuOpen: false }),
+      recent: [
+        { name: '富士山日落', meta: '今天', pick: () => this.setState({ menuOpen: false }) },
+        { name: '晴空树日出', meta: '11 月 21 日', pick: () => this.setState({ menuOpen: false }) },
+        { name: '富士山月落', meta: '2 月 1 日', pick: () => this.setState({ menuOpen: false }) }
+      ],
+      showCard: hasProject, card,
       levelOn: s.levelOn, levelStrength: s.levelStrength, levelStrengthText: s.levelStrength + '%',
       toggleLevel: () => { this.setState({ levelOn: !s.levelOn }); this.markStale([4, 5, 6], '自动平滑曝光有改动'); },
       onLevelStrength: (e) => { this.setState({ levelStrength: Number(e.target.value) }); this.markStale([4, 5, 6], '平滑强度有改动'); },
@@ -539,21 +735,38 @@ class Component extends DCLogic {
       dfStrength: s.dfStrength, dfStrengthText: s.dfStrength + '%',
       onDfStrength: (e) => { this.setState({ dfStrength: Number(e.target.value) }); this.markStale([6], '去闪参数有改动'); },
       keyCount: s.keys.length, rows,
-      sources, fpsOptions, showScene, notGenerated: !showScene, notGeneratedReason: reason, scene, stars: starList,
-      sourceStale: (s.source === 'visual' && !!s.stale[5]) || (s.source === 'deflick' && !!s.stale[6]),
+      sidebarOpen: s.sidebarOpen, sidebarClosed: !s.sidebarOpen, sidebarH: s.sidebarOpen ? '576px' : '48px',
+      sidebarToggleLabel: s.sidebarOpen ? '收起表格' : '展开表格',
+      toggleSidebar: () => this.setState({ sidebarOpen: !s.sidebarOpen }),
+      curRowText: pad(s.frame) + ' · ' + f.file + ' · ' + f.shutter + ' · ISO ' + f.iso,
+      showBackToCurrent: s.sidebarOpen && !s.follow,
+      backToCurrent: () => this.setState({ follow: true }),
+      onTableWheel: (e) => { const base = this.state.follow ? followStart : this.state.tableStart; const next = Math.max(0, Math.min(N - rowsN, base + (e.deltaY > 0 ? 3 : -3))); this.setState({ follow: false, tableStart: next }); },
+      sources, fpsOptions, showScene, notGenerated: hasProject && !showScene, notGeneratedReason: reason, scene, stars: starList,
+      sourceStale: staleStep > 0,
+      staleText: staleStep === 5 ? '过期 · 视觉预览需要重跑' : '过期 · 视觉去闪需要重跑',
+      rerunStale: () => this.runStep(staleStep),
       playing: s.playing, notPlaying: !s.playing, playLabel: s.playing ? '暂停' : '播放',
       togglePlay: () => this.togglePlay(), prev: () => this.setFrame(s.frame - 1), next: () => this.setFrame(s.frame + 1),
+      addDisabled: keySet.has(s.frame), removeDisabled: !keySet.has(s.frame),
+      addTip: keySet.has(s.frame) ? '当前帧已经是关键帧' : '在当前帧添加关键帧（1）',
+      removeTip: keySet.has(s.frame) ? '移除当前帧的关键帧（0）' : '当前帧不是关键帧',
       curves: s.curves, curveToggles, paths: this.pathsFor(levelK), ribbon: this.ribbon(),
       targetDash: s.levelOn ? 'none' : '4 3', renderedDash: s.stale[5] ? '5 3' : 'none',
       showDeflickCurve: s.curves.deflick && s.step6Done,
       keyMarks, rangeLeft: (IN / (N - 1) * 100).toFixed(2),
       overMarks: s.step6Done ? [] : overFrames.map((i) => ({ left: (i / (N - 1) * 100).toFixed(2) })),
-      seek: (e) => { const r = e.currentTarget.getBoundingClientRect(); this.setFrame(Math.round((e.clientX - r.left) / r.width * (N - 1))); },
+      seekDown: (e) => { this.setState({ dragging: true, hover: frameAt(e) }); this.setFrame(frameAt(e)); },
+      seekMove: (e) => { const n = frameAt(e); if (this.state.dragging) this.setFrame(n); this.setState({ hover: n }); },
+      seekUp: () => this.setState({ dragging: false }),
+      seekLeave: () => this.setState({ dragging: false, hover: null }),
+      seekCursor: s.dragging ? 'ew-resize' : 'crosshair',
+      hovering, ghostLeft: ghostLeft.toFixed(2), ghostLabelLeft: Math.max(14, Math.min(86, ghostLeft)).toFixed(2), ghostText,
       phLeft: (s.frame / (N - 1) * 100).toFixed(2), frameText: pad(s.frame),
       clock: hms(f.sec), exifText: f.shutter + '  ISO ' + f.iso + '  f/8',
       timeTicks: ticks,
-      taskRunning: !!s.task, taskPct: Math.round(prog * 100),
-      taskText: s.task ? '正在' + labels[s.task.step] + ' · ' + Math.round(prog * 100) + '%' : '就绪',
+      taskRunning: !!s.task,
+      taskText: s.task ? '正在' + labels[s.task.step] : '就绪',
       taskStyle: s.task ? 'color: #ececea;' : 'color: #8e8e95;',
       cancelTask: () => this.cancelTask(),
       addKey: () => { if (keySet.has(s.frame)) return; this.setState({ keys: s.keys.concat([s.frame]).sort((a, b) => a - b) }); this.markStale([4, 5, 6], '关键帧有改动'); },
