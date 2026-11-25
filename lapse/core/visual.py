@@ -41,6 +41,11 @@ def luma(frame: np.ndarray) -> np.ndarray:
     return np.asarray(im, np.float32) @ _WEIGHTS
 
 
+def _window_start(i: int, n: int, radius: int) -> int:
+    """First frame of the ``2 * radius + 1`` window for frame i, shifted inward at the ends."""
+    return min(max(0, i - radius), max(0, n - (2 * radius + 1)))
+
+
 def band_scores(frames: Sequence[np.ndarray], radius: int = RADIUS) -> BandScores:
     """Band residuals against the windowed median reference, and their max per frame.
 
@@ -54,7 +59,7 @@ def band_scores(frames: Sequence[np.ndarray], radius: int = RADIUS) -> BandScore
     width = 2 * radius + 1
     residuals = np.full((n, BANDS - 1), np.nan)
     for i in range(n):
-        lo = min(max(0, i - radius), max(0, n - width))
+        lo = _window_start(i, n, radius)
         ref = np.median(y[lo : lo + width], axis=0)
         band = np.minimum((ref // BAND_WIDTH).astype(int), BANDS - 1)
         for b in range(1, BANDS):
@@ -94,10 +99,11 @@ def level_offsets(values: np.ndarray, reference: np.ndarray) -> np.ndarray:
 def fit_luts(
     frames: Sequence[np.ndarray], radius: int = RADIUS, strength: float = DEFAULT_STRENGTH
 ) -> np.ndarray:
-    """Per-frame R, G, B LUTs of shape ``(N, 3, 256)`` against the shrinking median window.
+    """Per-frame R, G, B LUTs of shape ``(N, 3, 256)`` against the median window.
 
-    Frame i is fitted against the median of frames i-k to i+k with k = min(radius, i, N-1-i),
-    so the first and last frames get identity LUTs. ``strength`` is a percentage.
+    Frame i is fitted against the median of a window of ``2 * radius + 1`` frames that shifts
+    inward at both ends and is not shortened (all frames when there are fewer). ``strength``
+    is a percentage.
     """
     if not len(frames):
         raise ValueError("frames must not be empty")
@@ -114,8 +120,8 @@ def fit_luts(
     kernel = np.full(SMOOTH_WIDTH, 1.0 / SMOOTH_WIDTH)
     luts = np.empty((n, 3, 256))
     for i in range(n):
-        k = min(radius, i, n - 1 - i)
-        ref = stack[i] if k == 0 else np.median(stack[i - k : i + k + 1], axis=0)
+        lo = _window_start(i, n, radius)
+        ref = np.median(stack[lo : lo + 2 * radius + 1], axis=0)
         for c in range(3):
             offset = level_offsets(stack[i, ..., c], ref[..., c])
             smooth = np.convolve(np.pad(offset, pad, mode="edge"), kernel, mode="valid")

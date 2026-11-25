@@ -9,6 +9,7 @@ up to date when its image exists, its settings file is byte-identical to the new
 `render/<stem>.stamp` records the same size and quality. `write_frames_csv` writes `frames.csv`.
 `render_preview` is the VIS-R1 preview: the same render at long edge 960, quality 90, into
 `preview/`.
+`render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3).
 Every write goes through `lapse.guard`.
 """
 
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from lapse import guard
+from lapse.core.export_settings import validate_export_settings
 from lapse.core.project import Project
 from lapse.core.transition_frames import FrameResult, frames_csv, transition_frames
 from lapse.guard import PathArg, delete, make_dir, replace, run, write_text
@@ -40,6 +42,7 @@ FRAMES_FILE = "frames.csv"
 MAX_PARALLEL = 4
 PREVIEW_SIZE = 960
 PREVIEW_QUALITY = 90
+EXPORT_JPEG_QUALITY = 95
 
 
 def _check_complete(params: Mapping, where: str) -> None:
@@ -245,6 +248,31 @@ def render_preview(
         size=PREVIEW_SIZE,
         quality=PREVIEW_QUALITY,
         folder="preview",
+        cancelled=cancelled,
+        runner=runner,
+    )
+
+
+def render_export_frames(
+    project_dir: PathArg,
+    project: Project,
+    frames: Sequence[FrameResult],
+    *,
+    cancelled: Callable[[], bool] = lambda: False,
+    runner: Callable[..., Any] = run,
+) -> None:
+    """Render the frames at the export size, long edge = width, JPEG quality 95 (EXP-R3).
+
+    Raises `ExportSettingsError` before any write or program run when the export settings are
+    invalid.
+    """
+    validate_export_settings(project.export, project.workflow)
+    render_frames(
+        project_dir,
+        project,
+        frames,
+        size=project.export.size[0],
+        quality=EXPORT_JPEG_QUALITY,
         cancelled=cancelled,
         runner=runner,
     )
