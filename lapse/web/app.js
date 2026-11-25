@@ -174,9 +174,9 @@
   }
 
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'n' || e.key === 'o')) {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'o')) {
       e.preventDefault();
-      call(e.key === 'n' ? 'new_project' : 'open_project');
+      call(e.key.toLowerCase() === 'n' ? 'new_project' : 'open_project');
     }
   });
 

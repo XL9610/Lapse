@@ -47,6 +47,7 @@ class Session:
         try:
             project = create(project_dir, Path(footage_dir))
         except (OSError, ValueError) as error:
+            self._restore_guard(self.project)
             self.notice = f"无法新建项目：{error}"
             return False
         return self._take(project_dir, project.footage)
@@ -59,6 +60,10 @@ class Session:
         except lock.ProjectLocked as error:
             self._restore_guard(previous)
             self.notice = str(error)
+            return False
+        except OSError as error:
+            self._restore_guard(previous)
+            self.notice = f"无法打开项目 {project_dir}：{error}"
             return False
         try:
             opened = open_project(project_dir)

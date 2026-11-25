@@ -150,3 +150,40 @@ def test_open_failures_become_notices(tmp_path):
     state = session.state(CONFIG)
     assert state["project"] is None
     assert state["notice"]
+
+
+def test_failed_create_keeps_the_open_projects_footage_guarded(made, tmp_path):
+    footage, first = made
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(first)
+    other = tmp_path / "other_footage"
+    other.mkdir()
+    assert not session.create(other, other / "proj")
+    assert session.notice
+    assert session.project_dir == first
+    with pytest.raises(PermissionError):
+        guard.check_write(footage / "x.txt")
+    session.close()
+
+
+def test_lock_write_failure_keeps_the_open_projects_footage_guarded(made, tmp_path, monkeypatch):
+    footage, first = made
+    second = tmp_path / "proj2"
+    other = tmp_path / "other_footage"
+    other.mkdir()
+    guard.init([other])
+    create(second, other)
+    guard.reset()
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(first)
+
+    def fail(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(lock, "acquire", fail)
+    assert not session.open_dir(second)
+    assert session.notice
+    assert session.project_dir == first
+    with pytest.raises(PermissionError):
+        guard.check_write(footage / "x.txt")
+    session.close()
