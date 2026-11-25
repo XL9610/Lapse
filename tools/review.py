@@ -205,6 +205,7 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
             )
         )
     finally:
+        in_flight = sys.exc_info()[0]
         if kept is not None:
             try:
                 opened = project_store.open_project(project_dir).project
@@ -212,7 +213,7 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
                 project_store.save(project_dir, opened)
             except Exception as error:
                 # a failed restore must not hide the error from the run
-                if sys.exc_info()[0] is None:
+                if in_flight is None:
                     raise
                 print(f"VIS-AC7 could not put back the project's export settings: {error}")
     return vis_ac7_compare(project_dir, crop, CANDIDATES, out_dir)

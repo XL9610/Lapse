@@ -291,3 +291,22 @@ def test_project_option_restores_export_settings_when_the_run_fails(review, monk
     export = project_store.open_project(project_dir).project.export
     assert export.output == str(tmp_path / "mine.mp4")
     assert export.apply_deflicker is False
+
+
+def test_project_option_raises_when_restore_fails_after_a_good_run(review, monkeypatch, tmp_path):
+    from lapse import project as project_store
+
+    (tmp_path / "footage").mkdir()
+    project_dir = tmp_path / "mine"
+    project_store.save(project_dir, project_store.create(project_dir, tmp_path / "footage"))
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    def fake(options, *args, **kwargs):
+        _write_project(options.project)
+        monkeypatch.setattr(project_store, "save", boom)
+
+    monkeypatch.setattr("lapse.headless.run_headless", fake)
+    with pytest.raises(OSError, match="disk full"):
+        review.vis_ac7(project=project_dir)
