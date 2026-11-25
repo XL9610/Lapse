@@ -39,7 +39,7 @@
     return html`<button class="step" ...${common}>
       <span class="dot">${step.step}</span>
       <span class="lbl">${step.name}</span>
-      <span class="chip">${step.state}</span>
+      ${step.state === '已完成' ? null : html`<span class="chip">${step.state}</span>`}
       ${step.detail ? html`<span class="detail">${step.detail}</span>` : null}
     </button>`;
   }

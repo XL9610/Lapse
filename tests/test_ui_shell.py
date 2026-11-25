@@ -12,13 +12,14 @@ pytestmark = pytest.mark.gui
 
 READ_STEPS = (
     "JSON.stringify(Array.from(document.querySelectorAll('[data-step]'))"
-    ".map(e => [Number(e.dataset.step), e.dataset.state, e.textContent.includes(e.dataset.state)]))"
+    ".map(e => [Number(e.dataset.step), e.dataset.state,"
+    " (e.dataset.state === '已完成' ? e.title : e.textContent).includes(e.dataset.state)]))"
 )
 
 
 def sample(words: tuple[str, ...]) -> dict:
     steps = [
-        {"step": n, "name": f"步骤{n}", "state": word, "detail": "未配置：X" if n == 3 else ""}
+        {"step": n, "name": f"步骤{n}", "state": word, "detail": "X" if n == 3 else ""}
         for n, word in enumerate(words, start=1)
     ]
     return {"project": None, "steps": steps}

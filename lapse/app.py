@@ -32,7 +32,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Lapse")
         self.resize(*WINDOW_SIZE)
-        self._profile = QWebEngineProfile(self)
+        self._profile = QWebEngineProfile(QApplication.instance())
         self._page = QWebEnginePage(self._profile, self)
         self._page.settings().setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True

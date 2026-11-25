@@ -95,7 +95,7 @@ def test_lightcraft_detail_and_stale_propagation():
     steps = build_state(project(), UNCONFIGURED)["steps"]
     for step in steps:
         if step["step"] in (3, 4, 5):
-            assert step["detail"] == "未配置：LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"
+            assert step["detail"] == "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"
         else:
             assert step["detail"] == ""
     assert "未配置" not in states(build_state(project(), CONFIGURED))

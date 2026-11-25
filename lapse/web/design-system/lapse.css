@@ -188,18 +188,15 @@ body {
   text-overflow: ellipsis;
 }
 
-.step[data-state="可用"] .chip {
-  color: var(--text-secondary);
-}
-
 .step[data-state="运行中"] .dot {
   background: var(--text);
   color: var(--pill-ink);
   box-shadow: none;
 }
 
-.step[data-state="运行中"] .chip {
-  color: var(--text);
+.step[data-state="运行中"] .lbl {
+  font-weight: 600;
+  color: #ffffff;
 }
 
 .step[data-state="已完成"] .dot {
@@ -216,11 +213,6 @@ body {
 
 .step[data-state="过期"] .chip {
   color: var(--amber);
-}
-
-.step[data-state="不需要"] .dot,
-.step[data-state="不需要"] .lbl {
-  color: var(--text-muted);
 }
 
 .lg .export,
