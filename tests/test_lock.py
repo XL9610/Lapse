@@ -1,0 +1,101 @@
+"""PRJ-R7 / UI-R11: the project lock, with no Qt."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from lapse import guard, lock
+
+
+@pytest.fixture(autouse=True)
+def _guard(tmp_path):
+    guard.init([tmp_path / "footage"])
+    yield
+    guard.reset()
+
+
+def dead_pid():
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def write(folder, text):
+    (folder / lock.LOCK_FILE).write_text(text, encoding="utf-8")
+
+
+def test_acquire_and_release(tmp_path):
+    folder = tmp_path / "proj"
+    assert lock.check(folder) is None
+    lock.acquire(folder, "cli")
+    data = json.loads((folder / lock.LOCK_FILE).read_text(encoding="utf-8"))
+    assert data == {"pid": os.getpid(), "opener": "cli"}
+    assert lock.check(folder) == (os.getpid(), "cli")
+    lock.release(folder)
+    assert not (folder / lock.LOCK_FILE).exists()
+    assert lock.check(folder) is None
+
+
+def test_live_holder_refuses_with_the_ui_text(tmp_path):
+    write(tmp_path, json.dumps({"pid": os.getpid(), "opener": "mcp"}))
+    with pytest.raises(lock.ProjectLocked) as refused:
+        lock.acquire(tmp_path, "ui")
+    assert (refused.value.pid, refused.value.opener) == (os.getpid(), "mcp")
+    assert str(refused.value) == f"该项目正被 mcp 使用（进程 {os.getpid()}）"
+    assert lock.refusal_message(7, "cli") == "该项目正被 cli 使用（进程 7）"
+
+
+def test_stale_and_malformed_locks_are_cleared(tmp_path):
+    for text in (
+        json.dumps({"pid": dead_pid(), "opener": "ui"}),
+        "not json",
+        "[]",
+        json.dumps({"pid": "x", "opener": "ui"}),
+        json.dumps({"pid": 5}),
+        "",
+    ):
+        write(tmp_path, text)
+        assert lock.check(tmp_path) is None
+        lock.acquire(tmp_path, "mcp")
+        assert lock.check(tmp_path) == (os.getpid(), "mcp")
+        lock.release(tmp_path)
+        assert not (tmp_path / lock.LOCK_FILE).exists()
+
+
+def test_release_leaves_the_lock_of_another_process(tmp_path):
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        write(tmp_path, json.dumps({"pid": other.pid, "opener": "ui"}))
+        assert lock.check(tmp_path) == (other.pid, "ui")
+        lock.release(tmp_path)
+        assert (tmp_path / lock.LOCK_FILE).exists()
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_context_manager_releases_on_failure(tmp_path):
+    with pytest.raises(RuntimeError), lock.lock(tmp_path, "cli"):
+        assert lock.check(tmp_path) is not None
+        raise RuntimeError("boom")
+    assert not (tmp_path / lock.LOCK_FILE).exists()
+
+
+def test_check_is_read_only(tmp_path):
+    write(tmp_path, "garbage")
+    lock.check(tmp_path)
+    assert (tmp_path / lock.LOCK_FILE).read_text(encoding="utf-8") == "garbage"
+
+
+def test_unknown_opener_is_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        lock.acquire(tmp_path, "web")
+
+
+def test_module_imports():
+    text = Path(lock.__file__).read_text(encoding="utf-8")
+    assert "subprocess" not in text and "PySide6" not in text

@@ -12,6 +12,19 @@ taller than wide (EXP-R4), and the LUT frames keep the rendered frames' pixel si
 On an existing project the stored clip range, level and export settings are kept; only the options
 given on the command line change them, and they are saved back. A new project gets the `Project`
 defaults (level 100, 1080p, 30 fps, CRF 18, lightcraft). `__main__` prints every line as UTF-8.
+
+Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
+steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
+`mark_not_needed`). `check_ready` refuses before anything is written when a step before
+`from_step` is not done or is stale, naming the first one (`NotReady`). A run that starts after
+step 1 rebuilds the inputs it needs from the project folder with the same functions; `--range`
+only applies when step 1 runs. With `emit` the run reports one event dict per step start and end
+and the summary, and prints no text lines (`--json`).
+
+Cancel: `cancelled` is passed to every call that takes one and checked between steps. A cancel
+raises `RunCancelledError`, apart from `StepFailed`; rendered frames stay on disk and `encode_mp4`
+leaves no MP4. The summary has only the fields the executed steps produced. The project lock
+(PRJ-R7) is taken by `__main__`, not here.
 """
 
 import copy
@@ -34,10 +47,10 @@ from lapse.core.project import LevelSettings, Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
-from lapse.core.workflow import Change
+from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
-from lapse.export import encode_mp4, output_size
-from lapse.guard import make_dir, run, save_image
+from lapse.export import ExportCancelled, encode_mp4, output_size
+from lapse.guard import RunCancelled, make_dir, run, save_image
 from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import PROJECT_FILE, create, ensure_base, open_project, save
@@ -52,7 +65,8 @@ SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
 class RunOptions:
     """The parsed arguments of `run`; the three paths are already absolute.
 
-    `None` in `clip_range`, `level`, `resolution`, `fps`, `crf` or `engine` keeps the stored value.
+    `None` in `clip_range`, `level`, `resolution`, `fps`, `crf` or `engine` keeps the stored value;
+    `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
     """
 
     footage: Path
@@ -60,11 +74,13 @@ class RunOptions:
     output: Path
     clip_range: tuple[int, int] | None = None
     level: int | None = None
-    deflicker: str = "auto"
+    deflicker: str | None = None
     resolution: str | None = None
     fps: int | None = None
     crf: int | None = None
     engine: str | None = None
+    from_step: int = 1
+    to_step: int = 7
 
 
 @dataclass(frozen=True)
@@ -77,17 +93,19 @@ class Top:
 
 @dataclass
 class RunResult:
-    frame_count: int
+    """What a run produced; a field is `None` when no executed step produced it (staged runs)."""
+
     clip_range: tuple[int, int]
     suggested_range: tuple[int, int]
-    keyframes: list[str]
-    level_min: float
-    level_max: float
-    deflicker_ran: bool
-    top_before: Top
-    top_after: Top
-    output: Path
     elapsed: float
+    frame_count: int | None = None
+    keyframes: list[str] | None = None
+    level_min: float | None = None
+    level_max: float | None = None
+    deflicker_ran: bool = False
+    top_before: Top | None = None
+    top_after: Top | None = None
+    output: Path | None = None
 
 
 class StepFailed(Exception):
@@ -98,6 +116,55 @@ class StepFailed(Exception):
         self.step = step
         self.name = name
         self.error = error
+
+
+class RunCancelledError(Exception):
+    """The run was cancelled while step ``step`` called ``name`` was running or about to start."""
+
+    def __init__(self, step: int, name: str):
+        super().__init__(f"步骤 {step} 已取消: {name}")
+        self.step = step
+        self.name = name
+
+
+class NotReady(Exception):
+    """Step ``step`` must be run first; ``code`` is `not_run` or `stale_step`."""
+
+    def __init__(self, step: int, code: str, message: str):
+        super().__init__(message)
+        self.step = step
+        self.code = code
+
+
+def check_ready(options: RunOptions) -> None:
+    """Refuse, before anything is written, when a step before `from_step` is not done or stale.
+
+    A step the project marks "不需要" counts as done (WF-R5). Step 6 is not required with
+    `--deflicker off`: the export applies no correction (EXP-R2, WF-R4). Raises `NotReady`
+    naming the first such step. A missing project with `from_step` above 1 is a refusal naming
+    step 1.
+    """
+    if options.from_step == 1:
+        return
+    try:
+        workflow = open_project(options.project).project.workflow
+    except FileNotFoundError:
+        raise NotReady(1, "not_run", f"需要先执行步骤 1 {STEP_NAMES[0]}: 项目还不存在") from None
+    for step in range(1, options.from_step):
+        if step == 6 and options.deflicker == "off":
+            continue
+        name = STEP_NAMES[step - 1]
+        if workflow.is_stale(step):
+            raise NotReady(step, "stale_step", f"步骤 {step} {name} 已过期,需要先执行步骤 {step}")
+        if step == 6 and options.deflicker == "on" and workflow.status(6) is not Status.DONE:
+            raise NotReady(
+                6,
+                "bad_args",
+                f"步骤 6 {name} 没有可用的去闪结果,--deflicker on 无法生效;"
+                "请先执行 --from 6 --deflicker on",
+            )
+        if workflow.status(step) is Status.NOT_DONE:
+            raise NotReady(step, "not_run", f"需要先执行步骤 {step} {name}")
 
 
 def _top(scores: np.ndarray, frames: list[FrameResult]) -> Top:
@@ -115,6 +182,7 @@ class _Run:
     reader: Callable[..., Mapping[str, str]]
     decoder: Callable[..., Any]
     runner: Callable[..., Any]
+    cancelled: Callable[[], bool]
     project: Project = field(init=False)
     metas: list[FrameMeta] = field(init=False)
     names: list[str] = field(init=False)
@@ -140,25 +208,28 @@ class _Run:
     def store(self) -> None:
         save(self.folder, self.project)
 
-    def open_folder(self) -> str:
+    def open_existing(self) -> None:
+        self.project = open_project(self.folder).project
+        if self.project.footage.resolve() != self.options.footage:
+            raise ValueError(
+                f"项目的素材文件夹是 {self.project.footage},不是 {self.options.footage}"
+            )
+
+    def load_sequence(self) -> tuple[list, list, str]:
+        """Read and meter the footage; the gaps, the stray frames and a note for the step line."""
         o = self.options
-        if (self.folder / PROJECT_FILE).exists():
-            self.project = open_project(self.folder).project
-            if self.project.footage.resolve() != o.footage:
-                raise ValueError(f"项目的素材文件夹是 {self.project.footage},不是 {o.footage}")
-        else:
-            self.project = create(self.folder, o.footage)
         self.metas = load_folder(o.footage, self.reader).frames
         if not self.metas:
             raise ValueError(f"文件夹 {o.footage} 里没有 ARW 文件")
         self.names = [m.path.name for m in self.metas]
-        metered = meter_frames(self.folder, self.metas, None, self.decoder)
+        metered = meter_frames(self.folder, self.metas, None, self.decoder, self.cancelled)
+        if self.cancelled():
+            raise RunCancelled("cancelled while metering")
         self.lum = [metered.lum.get(i, math.nan) for i in range(len(self.metas))]
         self.exposure = [m.camera_ev for m in self.metas]
-        count = len(self.metas)
         note = ""
         if any(None in (m.capture_time, m.shutter_s, m.aperture, m.iso) for m in self.metas):
-            gaps, stray, suggested = [], [], (0, count - 1)
+            gaps, stray, suggested = [], [], (0, len(self.metas) - 1)
             note = ",缺少拍摄时间或曝光数据,无法检测间隙,建议范围为全部帧"
         else:
             report = detect_gaps(
@@ -168,12 +239,61 @@ class _Run:
             assert report.suggested is not None
             suggested = report.suggested
         self.suggested = suggested
-        set_clip_range(self.project, o.clip_range or self.project.clip_range or suggested, count)
+        return gaps, stray, note
+
+    def open_folder(self) -> str:
+        o = self.options
+        if (self.folder / PROJECT_FILE).exists():
+            self.open_existing()
+        else:
+            self.project = create(self.folder, o.footage)
+        gaps, stray, note = self.load_sequence()
+        count = len(self.metas)
+        set_clip_range(
+            self.project, o.clip_range or self.project.clip_range or self.suggested, count
+        )
+        self.project.workflow.complete(1)
         self.store()
         return (
             f"{count} 帧,间隙 {len(gaps)} 处,杂散帧 {len(stray)} 帧,"
             f"范围 {_range_text(self.first_last)}{note}"
         )
+
+    def restore(self) -> None:
+        """Rebuild what the steps before `from_step` left in memory, from the project folder.
+
+        Nothing is recorded in the project; the files rewritten are the ones a full run would
+        rewrite with the same content.
+        """
+        first = self.options.from_step
+        self.open_existing()
+        self.load_sequence()
+        if first >= 5:
+            self.frames = build_frames(
+                self.folder,
+                self.project,
+                self.names,
+                self.lum,
+                self.exposure,
+                runner=self.runner,
+            )
+        if first >= 6:
+            self.before = score_previews(self.folder, self.frames, self.project.deflicker.radius)
+            self.after = self.before
+        if (
+            first >= 7
+            and self.options.deflicker != "off"
+            and self.project.workflow.status(6) is Status.DONE
+        ):
+            settings = self.project.deflicker
+            self.after = fit_and_recheck(
+                self.folder,
+                self.frames,
+                self.folder / "deflicker",
+                settings.radius,
+                settings.strength,
+            )
+            self.deflicker_ran = True
 
     def choose_keyframes(self) -> str:
         project = self.project
@@ -186,6 +306,8 @@ class _Run:
             project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
             self.store()
             made = "建议"
+        project.workflow.complete(2)
+        self.store()
         return f"{made} {len(project.keyframes)} 个"
 
     def read_grading(self) -> str:
@@ -216,6 +338,7 @@ class _Run:
                 project.workflow.set_input(
                     Change.LC_GRADES, {name: project.keyframes[name] for name in graded}
                 )
+        project.workflow.complete(3)
         self.store()
         return f"图库中有 {len(graded)} 个关键帧,读回后有变化 {len(changed)} 个"
 
@@ -240,7 +363,9 @@ class _Run:
         return min(applied), max(applied)
 
     def preview(self) -> str:
-        render_preview(self.folder, self.project, self.frames, runner=self.runner)
+        render_preview(
+            self.folder, self.project, self.frames, cancelled=self.cancelled, runner=self.runner
+        )
         self.before = score_previews(self.folder, self.frames, self.project.deflicker.radius)
         self.after = self.before
         self.project.workflow.complete(5)
@@ -253,7 +378,7 @@ class _Run:
         settings = project.deflicker
         if o.deflicker == "off":
             return "未执行 (--deflicker off)"
-        if o.deflicker == "auto" and not flagged(self.before, settings.threshold)[0]:
+        if (o.deflicker or "auto") == "auto" and not flagged(self.before, settings.threshold)[0]:
             project.workflow.mark_not_needed(6)
             self.store()
             return "不需要 (没有帧的分数超过阈值)"
@@ -287,7 +412,9 @@ class _Run:
         self.store()
         export = project.export
         size = export.size
-        render_export_frames(self.folder, project, self.frames, runner=self.runner)
+        render_export_frames(
+            self.folder, project, self.frames, cancelled=self.cancelled, runner=self.runner
+        )
         render_dir = self.folder / "render"
         stems = [Path(f.file).stem for f in self.frames]
         files = [render_dir / f"{stem}.jpg" for stem in stems]
@@ -304,28 +431,57 @@ class _Run:
                 corrected.append(target)
             files = corrected
         width, height = output_size(files[0], size)
-        encode_mp4(files, o.output, width=width, height=height, fps=export.fps, crf=export.crf)
+        encode_mp4(
+            files,
+            o.output,
+            width=width,
+            height=height,
+            fps=export.fps,
+            crf=export.crf,
+            cancelled=self.cancelled,
+        )
+        project.workflow.complete(7)
+        self.store()
         return f"{len(files)} 帧 -> {o.output}"
 
 
 def summary_lines(result: RunResult) -> list[str]:
-    """The summary printed after step 7 (WF-R7)."""
+    """The summary printed after the last step (WF-R7); only the fields that exist."""
+    lines = ["摘要"]
+    if result.frame_count is not None:
+        lines.append(f"帧数: {result.frame_count}")
+    lines.append(f"剪辑范围: {_range_text(result.clip_range)}")
+    if result.keyframes is not None:
+        lines.append(f"关键帧: {len(result.keyframes)} 个 ({', '.join(result.keyframes)})")
+    if result.level_min is not None and result.level_max is not None:
+        lines.append(f"level 修正范围: {result.level_min:.3f} 到 {result.level_max:.3f}")
     before, after = result.top_before, result.top_after
-    if result.deflicker_ran:
-        after_text = f"{after.score:.4f} (帧 {after.frame})"
-    else:
-        after_text = f"未执行 {after.score:.4f} (帧 {after.frame})"
-    return [
-        "摘要",
-        f"帧数: {result.frame_count}",
-        f"剪辑范围: {_range_text(result.clip_range)}",
-        f"关键帧: {len(result.keyframes)} 个 ({', '.join(result.keyframes)})",
-        f"level 修正范围: {result.level_min:.3f} 到 {result.level_max:.3f}",
-        f"去闪前最高分: {before.score:.4f} (帧 {before.frame})",
-        f"去闪后最高分: {after_text}",
-        f"输出文件: {result.output}",
-        f"用时: {result.elapsed:.1f} 秒",
-    ]
+    if before is not None:
+        lines.append(f"去闪前最高分: {before.score:.4f} (帧 {before.frame})")
+    if after is not None:
+        if result.deflicker_ran:
+            after_text = f"{after.score:.4f} (帧 {after.frame})"
+        else:
+            after_text = f"未执行 {after.score:.4f} (帧 {after.frame})"
+        lines.append(f"去闪后最高分: {after_text}")
+    if result.output is not None:
+        lines.append(f"输出文件: {result.output}")
+    lines.append(f"用时: {result.elapsed:.1f} 秒")
+    return lines
+
+
+def summary_event(result: RunResult) -> dict[str, Any]:
+    """The `--json` summary line: the fields of `summary_lines` as one object."""
+    event: dict[str, Any] = {"event": "summary", "clip_range": list(result.clip_range)}
+    event["suggested_range"] = list(result.suggested_range)
+    for key in ("frame_count", "keyframes", "level_min", "level_max", "deflicker_ran"):
+        event[key] = getattr(result, key)
+    for key in ("top_before", "top_after"):
+        top = getattr(result, key)
+        event[key] = None if top is None else {"score": top.score, "frame": top.frame}
+    event["output"] = None if result.output is None else str(result.output)
+    event["elapsed"] = result.elapsed
+    return event
 
 
 def run_headless(
@@ -335,10 +491,21 @@ def run_headless(
     decoder: Callable[..., Any] = decode_frame,
     runner: Callable[..., Any] = run,
     out: Callable[[str], None] = print,
+    emit: Callable[[dict[str, Any]], None] | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> RunResult:
-    """Run the seven steps in order, then print the summary; `StepFailed` on the first failure."""
+    """Run steps `from_step` to `to_step`, then report the summary.
+
+    Raises `StepFailed` on the first failure and `RunCancelledError` once `cancelled` is true.
+    The text lines go to `out`; with `emit` the same facts go to it as event dicts instead.
+    """
     started = time.monotonic()
-    state = _Run(options, reader, decoder, runner)
+
+    def cancellable_runner(args, **kwargs):
+        kwargs.setdefault("cancelled", cancelled)
+        return runner(args, **kwargs)
+
+    state = _Run(options, reader, decoder, cancellable_runner, cancelled)
     steps = (
         state.open_folder,
         state.choose_keyframes,
@@ -348,29 +515,53 @@ def run_headless(
         state.deflicker,
         state.export,
     )
-    for number, (name, step) in enumerate(zip(STEP_NAMES, steps, strict=True), start=1):
-        out(f"步骤 {number}/7 {name}: 开始")
+    for number in range(options.from_step, options.to_step + 1):
+        name, step = STEP_NAMES[number - 1], steps[number - 1]
+        if cancelled():
+            raise RunCancelledError(number, name)
+        if emit:
+            emit({"event": "start", "step": number, "name": name})
+        else:
+            out(f"步骤 {number}/7 {name}: 开始")
         try:
+            if number == options.from_step > 1:
+                state.restore()
             details = step()
+        except (RunCancelled, ExportCancelled) as cancel:
+            raise RunCancelledError(number, name) from cancel
         except Exception as error:
+            if cancelled():
+                raise RunCancelledError(number, name) from error
             raise StepFailed(number, name, error) from error
-        out(f"步骤 {number}/7 {name}: 完成 {details}")
-    low, high = state.level_range()
+        if emit:
+            emit({"event": "done", "step": number, "name": name, "details": details})
+        else:
+            out(f"步骤 {number}/7 {name}: 完成 {details}")
     project = state.project
     first, last = state.first_last
+    frames = getattr(state, "frames", None)
+    levels = state.level_range() if frames else (None, None)
+    before, after = getattr(state, "before", None), getattr(state, "after", None)
     result = RunResult(
-        frame_count=len(state.frames),
         clip_range=(first, last),
         suggested_range=state.suggested,
-        keyframes=[k.name for k in resolve_keyframes(project.keyframes, state.names, first, last)],
-        level_min=low,
-        level_max=high,
-        deflicker_ran=state.deflicker_ran,
-        top_before=_top(state.before, state.frames),
-        top_after=_top(state.after, state.frames),
-        output=options.output,
         elapsed=time.monotonic() - started,
+        frame_count=len(frames) if frames else None,
+        keyframes=(
+            [k.name for k in resolve_keyframes(project.keyframes, state.names, first, last)]
+            if project.keyframes
+            else None
+        ),
+        level_min=levels[0],
+        level_max=levels[1],
+        deflicker_ran=state.deflicker_ran,
+        top_before=None if before is None else _top(before, state.frames),
+        top_after=None if after is None else _top(after, state.frames),
+        output=options.output if options.to_step == 7 else None,
     )
-    for line in summary_lines(result):
-        out(line)
+    if emit:
+        emit(summary_event(result))
+    else:
+        for line in summary_lines(result):
+            out(line)
     return result
