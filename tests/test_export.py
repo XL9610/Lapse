@@ -23,6 +23,7 @@ from lapse.export import (
     clean_render,
     encode_mp4,
     find_ffmpeg,
+    output_size,
 )
 
 
@@ -241,6 +242,110 @@ def test_ac2_centre_crop_keeps_markers_in_place(project, tmp_path, case):
         assert not _mask(rgb, MARKER_COLOURS[colour]).any(), f"{colour} band was not cut"
 
 
+# EXP-AC11
+
+
+def _marker_frame(path, size, side, markers):
+    image = Image.new("RGB", size, (128, 128, 128))
+    for colour, cx, cy in markers:
+        box = (cx - side // 2, cy - side // 2, cx + side // 2 - 1, cy + side // 2 - 1)
+        image.paste(MARKER_COLOURS[colour], box)
+    path.parent.mkdir(exist_ok=True)
+    image.save(path, quality=95)
+    return path
+
+
+def test_ac11_landscape_3_2_gives_1080p(project, tmp_path):
+    frames = _gradient_frames(tmp_path / "frames", 3, size=(1500, 1000))
+    target = project / "out.mp4"
+    encode_mp4(frames, target, width=1920, height=1080, fps=25, crf=18)
+    stream = _ffprobe(target)
+    assert (stream["width"], stream["height"]) == (1920, 1080)
+    assert stream["nb_read_frames"] == "3"
+
+
+@pytest.mark.parametrize("preset", [(1920, 1080), (3840, 2160)])
+def test_ac11_portrait_2_3_swaps_the_size(project, tmp_path, preset):
+    frames = _gradient_frames(tmp_path / "frames", 3, size=(1000, 1500))
+    size = output_size(frames[0], preset)
+    assert size == (preset[1], preset[0])
+    target = project / "out.mp4"
+    encode_mp4(frames, target, width=size[0], height=size[1], fps=25, crf=18)
+    stream = _ffprobe(target)
+    assert (stream["width"], stream["height"]) == size
+
+
+def test_ac11_landscape_3_2_centre_crop(project, tmp_path):
+    # 3:2 scaled x1.28 to 1920x1280, cropped 100 px top and bottom (source y < 78 or > 922).
+    size = (1500, 1000)
+    kept = [("red", 750, 500), ("green", 300, 300)]
+    cut = [("yellow", 750, 40), ("magenta", 750, 960)]
+    frame = _marker_frame(tmp_path / "frames" / "m.jpg", size, 40, kept + cut)
+    target = project / "out.mp4"
+    encode_mp4([frame, frame], target, width=1920, height=1080, fps=25, crf=12)
+    rgb = _first_frame_rgb(target, 1920, 1080)
+    ys, xs = np.nonzero(_mask(rgb, MARKER_COLOURS["red"]))
+    assert abs(xs.mean() - 960) <= 6 and abs(ys.mean() - 540) <= 6
+    ys, xs = np.nonzero(_mask(rgb, MARKER_COLOURS["green"]))
+    px, py = _predicted(size, 300, 300)
+    assert abs(xs.mean() - px) <= 6 and abs(ys.mean() - py) <= 6
+    for colour, _, _ in cut:
+        assert not _mask(rgb, MARKER_COLOURS[colour]).any(), colour
+
+
+def test_ac11_portrait_2_3_centre_crop(project, tmp_path):
+    # 2:3 scaled x1.08 to 1080x1620, cropped 270 px top and bottom; no side bands are cut.
+    size = (1000, 1500)
+    kept = [("red", 500, 750), ("green", 300, 500)]
+    cut = [("yellow", 500, 40), ("magenta", 500, 1460)]
+    frame = _marker_frame(tmp_path / "frames" / "m.jpg", size, 40, kept + cut)
+    target = project / "out.mp4"
+    encode_mp4([frame, frame], target, width=1080, height=1920, fps=25, crf=12)
+    rgb = _first_frame_rgb(target, 1080, 1920)
+    ys, xs = np.nonzero(_mask(rgb, MARKER_COLOURS["red"]))
+    assert abs(xs.mean() - 540) <= 6 and abs(ys.mean() - 960) <= 6
+    ys, xs = np.nonzero(_mask(rgb, MARKER_COLOURS["green"]))
+    px, py = _predicted(size, 300, 500, 1080, 1920)
+    assert abs(xs.mean() - px) <= 6 and abs(ys.mean() - py) <= 6
+    assert (xs.max() - xs.min() + 1) - (ys.max() - ys.min() + 1) <= 2
+
+
+def test_ac11_portrait_crop_cuts_side_bands(project, tmp_path):
+    # 4:5 portrait into 9:16: scaled x1.92 to 1536x1920, cropped 228 px left and right.
+    size = (800, 1000)
+    kept = [("red", 400, 500)]
+    cut = [("yellow", 20, 500), ("magenta", 780, 500)]
+    frame = _marker_frame(tmp_path / "frames" / "m.jpg", size, 30, kept + cut)
+    target = project / "out.mp4"
+    encode_mp4([frame, frame], target, width=1080, height=1920, fps=25, crf=12)
+    rgb = _first_frame_rgb(target, 1080, 1920)
+    assert _mask(rgb, MARKER_COLOURS["red"]).any()
+    for colour, _, _ in cut:
+        assert not _mask(rgb, MARKER_COLOURS[colour]).any(), colour
+
+
+def test_ac11_output_size_uses_first_frame_only(tmp_path):
+    (tmp_path / "f").mkdir()
+    shapes = {"tall": (400, 600), "square": (500, 500), "wide": (600, 400)}
+    paths = {}
+    for name, size in shapes.items():
+        paths[name] = tmp_path / "f" / f"{name}.jpg"
+        Image.new("RGB", size).save(paths[name])
+    assert output_size(paths["tall"], (1920, 1080)) == (1080, 1920)
+    assert output_size(paths["tall"], (3840, 2160)) == (2160, 3840)
+    assert output_size(paths["square"], (1920, 1080)) == (1920, 1080)
+    assert output_size(paths["wide"], (3840, 2160)) == (3840, 2160)
+    frames = [paths["wide"], paths["tall"]]
+    assert output_size(frames[0], (1920, 1080)) == (1920, 1080)
+
+
+def test_ac11_encode_accepts_both_orientations_only(project, tmp_path, no_launch):
+    frames = _gradient_frames(tmp_path / "frames", 1)
+    for width, height in ((1280, 720), (1920, 1920)):
+        with pytest.raises(ValueError, match="1920x1080"):
+            encode_mp4(frames, project / "out.mp4", width=width, height=height, fps=25, crf=18)
+
+
 # EXP-AC3
 
 
@@ -406,7 +511,7 @@ def test_encode_refuses_bad_arguments(project, tmp_path, no_launch):
     bad = [
         ([], project / "out.mp4", 1920, 1080),
         (frames, project / "out.mp4", 1280, 720),
-        (frames, project / "out.mp4", 1080, 1920),
+        (frames, project / "out.mp4", 1920, 1920),
         (frames, project / "missing" / "out.mp4", 1920, 1080),
         (frames, project / "folder.mp4", 1920, 1080),
     ]

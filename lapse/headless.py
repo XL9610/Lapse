@@ -5,7 +5,9 @@ call, one step after another, and prints one start line and one end line per ste
 A step that raises any exception stops the run with `StepFailed`; no later step starts. The
 project is saved after every state change. The only files this module writes itself are the
 LUT-corrected frames in `render/lut/` (VIS-R7), through `lapse.guard`; `render/<stem>.jpg` is
-never changed in place, because a re-run would apply the LUT twice.
+never changed in place, because a re-run would apply the LUT twice. The stored export size is the
+landscape preset; the MP4 is portrait (width and height swapped) when the first rendered frame is
+taller than wide (EXP-R4), and the LUT frames keep the rendered frames' pixel size.
 """
 
 import copy
@@ -30,7 +32,7 @@ from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.workflow import Change
 from lapse.deflicker import load_lut
-from lapse.export import encode_mp4
+from lapse.export import encode_mp4, output_size
 from lapse.guard import make_dir, run, save_image
 from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
@@ -289,7 +291,8 @@ class _Run:
                 save_image(Image.fromarray(apply_lut(rgb, lut), "RGB"), target, quality=95)
                 corrected.append(target)
             files = corrected
-        encode_mp4(files, o.output, width=size[0], height=size[1], fps=o.fps, crf=o.crf)
+        width, height = output_size(files[0], size)
+        encode_mp4(files, o.output, width=width, height=height, fps=o.fps, crf=o.crf)
         return f"{len(files)} 帧 -> {o.output}"
 
 
