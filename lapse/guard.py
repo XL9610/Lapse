@@ -13,6 +13,7 @@ Given a `cancelled` check, `run` polls it while the program runs and on cancel t
 program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`.
 """
 
+import io
 import os
 import re
 import shutil
@@ -200,6 +201,13 @@ def save_image(image: Image.Image, target: PathArg, **params) -> Path:
     resolved = check_write(target)
     image.save(resolved, **params)
     return resolved
+
+
+def encode_jpeg(image: Image.Image, quality: int = 90) -> bytes:
+    """The JPEG bytes of `image`, encoded in memory: no file is touched, so no check is needed."""
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=quality)
+    return buffer.getvalue()
 
 
 def save_npy(target: PathArg, array: np.ndarray) -> Path:

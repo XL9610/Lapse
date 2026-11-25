@@ -27,7 +27,7 @@ from lapse.core.visual import (
     luma_scores,
     window_bounds,
 )
-from lapse.deflicker import save_lut
+from lapse.deflicker import load_lut, save_lut
 from lapse.guard import PathArg
 
 
@@ -114,4 +114,19 @@ def fit_and_recheck(
         lut = fit_lut([window[j] for j in range(lo, hi)], i - lo, strength)
         save_lut(folder, frame.position, lut)
         lumas.append(luma(apply_lut(window[i], lut)))
+    return luma_scores(lumas, radius).score
+
+
+def score_with_stored_luts(
+    project_dir: PathArg,
+    frames: Sequence[FrameResult],
+    folder: Path,
+    radius: int = RADIUS,
+) -> np.ndarray:
+    """The VIS-R3 scores after the LUTs already stored in ``folder``; writes nothing.
+
+    Equal to the scores `fit_and_recheck` returns for the same LUTs. Reads one preview at a time
+    and raises `FileNotFoundError` when a preview or a LUT is missing.
+    """
+    lumas = [luma(apply_lut(_load(project_dir, f), load_lut(folder, f.position))) for f in frames]
     return luma_scores(lumas, radius).score
