@@ -43,6 +43,44 @@ def seq_ac7() -> Path:
 RECIPES["SEQ-AC7"] = seq_ac7
 
 
+def ui_ac11() -> Path:
+    """Open the shell with a sample state of all six step states and save a PNG of the window."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from lapse.ui_state import STEP_NAMES
+
+    words = ("可用", "运行中", "已完成", "过期", "不需要", "未配置", "可用")
+    steps = [
+        {
+            "step": n,
+            "name": STEP_NAMES[n - 1],
+            "state": word,
+            "detail": "未配置：LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"
+            if word == "未配置"
+            else "",
+        }
+        for n, word in enumerate(words, start=1)
+    ]
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    window = MainWindow()
+    window.state_changed.emit({"project": None, "steps": steps})
+    window.show()
+    out = Path(tempfile.mkdtemp(prefix="lapse-ui-ac11-")) / "shell.png"
+
+    def grab() -> None:
+        window.grab().save(str(out))
+        window.close()
+
+    window.view.loadFinished.connect(lambda ok: QTimer.singleShot(1500, grab))
+    app.exec()
+    return out
+
+
+RECIPES["UI-AC11"] = ui_ac11
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 1:
         print(__doc__)

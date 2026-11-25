@@ -1,0 +1,61 @@
+"""UI-AC1: the toolbar shows the state words of the pushed JSON. Run with `--gui`."""
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from lapse.ui_state import STATES
+
+pytestmark = pytest.mark.gui
+
+READ_STEPS = (
+    "JSON.stringify(Array.from(document.querySelectorAll('[data-step]'))"
+    ".map(e => [Number(e.dataset.step), e.dataset.state, e.textContent.includes(e.dataset.state)]))"
+)
+
+
+def sample(words: tuple[str, ...]) -> dict:
+    steps = [
+        {"step": n, "name": f"步骤{n}", "state": word, "detail": "未配置：X" if n == 3 else ""}
+        for n, word in enumerate(words, start=1)
+    ]
+    return {"project": None, "steps": steps}
+
+
+def read(app, window, expected: int) -> list:
+    got: list = []
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        window.view.page().runJavaScript(READ_STEPS, lambda value: got.append(value))
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            app.processEvents()
+        if got and got[-1]:
+            steps = json.loads(got[-1])
+            if len(steps) == 7 and steps[0][1] == STATES[expected]:
+                return steps
+        got.clear()
+    raise AssertionError("page did not show the pushed state")
+
+
+def test_toolbar_shows_pushed_states():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    first = (*STATES, "可用")
+    second = ("过期", "不需要", "未配置", "运行中", "已完成", "可用", "过期")
+    window.state_changed.emit(sample(first))
+    window.show()
+    shown = read(app, window, 0)
+    assert [(n, state) for n, state, _ in shown] == list(enumerate(first, start=1))
+    assert all(has_text for _, _, has_text in shown[:6])
+    window.state_changed.emit(sample(second))
+    shown = read(app, window, 3)
+    assert [(n, state) for n, state, _ in shown] == list(enumerate(second, start=1))
+    window.close()
+    assert Path(window.view.url().toLocalFile()).name == "index.html"
