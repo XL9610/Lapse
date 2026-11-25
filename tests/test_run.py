@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -547,3 +548,366 @@ def test_output_is_utf8_under_a_non_utf8_locale(tmp_path):
     assert done.returncode == 1
     assert "步骤 1/7 打开文件夹: 开始" in done.stdout.decode("utf-8")
     assert "步骤 1 失败" in done.stderr.decode("utf-8")
+
+
+# WF-R7 staged runs, status, JSON output, cancel and the project lock (WF-AC9 to WF-AC15)
+
+
+def test_stage_split_run_equals_full_run(rig, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    target = out / "x.mp4"
+    split, full = tmp_path / "split", tmp_path / "full"
+    args = ["run", str(rig.footage), "-o", str(target), "--project"]
+    assert entry.main([*args, str(split), "--to", "3"]) == 0
+    assert not target.exists()
+    assert entry.main([*args, str(split), "--from", "4"]) == 0
+    split_mp4 = target.read_bytes()
+    target.unlink()
+    assert entry.main([*args, str(full)]) == 0
+    assert split_mp4 == target.read_bytes()
+    assert listing(split) == listing(full)
+    assert load_project(tmp_path, "split").workflow.status(7) is Status.DONE
+    assert not (split / "lapse.lock").exists()
+
+
+def test_stage_summary_has_only_existing_fields(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--to", "3") == 0
+    out = capsys.readouterr().out
+    assert "步骤 4/7" not in out
+    assert "剪辑范围: 4–33" in out and "关键帧" in out
+    for absent in ("帧数", "level", "去闪", "输出文件"):
+        assert absent not in out
+    assert "用时" in out
+
+
+def refused(rig, tmp_path, capsys, *extra, step, text):
+    before = listing(tmp_path)
+    assert go(rig, tmp_path, *extra) == 2
+    err = capsys.readouterr().err
+    assert f"步骤 {step}" in err and text in err
+    assert listing(tmp_path) == before
+    assert not (tmp_path / "proj" / "lapse.lock").exists()
+
+
+def test_stage_refuses_when_step_3_never_ran(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--to", "2") == 0
+    capsys.readouterr()
+    refused(rig, tmp_path, capsys, "--from", "4", step=3, text="需要先执行")
+    refused(rig, tmp_path, capsys, "--from", "5", step=3, text="需要先执行")
+
+
+def test_stage_refuses_a_missing_project(rig, tmp_path, capsys):
+    refused(rig, tmp_path, capsys, "--from", "2", step=1, text="需要先执行")
+    assert not (tmp_path / "proj").exists()
+
+
+def test_stage_refuses_a_stale_step(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path, "--range", "5,10", "--to", "1") == 0
+    capsys.readouterr()
+    for first in ("5", "6", "7"):
+        refused(rig, tmp_path, capsys, "--from", first, step=4, text="已过期")
+
+
+def test_stage_not_needed_step_6_satisfies_step_7(rig, tmp_path):
+    assert go(rig, tmp_path, "--to", "6") == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.NOT_NEEDED
+    assert go(rig, tmp_path, "--from", "7") == 0
+    assert (tmp_path / "out" / "x.mp4").is_file()
+
+
+def test_stage_from_7_after_deflicker_matches_full_run(rig, tmp_path):
+    rig.jumps = {18: 30}
+    assert go(rig, tmp_path) == 0
+    full = (tmp_path / "out" / "x.mp4").read_bytes()
+    (tmp_path / "out" / "x.mp4").unlink()
+    assert go(rig, tmp_path, "--from", "7") == 0
+    assert rig.result.deflicker_ran
+    assert (tmp_path / "out" / "x.mp4").read_bytes() == full
+
+
+@pytest.mark.parametrize(
+    "bad", [["--from", "0"], ["--to", "8"], ["--from", "x"], ["--from", "5", "--to", "2"]]
+)
+def test_stage_bad_range_exits_2_and_writes_nothing(bad, rig, tmp_path, capsys):
+    project = tmp_path / "proj"
+    try:
+        code = go(rig, tmp_path, *bad)
+    except SystemExit as stop:
+        code = stop.code
+    assert code == 2
+    assert not project.exists()
+    assert rig.calls == []
+
+
+def run_json(rig, tmp_path, capsys, *extra):
+    capsys.readouterr()
+    code = go(rig, tmp_path, "--json", *extra)
+    lines = capsys.readouterr().out.splitlines()
+    return code, [json.loads(line) for line in lines]
+
+
+def test_json_events(rig, tmp_path, capsys):
+    code, events = run_json(rig, tmp_path, capsys)
+    assert code == 0
+    pairs = events[:-1]
+    assert [e["event"] for e in pairs] == ["start", "done"] * 7
+    assert [e["step"] for e in pairs] == [n for n in range(1, 8) for _ in (0, 1)]
+    assert [e["name"] for e in pairs[::2]] == list(headless.STEP_NAMES)
+    assert all("details" in e for e in pairs[1::2])
+    summary = events[-1]
+    assert summary["event"] == "summary"
+    assert summary["frame_count"] == 30 and summary["clip_range"] == [4, 33]
+    assert summary["output"] == str(tmp_path / "out" / "x.mp4")
+    assert summary["top_before"]["frame"] >= 4
+
+
+def test_json_step_failure(rig, tmp_path, capsys):
+    rig.fail_render_in = "preview"
+    code, events = run_json(rig, tmp_path, capsys)
+    assert code == 1
+    assert events[-1]["event"] == "error"
+    assert (events[-1]["step"], events[-1]["code"]) == (5, "step_failed")
+    assert all(e["event"] != "summary" for e in events)
+
+
+def test_json_refusals(rig, tmp_path, capsys):
+    code, events = run_json(rig, tmp_path, capsys, "--from", "3")
+    assert code == 2
+    assert events == [events[0]] and events[0]["event"] == "error"
+    assert (events[0]["step"], events[0]["code"]) == (1, "not_run")
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "lapse.lock").write_text(
+        json.dumps({"pid": os.getpid(), "opener": "mcp"}), encoding="utf-8"
+    )
+    code, events = run_json(rig, tmp_path, capsys)
+    assert code == 2
+    assert (events[0]["step"], events[0]["code"]) == (None, "locked")
+    code, events = run_json(rig, tmp_path, capsys, "--from", "5", "--to", "2")
+    assert code == 2 and events[0]["code"] == "bad_args" and events[0]["step"] is None
+
+
+def test_lock_live_holder_refuses(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    lock_file = tmp_path / "proj" / "lapse.lock"
+    lock_file.write_text(json.dumps({"pid": os.getpid(), "opener": "mcp"}), encoding="utf-8")
+    before = listing(tmp_path)
+    assert go(rig, tmp_path) == 2
+    err = capsys.readouterr().err
+    assert str(os.getpid()) in err and "mcp" in err
+    assert listing(tmp_path) == before
+
+
+def test_lock_dead_holder_is_cleared(rig, tmp_path):
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    (tmp_path / "proj").mkdir()
+    lock_file = tmp_path / "proj" / "lapse.lock"
+    lock_file.write_text(json.dumps({"pid": child.pid, "opener": "ui"}), encoding="utf-8")
+    assert go(rig, tmp_path) == 0
+    assert not lock_file.exists()
+
+
+def test_lock_is_released_after_a_failure(rig, tmp_path):
+    rig.fail_render_in = "preview"
+    assert go(rig, tmp_path) == 1
+    assert not (tmp_path / "proj" / "lapse.lock").exists()
+
+
+def test_cancel_in_the_encode_step(rig, tmp_path, capsys, monkeypatch):
+    real = headless.encode_mp4
+
+    def interrupted(*args, **kwargs):
+        signal.raise_signal(signal.SIGINT)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(headless, "encode_mp4", interrupted)
+    handler = signal.getsignal(signal.SIGINT)
+    assert go(rig, tmp_path) == 130
+    assert signal.getsignal(signal.SIGINT) is handler
+    assert list((tmp_path / "out").iterdir()) == []
+    proj = tmp_path / "proj"
+    assert not (proj / "lapse.lock").exists()
+    assert len(list((proj / "render").glob("*.jpg"))) == 30
+    assert "已取消" in capsys.readouterr().err
+    assert load_project(tmp_path).workflow.status(7) is Status.NOT_DONE
+
+
+def test_cancel_json_error_line(rig, tmp_path, capsys, monkeypatch):
+    real = headless.encode_mp4
+
+    def interrupted(*args, **kwargs):
+        signal.raise_signal(signal.SIGINT)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(headless, "encode_mp4", interrupted)
+    code, events = run_json(rig, tmp_path, capsys)
+    assert code == 130
+    assert (events[-1]["step"], events[-1]["code"]) == (7, "cancelled")
+
+
+def status_text(capsys, project):
+    capsys.readouterr()
+    assert entry.main(["status", str(project)]) == 0
+    return capsys.readouterr().out
+
+
+def test_status_states_are_read_only(rig, tmp_path, capsys):
+    proj = tmp_path / "proj"
+    assert go(rig, tmp_path, "--to", "3") == 0
+    before = listing(tmp_path)
+    text = status_text(capsys, proj)
+    assert "步骤 3/7 读回: 已完成" in text and "步骤 4/7 过渡: 未执行" in text
+    assert "最近输出: 无" in text
+    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path, "--range", "5,10", "--to", "1") == 0
+    before = listing(tmp_path)
+    text = status_text(capsys, proj)
+    assert "步骤 4/7 过渡: 已过期" in text and "步骤 1/7 打开文件夹: 已完成" in text
+    assert "步骤 6/7 视觉去闪: 已过期" in text or "步骤 6/7 视觉去闪: 不需要" in text
+    assert "剪辑范围: 5–10" in text
+    (proj / "lapse.lock").write_text(
+        json.dumps({"pid": os.getpid(), "opener": "ui"}), encoding="utf-8"
+    )
+    before = listing(tmp_path)
+    status_text(capsys, proj)
+    assert listing(tmp_path) == before
+
+
+def test_status_json_and_not_needed(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    assert entry.main(["status", str(tmp_path / "proj"), "--json"]) == 0
+    out = capsys.readouterr().out
+    assert len(out.splitlines()) == 1
+    data = json.loads(out)
+    assert [s["state"] for s in data["steps"]] == ["已完成"] * 5 + ["不需要", "已完成"]
+    assert data["clip_range"] == [4, 33]
+    assert len(data["keyframes"]) >= 2
+    assert data["output"] == str(tmp_path / "out" / "x.mp4")
+
+
+def test_status_missing_project_exits_2(tmp_path, capsys, rig):
+    assert entry.main(["status", str(tmp_path / "none")]) == 2
+    assert capsys.readouterr().err
+    assert not (tmp_path / "none").exists()
+
+
+def test_status_never_calls_a_guard_write(rig, tmp_path, monkeypatch, capsys):
+    assert go(rig, tmp_path) == 0
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("status wrote")
+
+    for name in ("write_text", "write_bytes", "delete", "make_dir", "replace", "move"):
+        monkeypatch.setattr(guard, name, refuse)
+    assert entry.main(["status", str(tmp_path / "proj")]) == 0
+
+
+def test_help_lists_the_new_options(capsys):
+    with pytest.raises(SystemExit):
+        entry.main(["run", "--help"])
+    text = capsys.readouterr().out
+    for word in ("--from", "--to", "--json"):
+        assert word in text
+    with pytest.raises(SystemExit) as stop:
+        entry.main(["status", "--help"])
+    assert stop.value.code == 0
+
+
+def test_stage_deflicker_off_run_then_from_7_needs_no_luts(rig, tmp_path):
+    rig.jumps = {18: 30}
+    assert go(rig, tmp_path, "--deflicker", "off") == 0
+    off = (tmp_path / "out" / "x.mp4").read_bytes()
+    (tmp_path / "out" / "x.mp4").unlink()
+    assert load_project(tmp_path).workflow.status(6) is Status.NOT_DONE
+    assert go(rig, tmp_path, "--from", "7", "--deflicker", "off") == 0
+    assert not rig.result.deflicker_ran
+    assert (tmp_path / "out" / "x.mp4").read_bytes() == off
+    assert not load_project(tmp_path).export.apply_deflicker
+
+
+def test_stage_from_7_deflicker_off_ignores_earlier_luts(rig, tmp_path):
+    rig.jumps = {18: 30}
+    full = tmp_path / "full"
+    assert go(rig, tmp_path, "--deflicker", "off", project=full) == 0
+    uncorrected = (tmp_path / "out" / "x.mp4").read_bytes()
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    corrected = (tmp_path / "out" / "x.mp4").read_bytes()
+    assert corrected != uncorrected
+    assert go(rig, tmp_path, "--from", "7", "--deflicker", "off") == 0
+    assert not rig.result.deflicker_ran
+    assert (tmp_path / "out" / "x.mp4").read_bytes() == uncorrected
+    assert not load_project(tmp_path).export.apply_deflicker
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
+
+
+@pytest.mark.parametrize(
+    ("extra", "flag", "step"),
+    [
+        (["--from", "4", "--range", "10,20"], "--range", 1),
+        (["--from", "5", "--level", "50"], "--level", 4),
+        (["--to", "6", "--fps", "24"], "--fps", 7),
+        (["--to", "6", "--crf", "20"], "--crf", 7),
+        (["--to", "3", "--resolution", "4k"], "--resolution", 7),
+        (["--from", "2", "--to", "3", "--engine", "lightcraft"], "--engine", 7),
+    ],
+)
+def test_stage_option_outside_its_step_is_bad_args(extra, flag, step, rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    before = listing(tmp_path)
+    assert go(rig, tmp_path, *extra, "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and event["step"] == step
+    assert flag in event["message"] and f"步骤 {step}" in event["message"]
+    assert listing(tmp_path) == before
+    assert not (tmp_path / "proj" / "lapse.lock").exists()
+
+
+def test_json_argparse_error_is_an_error_line(rig, tmp_path, capsys):
+    with pytest.raises(SystemExit) as stop:
+        go(rig, tmp_path, "--from", "9", "--json")
+    assert stop.value.code == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["event"] == "error" and event["code"] == "bad_args"
+    assert not (tmp_path / "proj").exists()
+
+
+def test_stage_from_7_deflicker_on_without_a_result_is_refused(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.NOT_NEEDED
+    capsys.readouterr()
+    before = listing(tmp_path)
+    assert go(rig, tmp_path, "--from", "7", "--deflicker", "on", "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and event["step"] == 6
+    assert "--from 6 --deflicker on" in event["message"]
+    assert listing(tmp_path) == before
+    assert not (tmp_path / "proj" / "lapse.lock").exists()
+
+
+def test_stage_deflicker_outside_steps_6_and_7_is_refused(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    before = listing(tmp_path)
+    assert go(rig, tmp_path, "--to", "5", "--deflicker", "off", "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and "--deflicker" in event["message"]
+    assert listing(tmp_path) == before
+    assert not (tmp_path / "proj" / "lapse.lock").exists()
+
+
+def test_stage_from_6_then_from_7_deflicker_on_exports_corrected_frames(rig, tmp_path):
+    rig.jumps = {18: 30}
+    assert go(rig, tmp_path, "--to", "5") == 0
+    assert go(rig, tmp_path, "--from", "6", "--to", "6", "--deflicker", "on") == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
+    assert go(rig, tmp_path, "--from", "7", "--deflicker", "on") == 0
+    assert rig.result.deflicker_ran
+    staged = (tmp_path / "out" / "x.mp4").read_bytes()
+    full = tmp_path / "full"
+    assert go(rig, tmp_path, "--deflicker", "on", project=full) == 0
+    assert (tmp_path / "out" / "x.mp4").read_bytes() == staged

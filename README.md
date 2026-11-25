@@ -19,6 +19,14 @@ Optional: `--range FIRST,LAST` (default: the suggested range), `--level 0-100` (
 a summary, and exits 0; a failed step prints `步骤 N 失败: <name>: <message>` on stderr and exits 1.
 LightCraft is configured as in `.env.local` (spec 92 §1).
 
+## MCP server
+
+`uv run python -m lapse mcp` starts a stdio MCP server (no network port) with five tools: `status`,
+`run`, `cancel`, `scores` and `frame`. `run` takes the options of `lapse run` (`from_step` and
+`to_step` for `--from` and `--to`, `range` as `[FIRST, LAST]`), starts the run in the background and
+returns at once; poll `status` for the progress and the outcome. One run at a time; closing the
+client cancels it.
+
 ## Development
 
 ```
