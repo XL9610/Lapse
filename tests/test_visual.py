@@ -134,14 +134,14 @@ def _gradient(shape=(540, 960), top=255.0):
     return np.repeat(np.broadcast_to(row, shape)[..., None], 3, axis=2)
 
 
-def _ac3_frames():
-    """21 identical gradients; in frames 9-11 the 100-150 pixels are raised by 8%."""
+def _ac3_frames(bumped_at=(9, 10, 11)):
+    """21 identical gradients; in the ``bumped_at`` frames the 100-150 pixels are raised by 8%."""
     base = np.rint(_gradient()).astype(np.uint8)
     bumped = base.astype(float)
     band = (base >= 100) & (base <= 150)
     bumped[band] *= 1.08
     bumped = np.clip(np.rint(bumped), 0, 255).astype(np.uint8)
-    return [bumped if i in (9, 10, 11) else base for i in range(21)]
+    return [bumped if i in bumped_at else base for i in range(21)]
 
 
 def test_vis_ac3_deflicker_removes_the_jump():
@@ -156,9 +156,10 @@ def test_vis_ac3_deflicker_removes_the_jump():
 
 
 def test_vis_ac4_even_ramp_keeps_its_brightness():
-    """VIS-AC4: an even 0.045 EV-per-frame ramp keeps every frame's mean luma within 0.005 EV."""
+    """VIS-AC4: an even 0.045 EV ramp moves centre frames by 0.005 EV, end frames by d * gap."""
+    d, n, r = 0.045, 30, RADIUS
     base = _gradient(top=100.0)
-    frames = [np.rint(base * 2 ** (0.045 * i)).astype(np.uint8) for i in range(30)]
+    frames = [np.rint(base * 2 ** (d * i)).astype(np.uint8) for i in range(n)]
     assert max(f.max() for f in frames) < 255
     luts = fit_luts(frames)
     change = np.array(
@@ -167,7 +168,9 @@ def test_vis_ac4_even_ramp_keeps_its_brightness():
             for f, lut in zip(frames, luts, strict=True)
         ]
     )
-    assert (change <= 0.005).all(), change
+    bound = np.array([d * max(r - i, i - (n - 1 - r), 0) + 0.005 for i in range(n)])
+    assert (change <= bound).all(), change
+    assert change[0] > 0.005, change
 
 
 def test_vis_ac5_luts_are_monotonic():
@@ -192,15 +195,24 @@ def test_vis_ac5_strength_zero_is_identity():
         assert np.array_equal(apply_lut(frame, lut), frame)
 
 
-def test_end_frames_get_identity_luts():
-    """VIS-R6 step 1: the window shrinks at both ends, so the first and last LUTs are identity."""
+@pytest.mark.parametrize("bumped", [(18, 19, 20), (0, 1, 2)])
+def test_vis_ac13_deflicker_removes_the_jump_at_the_ends(bumped):
+    """VIS-AC13: 3 bumped frames at either end score over 0.04 before and under 0.02 after."""
+    frames = _ac3_frames(bumped)
+    before, after = recheck(frames, fit_luts(frames))
+    assert (before.score[list(bumped)] > 0.04).all()
+    assert (after.score[list(bumped)] < 0.02).all()
+
+
+def test_end_frames_are_fitted_and_a_single_frame_is_identity():
+    """VIS-R6 step 1: the window is not shortened, so end LUTs move; one frame stays identity."""
     identity = np.broadcast_to(np.arange(256.0), (3, 256))
     frames = _ac3_frames()[8:13]
     assert not np.array_equal(frames[0], frames[1])
     assert not np.array_equal(frames[-1], frames[-2])
     luts = fit_luts(frames)
-    np.testing.assert_allclose(luts[0], identity, atol=1e-6)
-    np.testing.assert_allclose(luts[-1], identity, atol=1e-6)
+    assert np.abs(luts[0] - identity).max() > 1
+    assert np.abs(luts[-1] - identity).max() > 1
     single = fit_luts([frames[1]])
     assert single.shape == (1, 3, 256)
     np.testing.assert_allclose(single[0], identity, atol=1e-6)
