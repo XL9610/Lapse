@@ -10,19 +10,19 @@
   },
   "routing": {
     "low": {
-      "code": "haiku"
+      "code": "opus"
     },
     "medium": {
-      "code": "haiku"
+      "code": "opus"
     },
     "high": {
-      "code": "sonnet"
+      "code": "opus"
     }
   },
   "surface_reviewers": {
     "ui": {},
     "security": {
-      "security": "sonnet"
+      "security": "opus"
     }
   },
   "protected_paths": [
