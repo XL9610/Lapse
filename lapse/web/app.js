@@ -58,9 +58,9 @@
     );
   }
 
-  function Notice({ text }) {
+  function Notice({ text, beside }) {
     return ReactDOM.createPortal(
-      html`<div class="glass notice" role="alert">
+      html`<div class=${beside ? "glass notice beside" : "glass notice"} role="alert">
         <span class="text">${text}</span>
         <button class="close" aria-label="关闭" onClick=${() => call('dismiss_notice')}>
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
@@ -157,7 +157,7 @@
           )}
         </div>
       </div>
-      ${current.notice === null ? null : html`<${Notice} text=${current.notice} />`}
+      ${current.notice === null ? null : html`<${Notice} text=${current.notice} beside=${!noProject} />`}
       ${noProject
         ? null
         : html`<div class="side glass"></div>

@@ -453,6 +453,11 @@ body {
   pointer-events: auto;
 }
 
+/* With a project open, centre on the preview area to the right of .side */
+.notice.beside {
+  left: calc(12px + 70.625%);
+}
+
 .lg .notice .text {
   white-space: normal;
 }

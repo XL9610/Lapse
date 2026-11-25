@@ -153,11 +153,21 @@ def test_notice_is_centred_in_the_top_layer_and_clears_the_shells():
             "(() => { const n = document.querySelector('.notice');"
             " const r = n.getBoundingClientRect();"
             " const s = document.querySelector('.source').getBoundingClientRect();"
+            " const d = document.querySelector('.side').getBoundingClientRect();"
+            " const mid = (d.right + 12 + window.innerWidth) / 2;"
             " return JSON.stringify({layer: n.closest('.layer') !== null,"
             " glass: n.parentElement.closest('.glass') === null,"
-            " centred: Math.abs((r.left + r.right) / 2 - window.innerWidth / 2) < 1,"
-            " clear: r.top >= s.bottom}); })()",
+            " centred: Math.abs((r.left + r.right) / 2 - mid) < 1,"
+            " clear: r.top >= s.bottom,"
+            " apart: r.left >= d.right || r.right <= d.left || r.top >= d.bottom"
+            " || r.bottom <= d.top}); })()",
         )
     )
-    assert result == {"layer": True, "glass": True, "centred": True, "clear": True}
+    assert result == {
+        "layer": True,
+        "glass": True,
+        "centred": True,
+        "clear": True,
+        "apart": True,
+    }
     window.close()

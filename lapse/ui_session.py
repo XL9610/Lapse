@@ -61,7 +61,8 @@ class Session:
             lock.acquire(project_dir, "ui")
         except lock.ProjectLocked as error:
             self._restore_guard(previous)
-            self.notice = f"该项目正被 {OPENER_NAMES[error.opener]} 使用（进程 {error.pid}）"
+            opener = OPENER_NAMES.get(error.opener, error.opener)
+            self.notice = f"该项目正被 {opener} 使用（进程 {error.pid}）"
             return False
         except OSError as error:
             self._restore_guard(previous)
