@@ -57,9 +57,7 @@ def ui_ac11() -> Path:
             "step": n,
             "name": STEP_NAMES[n - 1],
             "state": word,
-            "detail": "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"
-            if word == "未配置"
-            else "",
+            "detail": "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP" if word == "未配置" else "",
         }
         for n, word in enumerate(words, start=1)
     ]

@@ -8,8 +8,8 @@ and no ASCII escaping, so equal inputs give byte-identical text. The stale rules
 Step states, in order of precedence: a step with a running task is 运行中; steps 3, 4 and 5 are
 未配置 while LightCraft is not configured (`detail` names the missing variables, e.g.
 "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"); otherwise the workflow decides: stale 过期,
-not needed 不需要, done 已完成, anything else 可用. With no project open the workflow is an empty `Workflow()`, so
-step 1, 2, 6 and 7 are 可用 and steps 3 to 5 are 可用 or 未配置 by the same rules.
+not needed 不需要, done 已完成, anything else 可用. With no project open the workflow is an empty
+`Workflow()`, so step 1, 2, 6 and 7 are 可用 and steps 3 to 5 are 可用 or 未配置 by the same rules.
 """
 
 import json
