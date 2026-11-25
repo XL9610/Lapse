@@ -101,8 +101,27 @@ def test_no_project_hides_steps_and_menu_is_outside_glass():
         )
     )
     assert steps == [[7, True]]
+    shells = evaluate(
+        app,
+        window,
+        "['.side', '.source', '.band'].filter(c => document.querySelector(c) !== null).length",
+    )
+    assert shells == 0
+    centre = evaluate(
+        app,
+        window,
+        "(() => { const r = document.querySelector('.none').getBoundingClientRect();"
+        " return Math.abs((r.left + r.right) / 2 - window.innerWidth / 2) < 1; })()",
+    )
+    assert centre is True
     window.state_changed.emit(with_project(sample(("可用",) * 7)))
     wait(app, 0.5)
+    shells = evaluate(
+        app,
+        window,
+        "['.side', '.source', '.band'].filter(c => document.querySelector(c) !== null).length",
+    )
+    assert shells == 3
     evaluate(app, window, "document.querySelector('.name').click()")
     wait(app, 0.5)
     inside = evaluate(
@@ -112,4 +131,33 @@ def test_no_project_hides_steps_and_menu_is_outside_glass():
         " return m !== null && m.parentElement.closest('.glass') === null; })()",
     )
     assert inside is True
+    window.close()
+
+
+def test_notice_is_centred_in_the_top_layer_and_clears_the_shells():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = with_project(sample(("可用",) * 7))
+    state["notice"] = "该项目正被 命令行 使用（进程 4242）"
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.5)
+    result = json.loads(
+        evaluate(
+            app,
+            window,
+            "(() => { const n = document.querySelector('.notice');"
+            " const r = n.getBoundingClientRect();"
+            " const s = document.querySelector('.source').getBoundingClientRect();"
+            " return JSON.stringify({layer: n.closest('.layer') !== null,"
+            " glass: n.parentElement.closest('.glass') === null,"
+            " centred: Math.abs((r.left + r.right) / 2 - window.innerWidth / 2) < 1,"
+            " clear: r.top >= s.bottom}); })()",
+        )
+    )
+    assert result == {"layer": True, "glass": True, "centred": True, "clear": True}
     window.close()

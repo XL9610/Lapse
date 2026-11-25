@@ -18,6 +18,8 @@ from lapse.project import PROJECT_FILE, create, open_project
 from lapse.recent import save as save_recent
 from lapse.ui_state import build_state
 
+OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
+
 
 class Session:
     def __init__(self, recent_file: Path = recent.DEFAULT_FILE) -> None:
@@ -59,7 +61,7 @@ class Session:
             lock.acquire(project_dir, "ui")
         except lock.ProjectLocked as error:
             self._restore_guard(previous)
-            self.notice = str(error)
+            self.notice = f"该项目正被 {OPENER_NAMES[error.opener]} 使用（进程 {error.pid}）"
             return False
         except OSError as error:
             self._restore_guard(previous)

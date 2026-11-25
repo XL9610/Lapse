@@ -158,18 +158,20 @@
         </div>
       </div>
       ${current.notice === null ? null : html`<${Notice} text=${current.notice} />`}
-      <div class="side glass"></div>
-      <div class="source clear"></div>
-      <div class="band">
-        <div class="clockrow"></div>
-        <div class="strip">
-          <div class="keys"></div>
-          <div class="curve"></div>
-          <div class="ribbon"></div>
-          <div class="ticks"></div>
-        </div>
-        <div class="tasks"></div>
-      </div>
+      ${noProject
+        ? null
+        : html`<div class="side glass"></div>
+        <div class="source clear"></div>
+        <div class="band">
+          <div class="clockrow"></div>
+          <div class="strip">
+            <div class="keys"></div>
+            <div class="curve"></div>
+            <div class="ribbon"></div>
+            <div class="ticks"></div>
+          </div>
+          <div class="tasks"></div>
+        </div>`}
     </div>`;
   }
 

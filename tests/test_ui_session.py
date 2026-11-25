@@ -10,7 +10,7 @@ import pytest
 from lapse import guard, lock, recent
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create
-from lapse.ui_session import Session
+from lapse.ui_session import OPENER_NAMES, Session
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
 
@@ -60,6 +60,11 @@ def test_load_and_save(tmp_path):
     assert recent.load(file) == ["x", "y"]
 
 
+def test_opener_names_are_the_ui_wording():
+    assert OPENER_NAMES == {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
+    assert set(OPENER_NAMES) == set(lock.OPENERS)
+
+
 def test_refused_open_gives_the_notice_and_writes_nothing(made, tmp_path):
     _, project_dir = made
     for opener in lock.OPENERS:
@@ -73,7 +78,7 @@ def test_refused_open_gives_the_notice_and_writes_nothing(made, tmp_path):
             assert not session.open_dir(project_dir)
             state = session.state(CONFIG)
             assert state["project"] is None
-            assert state["notice"] == f"该项目正被 {opener} 使用（进程 {other.pid}）"
+            assert state["notice"] == f"该项目正被 {OPENER_NAMES[opener]} 使用（进程 {other.pid}）"
             assert listing(project_dir) == before
             assert not (tmp_path / "recent.json").exists()
         finally:

@@ -442,7 +442,7 @@ body {
 .notice {
   position: absolute;
   left: 50%;
-  top: 112px;
+  top: 160px;
   transform: translateX(-50%);
   max-width: 640px;
   display: flex;
