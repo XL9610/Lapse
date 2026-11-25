@@ -9,12 +9,16 @@ from lapse.core.visual import (
     DEFAULT_THRESHOLD,
     RADIUS,
     apply_lut,
+    band_residuals,
     band_scores,
+    fit_lut,
     fit_luts,
     flagged,
     level_offsets,
     luma,
+    luma_scores,
     recheck,
+    window_bounds,
 )
 
 
@@ -261,3 +265,20 @@ def test_fit_luts_rejects_bad_parameters(kwargs):
 def test_fit_luts_rejects_no_frames():
     with pytest.raises(ValueError):
         fit_luts([])
+
+
+@pytest.mark.parametrize("n", [3, 9, 21])
+def test_per_frame_functions_equal_the_whole_set_functions(n):
+    rng = np.random.default_rng(n)
+    frames = [rng.integers(40, 200, (30, 40, 3), dtype=np.uint8) for _ in range(n)]
+    luts = fit_luts(frames, 2, 70)
+    scores = band_scores(frames, 2)
+    lumas = [luma(f) for f in frames]
+    assert np.array_equal(luma_scores(lumas, 2).residuals, scores.residuals, equal_nan=True)
+    for i in range(n):
+        lo, hi = window_bounds(i, n, 2)
+        assert hi - lo == min(n, 5)
+        assert np.array_equal(fit_lut(frames[lo:hi], i - lo, 70), luts[i])
+        assert np.array_equal(
+            band_residuals(lumas[lo:hi], i - lo), scores.residuals[i], equal_nan=True
+        )

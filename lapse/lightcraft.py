@@ -290,6 +290,22 @@ def _parse_develop(result: Any, photo_id: int, file_name: str) -> Grading:
     )
 
 
+def catalog_names(
+    library: PathArg, cwd: PathArg, *, runner: Callable[..., Any] = guard.run
+) -> set[str]:
+    """The file names in the library's catalog, with no LightCraft window opened (LC-R5).
+
+    Raises `LightCraftNotConfigured` when the CLI path is unset, and `LightCraftFormatError`
+    for a failed command or an unknown structure.
+    """
+    config = lightcraft_config()
+    if config.cli is None:
+        raise LightCraftNotConfigured(config.status)
+    return {
+        name for _, name in _parse_catalog(_call(runner, config.cli, library, cwd, "catalog.query"))
+    }
+
+
 def read_back(
     library: PathArg,
     file_names: list[str],

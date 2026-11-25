@@ -1,11 +1,14 @@
 """Reading the `preview/` images back: the VIS-R2 brightness curve and the VIS-R6 frame lists.
 
-Reads only; nothing is written. Memory: `load_previews` returns every frame at once, and
-`fit_luts` and `recheck` hold all frames too (a 960x540 uint8 frame is about 1.6 MB). For the 298
-frames of the skytree range the loaded list, `fit_luts`' stacked copy and `recheck`'s corrected
-list peak at roughly 1.5 GB. The 1045 frames of fuji sunset need about 3.5 times that, over 5 GB,
-so they must not be passed whole to `fit_luts`/`recheck` until a later change. `preview_curve` reads
-one frame at a time and is not affected.
+Reads only, except `fit_and_recheck`, which writes the LUTs through `lapse.deflicker`.
+
+Memory: a 960x540 uint8 frame is about 1.6 MB. `score_previews` and `fit_and_recheck` keep only
+the current window of `2 * radius + 1` previews (plus the 480 px luma of every frame, about
+0.5 MB each), so they suit any length of sequence. `load_previews` returns every frame at once, and
+`fit_luts` and `recheck` hold all frames too: for the 298 frames of the skytree range the loaded
+list, `fit_luts`' stacked copies and `recheck`'s corrected list peak at roughly 1.5 GB, and the
+1045 frames of fuji sunset need over 5 GB, so they must not be passed whole at that length.
+`preview_curve` reads one frame at a time and is not affected.
 """
 
 from collections.abc import Iterator, Sequence
@@ -15,7 +18,16 @@ import numpy as np
 from PIL import Image
 
 from lapse.core.transition_frames import FrameResult
-from lapse.core.visual import brightness_curve
+from lapse.core.visual import (
+    RADIUS,
+    apply_lut,
+    brightness_curve,
+    fit_lut,
+    luma,
+    luma_scores,
+    window_bounds,
+)
+from lapse.deflicker import save_lut
 from lapse.guard import PathArg
 
 
@@ -55,3 +67,51 @@ def load_previews(project_dir: PathArg, frames: Sequence[FrameResult]) -> list[n
             raise FileNotFoundError(f"preview of {frame.file} is missing: {path}")
         images.append(_open(path))
     return images
+
+
+def _load(project_dir: PathArg, frame: FrameResult) -> np.ndarray:
+    path = _path(project_dir, frame)
+    if not path.exists():
+        raise FileNotFoundError(f"preview of {frame.file} is missing: {path}")
+    return _open(path)
+
+
+def score_previews(
+    project_dir: PathArg, frames: Sequence[FrameResult], radius: int = RADIUS
+) -> np.ndarray:
+    """The VIS-R3 score of each frame, equal to `band_scores` on `load_previews`.
+
+    Reads one preview at a time and keeps only each frame's luma.
+    """
+    return luma_scores([luma(_load(project_dir, f)) for f in frames], radius).score
+
+
+def fit_and_recheck(
+    project_dir: PathArg,
+    frames: Sequence[FrameResult],
+    folder: Path,
+    radius: int = RADIUS,
+    strength: float = 100.0,
+) -> np.ndarray:
+    """Fit each frame's LUT, save it as ``folder/<position>.npy``, and return the scores after it.
+
+    Equal to `fit_luts` then `recheck`'s second scores, but only the current window of previews
+    is held: frame i's LUT is fitted from its window, and the preview passed through that LUT
+    is reduced to its luma for scoring.
+    """
+    if not len(frames):
+        raise ValueError("frames must not be empty")
+    n = len(frames)
+    window: dict[int, np.ndarray] = {}
+    lumas = []
+    for i, frame in enumerate(frames):
+        lo, hi = window_bounds(i, n, radius)
+        for j in [j for j in window if j < lo]:
+            del window[j]
+        for j in range(lo, hi):
+            if j not in window:
+                window[j] = _load(project_dir, frames[j])
+        lut = fit_lut([window[j] for j in range(lo, hi)], i - lo, strength)
+        save_lut(folder, frame.position, lut)
+        lumas.append(luma(apply_lut(window[i], lut)))
+    return luma_scores(lumas, radius).score

@@ -1,0 +1,459 @@
+"""WF-AC6: the headless `run` command (spec 04 WF-R7) with stand-ins for EXIF, the decoder and
+`lightcraft-cli`, synthetic frames and the real ffmpeg (ffmpeg and ffprobe must be installed)."""
+
+import copy
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+import lapse.__main__ as entry
+from lapse import guard, headless
+from lapse.core.project import from_dict
+from lapse.core.visual import apply_lut
+from lapse.core.workflow import Status
+from lapse.deflicker import load_lut
+
+FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
+BASE = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
+START = datetime(2026, 1, 1, 5, 0, 0)
+# Frames 0-3 and 34-35 are stray runs around the long run 4-33 (30 frames).
+GAPS_AFTER = {3, 33}
+FOLDER_FRAMES = 36
+SUGGESTED = (4, 33)
+
+
+class Rig:
+    """The stand-ins, and what they saw."""
+
+    def __init__(self, footage):
+        self.footage = footage
+        self.calls = []
+        self.catalog = {}
+        self.gradings = {}
+        self.jumps = {}
+        self.fail_render_in = None
+        self.result = None
+
+    def times(self, index):
+        seconds = 2 * index + 58 * sum(1 for g in GAPS_AFTER if g < index)
+        return START + timedelta(seconds=seconds)
+
+    def reader(self, path):
+        index = int(Path(path).stem[3:])
+        return {
+            "EXIF DateTimeOriginal": self.times(index).strftime("%Y:%m:%d %H:%M:%S"),
+            "EXIF ExposureTime": "1/100",
+            "EXIF FNumber": "8",
+            "EXIF ISOSpeedRatings": "100",
+            "EXIF ExposureProgram": "Manual",
+            "Image Model": "ILCE",
+        }
+
+    def decoder(self, path):
+        index = int(Path(path).stem[3:])
+        return np.full((12, 16, 3), 0.1 + 0.001 * (index % 3), np.float32), [2.0, 1.0, 1.5, 1.0]
+
+    def brightness(self, index):
+        return 120 + index % 2 + self.jumps.get(index, 0)
+
+    def __call__(self, args, *, outputs, cwd, cancelled=None):
+        self.calls.append((list(args), Path(cwd)))
+        if args[1] == "render":
+            return self.render(args)
+        command = args[4]
+        result = {}
+        if command == "library.xmpPreferences":
+            result = {"autoWrite": False, "naming": "stem"}
+        elif command == "library.import":
+            result = {"imported": [7], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
+        elif command == "catalog.query":
+            result = {"photos": [{"id": i, "fileName": n} for n, i in self.catalog.items()]}
+        elif command == "develop.get":
+            result = self.gradings.get(json.loads(args[5])["id"], BASE)
+        stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
+        return subprocess.CompletedProcess(args, 0, stdout, b"")
+
+    def render(self, args):
+        out = Path(args[args.index("-o") + 1])
+        if self.fail_render_in == out.parent.name:
+            return subprocess.CompletedProcess(args, 1, b"", b"boom")
+        x = np.linspace(0, 40, 96)[None, :, None]
+        gray = self.brightness(int(Path(args[2]).stem[3:])) + x
+        image = np.broadcast_to(gray, (64, 96, 3)).astype(np.uint8)
+        Image.fromarray(np.ascontiguousarray(image), "RGB").save(out, quality=95)
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    def calls_of(self, command):
+        if command == "render":
+            return [a for a, _ in self.calls if a[1] == "render"]
+        return [a for a, _ in self.calls if a[1] == "run" and a[4] == command]
+
+    def render_names(self, folder):
+        return sorted(
+            Path(a[a.index("-o") + 1]).name.replace(".part", "")
+            for a in self.calls_of("render")
+            if Path(a[a.index("-o") + 1]).parent.name == folder
+        )
+
+
+@pytest.fixture(autouse=True)
+def _reset_guard():
+    yield
+    guard.reset()
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    footage = tmp_path / "footage"
+    footage.mkdir()
+    for i in range(FOLDER_FRAMES):
+        (footage / f"DSC{i:04d}.ARW").write_bytes(b"raw %d" % i)
+    stand_in = Rig(footage)
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(tmp_path / "lightcraft-cli"))
+    monkeypatch.delenv("LAPSE_FFMPEG", raising=False)
+
+    def run_with_stand_ins(options, **kwargs):
+        stand_in.result = headless.run_headless(
+            options,
+            reader=stand_in.reader,
+            decoder=stand_in.decoder,
+            runner=stand_in,
+            **kwargs,
+        )
+        return stand_in.result
+
+    monkeypatch.setattr(entry, "run_headless", run_with_stand_ins)
+    before = listing(footage)
+    yield stand_in
+    assert listing(footage) == before
+
+
+def go(rig, tmp_path, *extra, project=None, output=None):
+    project = project or tmp_path / "proj"
+    output = output or tmp_path / "out" / "x.mp4"
+    output.parent.mkdir(exist_ok=True)
+    return entry.main(
+        ["run", str(rig.footage), "--project", str(project), "-o", str(output), *extra]
+    )
+
+
+def probe_frames(path):
+    out = subprocess.run(
+        [
+            shutil.which("ffprobe"),
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "json",
+            path,
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return int(json.loads(out.stdout)["streams"][0]["nb_read_frames"])
+
+
+def listing(folder):
+    return {
+        p.relative_to(folder).as_posix(): (
+            p.stat().st_size,
+            hashlib.sha256(p.read_bytes()).hexdigest(),
+        )
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+
+def load_project(tmp_path, name="proj"):
+    data = json.loads((tmp_path / name / "project.json").read_text(encoding="utf-8"))
+    return from_dict(data)
+
+
+def test_help_and_version(capsys):
+    with pytest.raises(SystemExit) as stop:
+        entry.main(["run", "--help"])
+    assert stop.value.code == 0
+    text = capsys.readouterr().out
+    for word in (
+        "footage",
+        "--project",
+        "-o",
+        "--range",
+        "--level",
+        "--deflicker",
+        "--resolution",
+        "--fps",
+        "--crf",
+        "--engine",
+    ):
+        assert word in text
+    with pytest.raises(SystemExit):
+        entry.main(["--version"])
+    assert capsys.readouterr().out.startswith("lapse ")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ["--deflicker", "maybe"],
+        ["--range", "5"],
+        ["--range", "9,3"],
+        ["--level", "150"],
+        ["--crf", "40"],
+        ["--fps", "60"],
+        ["--resolution", "8k"],
+        ["--engine", "cloud"],
+    ],
+)
+def test_bad_arguments_exit_2_with_no_work(bad, tmp_path, capsys, rig):
+    project = tmp_path / "p"
+    with pytest.raises(SystemExit) as stop:
+        entry.main(["run", str(rig.footage), "--project", str(project), "-o", "x.mp4", *bad])
+    assert stop.value.code == 2
+    assert capsys.readouterr().out == ""
+    assert not project.exists()
+    assert rig.calls == []
+
+
+def test_missing_option_exits_2(tmp_path, rig):
+    with pytest.raises(SystemExit) as stop:
+        entry.main(["run", str(rig.footage), "-o", "x.mp4"])
+    assert stop.value.code == 2
+
+
+def test_order_range_and_frame_count(rig, tmp_path, capsys):
+    before = listing(rig.footage)
+    assert go(rig, tmp_path) == 0
+    lines = capsys.readouterr().out.splitlines()
+    marks = [ln for ln in lines if re.match(r"步骤 \d/7 ", ln)]
+    assert len(marks) == 14
+    for n, name in enumerate(headless.STEP_NAMES, start=1):
+        assert marks[2 * n - 2] == f"步骤 {n}/7 {name}: 开始"
+        assert marks[2 * n - 1].startswith(f"步骤 {n}/7 {name}: 完成")
+    start = lines.index(marks[-1])
+    summary = lines[start + 1 :]
+    assert summary[0] == "摘要"
+    text = "\n".join(summary)
+    assert f"帧数: {SUGGESTED[1] - SUGGESTED[0] + 1}" in text
+    assert "剪辑范围: 4–33" in text
+    for label in ("关键帧", "level 修正范围", "去闪前最高分", "去闪后最高分", "输出文件", "用时"):
+        assert label in text
+    assert probe_frames(tmp_path / "out" / "x.mp4") == 30 < FOLDER_FRAMES
+    assert "杂散帧 6 帧" in marks[1]
+    assert listing(rig.footage) == before
+
+
+def test_explicit_range(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--range", "2,13") == 0
+    assert "剪辑范围: 2–13" in capsys.readouterr().out
+    assert probe_frames(tmp_path / "out" / "x.mp4") == 12
+    assert load_project(tmp_path).clip_range == (2, 13)
+    rows = (tmp_path / "proj" / "frames.csv").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 13
+    names = {f"DSC{i:04d}.jpg" for i in range(2, 14)}
+    assert set(rig.render_names("render")) == names
+    assert len(rig.calls_of("render")) == 24
+
+
+def test_smooth_frames_skip_deflicker_and_on_runs_it(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "不需要" in out and "未执行" in out
+    proj = tmp_path / "proj"
+    assert not list((proj / "deflicker").glob("*.npy"))
+    assert not (proj / "render" / "lut").exists()
+    assert load_project(tmp_path).workflow.status(6) is Status.NOT_NEEDED
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    assert len(list((proj / "deflicker").glob("*.npy"))) == 30
+    assert len(list((proj / "render" / "lut").glob("*.jpg"))) == 30
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
+
+
+def test_jump_triggers_auto_and_lowers_score(rig, tmp_path):
+    rig.jumps = {18: 30}
+    assert go(rig, tmp_path) == 0
+    result = rig.result
+    assert result.deflicker_ran
+    assert result.top_before.score > 0.04
+    assert result.top_after.score < result.top_before.score
+
+
+def test_jump_with_deflicker_off_does_not_run(rig, tmp_path, capsys):
+    rig.jumps = {18: 30}
+    assert go(rig, tmp_path, "--deflicker", "off") == 0
+    assert not rig.result.deflicker_ran
+    assert not list((tmp_path / "proj" / "deflicker").glob("*.npy"))
+    assert load_project(tmp_path).workflow.status(6) is Status.NOT_DONE
+
+
+def test_lut_frames_feed_the_encoder_once(rig, tmp_path, monkeypatch):
+    rig.jumps = {18: 30}
+    seen = []
+    real = headless.encode_mp4
+    monkeypatch.setattr(
+        headless,
+        "encode_mp4",
+        lambda frames, *a, **k: (seen.append(list(frames)), real(frames, *a, **k))[1],
+    )
+    proj = tmp_path / "proj"
+    assert go(rig, tmp_path) == 0
+    assert seen[0] == [proj / "render" / "lut" / f"DSC{i:04d}.jpg" for i in range(4, 34)]
+    render = proj / "render"
+    plain = {p.name: p.read_bytes() for p in render.glob("*.jpg")}
+    source = np.asarray(Image.open(render / "DSC0018.jpg").convert("RGB"))
+    expected = apply_lut(source, load_lut(proj / "deflicker", 18))
+    fixed = np.asarray(Image.open(render / "lut" / "DSC0018.jpg").convert("RGB"))
+    assert np.abs(fixed.astype(int) - expected.astype(int)).mean() <= 2
+    first_pass = [(render / "lut" / f"DSC{i:04d}.jpg").read_bytes() for i in range(4, 34)]
+    assert go(rig, tmp_path) == 0
+    assert {p.name: p.read_bytes() for p in render.glob("*.jpg")} == plain
+    assert [(render / "lut" / f"DSC{i:04d}.jpg").read_bytes() for i in range(4, 34)] == first_pass
+    assert len(rig.calls_of("render")) == 60
+
+
+def assert_failed(tmp_path, capsys, code, step, name):
+    err = capsys.readouterr().err
+    assert code == 1
+    assert f"步骤 {step} 失败: {name}" in err
+    target = tmp_path / "out"
+    assert sorted(p.name for p in target.iterdir()) == []
+
+
+def test_failure_no_arw(rig, tmp_path, capsys):
+    rig.footage = tmp_path / "empty"
+    rig.footage.mkdir()
+    (rig.footage / "readme.txt").write_text("x", encoding="utf-8")
+    assert_failed(tmp_path, capsys, go(rig, tmp_path), 1, "打开文件夹")
+
+
+def test_failure_preview_render(rig, tmp_path, capsys):
+    rig.fail_render_in = "preview"
+    code = go(rig, tmp_path)
+    out = capsys.readouterr()
+    assert code == 1
+    assert "步骤 5 失败: 视觉预览" in out.err and "DSC" in out.err
+    assert "步骤 6/7" not in out.out and "步骤 7/7" not in out.out
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_failure_ffmpeg(rig, tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("LAPSE_FFMPEG", sys.executable)
+    assert_failed(tmp_path, capsys, go(rig, tmp_path), 7, "导出")
+
+
+def test_failure_fallback_engine_writes_nothing_in_step_7(rig, tmp_path, capsys):
+    code = go(rig, tmp_path, "--engine", "fallback")
+    assert_failed(tmp_path, capsys, code, 7, "导出")
+    assert list((tmp_path / "proj" / "render").glob("*.jpg")) == []
+
+
+def test_failure_lightcraft_not_configured(rig, tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("LAPSE_LIGHTCRAFT_CLI")
+    monkeypatch.setattr(entry, "load_env_local", lambda: None)
+    assert_failed(tmp_path, capsys, go(rig, tmp_path), 3, "读回")
+
+
+def test_existing_target_survives_a_failure_before_step_7(rig, tmp_path, capsys):
+    target = tmp_path / "out" / "x.mp4"
+    target.parent.mkdir()
+    target.write_bytes(b"old")
+    rig.fail_render_in = "preview"
+    assert go(rig, tmp_path, output=target) == 1
+    assert target.read_bytes() == b"old"
+
+
+def test_keyframes_default_to_base_and_transition_equals_base(rig, tmp_path):
+    assert go(rig, tmp_path, "--level", "0") == 0
+    project = load_project(tmp_path)
+    assert {SUGGESTED[0], SUGGESTED[1]} <= {int(n[3:7]) for n in project.keyframes}
+    assert all(params == BASE for params in project.keyframes.values())
+    assert len(rig.calls_of("develop.get")) == 1
+    for i in range(4, 34):
+        settings = json.loads(
+            (tmp_path / "proj" / "settings" / f"DSC{i:04d}.json").read_text("utf-8")
+        )
+        assert settings["light"]["exposure"] == BASE["light"]["exposure"]
+    assert rig.result.level_min == rig.result.level_max == 0
+
+
+def test_second_run_makes_no_base_call(rig, tmp_path):
+    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path) == 0
+    assert len(rig.calls_of("develop.get")) == 1
+
+
+def test_read_back_replaces_only_catalogued_keyframes(rig, tmp_path):
+    assert go(rig, tmp_path) == 0
+    before = load_project(tmp_path).keyframes
+    names = sorted(before)
+    graded = copy.deepcopy(BASE)
+    graded["light"]["exposure"] = 1.5
+    rig.catalog = {names[0]: 11}
+    rig.gradings = {11: graded}
+    assert go(rig, tmp_path) == 0
+    after = load_project(tmp_path).keyframes
+    assert after[names[0]] == graded
+    assert all(after[n] == before[n] for n in names[1:])
+    assert len(rig.calls_of("develop.get")) == 2
+
+
+def test_existing_keyframes_are_kept(rig, tmp_path):
+    assert go(rig, tmp_path) == 0
+    project = load_project(tmp_path)
+    custom = copy.deepcopy(BASE)
+    custom["light"]["exposure"] = 0.7
+    project.keyframes = {"DSC0010.ARW": custom}
+    headless.save(tmp_path / "proj", project)
+    assert go(rig, tmp_path) == 0
+    assert load_project(tmp_path).keyframes == {"DSC0010.ARW": custom}
+
+
+def test_level_default_prints_real_range(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    result = rig.result
+    rows = (tmp_path / "proj" / "frames.csv").read_text(encoding="utf-8").splitlines()[1:]
+    corr = [float(row.split(",")[3]) for row in rows]
+    assert min(corr) < max(corr)
+    assert result.level_min == pytest.approx(min(corr))
+    assert result.level_max == pytest.approx(max(corr))
+
+
+def test_relative_paths(rig, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "o").mkdir()
+    code = entry.main(["run", str(rig.footage), "--project", "rel-proj", "-o", "o/y.mp4"])
+    assert code == 0
+    assert (tmp_path / "o" / "y.mp4").is_file()
+    assert (tmp_path / "rel-proj" / "project.json").is_file()
+    for args, cwd in rig.calls:
+        assert cwd.is_absolute()
+        if args[1] == "run":
+            assert Path(args[3]).is_absolute()
+
+
+def test_rerun_makes_no_render_call(rig, tmp_path):
+    assert go(rig, tmp_path) == 0
+    renders = len(rig.calls_of("render"))
+    assert go(rig, tmp_path) == 0
+    assert len(rig.calls_of("render")) == renders
+    assert probe_frames(tmp_path / "out" / "x.mp4") == 30
+
+
+def test_headless_module_conventions():
+    text = (Path(headless.__file__)).read_text(encoding="utf-8")
+    assert "subprocess" not in text
+    assert not re.search(r"guard.* as ", text)
