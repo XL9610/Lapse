@@ -46,6 +46,42 @@ def _window_start(i: int, n: int, radius: int) -> int:
     return min(max(0, i - radius), max(0, n - (2 * radius + 1)))
 
 
+def window_bounds(i: int, n: int, radius: int) -> tuple[int, int]:
+    """The frames ``lo:hi`` of frame i's window of n frames: ``2 * radius + 1`` of them, or all."""
+    lo = _window_start(i, n, radius)
+    return lo, min(n, lo + 2 * radius + 1)
+
+
+def band_residuals(window: Sequence[np.ndarray], k: int) -> np.ndarray:
+    """The 7 band residuals (bands 1 to 7; skipped bands NaN) of ``window[k]`` against the window.
+
+    ``window`` is the ``luma`` of the frames ``window_bounds`` gives for the frame.
+    """
+    y = np.stack(window)
+    ref = np.median(y, axis=0)
+    band = np.minimum((ref // BAND_WIDTH).astype(int), BANDS - 1)
+    row = np.full(BANDS - 1, np.nan)
+    for b in range(1, BANDS):
+        m = band == b
+        if m.mean() >= MIN_SHARE:
+            row[b - 1] = abs(np.log2(y[k][m].mean() + 1) - np.log2(ref[m].mean() + 1))
+    return row
+
+
+def luma_scores(lumas: Sequence[np.ndarray], radius: int = RADIUS) -> BandScores:
+    """`band_scores` over frames already reduced by ``luma``."""
+    if not len(lumas):
+        raise ValueError("frames must not be empty")
+    n = len(lumas)
+    residuals = np.empty((n, BANDS - 1))
+    for i in range(n):
+        lo, hi = window_bounds(i, n, radius)
+        residuals[i] = band_residuals(lumas[lo:hi], i - lo)
+    kept = ~np.isnan(residuals)
+    score = np.where(kept, residuals, 0.0).max(axis=1)
+    return BandScores(residuals=residuals, score=score)
+
+
 def band_scores(frames: Sequence[np.ndarray], radius: int = RADIUS) -> BandScores:
     """Band residuals against the windowed median reference, and their max per frame.
 
@@ -54,21 +90,7 @@ def band_scores(frames: Sequence[np.ndarray], radius: int = RADIUS) -> BandScore
     """
     if not len(frames):
         raise ValueError("frames must not be empty")
-    y = np.stack([luma(f) for f in frames])
-    n = len(y)
-    width = 2 * radius + 1
-    residuals = np.full((n, BANDS - 1), np.nan)
-    for i in range(n):
-        lo = _window_start(i, n, radius)
-        ref = np.median(y[lo : lo + width], axis=0)
-        band = np.minimum((ref // BAND_WIDTH).astype(int), BANDS - 1)
-        for b in range(1, BANDS):
-            m = band == b
-            if m.mean() >= MIN_SHARE:
-                residuals[i, b - 1] = abs(np.log2(y[i][m].mean() + 1) - np.log2(ref[m].mean() + 1))
-    kept = ~np.isnan(residuals)
-    score = np.where(kept, residuals, 0.0).max(axis=1)
-    return BandScores(residuals=residuals, score=score)
+    return luma_scores([luma(f) for f in frames], radius)
 
 
 def flagged(
@@ -96,6 +118,27 @@ def level_offsets(values: np.ndarray, reference: np.ndarray) -> np.ndarray:
     return np.interp(np.arange(256), good, offset)
 
 
+def fit_lut(window: Sequence[np.ndarray], k: int, strength: float = DEFAULT_STRENGTH) -> np.ndarray:
+    """The ``(3, 256)`` LUT of ``window[k]`` against the median of ``window`` (VIS-R6).
+
+    ``window`` holds the frames ``window_bounds`` gives for the frame, as 8-bit RGB arrays.
+    """
+    stack = np.stack([np.asarray(f, np.uint8) for f in window])
+    if stack.ndim != 4 or stack.shape[3] != 3:
+        raise ValueError("frames must be HxWx3 RGB arrays")
+    identity = np.arange(256, dtype=np.float64)
+    pad = SMOOTH_WIDTH // 2
+    kernel = np.full(SMOOTH_WIDTH, 1.0 / SMOOTH_WIDTH)
+    ref = np.median(stack, axis=0)
+    lut = np.empty((3, 256))
+    for c in range(3):
+        offset = level_offsets(stack[k, ..., c], ref[..., c])
+        smooth = np.convolve(np.pad(offset, pad, mode="edge"), kernel, mode="valid")
+        fitted = np.maximum.accumulate(np.clip(identity + smooth, 0, 255))
+        lut[c] = identity + strength / 100 * (fitted - identity)
+    return lut
+
+
 def fit_luts(
     frames: Sequence[np.ndarray], radius: int = RADIUS, strength: float = DEFAULT_STRENGTH
 ) -> np.ndarray:
@@ -111,22 +154,11 @@ def fit_luts(
         raise ValueError("radius must not be negative")
     if not 0 <= strength <= 100:
         raise ValueError("strength must be within 0-100")
-    stack = np.stack([np.asarray(f, np.uint8) for f in frames])
-    if stack.ndim != 4 or stack.shape[3] != 3:
-        raise ValueError("frames must be HxWx3 RGB arrays")
-    n = len(stack)
-    identity = np.arange(256, dtype=np.float64)
-    pad = SMOOTH_WIDTH // 2
-    kernel = np.full(SMOOTH_WIDTH, 1.0 / SMOOTH_WIDTH)
+    n = len(frames)
     luts = np.empty((n, 3, 256))
     for i in range(n):
-        lo = _window_start(i, n, radius)
-        ref = np.median(stack[lo : lo + 2 * radius + 1], axis=0)
-        for c in range(3):
-            offset = level_offsets(stack[i, ..., c], ref[..., c])
-            smooth = np.convolve(np.pad(offset, pad, mode="edge"), kernel, mode="valid")
-            lut = np.maximum.accumulate(np.clip(identity + smooth, 0, 255))
-            luts[i, c] = identity + strength / 100 * (lut - identity)
+        lo, hi = window_bounds(i, n, radius)
+        luts[i] = fit_lut(frames[lo:hi], i - lo, strength)
     return luts
 
 

@@ -5,6 +5,7 @@ import json
 import math
 import os
 import threading
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -13,13 +14,17 @@ from PIL import Image
 
 from lapse import guard
 from lapse.core.project import Project
+from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import (
+    apply_lut,
+    band_scores,
     brightness_curve,
     fit_luts,
     mean_log_brightness,
     recheck,
 )
-from lapse.preview import load_previews, preview_curve
+from lapse.deflicker import load_lut
+from lapse.preview import fit_and_recheck, load_previews, preview_curve, score_previews
 from lapse.render import build_frames, render_preview
 from tests.test_render import BASE, Runner, make_params, make_project
 
@@ -249,3 +254,83 @@ def test_vis_ac6_skytree_sunrise_deflicker(tmp_path, fixtures_dir):
     assert len(images) == 298 and len(curve) == 298, report
     assert all(a[i] < THRESHOLD for i in range(292, 296)), report
     assert a[ia] <= b[ib] / 2, report
+
+
+# The windowed passes of the headless run: same values as the whole-range functions.
+
+WINDOWED = 40
+RADIUS = 3
+
+
+def _windowed_frames(n=WINDOWED):
+    return [FrameResult(i, f"IMG {i:03d}.ARW", 0.0, 0.0, {}, False) for i in range(n)]
+
+
+@pytest.fixture
+def windowed(tmp_path):
+    guard.init([tmp_path / "footage"])
+    proj = tmp_path / "proj"
+    (proj / "preview").mkdir(parents=True)
+    rng = np.random.default_rng(3)
+    x = np.linspace(0, 80, 320)[None, :, None]
+    for i in range(WINDOWED):
+        level = 100 + (25 if i == 17 else 0) + i % 3
+        noise = rng.integers(0, 6, (240, 320, 3))
+        pixels = np.clip(level + x + noise, 0, 255).astype(np.uint8)
+        Image.fromarray(pixels, "RGB").save(proj / "preview" / f"IMG {i:03d}.jpg", quality=95)
+    yield proj, _windowed_frames()
+    guard.reset()
+
+
+def test_score_previews_equals_band_scores(windowed):
+    proj, frames = windowed
+    expected = band_scores(load_previews(proj, frames), RADIUS).score
+    assert np.array_equal(score_previews(proj, frames, RADIUS), expected)
+
+
+def test_fit_and_recheck_equals_fit_luts_and_recheck(windowed):
+    proj, frames = windowed
+    images = load_previews(proj, frames)
+    luts = fit_luts(images)
+    _, after = recheck(images, luts)
+    got = fit_and_recheck(proj, frames, proj / "deflicker")
+    assert np.array_equal(got, after.score)
+    for frame, lut in zip(frames, luts, strict=True):
+        assert np.array_equal(load_lut(proj / "deflicker", frame.position), lut.astype(np.float32))
+
+
+def test_fit_and_recheck_with_a_short_radius_and_strength(windowed):
+    proj, frames = windowed
+    images = load_previews(proj, frames)
+    luts = fit_luts(images, RADIUS, 80)
+    after = band_scores([apply_lut(f, lut) for f, lut in zip(images, luts, strict=True)], RADIUS)
+    got = fit_and_recheck(proj, frames, proj / "deflicker", RADIUS, 80)
+    assert np.array_equal(got, after.score)
+
+
+def _peak(work):
+    tracemalloc.start()
+    try:
+        work()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_windowed_pass_peaks_below_half_of_the_whole_set(windowed):
+    proj, frames = windowed
+
+    def whole():
+        images = load_previews(proj, frames)
+        recheck(images, fit_luts(images, RADIUS))
+
+    whole_peak = _peak(whole)
+    windowed_peak = _peak(lambda: fit_and_recheck(proj, frames, proj / "deflicker", RADIUS))
+    print(windowed_peak, whole_peak)
+    assert windowed_peak < whole_peak / 2
+
+
+def test_fit_and_recheck_rejects_no_frames(windowed):
+    proj, _ = windowed
+    with pytest.raises(ValueError):
+        fit_and_recheck(proj, [], proj / "deflicker")

@@ -4,6 +4,21 @@ A timelapse workbench for [LightCraft](https://github.com/storytold/lightcraft),
 
 Status: skeleton only. Requirements are in [`spec/`](spec/00-overview.md).
 
+## Headless run
+
+`python -m lapse run` runs the seven workflow steps without a UI and writes an MP4:
+
+```
+uv run python -m lapse run FOOTAGE --project PROJECT -o OUT.mp4
+```
+
+Optional: `--range FIRST,LAST` (default: the suggested range), `--level 0-100` (default 100, 0 is off),
+`--deflicker {auto,on,off}` (default auto), `--resolution {1080p,4k}` (default 1080p),
+`--fps {24,25,30}` (default 30), `--crf 14-28` (default 18), `--engine {lightcraft,fallback}`
+(default lightcraft; fallback is not implemented yet). It prints a start and an end line per step and
+a summary, and exits 0; a failed step prints `步骤 N 失败: <name>: <message>` on stderr and exits 1.
+LightCraft is configured as in `.env.local` (spec 92 §1).
+
 ## Development
 
 ```
