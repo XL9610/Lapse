@@ -103,7 +103,12 @@ def tr_ac7(crop: CropRegion | None = None) -> Path:
 RECIPES["TR-AC7"] = tr_ac7
 
 
-VIS_AC7_CROP: CropRegion = (0, 1280, 1080, 640)  # the dark city area, bottom of the 1080x1920 frame
+def _vis_ac7_default_crop(size: tuple[int, int]) -> CropRegion:
+    """Full width, bottom third of a rendered frame of `size` (the dark city area)."""
+    third = size[1] // 3
+    return 0, size[1] - third, size[0], third
+
+
 CANDIDATES: dict[str, Callable[[Path, list[str]], list[Path]]] = {}
 VIS_AC7_RANGE = (225, 297)
 
@@ -127,11 +132,13 @@ def _vis_ac7_frames(project_dir: Path) -> list[str]:
 
 def vis_ac7_compare(
     project_dir: Path,
-    crop: CropRegion,
+    crop: CropRegion | None,
     candidates: dict[str, Callable[[Path, list[str]], list[Path]]],
     out_dir: Path,
 ) -> Path:
     """Encode the 去闪前 / 去闪后 (and candidate) videos of frames 225-297 of a finished project."""
+    from PIL import Image
+
     from lapse.export import ExportError, encode_comparison
     from lapse.guard import make_dir
 
@@ -143,6 +150,9 @@ def vis_ac7_compare(
             raise SystemExit(f"VIS-AC7: {frame} is missing (was the deflicker step run?)")
     versions = [("去闪前", before), ("去闪后", after)]
     versions += [(name, list(find(project_dir, stems))) for name, find in candidates.items()]
+    if crop is None:
+        with Image.open(fp=before[0]) as first:
+            crop = _vis_ac7_default_crop(first.size)
     make_dir(out_dir, exist_ok=True)
     try:
         files = encode_comparison(versions, fps=25, out_dir=out_dir, crop=crop, slow_factor=None)
@@ -162,6 +172,8 @@ def vis_ac7_compare(
 
 def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path:
     """Run the pipeline once with deflicker on and compare render/ with render/lut/ (VIS-AC7)."""
+    from lapse import guard
+    from lapse import project as project_store
     from lapse.env import load_env_local
     from lapse.headless import RunOptions, run_headless
 
@@ -169,6 +181,7 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
     footage = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
     if not footage:
         raise SystemExit("VIS-AC7 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
+    kept = None
     if project is None:
         work = Path(tempfile.mkdtemp(prefix="lapse-vis-ac7-"))
         project_dir = work / "project"
@@ -176,16 +189,25 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
     else:
         work = project_dir = Path(project).resolve()
         out_dir = project_dir / "comparison"
+        if (project_dir / "project.json").is_file():
+            export = project_store.open_project(project_dir).project.export
+            kept = (export.output, export.apply_deflicker)
+    guard.init([Path(footage).resolve()])
+    guard.make_dir(out_dir, parents=True, exist_ok=True)
     run_headless(
         RunOptions(
             footage=Path(footage).resolve(),
             project=project_dir,
-            output=work / "vis-ac7.mp4",
+            output=out_dir / "vis-ac7.mp4",
             clip_range=(0, 297),
             deflicker="on",
         )
     )
-    return vis_ac7_compare(project_dir, crop or VIS_AC7_CROP, CANDIDATES, out_dir)
+    if kept is not None:
+        opened = project_store.open_project(project_dir).project
+        opened.export.output, opened.export.apply_deflicker = kept
+        project_store.save(project_dir, opened)
+    return vis_ac7_compare(project_dir, crop, CANDIDATES, out_dir)
 
 
 RECIPES["VIS-AC7"] = vis_ac7

@@ -18,8 +18,8 @@ from lapse.export import LABEL_BAND, ExportError
 
 ROOT = Path(__file__).resolve().parent.parent
 BEFORE, AFTER, THIRD = (200, 40, 40), (40, 200, 40), (40, 40, 200)
-SIZE = (90, 160)
-CROP = (0, 100, 90, 60)
+SIZE = (90, 162)
+CROP = (0, 108, 90, 54)  # full width, bottom third of SIZE
 
 
 @pytest.fixture
@@ -29,7 +29,6 @@ def review(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module.tempfile, "tempdir", str(tmp_path / "tmp"))
     (tmp_path / "tmp").mkdir()
-    monkeypatch.setattr(module, "VIS_AC7_CROP", CROP)
     monkeypatch.setenv("LAPSE_FOOTAGE_SKYTREE_SUNRISE", str(tmp_path / "footage"))
     monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
     guard.init([tmp_path / "footage"])
@@ -42,7 +41,7 @@ def _name(position):
 
 
 def _write_project(project, positions=range(298)):
-    (project / "render" / "lut").mkdir(parents=True)
+    (project / "render" / "lut").mkdir(parents=True, exist_ok=True)
     lines = ["position,file"]
     for position in positions:
         lines.append(f"{position},{_name(position)}.jpg")
@@ -233,3 +232,36 @@ def test_incomplete_or_missing_frames_csv(review, tmp_path):
 def test_crop_outside_frame_is_a_clear_error(review, renderer, tmp_path):
     with pytest.raises(SystemExit, match="cannot encode"):
         review.vis_ac7(crop=(0, 0, 500, 500))
+
+
+def test_default_crop_is_full_width_bottom_third(review):
+    assert review._vis_ac7_default_crop((1280, 1920)) == (0, 1280, 1280, 640)
+    assert review._vis_ac7_default_crop((2560, 3840)) == (0, 2560, 2560, 1280)
+    assert review._vis_ac7_default_crop(SIZE) == CROP
+
+
+def test_project_option_restores_export_settings(review, monkeypatch, tmp_path):
+    from lapse import project as project_store
+
+    (tmp_path / "footage").mkdir()
+    project_dir = tmp_path / "mine"
+    created = project_store.create(project_dir, tmp_path / "footage")
+    created.export.output = str(tmp_path / "mine.mp4")
+    created.export.apply_deflicker = False
+    project_store.save(project_dir, created)
+    outputs = []
+
+    def fake(options, *args, **kwargs):
+        outputs.append(options.output)
+        _write_project(options.project)
+        opened = project_store.open_project(options.project).project
+        opened.export.output = str(options.output)
+        opened.export.apply_deflicker = True
+        project_store.save(options.project, opened)
+
+    monkeypatch.setattr("lapse.headless.run_headless", fake)
+    out = review.vis_ac7(project=project_dir)
+    assert outputs == [out / "vis-ac7.mp4"]
+    export = project_store.open_project(project_dir).project.export
+    assert export.output == str(tmp_path / "mine.mp4")
+    assert export.apply_deflicker is False
