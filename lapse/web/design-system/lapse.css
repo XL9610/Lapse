@@ -198,6 +198,7 @@ body {
   font-weight: 600;
   box-shadow: inset 0 0 0 1px var(--ring);
   color: var(--text-secondary);
+  transition: background-color 180ms ease-out, color 180ms ease-out;
 }
 
 .lbl {
@@ -224,34 +225,59 @@ body {
   color: #ffffff;
 }
 
-.chip {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.detail {
+.tag {
   font-size: 12px;
   color: var(--text-muted);
   min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.step[data-state="运行中"] .dot {
-  background: var(--text);
-  color: var(--pill-ink);
-  box-shadow: none;
+.step:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
 }
 
+.step[data-selected="true"] {
+  background: rgba(255, 255, 255, 0.06);
+  transition: background-color 180ms ease-out;
+}
+
+.step[data-selected="true"]:active {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.step[data-selected="true"] .lbl,
 .step[data-state="运行中"] .lbl {
   font-weight: 600;
   color: #ffffff;
+}
+
+.step[data-state="运行中"] .dot {
+  background: conic-gradient(var(--text) var(--p, 0deg), rgba(255, 255, 255, 0.14) 0);
+  box-shadow: none;
+}
+
+.disc {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #1d1d20;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+}
+
+.step[data-state="运行中"] .tag {
+  color: var(--text);
 }
 
 .step[data-state="已完成"] .dot {
   background: rgba(255, 255, 255, 0.16);
   color: var(--text);
   box-shadow: none;
+  font-size: 11px;
 }
 
 .step[data-state="过期"] .dot {
@@ -260,8 +286,29 @@ body {
   box-shadow: none;
 }
 
-.step[data-state="过期"] .chip {
+.step[data-state="过期"] .tag {
   color: var(--amber);
+}
+
+.step[data-state="不需要"] .dot,
+.step[data-state="未配置"] .dot {
+  box-shadow: inset 0 0 0 1px #4a4a50;
+  color: #6e6e75;
+}
+
+.step[data-state="不需要"] .lbl,
+.step[data-state="未配置"] .lbl {
+  color: var(--text-muted);
+}
+
+.step[data-state="未配置"] .dot {
+  background: linear-gradient(135deg, transparent 45%, #4a4a50 45%, #4a4a50 55%, transparent 55%);
+}
+
+.step[data-selected="true"]:not([data-state="运行中"]) .dot {
+  background: var(--text);
+  color: var(--pill-ink);
+  box-shadow: none;
 }
 
 .lg .export,

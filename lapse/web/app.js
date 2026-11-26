@@ -108,22 +108,35 @@
     </div>`;
   }
 
-  function Step({ step, disabled }) {
+  function Step({ step, disabled, selected, onSelect }) {
     const title = step.name + ' · ' + step.state + (step.detail ? ' · ' + step.detail : '');
     const common = { 'data-step': step.step, 'data-state': step.state, title, 'aria-label': title };
     if (step.step === 7) {
       return html`<button class="export" disabled=${disabled} ...${common}>${step.name}</button>`;
     }
-    return html`<button class="step" ...${common}>
-      <span class="dot">${step.step}</span>
+    const state = step.state;
+    const label =
+      state === '运行中'
+        ? step.progress === null ? '' : step.progress + '%'
+        : state === '过期' || state === '未配置'
+          ? state + ' · ' + step.detail
+          : state === '不需要' ? state : '';
+    const dot =
+      state === '运行中'
+        ? html`<span class="dot" style=${{ '--p': (step.progress || 0) * 3.6 + 'deg' }}>
+            <span class="disc">${step.step}</span></span>`
+        : html`<span class="dot">${state === '已完成' ? '\u2713' : step.step}</span>`;
+    return html`<button class="step" data-selected=${selected ? 'true' : 'false'}
+      aria-pressed=${selected} onClick=${() => onSelect(step.step)} ...${common}>
+      ${dot}
       <span class="lbl">${step.name}</span>
-      ${step.state === '已完成' ? null : html`<span class="chip">${step.state}</span>`}
-      ${step.detail ? html`<span class="detail">${step.detail}</span>` : null}
+      ${label === '' ? null : html`<span class="tag">${label}</span>`}
     </button>`;
   }
 
   function App({ state }) {
     const [current, setCurrent] = React.useState(state);
+    const [selected, setSelected] = React.useState(1);
     React.useEffect(() => {
       apply = (next) => ReactDOM.flushSync(() => setCurrent(next));
       if (pending !== null) {
@@ -138,6 +151,9 @@
       return null;
     }
     const noProject = current.project === null;
+    if (noProject && selected !== 1) {
+      setSelected(1);
+    }
     const steps = noProject ? current.steps.filter((step) => step.step === 7) : current.steps;
     return html`<div class="stage lg">
       <div class="photo"></div>
@@ -153,7 +169,8 @@
         <span class="rule"></span>
         <div class="steps">
           ${steps.map(
-            (step) => html`<${Step} key=${step.step} step=${step} disabled=${noProject} />`
+            (step) => html`<${Step} key=${step.step} step=${step} disabled=${noProject}
+              selected=${step.step === selected} onSelect=${setSelected} />`
           )}
         </div>
       </div>
