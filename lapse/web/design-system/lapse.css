@@ -210,7 +210,7 @@ body {
   padding: 0 8px;
   margin: 0 -8px;
   border-radius: 10px;
-  transition: background-color 120ms ease-out;
+  transition: background-color 180ms ease-out;
 }
 
 .step:hover {
@@ -234,22 +234,15 @@ body {
   text-overflow: ellipsis;
 }
 
-.step:focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: 1px;
-}
-
 .step[data-selected="true"] {
   background: rgba(255, 255, 255, 0.06);
-  transition: background-color 180ms ease-out;
 }
 
 .step[data-selected="true"]:active {
   background: rgba(255, 255, 255, 0.1);
 }
 
-.step[data-selected="true"] .lbl,
-.step[data-state="运行中"] .lbl {
+.step[data-selected="true"] .lbl {
   font-weight: 600;
   color: #ffffff;
 }

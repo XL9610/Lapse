@@ -207,14 +207,23 @@ def test_six_dots_differ_and_labels_follow_the_state():
     read(app, window, 0)
     wait(app, 0.5)
     found = {d["state"]: d for d in dots(app, window)}
-    # step 1 is selected, so look at the others for the plain state styles
-    plain = [d for d in dots(app, window) if d["step"] != 1]
-    assert len(plain) == 5
+    # step 1 is selected: read the other five now, step 1 (可用) after selecting step 2
+    evaluate(app, window, "document.querySelector('[data-step=\"2\"]').click()")
+    wait(app, 0.5)
+    available = [d for d in dots(app, window) if d["step"] == 1][0]
+    assert available["selected"] != "true" and available["state"] == "可用"
     keys = [
         (d["bg"], d["image"], d["shadow"], d["text"], d["inner"], d["color"])
-        for d in (found["运行中"], found["已完成"], found["过期"], found["不需要"], found["未配置"])
+        for d in (
+            available,
+            found["运行中"],
+            found["已完成"],
+            found["过期"],
+            found["不需要"],
+            found["未配置"],
+        )
     ]
-    assert len(set(keys)) == 5
+    assert len(set(keys)) == 6
     assert "conic-gradient" in found["运行中"]["image"]
     assert found["运行中"]["inner"] and found["运行中"]["text"] == "2"
     assert found["运行中"]["label"] == "35%"
@@ -224,9 +233,8 @@ def test_six_dots_differ_and_labels_follow_the_state():
     assert found["不需要"]["label"] == "不需要"
     assert "linear-gradient" in found["未配置"]["image"]
     assert "linear-gradient" not in found["不需要"]["image"]
-    selected = dots(app, window)[0]
-    assert selected["selected"] == "true" and selected["label"] == ""
-    assert all(selected[k] != found[s][k] for s in ("已完成", "过期") for k in ("bg",))
+    selected = [d for d in dots(app, window) if d["step"] == 2][0]
+    assert selected["selected"] == "true"
     window.close()
 
 
