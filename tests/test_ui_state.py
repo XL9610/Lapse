@@ -143,6 +143,69 @@ def test_lightcraft_detail_and_stale_propagation():
     assert states(build_state(p, CONFIGURED))[3:6] == ["过期"] * 3
 
 
+def stale_details(*changes: Change) -> list[str]:
+    p = project()
+    for change in Change:
+        p.workflow.set_input(change, "a")
+    p.workflow.complete(4)
+    for change in changes:
+        p.workflow.set_input(change, "b")
+    step = build_state(p, CONFIGURED)["steps"][3]
+    return [step["state"], step["detail"]]
+
+
+def test_stale_reason_text_for_each_change():
+    phrases = {
+        Change.CLIP_RANGE: "剪辑范围有改动",
+        Change.KEYFRAMES: "关键帧有改动",
+        Change.LC_GRADES: "调色有改动",
+        Change.LEVEL: "亮度平滑设置有改动",
+        Change.DEFLICKER_PARAMS: "去闪参数有改动",
+    }
+    for change, phrase in phrases.items():
+        p = project()
+        p.workflow.set_input(change, "a")
+        p.workflow.complete(6)
+        p.workflow.set_input(change, "b")
+        step = build_state(p, CONFIGURED)["steps"][5]
+        assert (step["state"], step["detail"]) == ("过期", phrase)
+
+
+def test_keyframe_change_after_steps_4_to_6_and_joined_causes():
+    p = project()
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    for step in (4, 5, 6):
+        p.workflow.complete(step)
+    p.workflow.set_input(Change.KEYFRAMES, ["b"])
+    for step in build_state(p, CONFIGURED)["steps"][3:6]:
+        assert (step["state"], step["detail"]) == ("过期", "关键帧有改动")
+    assert stale_details(Change.KEYFRAMES, Change.LEVEL) == [
+        "过期",
+        "关键帧有改动、亮度平滑设置有改动",
+    ]
+    for step in build_state(p, CONFIGURED)["steps"]:
+        assert "(" not in step["detail"] and not re.search(r"[A-Z]+-R\d", step["detail"])
+
+
+def test_progress_only_on_running_steps():
+    p = project()
+    steps = build_state(p, CONFIGURED, {2}, progress={2: 35, 5: 80})["steps"]
+    assert (steps[1]["state"], steps[1]["progress"]) == ("运行中", 35)
+    assert [s["progress"] for s in steps if s["step"] != 2] == [None] * 6
+    assert build_state(p, CONFIGURED, {2})["steps"][1]["progress"] is None
+    assert state_json(build_state(p, CONFIGURED, {2}, progress={2: 35})) == state_json(
+        build_state(p, CONFIGURED, {2}, progress={2: 35})
+    )
+
+
+def test_detail_is_empty_outside_unconfigured_and_stale():
+    p = project()
+    p.workflow.complete(1)
+    p.workflow.mark_not_needed(6)
+    for step in build_state(p, CONFIGURED, {2}, progress={2: 5})["steps"]:
+        assert step["detail"] == ""
+
+
 def test_importing_ui_state_does_not_import_pyside6():
     code = "import lapse.ui_state, sys; print('PySide6' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)

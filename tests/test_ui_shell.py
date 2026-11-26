@@ -13,13 +13,29 @@ pytestmark = pytest.mark.gui
 READ_STEPS = (
     "JSON.stringify(Array.from(document.querySelectorAll('[data-step]'))"
     ".map(e => [Number(e.dataset.step), e.dataset.state,"
-    " (e.dataset.state === '已完成' ? e.title : e.textContent).includes(e.dataset.state)]))"
+    " (e.querySelector('.tag') || {textContent: ''}).textContent]))"
+)
+
+READ_DOTS = (
+    "JSON.stringify(Array.from(document.querySelectorAll('.step')).map(e => {"
+    " const d = e.querySelector('.dot'); const c = getComputedStyle(d);"
+    " return {step: Number(e.dataset.step), state: e.dataset.state,"
+    " selected: e.dataset.selected, text: d.textContent.trim(),"
+    " label: (e.querySelector('.tag') || {textContent: ''}).textContent,"
+    " bg: c.backgroundColor, image: c.backgroundImage, shadow: c.boxShadow, color: c.color,"
+    " inner: d.querySelector('.disc') !== null}; }))"
 )
 
 
 def sample(words: tuple[str, ...]) -> dict:
     steps = [
-        {"step": n, "name": f"步骤{n}", "state": word, "detail": "X" if n == 3 else ""}
+        {
+            "step": n,
+            "name": f"步骤{n}",
+            "state": word,
+            "detail": "X" if n in (3, 4) else "",
+            "progress": 35 if word == "运行中" else None,
+        }
         for n, word in enumerate(words, start=1)
     ]
     return {"project": None, "steps": steps, "recent": [], "notice": None}
@@ -74,7 +90,8 @@ def test_toolbar_shows_pushed_states():
     window.show()
     shown = read(app, window, 0)
     assert [(n, state) for n, state, _ in shown] == list(enumerate(first, start=1))
-    assert all(has_text for _, _, has_text in shown[:6])
+    for _, state, label in shown[:6]:
+        assert (label == "") == (state in ("可用", "已完成"))
     window.state_changed.emit(with_project(sample(second)))
     shown = read(app, window, 3)
     assert [(n, state) for n, state, _ in shown] == list(enumerate(second, start=1))
@@ -170,4 +187,84 @@ def test_notice_is_centred_in_the_top_layer_and_clears_the_shells():
         "clear": True,
         "apart": True,
     }
+    window.close()
+
+
+def dots(app, window) -> list[dict]:
+    return json.loads(evaluate(app, window, READ_DOTS))
+
+
+def test_six_dots_differ_and_labels_follow_the_state():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    words = ("可用", "运行中", "已完成", "过期", "不需要", "未配置", "可用")
+    window.state_changed.emit(with_project(sample(words)))
+    window.show()
+    read(app, window, 0)
+    wait(app, 0.5)
+    found = {d["state"]: d for d in dots(app, window)}
+    # step 1 is selected: read the other five now, step 1 (可用) after selecting step 2
+    evaluate(app, window, "document.querySelector('[data-step=\"2\"]').click()")
+    wait(app, 0.5)
+    available = [d for d in dots(app, window) if d["step"] == 1][0]
+    assert available["selected"] != "true" and available["state"] == "可用"
+    keys = [
+        (d["bg"], d["image"], d["shadow"], d["text"], d["inner"], d["color"])
+        for d in (
+            available,
+            found["运行中"],
+            found["已完成"],
+            found["过期"],
+            found["不需要"],
+            found["未配置"],
+        )
+    ]
+    assert len(set(keys)) == 6
+    assert "conic-gradient" in found["运行中"]["image"]
+    assert found["运行中"]["inner"] and found["运行中"]["text"] == "2"
+    assert found["运行中"]["label"] == "35%"
+    assert found["已完成"]["text"] == "\u2713" and found["已完成"]["label"] == ""
+    assert found["过期"]["label"].startswith("过期 · ")
+    assert found["未配置"]["label"].startswith("未配置 · ")
+    assert found["不需要"]["label"] == "不需要"
+    assert "linear-gradient" in found["未配置"]["image"]
+    assert "linear-gradient" not in found["不需要"]["image"]
+    selected = [d for d in dots(app, window) if d["step"] == 2][0]
+    assert selected["selected"] == "true"
+    window.close()
+
+
+def test_clicking_a_step_only_selects_it_and_running_keeps_its_ring():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    calls: list = []
+    for name in ("new_project", "open_project", "open_path", "dismiss_notice"):
+        setattr(window, name, lambda *a, n=name: calls.append(n))
+    words = ("可用", "运行中", "已完成", "过期", "不需要", "未配置", "可用")
+    window.state_changed.emit(with_project(sample(words)))
+    window.show()
+    read(app, window, 0)
+    wait(app, 0.5)
+    amber = [d for d in dots(app, window) if d["step"] == 4][0]["bg"]
+    evaluate(app, window, "document.querySelector('[data-step=\"4\"]').click()")
+    wait(app, 0.5)
+    chosen = [d["step"] for d in dots(app, window) if d["selected"] == "true"]
+    assert chosen == [4]
+    stale = [d for d in dots(app, window) if d["step"] == 4][0]
+    assert stale["bg"] != amber and stale["label"].startswith("过期 · ")
+    evaluate(app, window, "document.querySelector('[data-step=\"2\"]').click()")
+    wait(app, 0.5)
+    running = [d for d in dots(app, window) if d["step"] == 2][0]
+    assert running["selected"] == "true"
+    assert "conic-gradient" in running["image"] and running["text"] == "2" and running["inner"]
+    wait(app, 0.3)
+    assert calls == []
     window.close()
