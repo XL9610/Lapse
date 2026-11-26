@@ -31,6 +31,19 @@ Only facts the project or the caller knows are listed: the frame count of the sc
 count, and `previews`, the preview files on disk. The top-level `stale_pill` is
 `{"step", "text"}` when the preview `source` ("visual" or "deflick", None when the page has no
 such source yet) comes from a 过期 step 5 or 6, else None.
+
+Card controls (UI-R8, UI-R9): `card["controls"]` is empty except on step 4 (`level_enabled`
+switch, `level_strength` slider) and step 6 (`threshold`, `radius`, `strength` sliders); each entry
+has `key`, `kind`, `label`, `value`, `min`, `max`, `step`, `text` and `disabled`. They are not
+listed on an 未配置 card. While any step runs every control is `disabled` and `card["lock_tip"]`
+says why (else None).
+
+Advice (UI-R19, VIS-R4): `scores` are the VIS-R3 scores of the clip-range frames, None when
+unknown. With step 5 done and a step 6 that is 可用 or 不需要, `lapse.core.visual.flagged` against
+the project's threshold decides: any frame over gives state 可用 and `advice` `{"text", "frames"}`
+(absolute frame numbers), none gives 不需要. 建议 is not a seventh state: the step stays 可用 and
+`advice` (None for every other step) is drawn as an amber tag and note. The card then reads
+"建议 · N 帧超过阈值"; with scores known a step 6 card also lists "最高分 x.xxxx".
 """
 
 import copy
@@ -39,7 +52,8 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from lapse.core.project import Project
+from lapse.core.project import DeflickerSettings, LevelSettings, Project
+from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow
 from lapse.lightcraft import LightCraftConfig
 
@@ -108,6 +122,7 @@ TIPS = {
 CARD_NOTES = {
     2: "在当前帧按 1 添加、0 移除，或用传输条上的 ◆ 按钮。关键帧有改动时，步骤 4、5、6 会过期。"
 }
+LOCK_TIP = "运行中，暂时不能改设置。等它完成或取消后再调。"
 STATES = ("可用", "运行中", "已完成", "过期", "不需要", "未配置")
 
 
@@ -128,7 +143,15 @@ def _step_state(
     return "可用", ""
 
 
-def _tip(step: int, state: str, detail: str, percent: int | None, *, no_project: bool) -> str:
+def _tip(
+    step: int,
+    state: str,
+    detail: str,
+    percent: int | None,
+    *,
+    no_project: bool,
+    advice: dict[str, Any] | None = None,
+) -> str:
     """The step's tip: what it does, then why it is in this state (UI-R12)."""
     if no_project and step == 7:
         why = "不可用：先打开一个项目"
@@ -136,6 +159,8 @@ def _tip(step: int, state: str, detail: str, percent: int | None, *, no_project:
         why = "运行中" if percent is None else f"运行中 {percent}%"
     elif state == "已完成":
         why = state
+    elif advice is not None:
+        why = f"建议做视觉去闪：{len(advice['frames'])} 帧超过阈值"
     elif state == "可用":
         why = "可以运行"
     elif state == "不需要":
@@ -146,7 +171,11 @@ def _tip(step: int, state: str, detail: str, percent: int | None, *, no_project:
 
 
 def _facts(
-    step: int, project: Project | None, frame_count: int | None, previews: int | None
+    step: int,
+    project: Project | None,
+    frame_count: int | None,
+    previews: int | None,
+    scores: Sequence[float] | None = None,
 ) -> list[dict[str, Any]]:
     def fact(text: str, muted: bool = False) -> dict[str, Any]:
         return {"text": text, "muted": muted}
@@ -169,6 +198,67 @@ def _facts(
         ]
     if step == 5 and project is not None:
         return [fact("还没有预览" if not previews else f"已有 {previews} 张预览")]
+    if step == 6 and scores is not None and len(scores) > 0:
+        return [fact(f"最高分 {max(scores):.4f}", True)]
+    return []
+
+
+def _controls(
+    step: int, level: LevelSettings, deflicker: DeflickerSettings, disabled: bool
+) -> list[dict[str, Any]]:
+    def control(key, kind, label, value, low, high, step_size, text) -> dict[str, Any]:
+        return {
+            "key": key,
+            "kind": kind,
+            "label": label,
+            "value": value,
+            "min": low,
+            "max": high,
+            "step": step_size,
+            "text": text,
+            "disabled": disabled,
+        }
+
+    if step == 4:
+        return [
+            control("level_enabled", "switch", "自动平滑曝光", level.enabled, None, None, None, ""),
+            control(
+                "level_strength",
+                "slider",
+                "强度",
+                level.strength,
+                0,
+                100,
+                5,
+                f"{level.strength:g}%",
+            ),
+        ]
+    if step == 6:
+        return [
+            control(
+                "threshold",
+                "slider",
+                "阈值",
+                deflicker.threshold,
+                0.005,
+                0.1,
+                0.001,
+                f"{deflicker.threshold:.3f}",
+            ),
+            control(
+                "radius", "slider", "窗口半径", deflicker.radius, 1, 15, 1, f"{deflicker.radius} 帧"
+            ),
+            control(
+                "strength",
+                "slider",
+                "强度",
+                deflicker.strength,
+                0,
+                100,
+                5,
+                f"{deflicker.strength:g}%",
+            ),
+        ]
     return []
 
 
@@ -179,15 +269,20 @@ def _card(
     percent: int | None,
     lightcraft: LightCraftConfig,
     facts: list[dict[str, Any]],
+    controls: list[dict[str, Any]],
+    advice: dict[str, Any] | None,
+    lock_tip: str | None,
 ) -> dict[str, Any]:
     if state == "运行中":
         status = state if percent is None else f"{state} {percent}%"
     elif detail:
         status = f"{state} · {detail}"
+    elif advice is not None:
+        status = advice["text"]
     else:
         status = state
     button = None
-    note = ""
+    note = "" if advice is None else "建议做视觉去闪"
     missing: list[str] = []
     if state == "运行中":
         button = {"label": "取消", "action": "cancel", "style": "outline"}
@@ -205,6 +300,8 @@ def _card(
         "title": f"{step} · {STEP_NAMES[step - 1]}",
         "status": status,
         "facts": [] if state == "未配置" else facts,
+        "controls": [] if state == "未配置" else controls,
+        "lock_tip": lock_tip,
         "note": note,
         "missing": missing,
         "button": button,
@@ -233,6 +330,7 @@ def build_state(
     progress: Mapping[int, int] | None = None,
     previews: int | None = None,
     source: str | None = None,
+    scores: Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -240,16 +338,38 @@ def build_state(
     of a refused open (UI-R11), or None. `progress` is the percent (0 to 100) of each running step;
     a running step without an entry has `progress` None. `previews` is the number of preview files
     on disk and `source` the preview source shown ("visual" or "deflick"), None when unknown.
+    `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
     """
     workflow = Workflow() if project is None else project.workflow
+    level = LevelSettings() if project is None else project.level
+    deflicker = DeflickerSettings() if project is None else project.deflicker
+    first = 0 if project is None or project.clip_range is None else project.clip_range[0]
+    lock_tip = LOCK_TIP if running else None
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
         state, detail = _step_state(workflow, step, lightcraft, running)
+        advice = None
+        if (
+            step == 6
+            and scores is not None
+            and state in ("可用", "不需要")
+            and workflow.status(5) is Status.DONE
+        ):
+            over = flagged(scores, deflicker.threshold)[1]
+            if over:
+                state = "可用"
+                text = f"建议 · {len(over)} 帧超过阈值"
+                advice = {"text": text, "frames": [first + i for i in over]}
+            else:
+                state = "不需要"
         percent = None if progress is None or state != "运行中" else progress.get(step)
         card = None
         if step <= 6:
-            facts = _facts(step, project, frame_count, previews)
-            card = _card(step, state, detail, percent, lightcraft, facts)
+            facts = _facts(step, project, frame_count, previews, scores)
+            controls = _controls(step, level, deflicker, bool(running))
+            card = _card(
+                step, state, detail, percent, lightcraft, facts, controls, advice, lock_tip
+            )
         steps.append(
             {
                 "step": step,
@@ -257,7 +377,10 @@ def build_state(
                 "state": state,
                 "detail": detail,
                 "progress": percent,
-                "tip": _tip(step, state, detail, percent, no_project=project is None),
+                "advice": advice,
+                "tip": _tip(
+                    step, state, detail, percent, no_project=project is None, advice=advice
+                ),
             }
             | ({} if card is None else {"card": card})
         )

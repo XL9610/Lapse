@@ -1,5 +1,6 @@
 """UI-R11, UI-R13, PRJ-R7: the recent list and the open flow, with no Qt."""
 
+import copy
 import json
 import os
 import subprocess
@@ -10,7 +11,7 @@ import time
 import pytest
 
 from lapse import guard, lock, recent
-from lapse.core.workflow import Status
+from lapse.core.workflow import Change, Status
 from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
@@ -540,3 +541,233 @@ def test_a_failed_run_keeps_its_own_notice_over_a_refusal(made, tmp_path):
     assert rig.session.notice == "步骤 1 失败：boom"
     rig.session.close()
     rig.scheduler.shutdown()
+
+
+# Settings (UI-R8, UI-R9) and advice (VIS-R4).
+def done_project(session, steps=(4, 5, 6)):
+    for step in steps:
+        session.project.workflow.set_input(Change.LEVEL, (True, 100.0))
+        session.project.workflow.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
+        session.project.workflow.complete(step)
+    save(session.project_dir, session.project)
+
+
+def step_states(session):
+    return [s["state"] for s in session.state(CONFIG)["steps"]]
+
+
+def test_defaults_are_ui_ac7_values(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    controls = {
+        c["key"]: c["value"]
+        for n in (4, 6)
+        for c in session.state(CONFIG)["steps"][n - 1]["card"]["controls"]
+    }
+    assert controls == {
+        "level_enabled": True,
+        "level_strength": 100.0,
+        "threshold": 0.04,
+        "radius": 7,
+        "strength": 100.0,
+    }
+
+
+BAD_NUMBERS = [-1, 100.5, float("nan"), float("inf"), True, "50", None]
+BAD = [
+    ("set_level_strength", BAD_NUMBERS),
+    ("set_deflicker_strength", BAD_NUMBERS),
+    ("set_deflicker_radius", [0, 16, 7.5, True, "7", None, float("nan")]),
+    ("set_deflicker_threshold", [0, 0.004, 0.11, True, "0.05", None, float("nan")]),
+    ("set_level_enabled", [1, 0, "on", None]),
+]
+GOOD = [
+    ("set_level_strength", [0, 100, 37]),
+    ("set_deflicker_strength", [0, 100, 37.5]),
+    ("set_deflicker_radius", [1, 15]),
+    ("set_deflicker_threshold", [0.005, 0.1]),
+    ("set_level_enabled", [False]),
+]
+
+
+@pytest.mark.parametrize(("setter", "values"), BAD)
+def test_out_of_range_or_wrong_type_changes_nothing_and_sets_a_notice(
+    made, tmp_path, setter, values
+):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    before = (session.project_dir / "project.json").read_bytes()
+    level, deflicker = (
+        copy.deepcopy(session.project.level),
+        copy.deepcopy(session.project.deflicker),
+    )
+    for value in values:
+        session.notice = None
+        assert getattr(session, setter)(value) is False
+        assert session.notice
+        assert (session.project_dir / "project.json").read_bytes() == before
+        assert (session.project.level, session.project.deflicker) == (level, deflicker)
+
+
+@pytest.mark.parametrize(("setter", "values"), GOOD)
+def test_boundary_values_are_accepted(made, tmp_path, setter, values):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    for value in values:
+        assert getattr(session, setter)(value) is True
+    assert session.notice is None
+    assert open_project(session.project_dir).project == session.project
+
+
+def test_level_change_makes_four_five_six_stale_and_back_again(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    done_project(session)
+    assert step_states(session)[3:6] == ["已完成"] * 3
+    assert session.set_level_strength(50)
+    state = session.state(CONFIG)
+    assert step_states(session)[3:6] == ["过期"] * 3
+    assert all(state["steps"][n]["detail"] == "亮度平滑设置有改动" for n in (3, 4, 5))
+    assert all(state["steps"][n]["card"]["button"]["label"] == "重跑" for n in (3, 4, 5))
+    assert open_project(session.project_dir).project.level.strength == 50.0
+    assert session.set_level_strength(100)
+    assert step_states(session)[3:6] == ["已完成"] * 3
+
+
+def test_deflicker_change_makes_only_step_six_stale(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    done_project(session)
+    assert session.set_deflicker_radius(9)
+    assert step_states(session)[3:6] == ["已完成", "已完成", "过期"]
+    assert session.state(CONFIG)["steps"][5]["detail"] == "去闪参数有改动"
+    assert open_project(session.project_dir).project.deflicker.radius == 9
+    assert session.set_deflicker_radius(7)
+    assert session.set_deflicker_threshold(0.05)
+    assert step_states(session)[5] == "过期"
+
+
+def test_steps_never_completed_do_not_become_stale(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    assert session.set_level_strength(50) and session.set_deflicker_threshold(0.05)
+    assert "过期" not in step_states(session)
+
+
+def test_equal_value_saves_nothing_and_on_change_runs(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    calls = []
+    session.on_change = lambda: calls.append(1)
+    before = listing(session.project_dir)
+    assert session.set_level_strength(100) is True
+    assert listing(session.project_dir) == before
+    assert session.set_level_strength(-1) is False
+    assert len(calls) == 2
+
+
+def test_save_failure_keeps_the_old_settings(made, tmp_path, monkeypatch):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("lapse.ui_session.save", fail)
+    assert session.set_level_strength(50) is False
+    assert session.project.level.strength == 100.0 and "disk full" in session.notice
+    assert not session.project.workflow.inputs.get(Change.LEVEL)
+
+
+def test_setters_are_refused_without_a_project(tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.set_level_strength(50) is False and session.notice
+
+
+def test_controls_lock_while_a_step_runs_and_an_edit_after_it_survives(rig):
+    session = rig.session
+    before = listing(session.project_dir)
+    assert session.run_step(5) and rig.started.wait(5)
+    for setter, value in [
+        (session.set_level_enabled, False),
+        (session.set_level_strength, 50),
+        (session.set_deflicker_threshold, 0.05),
+        (session.set_deflicker_radius, 9),
+        (session.set_deflicker_strength, 50),
+    ]:
+        assert setter(value) is False
+    assert listing(session.project_dir) == before
+    assert "步骤 5" in session.notice
+    state = session.state(CONFIG)
+    assert all(c["disabled"] for n in (3, 5) for c in state["steps"][n]["card"]["controls"])
+    assert state["steps"][3]["card"]["lock_tip"]
+    rig.release.set()
+    rig.settle()
+    assert session.notice is None
+    assert session.state(CONFIG)["steps"][3]["card"]["lock_tip"] is None
+    assert session.set_level_strength(50)
+    assert open_project(session.project_dir).project.level.strength == 50.0
+    assert session.project.level.strength == 50.0
+
+
+def test_scores_are_computed_when_step_five_is_done_and_drive_the_advice(made, tmp_path):
+    footage = made[0]
+    for i in range(4):
+        (footage / f"F{i}.ARW").write_bytes(b"x")
+    seen = []
+
+    def score_fn(project_dir, files, radius):
+        seen.append((files, radius))
+        return [0.01, 0.05, 0.02, 0.06]
+
+    session = Session(tmp_path / "recent.json", score_fn=score_fn)
+    assert session.open_dir(made[1])
+    assert seen == [] and session.state(CONFIG)["steps"][5]["advice"] is None
+    done_project(session, (5,))
+    session.close()
+    assert session.open_dir(made[1])
+    assert seen == [(["F0.ARW", "F1.ARW", "F2.ARW", "F3.ARW"], 7)]
+    step = session.state(CONFIG)["steps"][5]
+    assert step["state"] == "可用" and step["advice"]["frames"] == [1, 3]
+    assert session.set_deflicker_radius(9)
+    assert seen[-1][1] == 9
+    assert session.set_deflicker_threshold(0.06)
+    assert session.state(CONFIG)["steps"][5]["state"] == "不需要"
+
+
+def test_scores_are_computed_on_the_preview_lane_and_a_stale_result_is_dropped(made, tmp_path):
+    (made[0] / "F0.ARW").write_bytes(b"x")
+    gate = threading.Event()
+
+    def score_fn(project_dir, files, radius):
+        gate.wait(5)
+        return [0.5] if radius == 7 else [0.01]
+
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler, score_fn=score_fn)
+    try:
+        assert session.open_dir(made[1])
+        session.project.workflow.complete(5)
+        session._refresh_scores()
+        session.project.deflicker.radius = 9
+        session._refresh_scores()  # the first result is for an older request
+        gate.set()
+        deadline = time.monotonic() + 5
+        while session.scores != [0.01] and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        assert session.scores != [0.5]
+        time.sleep(0.2)
+        dispatcher.drain()
+        assert session.scores == [0.01]
+    finally:
+        gate.set()
+        session.close()
+        scheduler.shutdown()
+
+
+def test_score_job_returns_none_when_a_preview_is_missing(tmp_path):
+    from lapse.ui_session import score_job
+
+    assert score_job(tmp_path, ["A.ARW"], 7) is None

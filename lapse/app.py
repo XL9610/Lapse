@@ -8,7 +8,11 @@ when loading finishes. The web view uses an off-the-record profile, so Qt writes
 cookie file.
 
 The page talks back through a QWebChannel object `bridge` (`Bridge`): new, open, open a recent
-entry, dismiss the notice, and `run_step` / `cancel_step` for the step card's button (UI-R15).
+entry, dismiss the notice, and `run_step` / `cancel_step` for the step card's button (UI-R15),
+and `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`, `set_deflicker_radius`
+and `set_deflicker_strength` for the card controls (UI-R8, UI-R9). Each setting goes to the
+matching `Session` setter, which validates it; the state is pushed again either way, so a refused
+value snaps back on the page.
 Steps run as heavy tasks of a `TaskScheduler` whose dispatcher (`UiDispatcher`) hands every
 callback to the UI thread; progress and the end of a run refresh the state through
 `Session.on_change`. The folder dialogs live here; the open flow, the project lock
@@ -97,6 +101,26 @@ class Bridge(QObject):
     def cancel_step(self, step: int) -> None:
         QTimer.singleShot(0, lambda: self._window.cancel_step(step))
 
+    @Slot(bool)
+    def set_level_enabled(self, value: bool) -> None:
+        QTimer.singleShot(0, lambda: self._window.set_level_enabled(value))
+
+    @Slot(float)
+    def set_level_strength(self, value: float) -> None:
+        QTimer.singleShot(0, lambda: self._window.set_level_strength(value))
+
+    @Slot(float)
+    def set_deflicker_threshold(self, value: float) -> None:
+        QTimer.singleShot(0, lambda: self._window.set_deflicker_threshold(value))
+
+    @Slot(int)
+    def set_deflicker_radius(self, value: int) -> None:
+        QTimer.singleShot(0, lambda: self._window.set_deflicker_radius(value))
+
+    @Slot(float)
+    def set_deflicker_strength(self, value: float) -> None:
+        QTimer.singleShot(0, lambda: self._window.set_deflicker_strength(value))
+
 
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
@@ -166,6 +190,26 @@ class MainWindow(QMainWindow):
     def cancel_step(self, step: int) -> None:
         if self.session.cancel_step(step):
             self.refresh()
+
+    def set_level_enabled(self, value: bool) -> None:
+        self.session.set_level_enabled(value)
+        self.refresh()
+
+    def set_level_strength(self, value: float) -> None:
+        self.session.set_level_strength(value)
+        self.refresh()
+
+    def set_deflicker_threshold(self, value: float) -> None:
+        self.session.set_deflicker_threshold(value)
+        self.refresh()
+
+    def set_deflicker_radius(self, value: int) -> None:
+        self.session.set_deflicker_radius(value)
+        self.refresh()
+
+    def set_deflicker_strength(self, value: float) -> None:
+        self.session.set_deflicker_strength(value)
+        self.refresh()
 
     def closeEvent(self, event) -> None:
         self.session.close()

@@ -16,9 +16,25 @@ what finished and marks nothing else done; when the task ends, successfully or n
 project is read again from disk (`on_ended`). A failure becomes the notice. `on_change` is called
 on the dispatcher's thread after the running step, its progress or its end changes. `work` is the
 task body (`run_job`), replaceable in tests.
+
+Settings (UI-R8, UI-R9): `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`,
+`set_deflicker_radius` and `set_deflicker_strength` return True when the value was accepted. The
+page is not trusted, so each checks type and range (bool and non-numbers refused; strengths 0 to
+100, threshold 0.005 to 0.1, radius an int 1 to 15) and a rejected value changes nothing and
+sets a notice. An accepted value is set on a copy of the project with the matching WF-R3 input
+(`Change.LEVEL`, `Change.DEFLICKER_PARAMS`), saved, and only then taken. While a step runs, or
+with no project, every setter is refused with a notice that clears when the task ends, so the
+end-of-task reread cannot drop an edit. `on_change` runs after every call.
+
+Advice (VIS-R4): with step 5 done, the VIS-R3 scores of the clip-range frames are computed by
+`score_fn(project_dir, files, radius)` (None when previews are missing) when a project opens, a
+task ends or the radius changes: on the scheduler's latest-only preview lane, or at once without a
+scheduler. A result for another project or radius is dropped. `state` passes `scores` on.
 """
 
+import copy
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,10 +44,12 @@ from lapse import guard, lock, recent
 from lapse.core.frames import list_arw, load_folder, read_tags
 from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project, from_dict
-from lapse.core.workflow import Status, StepRecord
+from lapse.core.transition_frames import FrameResult
+from lapse.core.workflow import Change, Status, StepRecord
 from lapse.guard import init
 from lapse.headless import RunCancelledError, RunOptions, check_options, check_ready, run_headless
 from lapse.lightcraft import LightCraftConfig, edit_in_lightcraft, lightcraft_config
+from lapse.preview import score_previews
 from lapse.project import PROJECT_FILE, create, open_project, save
 from lapse.recent import save as save_recent
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
@@ -96,6 +114,25 @@ def run_job(job: StepJob, context: TaskContext) -> None:
     )
 
 
+def score_job(project_dir: Path, files: list[str], radius: int) -> list[float] | None:
+    """The VIS-R3 scores of the previews of ``files``; None when any preview is missing."""
+    if not all((project_dir / "preview" / f"{Path(name).stem}.jpg").is_file() for name in files):
+        return None
+    frames = [FrameResult(i, name, 0.0, 0.0, {}, False) for i, name in enumerate(files)]
+    try:
+        return [float(score) for score in score_previews(project_dir, frames, radius)]
+    except (OSError, ValueError):
+        return None
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _as_float(value: Any, valid: bool) -> Any:
+    return float(value) if valid else value
+
+
 class Session:
     def __init__(
         self,
@@ -103,8 +140,14 @@ class Session:
         scheduler: TaskScheduler | None = None,
         work: Callable[[StepJob, TaskContext], Any] = run_job,
         lightcraft: Callable[[], LightCraftConfig] = lightcraft_config,
+        score_fn: Callable[[Path, list[str], int], list[float] | None] = score_job,
     ) -> None:
         self.scheduler = scheduler
+        self.score_fn = score_fn
+        self.scores: list[float] | None = None
+        self._score_id = 0
+        self._score_task: TaskHandle | None = None
+        self._rejection: str | None = None
         self.work = work
         self.lightcraft = lightcraft
         self.on_change: Callable[[], None] | None = None
@@ -184,6 +227,7 @@ class Session:
         self.recent = recent.push(self.recent, project_dir)
         save_recent(self.recent_file, self.recent)
         self.notice = None
+        self._refresh_scores()
         return True
 
     @staticmethod
@@ -267,6 +311,7 @@ class Session:
         self.running = self._task = self.percent = None
         self._run_id += 1
         self._reread()
+        self._refresh_scores()
         if self.on_change is not None:
             self.on_change()
 
@@ -282,9 +327,133 @@ class Session:
             self._task.wait()
         self.running = self._task = self.percent = None
         self._run_id += 1
+        self._score_id += 1
+        self.scores = None
         if self.project_dir is not None:
             lock.release(self.project_dir)
         self.project = self.project_dir = None
+
+    def _refresh_scores(self) -> None:
+        """Compute the scores for the advice (VIS-R4); a result for an older request is dropped."""
+        self._score_id += 1
+        self.scores = None
+        project, project_dir = self.project, self.project_dir
+        if project is None or project_dir is None or project.workflow.status(5) is not Status.DONE:
+            return
+        if not project.footage.is_dir():
+            return
+        names = sorted(p.name for p in list_arw(project.footage))
+        if project.clip_range is not None:
+            names = names[project.clip_range[0] : project.clip_range[1] + 1]
+        radius = project.deflicker.radius
+        score_id = self._score_id
+        if self.scheduler is None:
+            self.scores = self.score_fn(project_dir, names, radius)
+            return
+
+        def commit(scores: list[float] | None) -> None:
+            if score_id == self._score_id:
+                self.scores = scores
+                if self.on_change is not None:
+                    self.on_change()
+
+        self._score_task = self.scheduler.submit_preview(
+            lambda snapshot, context: self.score_fn(project_dir, names, radius),
+            None,
+            on_commit=commit,
+        )
+
+    def _settle(self, ok: bool, notice: str | None = None) -> bool:
+        if notice is not None:
+            self.notice = self._rejection = notice
+        elif ok and self.notice is not None and self.notice == self._rejection:
+            self.notice = None
+        if self.on_change is not None:
+            self.on_change()
+        return ok
+
+    def _set(self, setting: str, allowed: str, valid: bool, apply, change, inputs) -> bool:
+        """Validate, then set one value on a copy, save it and take the copy (UI-R8, UI-R9)."""
+        if self.project is None or self.project_dir is None:
+            return self._settle(False, "没有打开的项目，无法改设置")
+        if self.running is not None:
+            name = STEP_NAMES[self.running - 1]
+            self.notice = self._refusal = (
+                f"步骤 {self.running} {name} 正在运行，请等它完成或取消后再改设置"
+            )
+            return self._settle(False)
+        if not valid:
+            return self._settle(False, f"{setting}需要是{allowed}")
+        copied = copy.deepcopy(self.project)
+        if not apply(copied):
+            return self._settle(True)
+        copied.workflow.set_input(change, inputs(copied))
+        try:
+            save(self.project_dir, copied)
+        except OSError as error:
+            return self._settle(False, f"无法保存{setting}：{error}")
+        self.project = copied
+        return self._settle(True)
+
+    def _set_level(self, setting: str, allowed: str, valid: bool, field: str, value) -> bool:
+        def apply(project: Project) -> bool:
+            if getattr(project.level, field) == value:
+                return False
+            setattr(project.level, field, value)
+            return True
+
+        return self._set(
+            setting,
+            allowed,
+            valid,
+            apply,
+            Change.LEVEL,
+            lambda p: (p.level.enabled, p.level.strength),
+        )
+
+    def _set_deflicker(self, setting: str, allowed: str, valid: bool, field: str, value) -> bool:
+        def apply(project: Project) -> bool:
+            if getattr(project.deflicker, field) == value:
+                return False
+            setattr(project.deflicker, field, value)
+            return True
+
+        accepted = self._set(
+            setting,
+            allowed,
+            valid,
+            apply,
+            Change.DEFLICKER_PARAMS,
+            lambda p: (p.deflicker.threshold, p.deflicker.radius, p.deflicker.strength),
+        )
+        if accepted and field == "radius":
+            self._refresh_scores()
+        return accepted
+
+    def set_level_enabled(self, value: Any) -> bool:
+        return self._set_level("自动平滑曝光", "开或关", isinstance(value, bool), "enabled", value)
+
+    def set_level_strength(self, value: Any) -> bool:
+        valid = _number(value) and 0 <= value <= 100
+        return self._set_level(
+            "自动平滑曝光的强度", "0 到 100 之间的数", valid, "strength", _as_float(value, valid)
+        )
+
+    def set_deflicker_threshold(self, value: Any) -> bool:
+        valid = _number(value) and 0.005 <= value <= 0.1
+        return self._set_deflicker(
+            "去闪阈值", "0.005 到 0.1 之间的数", valid, "threshold", _as_float(value, valid)
+        )
+
+    def set_deflicker_radius(self, value: Any) -> bool:
+        valid = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 15
+        return self._set_deflicker("去闪窗口半径", "1 到 15 之间的整数", valid, "radius", value)
+
+    def set_deflicker_strength(self, value: Any) -> bool:
+        valid = _number(value) and 0 <= value <= 100
+        return self._set_deflicker(
+            "去闪强度", "0 到 100 之间的数", valid, "strength", _as_float(value, valid)
+        )
 
     def dismiss(self) -> None:
         self.notice = None
@@ -310,4 +479,5 @@ class Session:
             notice=self.notice,
             progress=progress,
             previews=previews,
+            scores=self.scores,
         )

@@ -443,3 +443,88 @@ def test_stale_pill_follows_the_source_and_the_step():
     assert pill == {"step": 5, "text": "过期 · 关键帧有改动"}
     assert build_state(p, CONFIGURED, source="deflick")["stale_pill"]["step"] == 6
     assert build_state(p, CONFIGURED)["stale_pill"] is None
+
+
+SCORES = [0.01, 0.05, 0.02, 0.06]
+
+
+def with_previews(**fields) -> Project:
+    p = project(**fields)
+    p.workflow.complete(5)
+    return p
+
+
+def test_advice_lists_the_absolute_frames_over_the_threshold():
+    p = with_previews(clip_range=(10, 13))
+    state = build_state(p, CONFIGURED, scores=SCORES)
+    step = state["steps"][5]
+    assert step["state"] == "可用" and step["detail"] == ""
+    assert step["advice"] == {"text": "建议 · 2 帧超过阈值", "frames": [11, 13]}
+    assert step["tip"].splitlines()[1] == "建议做视觉去闪：2 帧超过阈值"
+    assert card(state, 6)["status"] == "建议 · 2 帧超过阈值"
+    assert card(state, 6)["note"] == "建议做视觉去闪"
+    assert card(state, 6)["button"] == {"label": "运行", "action": "run", "style": "filled"}
+    assert [f["text"] for f in card(state, 6)["facts"]] == ["最高分 0.0600"]
+    assert all(s["advice"] is None for s in state["steps"][:5])
+    state_json(state)
+
+
+def test_advice_frames_start_at_zero_without_a_clip_range():
+    step = build_state(with_previews(), CONFIGURED, scores=SCORES)["steps"][5]
+    assert step["advice"]["frames"] == [1, 3]
+
+
+def test_threshold_at_or_above_a_score_clears_the_advice():
+    for threshold in (0.06, 0.1):
+        p = with_previews()
+        p.deflicker.threshold = threshold
+        state = build_state(p, CONFIGURED, scores=SCORES)
+        assert state["steps"][5]["state"] == "不需要" and state["steps"][5]["advice"] is None
+        assert card(state, 6)["note"] == ""
+    p = with_previews()
+    p.workflow.mark_not_needed(6)
+    assert build_state(p, CONFIGURED, scores=SCORES)["steps"][5]["state"] == "可用"
+
+
+def test_no_advice_without_scores_or_without_step_five_or_after_a_run():
+    assert build_state(with_previews(), CONFIGURED)["steps"][5]["advice"] is None
+    assert build_state(with_previews(), CONFIGURED)["steps"][5]["state"] == "可用"
+    state = build_state(project(), CONFIGURED, scores=SCORES)
+    assert state["steps"][5]["advice"] is None and state["steps"][5]["state"] == "可用"
+    done = with_previews()
+    done.workflow.complete(6)
+    assert build_state(done, CONFIGURED, scores=SCORES)["steps"][5]["state"] == "已完成"
+    assert build_state(with_previews(), CONFIGURED, {6}, scores=SCORES)["steps"][5]["state"] == (
+        "运行中"
+    )
+    assert all(s["state"] in STATES for s in build_state(with_previews(), CONFIGURED)["steps"])
+
+
+def test_controls_for_steps_four_and_six():
+    state = build_state(project(), CONFIGURED)
+    assert [len(card(state, n)["controls"]) for n in range(1, 7)] == [0, 0, 0, 2, 0, 3]
+    four, six = card(state, 4)["controls"], card(state, 6)["controls"]
+    assert [(c["key"], c["kind"], c["label"], c["value"], c["text"]) for c in four] == [
+        ("level_enabled", "switch", "自动平滑曝光", True, ""),
+        ("level_strength", "slider", "强度", 100.0, "100%"),
+    ]
+    assert [
+        (c["key"], c["label"], c["value"], c["min"], c["max"], c["step"], c["text"]) for c in six
+    ] == [
+        ("threshold", "阈值", 0.04, 0.005, 0.1, 0.001, "0.040"),
+        ("radius", "窗口半径", 7, 1, 15, 1, "7 帧"),
+        ("strength", "强度", 100.0, 0, 100, 5, "100%"),
+    ]
+    assert not any(c["disabled"] for n in (4, 6) for c in card(state, n)["controls"])
+    assert card(state, 4)["lock_tip"] is None
+    assert state_json(state) == state_json(build_state(project(), CONFIGURED))
+
+
+def test_running_locks_every_control_with_the_tip():
+    state = build_state(project(), CONFIGURED, {5})
+    assert all(c["disabled"] for n in (4, 6) for c in card(state, n)["controls"])
+    assert card(state, 4)["lock_tip"] == card(state, 6)["lock_tip"] != None  # noqa: E711
+
+
+def test_unconfigured_card_shows_no_controls():
+    assert card(build_state(project(), UNCONFIGURED), 4)["controls"] == []
