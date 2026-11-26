@@ -104,7 +104,13 @@ def test_unknown_structure_writes_nothing(setup, bad):
 
 def test_duplicate_first_frame_refused(setup):
     project_dir, frame = setup
-    runner = Runner(imported={**IMPORT, "imported": [], "duplicates": [7]})
+    runner = Runner(
+        imported={
+            **IMPORT,
+            "imported": [],
+            "duplicates": [{"existing": 7, "path": "X:\\footage\\A0001.ARW", "reason": "path"}],
+        }
+    )
     with pytest.raises(LightCraftFormatError):
         ensure_base(project_dir, frame, runner=runner)
     assert not (project_dir / "base.json").exists()

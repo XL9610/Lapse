@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -474,6 +475,52 @@ def test_closing_during_a_rerun_resets_the_step_and_reopening_shows_it(rig):
     assert state["steps"][4]["state"] == "可用"
     assert {"text": "已有 6 张预览", "muted": False} in state["steps"][4]["card"]["facts"]
     assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE
+
+
+def test_step_three_opens_the_same_project_twice(made, tmp_path, monkeypatch):
+    from lapse import ui_session
+
+    footage, _ = made
+    cli, app = Path("/opt/lc/cli"), Path("/opt/lc/app")
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(cli))
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(app))
+    frames = [type("M", (), {"path": footage / n}) for n in ("a.ARW", "b.ARW")]
+    monkeypatch.setattr(ui_session, "load_folder", lambda *a: type("F", (), {"frames": frames})())
+    dup = {"existing": 1, "path": "X:\\footage\\A0001.ARW", "reason": "path"}
+    imports = [
+        {"imported": [1, 2], "duplicates": [], "failed": [], "scanned": 2, "sidecars": 0},
+        {
+            "duplicates": [dup, {**dup, "existing": 2}],
+            "failed": [],
+            "imported": [],
+            "scanned": 2,
+            "sidecars": 0,
+        },
+    ]
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append(args[0] if args[0] == app else args[4])
+        if args[0] == app:
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        result = {"autoWrite": False} if args[4] == "library.xmpPreferences" else {}
+        if args[4] == "library.import":
+            result = imports.pop(0)
+        out = json.dumps({"ok": True, "result": result}) + "\n"
+        return subprocess.CompletedProcess(args, 0, out.encode(), b"")
+
+    monkeypatch.setattr(ui_session.guard, "run", fake_run)
+    context = type(
+        "Context", (), {"cancelled": lambda self: False, "publish": lambda self, p: None}
+    )()
+    job = ui_session.StepJob(3, footage, tmp_path / "proj", None, ("a.ARW", "b.ARW"))
+    ui_session.run_job(job, context)
+    first = list(calls)
+    calls.clear()
+    ui_session.run_job(job, context)
+    assert first.count("develop.reset") == 1 and first[-1] == app
+    assert calls.count("library.import") == 1 and "develop.reset" not in calls
+    assert calls[-1] == app
 
 
 def test_cancelled_or_closed_step_three_stays_completed(rig):
