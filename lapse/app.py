@@ -8,7 +8,10 @@ when loading finishes. The web view uses an off-the-record profile, so Qt writes
 cookie file.
 
 The page talks back through a QWebChannel object `bridge` (`Bridge`): new, open, open a recent
-entry and dismiss the notice. The folder dialogs live here; the open flow, the project lock
+entry, dismiss the notice, and `run_step` / `cancel_step` for the step card's button (UI-R15).
+Steps run as heavy tasks of a `TaskScheduler` whose dispatcher (`UiDispatcher`) hands every
+callback to the UI thread; progress and the end of a run refresh the state through
+`Session.on_change`. The folder dialogs live here; the open flow, the project lock
 (opener `ui`) and the recent list are `lapse.ui_session.Session`, which calls `guard.init` when
 a project opens and releases the lock on window close and exit. After every action the whole
 state is pushed again; the page keeps no state of its own.
@@ -31,6 +34,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 
 from lapse.lightcraft import lightcraft_config
+from lapse.tasks import TaskScheduler
 from lapse.ui_session import Session
 from lapse.ui_state import state_json
 
@@ -47,6 +51,19 @@ def _channel_script() -> QWebEngineScript:
     script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
     script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
     return script
+
+
+class UiDispatcher(QObject):
+    """`post` may be called from any thread; the callable runs on the thread this was made on."""
+
+    posted = Signal(object)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.posted.connect(lambda fn: fn())
+
+    def post(self, fn) -> None:
+        self.posted.emit(fn)
 
 
 class Bridge(QObject):
@@ -72,13 +89,25 @@ class Bridge(QObject):
     def dismiss_notice(self) -> None:
         QTimer.singleShot(0, self._window.dismiss_notice)
 
+    @Slot(int)
+    def run_step(self, step: int) -> None:
+        QTimer.singleShot(0, lambda: self._window.run_step(step))
+
+    @Slot(int)
+    def cancel_step(self, step: int) -> None:
+        QTimer.singleShot(0, lambda: self._window.cancel_step(step))
+
 
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
 
     def __init__(self, session: Session | None = None) -> None:
         super().__init__()
-        self.session = Session() if session is None else session
+        self._dispatcher = UiDispatcher()
+        self.session = (
+            Session(scheduler=TaskScheduler(self._dispatcher)) if session is None else session
+        )
+        self.session.on_change = self.refresh
         self.setWindowTitle("Lapse")
         self.resize(*WINDOW_SIZE)
         self._profile = QWebEngineProfile(QApplication.instance())
@@ -129,6 +158,14 @@ class MainWindow(QMainWindow):
     def dismiss_notice(self) -> None:
         self.session.dismiss()
         self.refresh()
+
+    def run_step(self, step: int) -> None:
+        if self.session.run_step(step):
+            self.refresh()
+
+    def cancel_step(self, step: int) -> None:
+        if self.session.cancel_step(step):
+            self.refresh()
 
     def closeEvent(self, event) -> None:
         self.session.close()

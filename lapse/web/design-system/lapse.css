@@ -91,6 +91,7 @@ body {
 
 .bar {
   position: absolute;
+  z-index: 2;
   left: 12px;
   right: 12px;
   top: 12px;
@@ -621,4 +622,101 @@ body {
 .tasks {
   height: 18px;
   flex-shrink: 0;
+}
+
+/* The step card (UI-R15): a page panel below the bar, not a popup. */
+.card {
+  position: absolute;
+  z-index: 1;
+  right: 24px;
+  top: 112px;
+  width: 300px;
+  box-sizing: border-box;
+  border-radius: 24px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.lg .card-title {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lg .card-chip {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  white-space: normal;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-muted);
+}
+
+.lg .card-chip[data-state="运行中"] {
+  color: var(--text);
+}
+
+.lg .card-chip[data-state="过期"] {
+  color: var(--amber);
+}
+
+.card-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lg .wrap {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.lg .card .muted {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+
+.lg .card .var {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.lg .card-button {
+  align-self: flex-start;
+}
+
+.lg .pill {
+  position: absolute;
+  left: 43.5%;
+  top: 160px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: #3a2910;
+  color: var(--amber);
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+.lg .pill:hover {
+  background: #4a3414;
+}
+
+.lg .pill:active {
+  background: #594018;
 }

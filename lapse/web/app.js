@@ -214,6 +214,50 @@
     </button>`;
   }
 
+  // The selected step's card (UI-R15): everything comes from step.card, the button only asks Python.
+  function Card({ step }) {
+    const card = step.card;
+    const button = card.button;
+    return html`<div class="glass card" data-card=${step.step}>
+      <div class="card-head">
+        <span class="card-title">${card.title}</span>
+        <span class="card-chip" data-state=${step.state}>${card.status}</span>
+      </div>
+      ${card.facts.length === 0
+        ? null
+        : html`<div class="card-facts">
+            ${card.facts.map(
+              (fact, i) => html`<span class=${fact.muted ? 'wrap muted' : 'wrap'} key=${i}>${fact.text}</span>`
+            )}
+          </div>`}
+      ${card.note === '' ? null : html`<span class="wrap muted note">${card.note}</span>`}
+      ${card.missing.length === 0
+        ? null
+        : html`<div class="card-facts">
+            ${card.missing.map((name) => html`<span class="wrap var" key=${name}>${name}</span>`)}
+          </div>`}
+      ${button === null
+        ? null
+        : html`<button class=${button.style === 'outline' ? 'sb card-button' : 'pb card-button'}
+            data-action=${button.action}
+            onClick=${() => call(button.action === 'cancel' ? 'cancel_step' : 'run_step', step.step)}>
+            ${button.label}
+          </button>`}
+    </div>`;
+  }
+
+  function StalePill({ pill }) {
+    return html`<button class="pill" data-step=${pill.step} data-tip="点击重跑，和卡片里的「重跑」一样"
+      onClick=${() => call('run_step', pill.step)}>
+      ${pill.text}
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
+        stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.5 6a3.5 3.5 0 0 1 6-2.5M9.5 6a3.5 3.5 0 0 1-6 2.5"></path>
+        <path d="M8.5 1.5v2h-2M3.5 10.5v-2h2"></path>
+      </svg>
+    </button>`;
+  }
+
   function App({ state }) {
     const [current, setCurrent] = React.useState(state);
     const [selected, setSelected] = React.useState(1);
@@ -235,6 +279,7 @@
     if (noProject && selected !== 1) {
       setSelected(1);
     }
+    const shown = noProject ? undefined : current.steps.find((step) => step.step === selected);
     const steps = noProject ? current.steps.filter((step) => step.step === 7) : current.steps;
     return html`<div class="stage lg">
       <div class="photo"></div>
@@ -262,6 +307,8 @@
         ? null
         : html`<div class="side glass"></div>
         <div class="source clear"></div>
+        ${current.stale_pill ? html`<${StalePill} pill=${current.stale_pill} />` : null}
+        ${shown === undefined || !shown.card ? null : html`<${Card} step=${shown} />`}
         <div class="band">
           <div class="clockrow"></div>
           <div class="strip">

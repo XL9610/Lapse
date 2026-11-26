@@ -18,6 +18,19 @@ by "\n", what the step does and then why it is in its state (the whole status la
 未配置, so a truncated label can be read in full). The top-level `tips` holds the fixed texts for
 table headers, curve legend items, transport buttons and icon-only controls; the page shows only
 the `controls` ones so far.
+
+Step cards (UI-R15): steps 1 to 6 each have a `card` (step 7 has none), the page draws it from this
+alone. `title` is "N · name"; `status` is the state word, with " · detail" for 过期 and 未配置 and
+the percent for 运行中, so a truncated toolbar label is readable in full; `facts` are the body
+lines (`text`, `muted`); `note` is one more line of text; `missing` the variable names of an
+未配置 step, one per entry; `button` is `{"label", "action", "style"}` or None. Labels: 取消
+(action "cancel") while running, otherwise 运行 (过期 and 已完成: 重跑; step 3: 在 LightCraft
+中打开), style "outline" for 不需要 and 取消, "filled" otherwise. Step 2 and every 未配置 step
+have no button.
+Only facts the project or the caller knows are listed: the frame count of the scan, the keyframe
+count, and `previews`, the preview files on disk. The top-level `stale_pill` is
+`{"step", "text"}` when the preview `source` ("visual" or "deflick", None when the page has no
+such source yet) comes from a 过期 step 5 or 6, else None.
 """
 
 import copy
@@ -92,6 +105,9 @@ TIPS = {
     },
     "controls": {"close_notice": "关闭提示"},
 }
+CARD_NOTES = {
+    2: "在当前帧按 1 添加、0 移除，或用传输条上的 ◆ 按钮。关键帧有改动时，步骤 4、5、6 会过期。"
+}
 STATES = ("可用", "运行中", "已完成", "过期", "不需要", "未配置")
 
 
@@ -129,6 +145,72 @@ def _tip(step: int, state: str, detail: str, percent: int | None, *, no_project:
     return f"{ABOUT[step - 1]}\n{why}"
 
 
+def _facts(
+    step: int, project: Project | None, frame_count: int | None, previews: int | None
+) -> list[dict[str, Any]]:
+    def fact(text: str, muted: bool = False) -> dict[str, Any]:
+        return {"text": text, "muted": muted}
+
+    keys = 0 if project is None else len(project.keyframes)
+    if step == 1 and project is not None:
+        facts = [
+            fact("素材文件夹", True),
+            fact(project.footage.name),
+            fact(str(project.footage), True),
+        ]
+        if frame_count is not None:
+            facts.append(fact(f"{frame_count} 张 ARW", True))
+        return facts
+    if step == 2:
+        return [fact(f"{keys} 个关键帧"), fact(CARD_NOTES[2], True)]
+    if step == 3:
+        return [
+            fact(f"在 LightCraft 中给 {keys} 个关键帧调色。调完回到这里，运行步骤 4 读回。", True)
+        ]
+    if step == 5 and project is not None:
+        return [fact("还没有预览" if not previews else f"已有 {previews} 张预览")]
+    return []
+
+
+def _card(
+    step: int,
+    state: str,
+    detail: str,
+    percent: int | None,
+    lightcraft: LightCraftConfig,
+    facts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if state == "运行中":
+        status = state if percent is None else f"{state} {percent}%"
+    elif detail:
+        status = f"{state} · {detail}"
+    else:
+        status = state
+    button = None
+    note = ""
+    missing: list[str] = []
+    if state == "运行中":
+        button = {"label": "取消", "action": "cancel", "style": "outline"}
+    elif state == "未配置":
+        missing = list(lightcraft.missing)
+        note = "需要在 .env.local 里设置："
+    elif step != 2:
+        if step == 3:
+            label = "在 LightCraft 中打开"
+        else:
+            label = "重跑" if state in ("过期", "已完成") else "运行"
+        style = "outline" if state == "不需要" else "filled"
+        button = {"label": label, "action": "run", "style": style}
+    return {
+        "title": f"{step} · {STEP_NAMES[step - 1]}",
+        "status": status,
+        "facts": [] if state == "未配置" else facts,
+        "note": note,
+        "missing": missing,
+        "button": button,
+    }
+
+
 def caption(frame_count: int | None, clip_range: tuple[int, int] | None) -> str:
     """UI-R14: "N 帧 · 剪辑 A–B" with N the frames in the clip and 4-digit absolute numbers."""
     if frame_count is None:
@@ -149,18 +231,25 @@ def build_state(
     recent: Sequence[str] = (),
     notice: str | None = None,
     progress: Mapping[int, int] | None = None,
+    previews: int | None = None,
+    source: str | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
     `recent` is the recent project paths, newest first (at most 8 are kept). `notice` is the text
     of a refused open (UI-R11), or None. `progress` is the percent (0 to 100) of each running step;
-    a running step without an entry has `progress` None.
+    a running step without an entry has `progress` None. `previews` is the number of preview files
+    on disk and `source` the preview source shown ("visual" or "deflick"), None when unknown.
     """
     workflow = Workflow() if project is None else project.workflow
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
         state, detail = _step_state(workflow, step, lightcraft, running)
         percent = None if progress is None or state != "运行中" else progress.get(step)
+        card = None
+        if step <= 6:
+            facts = _facts(step, project, frame_count, previews)
+            card = _card(step, state, detail, percent, lightcraft, facts)
         steps.append(
             {
                 "step": step,
@@ -170,6 +259,7 @@ def build_state(
                 "progress": percent,
                 "tip": _tip(step, state, detail, percent, no_project=project is None),
             }
+            | ({} if card is None else {"card": card})
         )
     info = None
     if project is not None:
@@ -180,6 +270,10 @@ def build_state(
             "clip_range": None if project.clip_range is None else list(project.clip_range),
             "caption": caption(frame_count, project.clip_range),
         }
+    pill = None
+    stale_step = {"visual": 5, "deflick": 6}.get(source or "")
+    if stale_step is not None and steps[stale_step - 1]["state"] == "过期":
+        pill = {"step": stale_step, "text": "过期 · " + steps[stale_step - 1]["detail"]}
     entries = [{"name": Path(path).name, "path": str(path)} for path in recent[:RECENT_LIMIT]]
     return {
         "project": info,
@@ -187,6 +281,7 @@ def build_state(
         "recent": entries,
         "notice": notice,
         "tips": copy.deepcopy(TIPS),
+        "stale_pill": pill,
     }
 
 
