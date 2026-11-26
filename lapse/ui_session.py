@@ -7,7 +7,8 @@ opened and on `close`. `state` is the complete UI state (`lapse.ui_state.build_s
 
 Running a step (UI-R15): `run_step` starts a heavy task of the injected `TaskScheduler` over a
 frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to stop. The toolbar's
-step 1 is headless step 1, step 4 is headless steps 3 and 4, 5 and 6 are the same numbers, and
+step 1 is headless steps 1 and 2 (it suggests keyframes only when there are none), step 4 is
+headless steps 3 and 4, 5 and 6 are the same numbers, and
 step 3 is `edit_in_lightcraft` on the in-range keyframes (it ends when LightCraft closes; cancel
 terminates it). Only one step runs at a time; step 2, step 7 and an 未配置 step start nothing.
 `run_headless` writes the project after every finished step, so a cancelled or failed run keeps
@@ -33,11 +34,11 @@ from lapse.lightcraft import LightCraftConfig, edit_in_lightcraft, lightcraft_co
 from lapse.project import PROJECT_FILE, create, open_project
 from lapse.recent import save as save_recent
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
-from lapse.ui_state import build_state
+from lapse.ui_state import STEP_NAMES, build_state
 
 OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
-HEADLESS_STEPS = {1: (1, 1), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
+HEADLESS_STEPS = {1: (1, 2), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
@@ -119,6 +120,8 @@ class Session:
     def open_dir(self, project_dir: Path | str) -> bool:
         """Lock and open ``project_dir``; on failure set the notice and change nothing else."""
         project_dir = Path(project_dir)
+        if self._busy():
+            return False
         if self.project_dir is not None and project_dir.resolve() == self.project_dir.resolve():
             self.notice = None
             return True
@@ -133,6 +136,8 @@ class Session:
     def create(self, footage_dir: Path | str, project_dir: Path | str) -> bool:
         """Create a project and open it, with the same lock rule as `open_dir`."""
         project_dir = Path(project_dir)
+        if self._busy():
+            return False
         try:
             project = create(project_dir, Path(footage_dir))
         except (OSError, ValueError) as error:
@@ -140,6 +145,14 @@ class Session:
             self.notice = f"无法新建项目：{error}"
             return False
         return self._take(project_dir, project.footage)
+
+    def _busy(self) -> bool:
+        """Refuse another project while a step runs, with the notice naming the step."""
+        if self.running is None:
+            return False
+        name = STEP_NAMES[self.running - 1]
+        self.notice = f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目"
+        return True
 
     def _take(self, project_dir: Path, footage: Path) -> bool:
         previous = self.project
@@ -246,9 +259,12 @@ class Session:
             self.project = open_project(self.project_dir).project
 
     def close(self) -> None:
-        """Release the open project's lock."""
+        """Cancel a running step, wait for it to end, then release the open project's lock."""
         if self._task is not None:
             self._task.cancel()
+            self._task.wait()
+        self.running = self._task = self.percent = None
+        self._run_id += 1
         if self.project_dir is not None:
             lock.release(self.project_dir)
         self.project = self.project_dir = None

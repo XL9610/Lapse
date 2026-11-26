@@ -337,3 +337,78 @@ def test_failure_becomes_the_notice_and_ends_the_run(made, tmp_path):
     assert rig.session.state(CONFIG)["steps"][0]["state"] == "可用"
     rig.session.close()
     rig.scheduler.shutdown()
+
+
+def test_open_and_create_are_refused_while_a_step_runs(made, tmp_path, rig):
+    session = rig.session
+    first = session.project_dir
+    other = tmp_path / "other"
+    guard.init([made[0]])
+    create(other, made[0])
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    assert not session.open_dir(other)
+    assert "步骤 5" in session.notice and "正在运行" in session.notice
+    assert not session.create(made[0], tmp_path / "new")
+    assert not (tmp_path / "new").exists()
+    assert session.project_dir == first and session.running == 5
+    assert lock.check(first) is not None
+    assert lock.check(other) is None
+
+
+def test_close_waits_for_the_task_before_releasing_the_lock(rig):
+    session = rig.session
+    project_dir = session.project_dir
+    seen = []
+    original = rig.work
+
+    def work(job, context):
+        try:
+            original(job, context)
+        finally:
+            time.sleep(0.1)
+            seen.append(lock.check(project_dir) is not None)
+
+    session.work = work
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    session.close()
+    assert seen == [True]
+    assert lock.check(project_dir) is None
+    assert session.running is None and session.percent is None and session.project is None
+    rig.dispatcher.drain()
+    assert session.running is None
+
+
+def test_step_one_runs_headless_steps_one_and_two(made, tmp_path, monkeypatch):
+    from lapse import ui_session
+    from lapse.headless import RunOptions, check_ready
+
+    session = Session(tmp_path / "recent.json", None)
+    assert session.create(made[0], tmp_path / "ui-proj")
+    calls = []
+
+    def fake_run(options, **kwargs):
+        calls.append((options.from_step, options.to_step))
+        project = session.project
+        project.workflow.complete(1)
+        project.keyframes = {"a.ARW": {}}
+        project.workflow.complete(2)
+        save(session.project_dir, project)
+
+    monkeypatch.setattr(ui_session, "run_headless", fake_run)
+    job = ui_session.StepJob(1, made[0], session.project_dir, None, ())
+    context = type(
+        "Context", (), {"cancelled": lambda self: False, "publish": lambda self, p: None}
+    )
+    ui_session.run_job(job, context())
+    assert calls == [(1, 2)]
+    options = RunOptions(
+        footage=made[0],
+        project=session.project_dir,
+        output=tmp_path / "e.mp4",
+        from_step=3,
+        to_step=4,
+    )
+    check_ready(options)  # steps 1 and 2 are done: no NotReady
+    session.close()

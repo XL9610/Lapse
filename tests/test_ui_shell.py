@@ -478,3 +478,31 @@ def test_step_seven_and_no_project_have_no_card_and_the_pill_reruns_its_step():
     wait(app, 0.5)
     assert calls == [5, 5]
     window.close()
+
+
+def test_notice_paints_above_the_card():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = card_state(("已完成", "可用", "可用", "可用", "可用", "可用", "可用"))
+    state["notice"] = "该项目正被 命令行 使用（进程 4242）"
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.0)
+    got = json.loads(
+        evaluate(
+            app,
+            window,
+            "(() => { const n = document.querySelector('.notice');"
+            " const c = document.querySelector('.card');"
+            " const layer = n.closest('.layer');"
+            " return JSON.stringify({zLayer: Number(getComputedStyle(layer).zIndex),"
+            " zCard: Number(getComputedStyle(c).zIndex),"
+            " layerAfterCard: !!(c.compareDocumentPosition(layer) & 4)}); })()",
+        )
+    )
+    assert got["zLayer"] > got["zCard"] and got["layerAfterCard"]
+    window.close()
