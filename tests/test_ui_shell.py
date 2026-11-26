@@ -35,10 +35,12 @@ def sample(words: tuple[str, ...]) -> dict:
             "state": word,
             "detail": "X" if n in (3, 4) else "",
             "progress": 35 if word == "运行中" else None,
+            "tip": f"步骤{n}做什么\n{word}",
         }
         for n, word in enumerate(words, start=1)
     ]
-    return {"project": None, "steps": steps, "recent": [], "notice": None}
+    tips = {"controls": {"close_notice": "关闭提示"}}
+    return {"project": None, "steps": steps, "recent": [], "notice": None, "tips": tips}
 
 
 def with_project(state: dict) -> dict:
@@ -267,4 +269,104 @@ def test_clicking_a_step_only_selects_it_and_running_keeps_its_ring():
     assert "conic-gradient" in running["image"] and running["text"] == "2" and running["inner"]
     wait(app, 0.3)
     assert calls == []
+    window.close()
+
+
+HOVER = (
+    "(() => { const e = document.querySelector('[data-step=\"%d\"]');"
+    " e.dispatchEvent(new PointerEvent('pointerover', {bubbles: true})); })()"
+)
+LEAVE = (
+    "(() => { const e = document.querySelector('[data-step=\"%d\"]');"
+    " e.dispatchEvent(new PointerEvent('pointerout', {bubbles: true, relatedTarget: null})); })()"
+)
+READ_TIP = (
+    "(() => { const t = document.querySelector('.tip'); if (t === null) return 'null';"
+    " return JSON.stringify({text: t.textContent, parent: t.parentElement.className,"
+    " grand: t.parentElement.parentElement.tagName, glass: t.closest('.bar, .stage, .side, .band')"
+    " !== null, events: getComputedStyle(t).pointerEvents}); })()"
+)
+
+
+def test_tip_shows_after_500_ms_in_the_layer_and_goes_at_once_on_leave():
+    """UI-AC13."""
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = with_project(sample(("可用",) * 7))
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.5)
+    evaluate(app, window, HOVER % 2)
+    wait(app, 0.3)
+    assert evaluate(app, window, READ_TIP) == "null"
+    wait(app, 0.4)
+    tip = json.loads(evaluate(app, window, READ_TIP))
+    assert tip["text"] == state["steps"][1]["tip"]
+    assert tip["parent"] == "lg layer" and tip["grand"] == "BODY"
+    assert tip["glass"] is False and tip["events"] == "none"
+    evaluate(app, window, LEAVE % 2)
+    assert evaluate(app, window, READ_TIP) == "null"
+    evaluate(app, window, "document.querySelector('.name').click()")
+    wait(app, 0.5)
+    menu = evaluate(
+        app,
+        window,
+        "(() => { const m = document.querySelector('[role=menu]');"
+        " return m.parentElement.className === 'scrim'"
+        " && m.parentElement.parentElement.className === 'lg layer'"
+        " && m.parentElement.parentElement.parentElement.tagName === 'BODY'; })()",
+    )
+    assert menu is True
+    window.close()
+
+
+def test_showing_tip_follows_the_targets_new_tip_after_a_state_push():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = with_project(sample(("可用",) * 7))
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.5)
+    evaluate(app, window, HOVER % 2)
+    wait(app, 0.7)
+    assert json.loads(evaluate(app, window, READ_TIP))["text"] == state["steps"][1]["tip"]
+    pushed = with_project(sample(("可用",) * 7))
+    pushed["steps"][1]["tip"] = "步骤2做什么\n已完成"
+    window.state_changed.emit(pushed)
+    wait(app, 0.3)
+    assert json.loads(evaluate(app, window, READ_TIP))["text"] == "步骤2做什么\n已完成"
+    window.close()
+
+
+def test_running_step_without_percent_says_running_and_steps_have_no_title():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = with_project(sample(("运行中",) + ("可用",) * 6))
+    state["steps"][0]["progress"] = None
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.5)
+    got = json.loads(
+        evaluate(
+            app,
+            window,
+            "JSON.stringify([document.querySelector('[data-step=\"1\"] .tag').textContent,"
+            " Array.from(document.querySelectorAll('[data-step]'))"
+            ".some(e => e.hasAttribute('title')),"
+            " getComputedStyle(document.querySelector('.tag')).textOverflow])",
+        )
+    )
+    assert got == ["运行中", False, "ellipsis"]
     window.close()

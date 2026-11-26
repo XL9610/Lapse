@@ -249,3 +249,90 @@ def test_no_network_references_and_no_banned_words():
         assert not any(word in text for word in BANNED), path
     for path in (WEB / "vendor").glob("*.js"):
         assert not any(word in path.read_text(encoding="utf-8") for word in BANNED), path
+
+
+def all_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from all_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from all_strings(item)
+
+
+def test_every_step_has_a_two_line_tip_with_its_state_word():
+    p = project()
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    p.workflow.complete(4)
+    p.workflow.set_input(Change.KEYFRAMES, ["b"])
+    p.workflow.complete(1)
+    p.workflow.mark_not_needed(6)
+    seen = set()
+    for state in (
+        build_state(p, CONFIGURED, {2}, progress={2: 35}),
+        build_state(p, UNCONFIGURED),
+        build_state(None, CONFIGURED),
+    ):
+        for step in state["steps"]:
+            lines = step["tip"].split("\n")
+            assert len(lines) == 2 and all(lines)
+            if state["project"] is None and step["step"] == 7:
+                assert lines[1] == "不可用：先打开一个项目"
+                continue
+            assert step["state"] in lines[1] or (step["state"] == "可用" and "可以运行" in lines[1])
+            seen.add(step["state"])
+    assert seen == set(STATES)
+
+
+def test_tip_second_line_has_detail_percent_and_missing_variables():
+    p = project()
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    p.workflow.complete(4)
+    p.workflow.set_input(Change.KEYFRAMES, ["b"])
+    steps = build_state(p, CONFIGURED)["steps"]
+    assert steps[3]["tip"].split("\n")[1] == "过期 · 关键帧有改动"
+    steps = build_state(None, UNCONFIGURED)["steps"]
+    for step in steps[2:5]:
+        second = step["tip"].split("\n")[1]
+        assert "LAPSE_LIGHTCRAFT_CLI" in second and "LAPSE_LIGHTCRAFT_APP" in second
+    running = build_state(p, CONFIGURED, {2, 5}, progress={2: 35})["steps"]
+    assert running[1]["tip"].endswith("\n运行中 35%")
+    assert running[4]["tip"].endswith("\n运行中")
+
+
+def test_fixed_tips_are_complete_and_free_of_banned_words():
+    tips = build_state(None, CONFIGURED)["tips"]
+    expected = {
+        "columns": 12,
+        "legend": ("raw", "target", "rendered", "deflick", "keys", "suspect", "range"),
+        "transport": ("previous", "play", "next", "speed", "add_key", "remove_key"),
+        "controls": ("close_notice",),
+    }
+    assert len(tips["columns"]) == expected["columns"]
+    for group in ("legend", "transport", "controls"):
+        assert set(tips[group]) >= set(expected[group])
+    assert tips["controls"]["close_notice"] == "关闭提示"
+    texts = list(all_strings(tips))
+    assert all(texts)
+    text = state_json(build_state(project(), UNCONFIGURED, {1}, notice="x"))
+    assert not any(word in text for word in BANNED)
+    assert state_json(build_state(None, CONFIGURED)) == state_json(build_state(None, CONFIGURED))
+
+
+def test_front_end_has_no_native_title_on_steps():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "title=${title}" not in js
+    step = js.split("function Step")[1].split("function App")[0]
+    assert not re.search(r"^\s*title\s*[,:]", step, re.MULTILINE)
+    assert js.count("createElement('div')") == 1
+
+
+def test_step_seven_tip_uses_the_design_wording_and_says_why_it_is_unavailable():
+    assert build_state(project(), CONFIGURED)["steps"][6]["tip"] == (
+        "第 7 步：渲染导出。打开导出对话框\n可以运行"
+    )
+    assert build_state(None, CONFIGURED)["steps"][6]["tip"] == (
+        "第 7 步：渲染导出。打开导出对话框\n不可用：先打开一个项目"
+    )

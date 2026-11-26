@@ -414,6 +414,35 @@ body {
   background: transparent;
 }
 
+.tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: max-content;
+  max-width: 260px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(24, 24, 27, 0.86);
+  backdrop-filter: blur(20px) saturate(1.6);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 8px 24px -8px rgba(0, 0, 0, 0.6);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: #ececea;
+  text-align: left;
+  white-space: pre-line;
+  pointer-events: none;
+  animation: tip-in 120ms ease-out;
+}
+
+@keyframes tip-in {
+  from {
+    opacity: 0;
+  }
+}
+
 .scrim {
   position: absolute;
   inset: 0;

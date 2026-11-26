@@ -58,11 +58,86 @@
     );
   }
 
-  function Notice({ text, beside }) {
+  // One glass card in the layer, 500 ms after the pointer enters an element with data-tip
+  // (UI-R12). Later tickets add a target by setting the attribute only.
+  function Tip({ text, rect }) {
+    const node = React.useRef(null);
+    React.useLayoutEffect(() => {
+      const box = node.current.getBoundingClientRect();
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - box.width - 8));
+      const top = rect.bottom + 6 + box.height > window.innerHeight ? rect.top - 6 - box.height : rect.bottom + 6;
+      node.current.style.left = left + 'px';
+      node.current.style.top = Math.max(8, top) + 'px';
+    }, [text, rect]);
+    return ReactDOM.createPortal(html`<div class="tip" role="tooltip" ref=${node}>${text}</div>`, layer);
+  }
+
+  function useTips() {
+    const [tip, setTip] = React.useState(null);
+    const target = React.useRef(null);
+    const timer = React.useRef(null);
+    React.useEffect(() => {
+      const hide = () => {
+        clearTimeout(timer.current);
+        target.current = null;
+        ReactDOM.flushSync(() => setTip(null));
+      };
+      const over = (e) => {
+        const next = e.target.closest ? e.target.closest('[data-tip]') : null;
+        if (next === target.current) {
+          return;
+        }
+        hide();
+        if (next !== null) {
+          target.current = next;
+          timer.current = setTimeout(() => {
+            ReactDOM.flushSync(() =>
+              setTip({ text: next.getAttribute('data-tip'), rect: next.getBoundingClientRect() })
+            );
+          }, 500);
+        }
+      };
+      const out = (e) => {
+        // Moving onto another element is handled by pointerover; only leaving the window hides here.
+        if (e.relatedTarget === null) {
+          hide();
+        }
+      };
+      document.addEventListener('pointerover', over);
+      document.addEventListener('pointerout', out);
+      document.addEventListener('pointerdown', hide);
+      document.addEventListener('scroll', hide, true);
+      window.addEventListener('blur', hide);
+      return () => {
+        clearTimeout(timer.current);
+        document.removeEventListener('pointerover', over);
+        document.removeEventListener('pointerout', out);
+        document.removeEventListener('pointerdown', hide);
+        document.removeEventListener('scroll', hide, true);
+        window.removeEventListener('blur', hide);
+      };
+    }, []);
+    // The state removed the target (drop the card) or re-labelled it (the card follows its text).
+    React.useEffect(() => {
+      if (target.current === null) {
+        return;
+      }
+      if (!target.current.isConnected || !target.current.hasAttribute('data-tip')) {
+        clearTimeout(timer.current);
+        target.current = null;
+        setTip(null);
+      } else if (tip !== null && target.current.getAttribute('data-tip') !== tip.text) {
+        setTip({ text: target.current.getAttribute('data-tip'), rect: target.current.getBoundingClientRect() });
+      }
+    });
+    return tip;
+  }
+
+  function Notice({ text, beside, tip }) {
     return ReactDOM.createPortal(
       html`<div class=${beside ? "glass notice beside" : "glass notice"} role="alert">
         <span class="text">${text}</span>
-        <button class="close" aria-label="关闭" onClick=${() => call('dismiss_notice')}>
+        <button class="close" aria-label="关闭" data-tip=${tip} onClick=${() => call('dismiss_notice')}>
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
             stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
             <path d="M3 3 9 9M9 3 3 9"></path>
@@ -110,14 +185,19 @@
 
   function Step({ step, disabled, selected, onSelect }) {
     const title = step.name + ' · ' + step.state + (step.detail ? ' · ' + step.detail : '');
-    const common = { 'data-step': step.step, 'data-state': step.state, title, 'aria-label': title };
+    const common = {
+      'data-step': step.step,
+      'data-state': step.state,
+      'data-tip': step.tip,
+      'aria-label': title,
+    };
     if (step.step === 7) {
       return html`<button class="export" disabled=${disabled} ...${common}>${step.name}</button>`;
     }
     const state = step.state;
     const label =
       state === '运行中'
-        ? step.progress === null ? '' : step.progress + '%'
+        ? step.progress === null ? '运行中' : step.progress + '%'
         : state === '过期' || state === '未配置'
           ? state + ' · ' + step.detail
           : state === '不需要' ? state : '';
@@ -137,6 +217,7 @@
   function App({ state }) {
     const [current, setCurrent] = React.useState(state);
     const [selected, setSelected] = React.useState(1);
+    const tip = useTips();
     React.useEffect(() => {
       apply = (next) => ReactDOM.flushSync(() => setCurrent(next));
       if (pending !== null) {
@@ -174,7 +255,9 @@
           )}
         </div>
       </div>
-      ${current.notice === null ? null : html`<${Notice} text=${current.notice} beside=${!noProject} />`}
+      ${current.notice === null ? null : html`<${Notice} text=${current.notice} beside=${!noProject}
+        tip=${current.tips.controls.close_notice} />`}
+      ${tip === null ? null : html`<${Tip} text=${tip.text} rect=${tip.rect} />`}
       ${noProject
         ? null
         : html`<div class="side glass"></div>
