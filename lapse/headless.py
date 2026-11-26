@@ -445,6 +445,9 @@ class _Run:
             self.folder, self.frames, self.folder / "deflicker", settings.radius, settings.strength
         )
         self.deflicker_ran = True
+        project.workflow.set_input(
+            Change.DEFLICKER_PARAMS, (settings.threshold, settings.radius, settings.strength)
+        )
         project.workflow.complete(6)
         self.store()
         return (

@@ -264,6 +264,10 @@ body {
   color: var(--text);
 }
 
+.step .tag.advice {
+  color: var(--amber);
+}
+
 .step[data-state="运行中"] .tag {
   color: var(--text);
 }
@@ -678,6 +682,10 @@ body {
   color: var(--amber);
 }
 
+.lg .card-chip[data-advice="true"] {
+  color: var(--amber);
+}
+
 .card-facts {
   display: flex;
   flex-direction: column;
@@ -698,6 +706,54 @@ body {
 .lg .card .var {
   font-size: 12px;
   line-height: 16px;
+}
+
+.ctl {
+  display: flex;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ctl-switch {
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ctl-switch input {
+  accent-color: #ececea;
+  width: 16px;
+  height: 16px;
+}
+
+.ctl-slider {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ctl-slider input {
+  accent-color: #ececea;
+  width: 100%;
+}
+
+.ctl-line {
+  display: flex;
+  justify-content: space-between;
+}
+
+.ctl-value {
+  color: var(--text);
+}
+
+.ctl[data-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ctl[data-disabled="true"] input {
+  pointer-events: none;
 }
 
 .lg .card-button {

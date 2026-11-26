@@ -21,7 +21,7 @@ import lapse.__main__ as entry
 from lapse import guard, headless
 from lapse.core.project import from_dict
 from lapse.core.visual import apply_lut
-from lapse.core.workflow import Status
+from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
@@ -286,6 +286,15 @@ def test_smooth_frames_skip_deflicker_and_on_runs_it(rig, tmp_path, capsys):
     assert len(list((proj / "deflicker").glob("*.npy"))) == 30
     assert len(list((proj / "render" / "lut").glob("*.jpg"))) == 30
     assert load_project(tmp_path).workflow.status(6) is Status.DONE
+
+
+def test_deflicker_run_records_the_parameter_basis_for_staleness(rig, tmp_path):
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    project = load_project(tmp_path)
+    assert project.workflow.status(6) is Status.DONE
+    assert not project.workflow.is_stale(6)
+    project.workflow.set_input(Change.DEFLICKER_PARAMS, (0.05, 7, 100.0))
+    assert project.workflow.stale_causes(6) == [Change.DEFLICKER_PARAMS]
 
 
 def test_jump_triggers_auto_and_lowers_score(rig, tmp_path):

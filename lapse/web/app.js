@@ -200,7 +200,7 @@
         ? step.progress === null ? '运行中' : step.progress + '%'
         : state === '过期' || state === '未配置'
           ? state + ' · ' + step.detail
-          : state === '不需要' ? state : '';
+          : state === '不需要' ? state : step.advice !== null ? step.advice.text : '';
     const dot =
       state === '运行中'
         ? html`<span class="dot" style=${{ '--p': (step.progress || 0) * 3.6 + 'deg' }}>
@@ -210,18 +210,73 @@
       aria-pressed=${selected} onClick=${() => onSelect(step.step)} ...${common}>
       ${dot}
       <span class="lbl">${step.name}</span>
-      ${label === '' ? null : html`<span class="tag">${label}</span>`}
+      ${label === '' ? null : html`<span class=${step.advice !== null ? 'tag advice' : 'tag'}>${label}</span>`}
     </button>`;
   }
 
+  // A card control (UI-R8, UI-R9). A slider keeps its in-between value here while it is dragged
+  // (the transient-state allowance of UI-R1, as the timeline in UI-R18) and calls Python once on
+  // the native change event (release, or each keyboard step); a state pushed meanwhile leaves the
+  // dragged value alone, and once sent the shown value is the state's again, so a refused value
+  // snaps back.
+  const SETTERS = {
+    level_enabled: 'set_level_enabled',
+    level_strength: 'set_level_strength',
+    threshold: 'set_deflicker_threshold',
+    radius: 'set_deflicker_radius',
+    strength: 'set_deflicker_strength',
+  };
+
+  function Control({ control, tip }) {
+    const [drag, setDrag] = React.useState(null);
+    const input = React.useRef(null);
+    const latest = React.useRef(null);
+    const send = (value) => {
+      setDrag(null);
+      call(SETTERS[control.key], value);
+    };
+    latest.current = send;
+    React.useEffect(() => {
+      const element = input.current;
+      const onChange = (e) => latest.current(Number(e.target.value));
+      if (element === null) {
+        return undefined;
+      }
+      element.addEventListener('change', onChange);
+      return () => element.removeEventListener('change', onChange);
+    }, []);
+    if (control.kind === 'switch') {
+      return html`<label class="ctl ctl-switch" data-control=${control.key} data-tip=${tip}
+        data-disabled=${control.disabled ? 'true' : 'false'}>
+        ${control.label}
+        <input type="checkbox" checked=${control.value} disabled=${control.disabled}
+          onChange=${(e) => send(e.target.checked)} />
+      </label>`;
+    }
+    const shown = drag === null ? control.value : drag;
+    const text =
+      drag === null ? control.text
+        : control.key === 'radius' ? drag + ' 帧'
+          : control.key === 'threshold' ? drag.toFixed(3) : drag + '%';
+    return html`<label class="ctl ctl-slider" data-control=${control.key} data-tip=${tip}
+      data-disabled=${control.disabled ? 'true' : 'false'}>
+      <span class="ctl-line">${control.label}
+        <span class="ctl-value">${text}</span></span>
+      <input type="range" ref=${input} min=${control.min} max=${control.max} step=${control.step}
+        value=${shown} disabled=${control.disabled}
+        onInput=${(e) => setDrag(Number(e.target.value))} />
+    </label>`;
+  }
+
   // The selected step's card (UI-R15): everything comes from step.card, the button only asks Python.
-  function Card({ step }) {
+  function Card({ step, serial }) {
     const card = step.card;
     const button = card.button;
     return html`<div class="glass card" data-card=${step.step}>
       <div class="card-head">
         <span class="card-title">${card.title}</span>
-        <span class="card-chip" data-state=${step.state}>${card.status}</span>
+        <span class="card-chip" data-state=${step.state}
+          data-advice=${step.advice !== null ? 'true' : 'false'}>${card.status}</span>
       </div>
       ${card.facts.length === 0
         ? null
@@ -230,6 +285,9 @@
               (fact, i) => html`<span class=${fact.muted ? 'wrap muted' : 'wrap'} key=${i}>${fact.text}</span>`
             )}
           </div>`}
+      ${card.controls.map(
+        (control) => html`<${Control} key=${control.key} control=${control} tip=${card.lock_tip} />`
+      )}
       ${card.note === '' ? null : html`<span class="wrap muted note">${card.note}</span>`}
       ${card.missing.length === 0
         ? null
@@ -261,9 +319,14 @@
   function App({ state }) {
     const [current, setCurrent] = React.useState(state);
     const [selected, setSelected] = React.useState(1);
+    const [serial, setSerial] = React.useState(0);
     const tip = useTips();
     React.useEffect(() => {
-      apply = (next) => ReactDOM.flushSync(() => setCurrent(next));
+      apply = (next) =>
+        ReactDOM.flushSync(() => {
+          setCurrent(next);
+          setSerial((n) => n + 1);
+        });
       if (pending !== null) {
         apply(pending);
         pending = null;
@@ -309,7 +372,7 @@
         : html`<div class="side glass"></div>
         <div class="source clear"></div>
         ${current.stale_pill ? html`<${StalePill} pill=${current.stale_pill} />` : null}
-        ${shown === undefined || !shown.card ? null : html`<${Card} step=${shown} />`}
+        ${shown === undefined || !shown.card ? null : html`<${Card} step=${shown} serial=${serial} />`}
         <div class="band">
           <div class="clockrow"></div>
           <div class="strip">
