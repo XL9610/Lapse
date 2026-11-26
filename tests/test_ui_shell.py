@@ -156,6 +156,41 @@ def test_no_project_hides_steps_and_menu_is_outside_glass():
     window.close()
 
 
+def test_no_project_scene_fills_the_window_and_is_absent_with_a_project():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = sample(("可用",) * 7)
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.5)
+    read_scene = (
+        "(() => { const e = document.querySelector('[data-scene]'); if (!e) return null;"
+        " const r = e.getBoundingClientRect(); const c = getComputedStyle(e);"
+        " return JSON.stringify({w: r.width, h: r.height, iw: window.innerWidth,"
+        " ih: window.innerHeight, image: c.backgroundImage, text: e.textContent.trim(),"
+        " bad: e.querySelectorAll('img, table, canvas').length,"
+        " hidden: e.getAttribute('aria-hidden'), events: c.pointerEvents,"
+        " none: document.querySelector('.none').textContent}); })()"
+    )
+    scene = json.loads(evaluate(app, window, read_scene))
+    assert scene["w"] == scene["iw"] and scene["h"] == scene["ih"]
+    assert scene["image"].startswith("linear-gradient(")
+    assert scene["text"] == "" and scene["bad"] == 0
+    assert scene["hidden"] == "true" and scene["events"] == "none"
+    assert scene["none"].startswith("没有打开的项目")
+    window.state_changed.emit(with_project(state))
+    wait(app, 0.5)
+    assert evaluate(app, window, read_scene) is None
+    window.state_changed.emit(state)
+    wait(app, 0.5)
+    assert evaluate(app, window, read_scene) is not None
+    window.close()
+
+
 def test_notice_is_centred_in_the_top_layer_and_clears_the_shells():
     from PySide6.QtWidgets import QApplication
 

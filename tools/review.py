@@ -444,6 +444,36 @@ def ui_ac11() -> Path:
 RECIPES["UI-AC11"] = ui_ac11
 
 
+def ui_r13() -> Path:
+    """Open the shell with no project (sunset scene background) and save a PNG of the window."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from lapse.ui_state import STEP_NAMES
+
+    steps = [
+        {"step": n, "name": name, "state": "可用", "detail": ""}
+        for n, name in enumerate(STEP_NAMES, start=1)
+    ]
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    window = MainWindow()
+    window.state_changed.emit({"project": None, "steps": steps})
+    window.show()
+    out = Path(tempfile.mkdtemp(prefix="lapse-ui-r13-")) / "scene.png"
+
+    def grab() -> None:
+        window.grab().save(str(out))
+        window.close()
+
+    window.view.loadFinished.connect(lambda ok: QTimer.singleShot(1500, grab))
+    app.exec()
+    return out
+
+
+RECIPES["UI-R13"] = ui_r13
+
+
 def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
