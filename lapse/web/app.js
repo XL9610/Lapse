@@ -216,7 +216,9 @@
 
   // A card control (UI-R8, UI-R9). A slider keeps its in-between value here while it is dragged
   // (the transient-state allowance of UI-R1, as the timeline in UI-R18) and calls Python once on
-  // release, or once per keyboard step; the next state drops it, so a refused value snaps back.
+  // the native change event (release, or each keyboard step); a state pushed meanwhile leaves the
+  // dragged value alone, and once sent the shown value is the state's again, so a refused value
+  // snaps back.
   const SETTERS = {
     level_enabled: 'set_level_enabled',
     level_strength: 'set_level_strength',
@@ -225,13 +227,24 @@
     strength: 'set_deflicker_strength',
   };
 
-  function Control({ control, tip, serial }) {
+  function Control({ control, tip }) {
     const [drag, setDrag] = React.useState(null);
-    React.useEffect(() => setDrag(null), [serial]);
+    const input = React.useRef(null);
+    const latest = React.useRef(null);
     const send = (value) => {
       setDrag(null);
       call(SETTERS[control.key], value);
     };
+    latest.current = send;
+    React.useEffect(() => {
+      const element = input.current;
+      const onChange = (e) => latest.current(Number(e.target.value));
+      if (element === null) {
+        return undefined;
+      }
+      element.addEventListener('change', onChange);
+      return () => element.removeEventListener('change', onChange);
+    }, []);
     if (control.kind === 'switch') {
       return html`<label class="ctl ctl-switch" data-control=${control.key} data-tip=${tip}
         data-disabled=${control.disabled ? 'true' : 'false'}>
@@ -245,19 +258,13 @@
       drag === null ? control.text
         : control.key === 'radius' ? drag + ' 帧'
           : control.key === 'threshold' ? drag.toFixed(3) : drag + '%';
-    const release = (e) => {
-      if (drag !== null) {
-        send(Number(e.target.value));
-      }
-    };
     return html`<label class="ctl ctl-slider" data-control=${control.key} data-tip=${tip}
       data-disabled=${control.disabled ? 'true' : 'false'}>
       <span class="ctl-line">${control.label}
         <span class="ctl-value">${text}</span></span>
-      <input type="range" min=${control.min} max=${control.max} step=${control.step} value=${shown}
-        disabled=${control.disabled}
-        onInput=${(e) => setDrag(Number(e.target.value))}
-        onPointerUp=${release} onKeyUp=${release} />
+      <input type="range" ref=${input} min=${control.min} max=${control.max} step=${control.step}
+        value=${shown} disabled=${control.disabled}
+        onInput=${(e) => setDrag(Number(e.target.value))} />
     </label>`;
   }
 
@@ -279,8 +286,7 @@
             )}
           </div>`}
       ${card.controls.map(
-        (control) => html`<${Control} key=${control.key} control=${control} tip=${card.lock_tip}
-          serial=${serial} />`
+        (control) => html`<${Control} key=${control.key} control=${control} tip=${card.lock_tip} />`
       )}
       ${card.note === '' ? null : html`<span class="wrap muted note">${card.note}</span>`}
       ${card.missing.length === 0

@@ -26,13 +26,15 @@ sets a notice. An accepted value is set on a copy of the project with the matchi
 with no project, every setter is refused with a notice that clears when the task ends, so the
 end-of-task reread cannot drop an edit. `on_change` runs after every call.
 
-Advice (VIS-R4): with step 5 done, the VIS-R3 scores of the clip-range frames are computed by
+Advice (VIS-R4): with step 5 done, the VIS-R3 scores of the clip-range frames, in the order of
+step 4's `frames.csv` (the project's frame order, one small file, no footage scan), are computed by
 `score_fn(project_dir, files, radius)` (None when previews are missing) when a project opens, a
 task ends or the radius changes: on the scheduler's latest-only preview lane, or at once without a
 scheduler. A result for another project or radius is dropped. `state` passes `scores` on.
 """
 
 import copy
+import csv
 import json
 import math
 from collections.abc import Callable
@@ -122,6 +124,15 @@ def score_job(project_dir: Path, files: list[str], radius: int) -> list[float] |
     try:
         return [float(score) for score in score_previews(project_dir, frames, radius)]
     except (OSError, ValueError):
+        return None
+
+
+def frames_file_names(project_dir: Path) -> list[str] | None:
+    """The clip-range file names in project order from step 4's `frames.csv`; no footage scan."""
+    try:
+        with (project_dir / "frames.csv").open(encoding="utf-8", newline="") as f:
+            return [row["file"] for row in csv.DictReader(f)]
+    except (OSError, KeyError, ValueError):
         return None
 
 
@@ -342,9 +353,10 @@ class Session:
             return
         if not project.footage.is_dir():
             return
-        names = sorted(p.name for p in list_arw(project.footage))
-        if project.clip_range is not None:
-            names = names[project.clip_range[0] : project.clip_range[1] + 1]
+        names = frames_file_names(project_dir)
+        first, last = project.clip_range or (0, None)
+        if names is None or (last is not None and len(names) != last - first + 1):
+            return
         radius = project.deflicker.radius
         score_id = self._score_id
         if self.scheduler is None:

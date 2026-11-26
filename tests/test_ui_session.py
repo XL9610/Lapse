@@ -552,6 +552,12 @@ def done_project(session, steps=(4, 5, 6)):
     save(session.project_dir, session.project)
 
 
+def write_frames(project_dir, names):
+    """A step 4 `frames.csv` with the given file names in project order."""
+    rows = "".join(f"{i},{name}\n" for i, name in enumerate(names))
+    (project_dir / "frames.csv").write_text("position,file\n" + rows, encoding="utf-8")
+
+
 def step_states(session):
     return [s["state"] for s in session.state(CONFIG)["steps"]]
 
@@ -711,9 +717,7 @@ def test_controls_lock_while_a_step_runs_and_an_edit_after_it_survives(rig):
 
 
 def test_scores_are_computed_when_step_five_is_done_and_drive_the_advice(made, tmp_path):
-    footage = made[0]
-    for i in range(4):
-        (footage / f"F{i}.ARW").write_bytes(b"x")
+    write_frames(made[1], [f"F{i}.ARW" for i in range(4)])
     seen = []
 
     def score_fn(project_dir, files, radius):
@@ -736,7 +740,7 @@ def test_scores_are_computed_when_step_five_is_done_and_drive_the_advice(made, t
 
 
 def test_scores_are_computed_on_the_preview_lane_and_a_stale_result_is_dropped(made, tmp_path):
-    (made[0] / "F0.ARW").write_bytes(b"x")
+    write_frames(made[1], ["F0.ARW"])
     gate = threading.Event()
 
     def score_fn(project_dir, files, radius):
@@ -771,3 +775,36 @@ def test_score_job_returns_none_when_a_preview_is_missing(tmp_path):
     from lapse.ui_session import score_job
 
     assert score_job(tmp_path, ["A.ARW"], 7) is None
+
+
+def test_scores_follow_the_project_order_not_the_name_order(made, tmp_path):
+    """A counter rolling over 9999 -> 0001: the files are scored as shot, not as sorted."""
+    shot = ["DSC09998.ARW", "DSC09999.ARW", "DSC00001.ARW", "DSC00002.ARW"]
+    for name in sorted(shot):
+        (made[0] / name).write_bytes(b"x")
+    write_frames(made[1], shot)
+    seen = []
+
+    def score_fn(project_dir, files, radius):
+        seen.append(files)
+        return [0.01, 0.01, 0.09, 0.01]
+
+    session = Session(tmp_path / "recent.json", score_fn=score_fn)
+    assert session.open_dir(made[1])
+    session.project.clip_range = (10, 13)
+    done_project(session, (5,))
+    session.close()
+    assert session.open_dir(made[1])
+    assert seen == [shot]
+    assert session.state(CONFIG)["steps"][5]["advice"]["frames"] == [12]
+
+
+def test_scores_are_dropped_when_frames_csv_does_not_match_the_clip_range(made, tmp_path):
+    write_frames(made[1], ["A.ARW", "B.ARW"])
+    session = Session(tmp_path / "recent.json", score_fn=lambda *a: [0.5, 0.5])
+    assert session.open_dir(made[1])
+    session.project.clip_range = (0, 5)
+    done_project(session, (5,))
+    session.close()
+    assert session.open_dir(made[1])
+    assert session.scores is None

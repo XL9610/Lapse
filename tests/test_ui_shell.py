@@ -576,7 +576,7 @@ def controls_window(running=()):
     window = MainWindow()
     window.state_changed.emit(build_state(Project(footage=CONTROLS), CONFIGURED, running, name="p"))
     window.show()
-    read(app, window, 0 if not running else 1)
+    read(app, window, 0)
     return app, window
 
 
@@ -613,11 +613,11 @@ def test_cards_of_step_four_and_six_draw_the_controls_with_the_states_values():
 
 
 def test_running_state_disables_the_controls_and_the_tip_is_in_the_top_layer():
-    """Trace (step 5 running): every control of steps 4 and 6 has disabled True and the card's
-    lock_tip is LOCK_TIP, set as `data-tip` on each label wrapper. Selecting step 4, both inputs
-    are disabled and both wrappers carry LOCK_TIP. Hovering the second wrapper for 500 ms shows
-    `.tip` with LOCK_TIP, a child of `.layer` (parent class "lg layer", grandparent BODY) and
-    not inside `.card`."""
+    """Trace (step 5 running; step 1 stays 可用, which `controls_window` waits for): every control
+    of steps 4 and 6 has disabled True and the card's lock_tip is LOCK_TIP, set as `data-tip` on
+    each label wrapper. Selecting step 4, both inputs are disabled and both wrappers carry
+    LOCK_TIP. Hovering the second wrapper for 500 ms shows `.tip` with LOCK_TIP, a child of
+    `.layer` (parent class "lg layer", grandparent BODY) and not inside `.card`."""
     app, window = controls_window(running=(5,))
     evaluate(app, window, SELECT % 4)
     shown = read_controls(app, window)
@@ -639,7 +639,9 @@ def test_running_state_disables_the_controls_and_the_tip_is_in_the_top_layer():
 def test_slider_drag_sends_nothing_before_release_and_one_call_after():
     """Trace (default project, step 4 selected, slider at 100): three `input` events with values
     80, 60, 50 set the in-between value; the label text reads "强度50%" and `calls` is still
-    empty. A `pointerup` then sends once: the bridge slot runs `window.set_level_strength(50.0)`
+    empty. A new state pushed mid-drag (the same default project, value 100) changes nothing: the
+    text still reads "强度50%" and `calls` is empty. A native `change` event (what the browser
+    fires on release) then sends once: the bridge slot runs `window.set_level_strength(50.0)`
     after QTimer.singleShot(0), so `calls == [("level_strength", 50.0)]`. The mocked window method
     does not push a state, so nothing else changes."""
     app, window = controls_window()
@@ -656,11 +658,14 @@ def test_slider_drag_sends_nothing_before_release_and_one_call_after():
     evaluate(app, window, drag)
     shown = read_controls(app, window)
     assert shown[1]["text"] == "强度50%" and calls == []
+    window.state_changed.emit(build_state(Project(footage=CONTROLS), CONFIGURED, (), name="p"))
+    shown = read_controls(app, window)
+    assert shown[1]["text"] == "强度50%" and shown[1]["value"] == "50" and calls == []
     evaluate(
         app,
         window,
         "document.querySelector('[data-control=level_strength] input')"
-        ".dispatchEvent(new PointerEvent('pointerup', {bubbles: true}))",
+        ".dispatchEvent(new Event('change', {bubbles: true}))",
     )
     wait(app, 0.5)
     assert calls == [("level_strength", 50.0)]
