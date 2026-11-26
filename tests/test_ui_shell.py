@@ -423,7 +423,7 @@ def test_card_follows_the_selected_step_and_its_button_calls_the_bridge():
     words = ("已完成", "可用", "可用", "过期", "运行中", "未配置", "可用")
     window.state_changed.emit(card_state(words))
     window.show()
-    read(app, window, 3)
+    read(app, window, 2)
     wait(app, 0.5)
     shown = read_card(app, window)
     assert shown["title"] == "1 · 步骤1" and shown["button"]
@@ -505,4 +505,46 @@ def test_notice_paints_above_the_card():
         )
     )
     assert got["zLayer"] > got["zCard"] and got["layerAfterCard"]
+    window.close()
+
+
+def test_long_notice_stays_between_the_sidebar_and_the_card_and_the_button_works():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    calls: list = []
+    window.run_step = lambda step: calls.append(step)
+    state = card_state(("已完成", "可用", "可用", "可用", "可用", "可用", "可用"))
+    state["notice"] = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.0)
+    got = json.loads(
+        evaluate(
+            app,
+            window,
+            "(() => { const box = (s) => { const r = document.querySelector(s)"
+            ".getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };"
+            " return JSON.stringify({notice: box('.notice'), card: box('.card'),"
+            " side: box('.side')}); })()",
+        )
+    )
+
+    def apart(a, b):
+        return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+
+    assert apart(got["notice"], got["card"]) and apart(got["notice"], got["side"])
+    assert got["side"][2] <= got["notice"][0] and got["notice"][2] <= got["card"][0]
+    hit = evaluate(
+        app,
+        window,
+        "(() => { const b = document.querySelector('.card button'); const r ="
+        " b.getBoundingClientRect(); const e = document.elementFromPoint("
+        "(r.left + r.right) / 2, (r.top + r.bottom) / 2); e.click(); return b.contains(e); })()",
+    )
+    wait(app, 0.3)
+    assert hit is True and calls == [1]
     window.close()

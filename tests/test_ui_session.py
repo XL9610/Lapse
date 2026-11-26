@@ -10,9 +10,10 @@ import time
 import pytest
 
 from lapse import guard, lock, recent
+from lapse.core.workflow import Status
 from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
-from lapse.project import create, save
+from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import OPENER_NAMES, Session
 
@@ -412,3 +413,82 @@ def test_step_one_runs_headless_steps_one_and_two(made, tmp_path, monkeypatch):
     )
     check_ready(options)  # steps 1 and 2 are done: no NotReady
     session.close()
+
+
+def test_cancelled_rerun_of_a_completed_step_goes_back_to_available(rig):
+    session = rig.session
+    previews = session.project_dir / "preview"
+    previews.mkdir(exist_ok=True)
+    for n in range(10):
+        guard.write_bytes(previews / f"{n:04d}.jpg", b"x")
+    for step in (1, 2, 3, 4, 5):
+        session.project.workflow.complete(step)
+    save(session.project_dir, session.project)
+    assert session.state(CONFIG)["steps"][4]["state"] == "已完成"
+    original = rig.work
+
+    def work(job, context):
+        try:
+            original(job, context)
+        finally:
+            for n in range(4):  # the re-run removed some previews before it stopped
+                (previews / f"{n:04d}.jpg").unlink()
+
+    session.work = work
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    assert session.cancel_step(5)
+    rig.settle()
+    state = session.state(CONFIG)
+    assert [s["state"] for s in state["steps"][:6]] == ["已完成"] * 4 + ["可用", "可用"]
+    assert state["steps"][4]["card"]["button"]["label"] == "运行"
+    assert {"text": "已有 6 张预览", "muted": False} in state["steps"][4]["card"]["facts"]
+    assert open_project(session.project_dir).project.workflow.status(5) is Status.NOT_DONE
+
+
+def test_running_refusal_notice_clears_when_the_task_ends_but_a_failure_stays(made, tmp_path, rig):
+    session = rig.session
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    assert not session.open_dir(tmp_path / "elsewhere")
+    assert "正在运行" in session.notice
+    assert session.cancel_step(5)
+    rig.settle()
+    assert session.notice is None
+    # finishing clears it too
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    assert not session.open_dir(tmp_path / "elsewhere")
+    rig.release.set()
+    rig.settle()
+    assert session.notice is None
+
+    def failing(job, context):
+        raise ValueError("boom")
+
+    session.work = failing
+    assert session.run_step(1)
+    rig.settle()
+    assert session.notice == "步骤 1 失败：boom"
+
+
+def test_a_failed_run_keeps_its_own_notice_over_a_refusal(made, tmp_path):
+    rig = Rig(tmp_path)
+    started = threading.Event()
+
+    def failing(job, context):
+        started.set()
+        while not rig.release.is_set():
+            time.sleep(0.01)
+        raise ValueError("boom")
+
+    rig.session.work = failing
+    assert rig.session.open_dir(made[1])
+    assert rig.session.run_step(1)
+    assert started.wait(5)
+    assert not rig.session.open_dir(tmp_path / "elsewhere")
+    rig.release.set()
+    rig.settle()
+    assert rig.session.notice == "步骤 1 失败：boom"
+    rig.session.close()
+    rig.scheduler.shutdown()

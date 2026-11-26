@@ -28,10 +28,11 @@ from lapse import guard, lock, recent
 from lapse.core.frames import list_arw, load_folder, read_tags
 from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project, from_dict
+from lapse.core.workflow import Status, StepRecord
 from lapse.guard import init
 from lapse.headless import RunCancelledError, RunOptions, check_options, check_ready, run_headless
 from lapse.lightcraft import LightCraftConfig, edit_in_lightcraft, lightcraft_config
-from lapse.project import PROJECT_FILE, create, open_project
+from lapse.project import PROJECT_FILE, create, open_project, save
 from lapse.recent import save as save_recent
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import STEP_NAMES, build_state
@@ -111,6 +112,8 @@ class Session:
         self.percent: int | None = None
         self._task: TaskHandle | None = None
         self._run_id = 0
+        self._cancelled = False
+        self._refusal: str | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
         self.project: Project | None = None
@@ -151,7 +154,9 @@ class Session:
         if self.running is None:
             return False
         name = STEP_NAMES[self.running - 1]
-        self.notice = f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目"
+        self.notice = self._refusal = (
+            f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目"
+        )
         return True
 
     def _take(self, project_dir: Path, footage: Path) -> bool:
@@ -226,6 +231,7 @@ class Session:
             self.work(job, context)
         except Exception as error:
             if context.cancelled() or isinstance(error, RunCancelledError | guard.RunCancelled):
+                context.publish(("cancelled", None))
                 raise
             context.publish(("failed", str(error)))
             raise
@@ -240,6 +246,8 @@ class Session:
             self.percent = partial
         elif partial[0] == "failed":
             self.notice = f"步骤 {self.running} 失败：{partial[1]}"
+        elif partial[0] == "cancelled":
+            self._cancelled = True
         else:
             self._end()
             return
@@ -247,9 +255,17 @@ class Session:
             self.on_change()
 
     def _end(self) -> None:
+        step, cancelled = self.running, self._cancelled
+        if self.notice is not None and self.notice == self._refusal:
+            self.notice = None
         self.running = self._task = self.percent = None
+        self._cancelled = False
         self._run_id += 1
         self._reread()
+        if cancelled and self.project is not None and self.project_dir is not None:
+            if self.project.workflow.status(step) is Status.DONE:
+                self.project.workflow.steps[step] = StepRecord()  # UI-R2: back to 可用
+                save(self.project_dir, self.project)
         if self.on_change is not None:
             self.on_change()
 

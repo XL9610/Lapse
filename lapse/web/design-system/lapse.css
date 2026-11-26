@@ -529,6 +529,15 @@ body {
   left: calc(12px + 70.625%);
 }
 
+/* With a step card open (UI-R11): between the sidebar's right edge (12px + 41.25%) and the card's
+   left edge (24px + 300px from the right), centred there, wrapping, 8px clear of both. */
+.notice.aside {
+  left: calc(70.625% - 156px);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(58.75% - 352px);
+}
+
 .lg .notice .text {
   white-space: normal;
 }

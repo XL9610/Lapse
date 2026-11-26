@@ -133,9 +133,9 @@
     return tip;
   }
 
-  function Notice({ text, beside, tip }) {
+  function Notice({ text, beside, aside, tip }) {
     return ReactDOM.createPortal(
-      html`<div class=${beside ? "glass notice beside" : "glass notice"} role="alert">
+      html`<div class=${aside ? "glass notice aside" : beside ? "glass notice beside" : "glass notice"} role="alert">
         <span class="text">${text}</span>
         <button class="close" aria-label="关闭" data-tip=${tip} onClick=${() => call('dismiss_notice')}>
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
@@ -301,6 +301,7 @@
         </div>
       </div>
       ${current.notice === null ? null : html`<${Notice} text=${current.notice} beside=${!noProject}
+        aside=${shown !== undefined && !!shown.card}
         tip=${current.tips.controls.close_notice} />`}
       ${tip === null ? null : html`<${Tip} text=${tip.text} rect=${tip.rect} />`}
       ${noProject
