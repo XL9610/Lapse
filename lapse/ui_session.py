@@ -112,7 +112,6 @@ class Session:
         self.percent: int | None = None
         self._task: TaskHandle | None = None
         self._run_id = 0
-        self._cancelled = False
         self._refusal: str | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
@@ -231,12 +230,22 @@ class Session:
             self.work(job, context)
         except Exception as error:
             if context.cancelled() or isinstance(error, RunCancelledError | guard.RunCancelled):
-                context.publish(("cancelled", None))
+                self._reset_cancelled(job)
                 raise
             context.publish(("failed", str(error)))
             raise
         finally:
             context.publish(("ended", None))
+
+    def _reset_cancelled(self, job: StepJob) -> None:
+        """UI-R2: a cancelled re-run of a completed step goes back to 可用, whether the user
+        cancelled or the window closed. Step 3 deletes nothing, so a finished one stays finished."""
+        if job.step == 3:
+            return
+        project = open_project(job.project_dir).project
+        if project.workflow.status(job.step) is Status.DONE:
+            project.workflow.steps[job.step] = StepRecord()
+            save(job.project_dir, project)
 
     def _partial(self, run_id: int, partial: Any) -> None:
         """On the UI thread: a progress percent, a failure text or the end of the task."""
@@ -246,8 +255,6 @@ class Session:
             self.percent = partial
         elif partial[0] == "failed":
             self.notice = f"步骤 {self.running} 失败：{partial[1]}"
-        elif partial[0] == "cancelled":
-            self._cancelled = True
         else:
             self._end()
             return
@@ -255,17 +262,11 @@ class Session:
             self.on_change()
 
     def _end(self) -> None:
-        step, cancelled = self.running, self._cancelled
         if self.notice is not None and self.notice == self._refusal:
             self.notice = None
         self.running = self._task = self.percent = None
-        self._cancelled = False
         self._run_id += 1
         self._reread()
-        if cancelled and self.project is not None and self.project_dir is not None:
-            if self.project.workflow.status(step) is Status.DONE:
-                self.project.workflow.steps[step] = StepRecord()  # UI-R2: back to 可用
-                save(self.project_dir, self.project)
         if self.on_change is not None:
             self.on_change()
 

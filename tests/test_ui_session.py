@@ -446,6 +446,54 @@ def test_cancelled_rerun_of_a_completed_step_goes_back_to_available(rig):
     assert open_project(session.project_dir).project.workflow.status(5) is Status.NOT_DONE
 
 
+def test_closing_during_a_rerun_resets_the_step_and_reopening_shows_it(rig):
+    session = rig.session
+    project_dir = session.project_dir
+    previews = project_dir / "preview"
+    previews.mkdir(exist_ok=True)
+    for n in range(10):
+        guard.write_bytes(previews / f"{n:04d}.jpg", b"x")
+    for step in (1, 2, 3, 4, 5):
+        session.project.workflow.complete(step)
+    save(project_dir, session.project)
+    original = rig.work
+
+    def work(job, context):
+        try:
+            original(job, context)
+        finally:
+            for n in range(4):
+                (previews / f"{n:04d}.jpg").unlink()
+
+    session.work = work
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    session.close()
+    assert session.open_dir(project_dir)
+    state = session.state(CONFIG)
+    assert state["steps"][4]["state"] == "可用"
+    assert {"text": "已有 6 张预览", "muted": False} in state["steps"][4]["card"]["facts"]
+    assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE
+
+
+def test_cancelled_or_closed_step_three_stays_completed(rig):
+    session = rig.session
+    project_dir = session.project_dir
+    for step in (1, 2, 3):
+        session.project.workflow.complete(step)
+    save(project_dir, session.project)
+    assert session.run_step(3)
+    assert rig.started.wait(5)
+    assert session.cancel_step(3)
+    rig.settle()
+    assert session.state(CONFIG)["steps"][2]["state"] == "已完成"
+    rig.started.clear()
+    assert session.run_step(3)
+    assert rig.started.wait(5)
+    session.close()
+    assert open_project(project_dir).project.workflow.status(3) is Status.DONE
+
+
 def test_running_refusal_notice_clears_when_the_task_ends_but_a_failure_stays(made, tmp_path, rig):
     session = rig.session
     assert session.run_step(5)
