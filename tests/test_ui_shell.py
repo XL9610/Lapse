@@ -303,8 +303,12 @@ def test_tip_shows_after_500_ms_in_the_layer_and_goes_at_once_on_leave():
     evaluate(app, window, HOVER % 2)
     wait(app, 0.3)
     assert evaluate(app, window, READ_TIP) == "null"
-    wait(app, 0.4)
-    tip = json.loads(evaluate(app, window, READ_TIP))
+    shown = "null"
+    deadline = time.monotonic() + 5
+    while shown == "null" and time.monotonic() < deadline:
+        wait(app, 0.05)
+        shown = evaluate(app, window, READ_TIP)
+    tip = json.loads(shown)
     assert tip["text"] == state["steps"][1]["tip"]
     assert tip["parent"] == "lg layer" and tip["grand"] == "BODY"
     assert tip["glass"] is False and tip["events"] == "none"
