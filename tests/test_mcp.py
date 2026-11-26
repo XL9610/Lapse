@@ -60,6 +60,7 @@ class Bench:
             "RIG_HOLD": str(self.hold),
             "RIG_PIDS": str(self.pids),
             "LAPSE_LIGHTCRAFT_CLI": str(self.tmp / "lightcraft-cli"),
+            "PYTHONUTF8": "1",
         }
         if portrait:
             env["RIG_PORTRAIT"] = "1"
@@ -392,6 +393,20 @@ def test_ac9_idle_status_equals_cli_json_and_changes_nothing(bench, capsys):
     for key in ("steps", "clip_range", "keyframes", "output"):
         assert status[key] == cli[key]
     assert status["running"] is False and status["progress"] is None
+
+
+def test_server_streams_are_utf8_under_a_legacy_io_encoding():
+    text = "素材目录不存在"
+    code = (
+        f"import sys; sys.path.insert(0, {str(ROOT)!r});"
+        " from lapse.mcp_server import _use_utf8_streams; _use_utf8_streams();"
+        f" print({text!r}, file=sys.stderr)"
+    )
+    env = {**os.environ, "PYTHONIOENCODING": "gbk", "PYTHONUTF8": "0"}
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, check=True)
+    assert not text.isascii()
+    assert done.stderr.decode("utf-8").strip() == text
+    assert done.stderr == (text + os.linesep).encode("utf-8")
 
 
 def test_ac7_stdout_is_only_json_rpc_during_a_full_run(bench):

@@ -18,6 +18,7 @@ import asyncio
 import csv
 import json
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -438,12 +439,20 @@ def _work(
     active.finished.set()
 
 
+def _use_utf8_streams() -> None:
+    """Write stdout and stderr as UTF-8 whatever the system code page is."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+
 def serve(
     reader: Callable[..., Any] = read_tags,
     decoder: Callable[..., Any] = decode_frame,
     runner: Callable[..., Any] = guard.run,
 ) -> None:
     """Serve over stdio until the client closes it; then cancel an active run and wait for it."""
+    _use_utf8_streams()
     state = _State()
     server = build_server(state, reader, decoder, runner)
 
