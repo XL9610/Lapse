@@ -55,7 +55,7 @@ ABOUT = (
     "读回关键帧的调色参数，在关键帧之间过渡，并自动平滑曝光",
     "用每帧参数渲染小图，得到渲染后亮度曲线",
     "按渲染后亮度去掉残余闪动；有帧超过阈值时建议运行",
-    "渲染并导出最终的视频或图片序列。打开导出对话框",
+    "第 7 步：渲染导出。打开导出对话框",
 )
 NOT_NEEDED_WHY = {6: "没有帧超过阈值"}
 TIPS = {
@@ -112,9 +112,11 @@ def _step_state(
     return "可用", ""
 
 
-def _tip(step: int, state: str, detail: str, percent: int | None) -> str:
+def _tip(step: int, state: str, detail: str, percent: int | None, *, no_project: bool) -> str:
     """The step's tip: what it does, then why it is in this state (UI-R12)."""
-    if state == "运行中":
+    if no_project and step == 7:
+        why = "不可用：先打开一个项目"
+    elif state == "运行中":
         why = "运行中" if percent is None else f"运行中 {percent}%"
     elif state == "已完成":
         why = state
@@ -166,7 +168,7 @@ def build_state(
                 "state": state,
                 "detail": detail,
                 "progress": percent,
-                "tip": _tip(step, state, detail, percent),
+                "tip": _tip(step, state, detail, percent, no_project=project is None),
             }
         )
     info = None

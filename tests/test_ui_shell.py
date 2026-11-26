@@ -324,6 +324,28 @@ def test_tip_shows_after_500_ms_in_the_layer_and_goes_at_once_on_leave():
     window.close()
 
 
+def test_showing_tip_follows_the_targets_new_tip_after_a_state_push():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = with_project(sample(("可用",) * 7))
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.5)
+    evaluate(app, window, HOVER % 2)
+    wait(app, 0.7)
+    assert json.loads(evaluate(app, window, READ_TIP))["text"] == state["steps"][1]["tip"]
+    pushed = with_project(sample(("可用",) * 7))
+    pushed["steps"][1]["tip"] = "步骤2做什么\n已完成"
+    window.state_changed.emit(pushed)
+    wait(app, 0.3)
+    assert json.loads(evaluate(app, window, READ_TIP))["text"] == "步骤2做什么\n已完成"
+    window.close()
+
+
 def test_running_step_without_percent_says_running_and_steps_have_no_title():
     from PySide6.QtWidgets import QApplication
 

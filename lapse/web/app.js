@@ -98,6 +98,7 @@
         }
       };
       const out = (e) => {
+        // Moving onto another element is handled by pointerover; only leaving the window hides here.
         if (e.relatedTarget === null) {
           hide();
         }
@@ -116,12 +117,17 @@
         window.removeEventListener('blur', hide);
       };
     }, []);
-    // The state removed or re-labelled the target: drop the card or the pending timer.
+    // The state removed the target (drop the card) or re-labelled it (the card follows its text).
     React.useEffect(() => {
-      if (target.current !== null && !target.current.isConnected) {
+      if (target.current === null) {
+        return;
+      }
+      if (!target.current.isConnected || !target.current.hasAttribute('data-tip')) {
         clearTimeout(timer.current);
         target.current = null;
         setTip(null);
+      } else if (tip !== null && target.current.getAttribute('data-tip') !== tip.text) {
+        setTip({ text: target.current.getAttribute('data-tip'), rect: target.current.getBoundingClientRect() });
       }
     });
     return tip;

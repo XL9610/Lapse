@@ -278,6 +278,9 @@ def test_every_step_has_a_two_line_tip_with_its_state_word():
         for step in state["steps"]:
             lines = step["tip"].split("\n")
             assert len(lines) == 2 and all(lines)
+            if state["project"] is None and step["step"] == 7:
+                assert lines[1] == "不可用：先打开一个项目"
+                continue
             assert step["state"] in lines[1] or (step["state"] == "可用" and "可以运行" in lines[1])
             seen.add(step["state"])
     assert seen == set(STATES)
@@ -324,3 +327,12 @@ def test_front_end_has_no_native_title_on_steps():
     step = js.split("function Step")[1].split("function App")[0]
     assert not re.search(r"^\s*title\s*[,:]", step, re.MULTILINE)
     assert js.count("createElement('div')") == 1
+
+
+def test_step_seven_tip_uses_the_design_wording_and_says_why_it_is_unavailable():
+    assert build_state(project(), CONFIGURED)["steps"][6]["tip"] == (
+        "第 7 步：渲染导出。打开导出对话框\n可以运行"
+    )
+    assert build_state(None, CONFIGURED)["steps"][6]["tip"] == (
+        "第 7 步：渲染导出。打开导出对话框\n不可用：先打开一个项目"
+    )
