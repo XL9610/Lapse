@@ -104,8 +104,16 @@ a{color:#ececea}a:hover{color:#ffffff}
     </div>
   </sc-if>
 
+  <!-- ===== GLASS: "project in use" notice (UI-R13): top centre of the preview area, of the window when no project is open ===== -->
+  <sc-if value="{{showNotice}}" hint-placeholder-val="{{false}}">
+    <div class="glass" role="alert" style="position: absolute; left: {{noticeLeft}}; top: 160px; transform: translateX(-50%); z-index: 15; max-width: 640px; display: flex; align-items: center; gap: 12px; padding: 0 8px 0 18px; height: 48px; box-sizing: border-box; border-radius: 16px; font-size: 13px; line-height: 18px">
+      <span>该项目正被 命令行 使用（进程 4242）</span>
+      <button onClick="{{closeNotice}}" aria-label="关闭" data-tip="关闭" style="width: 32px; height: 32px; border: none; border-radius: 50%; background: transparent; color: inherit; display: grid; place-items: center; cursor: pointer"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"></path></svg></button>
+    </div>
+  </sc-if>
+
   <!-- ===== GLASS: toolbar ===== -->
-  <div class="glass" style="position: absolute; left: 12px; right: 12px; top: 12px; height: 88px; border-radius: 28px; box-sizing: border-box; padding: 0 12px 0 26px; display: flex; align-items: center; gap: 28px">
+  <div class="glass" style="position: absolute; left: 12px; right: 12px; top: 12px; height: 88px; z-index: 20; border-radius: 28px; box-sizing: border-box; padding: 0 12px 0 26px; display: flex; align-items: center; gap: 28px">
     <sc-if value="{{hasProject}}" hint-placeholder-val="{{true}}">
       <div style="flex-shrink: 0; position: relative">
         <button class="name" onClick="{{toggleMenu}}" aria-haspopup="menu" aria-expanded="{{menuOpen}}" data-tip="项目菜单：新建、打开、最近项目" style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 5px 10px; margin: 0 -10px; border: none; border-radius: 12px; background: transparent; cursor: pointer; text-align: left">
@@ -400,7 +408,7 @@ a{color:#ececea}a:hover{color:#ffffff}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"hasProject":{"editor":"boolean","default":true,"section":"状态"},"lightcraftConfigured":{"editor":"boolean","default":true,"section":"状态"},"$preview":{"width":1600,"height":1000}}'>
+<script type="text/x-dc" data-dc-script data-props='{"hasProject":{"editor":"boolean","default":true,"section":"状态"},"lightcraftConfigured":{"editor":"boolean","default":true,"section":"状态"},"projectInUse":{"editor":"boolean","default":false,"section":"状态"},"$preview":{"width":1600,"height":1000}}'>
 class Component extends DCLogic {
   constructor(props) {
     super(props);
@@ -715,6 +723,9 @@ class Component extends DCLogic {
 
     return {
       hasProject, noProject,
+      showNotice: (this.props.projectInUse ?? false) && !s.noticeClosed,
+      noticeLeft: noProject ? '50%' : '1142px',
+      closeNotice: () => this.setState({ noticeClosed: true }),
       steps,
       menuOpen: s.menuOpen,
       toggleMenu: () => this.setState({ menuOpen: !s.menuOpen }),
