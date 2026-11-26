@@ -204,13 +204,14 @@ body {
 .lbl {
   font-size: 13px;
   color: var(--text-label);
+  transition: color 180ms ease-out;
 }
 
 .step {
   padding: 0 8px;
   margin: 0 -8px;
   border-radius: 10px;
-  transition: background-color 180ms ease-out;
+  transition: background-color 120ms ease-out;
 }
 
 .step:hover {

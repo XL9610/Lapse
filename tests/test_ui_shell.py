@@ -252,10 +252,14 @@ def test_clicking_a_step_only_selects_it_and_running_keeps_its_ring():
     window.state_changed.emit(with_project(sample(words)))
     window.show()
     read(app, window, 0)
+    wait(app, 0.5)
+    amber = [d for d in dots(app, window) if d["step"] == 4][0]["bg"]
     evaluate(app, window, "document.querySelector('[data-step=\"4\"]').click()")
     wait(app, 0.5)
     chosen = [d["step"] for d in dots(app, window) if d["selected"] == "true"]
     assert chosen == [4]
+    stale = [d for d in dots(app, window) if d["step"] == 4][0]
+    assert stale["bg"] != amber and stale["label"].startswith("过期 · ")
     evaluate(app, window, "document.querySelector('[data-step=\"2\"]').click()")
     wait(app, 0.5)
     running = [d for d in dots(app, window) if d["step"] == 2][0]
