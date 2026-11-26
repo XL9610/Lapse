@@ -370,3 +370,181 @@ def test_running_step_without_percent_says_running_and_steps_have_no_title():
     )
     assert got == ["运行中", False, "ellipsis"]
     window.close()
+
+
+def card_state(words: tuple[str, ...], pill: dict | None = None) -> dict:
+    """A project state whose steps carry cards, as `lapse.ui_state` builds them."""
+    state = with_project(sample(words))
+    for step in state["steps"][:6]:
+        n, word = step["step"], step["state"]
+        button = None
+        if n != 2 and word != "未配置":
+            label = "取消" if word == "运行中" else "重跑" if word in ("过期", "已完成") else "运行"
+            action = "cancel" if word == "运行中" else "run"
+            button = {"label": label, "action": action, "style": "filled"}
+        detail = "关键帧有改动、调色有改动" if n == 4 else step["detail"]
+        step["card"] = {
+            "title": f"{n} · 步骤{n}",
+            "status": word + (f" · {detail}" if word in ("过期", "未配置") else ""),
+            "facts": [{"text": f"事实{n}", "muted": False}],
+            "note": "需要在 .env.local 里设置：" if word == "未配置" else "",
+            "missing": ["VAR_A", "VAR_B"] if word == "未配置" else [],
+            "button": button,
+        }
+    state["stale_pill"] = pill
+    return state
+
+
+READ_CARD = (
+    "(() => { const c = document.querySelector('.card'); if (c === null) return 'null';"
+    " const r = c.getBoundingClientRect(); const bar = document.querySelector('.bar');"
+    " return JSON.stringify({text: c.textContent, right: window.innerWidth - r.right, top: r.top,"
+    " inLayer: c.closest('.layer') !== null, inBar: c.closest('.bar') !== null,"
+    " button: c.querySelector('button') !== null, zCard: getComputedStyle(c).zIndex,"
+    " zBar: getComputedStyle(bar).zIndex, title: c.querySelector('.card-title').textContent}); })()"
+)
+
+
+def read_card(app, window) -> dict | None:
+    got = evaluate(app, window, READ_CARD)
+    return None if got in (None, "null") else json.loads(got)
+
+
+def test_card_follows_the_selected_step_and_its_button_calls_the_bridge():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    calls: list = []
+    window.run_step = lambda step: calls.append(("run", step))
+    window.cancel_step = lambda step: calls.append(("cancel", step))
+    words = ("已完成", "可用", "可用", "过期", "运行中", "未配置", "可用")
+    window.state_changed.emit(card_state(words))
+    window.show()
+    read(app, window, 2)
+    wait(app, 0.5)
+    shown = read_card(app, window)
+    assert shown["title"] == "1 · 步骤1" and shown["button"]
+    assert 20 <= shown["right"] <= 28 and not shown["inLayer"] and not shown["inBar"]
+    assert int(shown["zBar"]) > int(shown["zCard"])
+    click = "document.querySelector('[data-step=\"%d\"]').click()"
+    evaluate(app, window, click % 4)
+    wait(app, 0.3)
+    stale = read_card(app, window)
+    assert stale["title"] == "4 · 步骤4" and "过期 · 关键帧有改动、调色有改动" in stale["text"]
+    assert calls == []
+    evaluate(app, window, click % 2)
+    wait(app, 0.3)
+    assert not read_card(app, window)["button"]
+    evaluate(app, window, click % 6)
+    wait(app, 0.3)
+    missing = read_card(app, window)
+    assert not missing["button"] and "VAR_A" in missing["text"] and "VAR_B" in missing["text"]
+    evaluate(app, window, click % 4)
+    wait(app, 0.3)
+    evaluate(app, window, "document.querySelector('.card button').click()")
+    evaluate(app, window, click % 5)
+    wait(app, 0.3)
+    evaluate(app, window, "document.querySelector('.card button').click()")
+    wait(app, 0.5)
+    assert calls == [("run", 4), ("cancel", 5)]
+    window.close()
+
+
+def test_step_seven_and_no_project_have_no_card_and_the_pill_reruns_its_step():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    calls: list = []
+    window.run_step = lambda step: calls.append(step)
+    window.state_changed.emit(sample(("可用",) * 7))
+    window.show()
+    wait(app, 0.5)
+    assert read_card(app, window) is None
+    pill = {"step": 5, "text": "过期 · 关键帧有改动"}
+    window.state_changed.emit(
+        card_state(("可用", "可用", "可用", "可用", "过期", "可用", "可用"), pill)
+    )
+    wait(app, 0.5)
+    evaluate(app, window, "document.querySelector('.pill').click()")
+    evaluate(app, window, "document.querySelector('[data-step=\"5\"]').click()")
+    wait(app, 0.3)
+    evaluate(app, window, "document.querySelector('.card button').click()")
+    wait(app, 0.5)
+    assert calls == [5, 5]
+    window.close()
+
+
+def test_notice_paints_above_the_card():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = card_state(("已完成", "可用", "可用", "可用", "可用", "可用", "可用"))
+    state["notice"] = "该项目正被 命令行 使用（进程 4242）"
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.0)
+    got = json.loads(
+        evaluate(
+            app,
+            window,
+            "(() => { const n = document.querySelector('.notice');"
+            " const c = document.querySelector('.card');"
+            " const layer = n.closest('.layer');"
+            " return JSON.stringify({zLayer: Number(getComputedStyle(layer).zIndex),"
+            " zCard: Number(getComputedStyle(c).zIndex),"
+            " layerAfterCard: !!(c.compareDocumentPosition(layer) & 4)}); })()",
+        )
+    )
+    assert got["zLayer"] > got["zCard"] and got["layerAfterCard"]
+    window.close()
+
+
+def test_long_notice_stays_between_the_sidebar_and_the_card_and_the_button_works():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    calls: list = []
+    window.run_step = lambda step: calls.append(step)
+    state = card_state(("已完成", "可用", "可用", "可用", "可用", "可用", "可用"))
+    state["notice"] = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.0)
+    got = json.loads(
+        evaluate(
+            app,
+            window,
+            "(() => { const box = (s) => { const r = document.querySelector(s)"
+            ".getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };"
+            " return JSON.stringify({notice: box('.notice'), card: box('.card'),"
+            " side: box('.side')}); })()",
+        )
+    )
+
+    def apart(a, b):
+        return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+
+    assert apart(got["notice"], got["card"]) and apart(got["notice"], got["side"])
+    assert got["side"][2] <= got["notice"][0] and got["notice"][2] <= got["card"][0]
+    hit = evaluate(
+        app,
+        window,
+        "(() => { const b = document.querySelector('.card button'); const r ="
+        " b.getBoundingClientRect(); const e = document.elementFromPoint("
+        "(r.left + r.right) / 2, (r.top + r.bottom) / 2); e.click(); return b.contains(e); })()",
+    )
+    wait(app, 0.3)
+    assert hit is True and calls == [1]
+    window.close()

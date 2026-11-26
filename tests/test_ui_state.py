@@ -1,5 +1,6 @@
 """UI-AC9: the Qt-free UI state and the front-end files (UI-R1, UI-R1a, UI-R2, UI-R7)."""
 
+import json
 import re
 import subprocess
 import sys
@@ -336,3 +337,109 @@ def test_step_seven_tip_uses_the_design_wording_and_says_why_it_is_unavailable()
     assert build_state(None, CONFIGURED)["steps"][6]["tip"] == (
         "第 7 步：渲染导出。打开导出对话框\n不可用：先打开一个项目"
     )
+
+
+def card(state, step):
+    return state["steps"][step - 1].get("card")
+
+
+def with_state(word: str) -> dict:
+    """A state whose steps 1, 3, 4, 5, 6 are all in `word` (2 and 7 follow their own rules)."""
+    p = project()
+    config = CONFIGURED
+    running: set[int] = set()
+    if word == "运行中":
+        running = {1, 3, 4, 5, 6}
+    elif word == "未配置":
+        config = UNCONFIGURED
+    elif word in ("已完成", "过期"):
+        for step in range(1, 7):
+            p.workflow.complete(step)
+        if word == "过期":
+            p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    elif word == "不需要":
+        for step in range(1, 7):
+            p.workflow.mark_not_needed(step)
+    return build_state(p, config, running, name="p", frame_count=10)
+
+
+def test_card_button_follows_the_step_state():
+    labels = {"可用": "运行", "运行中": "取消", "已完成": "重跑", "过期": "重跑", "不需要": "运行"}
+    for word, label in labels.items():
+        state = with_state(word)
+        for step in (1, 3, 4, 5, 6):
+            got = card(state, step)["button"]
+            if step == 3 and word != "运行中":
+                assert got["label"] == "在 LightCraft 中打开" and got["action"] == "run"
+            else:
+                assert got["label"] == label
+            assert got["action"] == ("cancel" if word == "运行中" else "run")
+            outline = word in ("不需要", "运行中")
+            assert got["style"] == ("outline" if outline else "filled")
+
+
+def test_unconfigured_cards_list_the_variables_and_have_no_button():
+    state = with_state("未配置")
+    for step in (3, 4, 5):
+        got = card(state, step)
+        assert got["button"] is None
+        assert got["missing"] == ["LAPSE_LIGHTCRAFT_CLI", "LAPSE_LIGHTCRAFT_APP"]
+        assert got["status"] == "未配置 · LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"
+    for step in (1, 6):
+        assert card(state, step)["missing"] == []
+        assert card(state, step)["button"] is not None
+
+
+def test_step_two_has_no_button_and_step_seven_no_card():
+    for word in STATES:
+        state = with_state(word)
+        assert card(state, 2)["button"] is None
+        assert card(state, 2)["missing"] == []
+        assert "card" not in state["steps"][6]
+
+
+def test_stale_card_shows_every_reason_and_no_banned_word():
+    p = project()
+    for step in range(1, 7):
+        p.workflow.complete(step)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    p.workflow.set_input(Change.LEVEL, (True, 50.0))
+    state = build_state(p, CONFIGURED)
+    assert card(state, 4)["status"] == "过期 · 关键帧有改动、亮度平滑设置有改动"
+    text = json.dumps([s.get("card") for s in state["steps"]], ensure_ascii=False)
+    for word in STATES:
+        text += json.dumps(with_state(word), ensure_ascii=False)
+    assert not any(word in text for word in BANNED)
+
+
+def test_card_facts_come_from_the_project():
+    p = project(keyframes={"a": {}, "b": {}})
+    state = build_state(p, CONFIGURED, frame_count=1062, previews=0)
+    texts = lambda step: [f["text"] for f in card(state, step)["facts"]]  # noqa: E731
+    assert texts(1) == ["素材文件夹", "footage", "footage", "1062 张 ARW"]
+    assert texts(2)[0] == "2 个关键帧"
+    assert "2 个关键帧" in texts(3)[0]
+    assert texts(5) == ["还没有预览"]
+    assert texts(4) == texts(6) == []
+    state = build_state(p, CONFIGURED, previews=40)
+    assert [f["text"] for f in card(state, 5)["facts"]] == ["已有 40 张预览"]
+
+
+def test_running_card_shows_progress_and_state_json_is_stable():
+    state = build_state(project(), CONFIGURED, {5}, progress={5: 30})
+    assert card(state, 5)["status"] == "运行中 30%"
+    assert state_json(state) == state_json(
+        build_state(project(), CONFIGURED, {5}, progress={5: 30})
+    )
+
+
+def test_stale_pill_follows_the_source_and_the_step():
+    p = project()
+    for step in range(1, 7):
+        p.workflow.complete(step)
+    assert build_state(p, CONFIGURED, source="visual")["stale_pill"] is None
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    pill = build_state(p, CONFIGURED, source="visual")["stale_pill"]
+    assert pill == {"step": 5, "text": "过期 · 关键帧有改动"}
+    assert build_state(p, CONFIGURED, source="deflick")["stale_pill"]["step"] == 6
+    assert build_state(p, CONFIGURED)["stale_pill"] is None
