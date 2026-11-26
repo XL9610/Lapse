@@ -25,6 +25,10 @@ def cli(monkeypatch):
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", "/opt/lightcraft/lightcraft")
 
 
+def _dup(existing, name):
+    return {"existing": existing, "path": f"X:\\footage\\{name}", "reason": "path"}
+
+
 def _import(imported, duplicates, **extra):
     result = {"imported": imported, "duplicates": duplicates, "failed": [], "scanned": 3}
     result |= {"sidecars": 0} | extra
@@ -61,7 +65,7 @@ def _assert_call_shapes(runner):
 
 
 def test_reset_only_imported(cli, tmp_path):
-    runner = Runner({"library.import": _import([1, 2], [3])})
+    runner = Runner({"library.import": _import([1, 2], [_dup(3, "A0003.ARW")])})
     got = import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
     assert got.imported == (1, 2) and got.duplicates == (3,)
     resets = runner.calls_of("develop.reset")
@@ -75,10 +79,58 @@ def test_reset_only_imported(cli, tmp_path):
 
 
 def test_no_reset_when_nothing_imported(cli, tmp_path):
-    runner = Runner({"library.import": _import([], [3])})
+    runner = Runner({"library.import": _import([], [_dup(3, "A0003.ARW")])})
     got = import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
     assert got.imported == ()
     assert runner.commands() == ["library.import"]
+
+
+def test_all_duplicates_reply_resets_nothing(cli, tmp_path):
+    reply = {
+        "ok": True,
+        "result": {
+            "duplicates": [_dup(1, "A0001.ARW"), _dup(2, "A0002.ARW")],
+            "failed": [],
+            "imported": [],
+            "scanned": 2,
+            "sidecars": 0,
+        },
+    }
+    runner = Runner({"library.import": reply})
+    got = import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
+    assert got.state == "ok" and got.imported == () and got.duplicates == (1, 2)
+    assert runner.calls_of("develop.reset") == []
+    assert got.xmp_notice is None
+
+
+def test_mixed_reply_resets_only_the_imported(cli, tmp_path):
+    warnings = [{"code": "cameraProfile"}, {"code": "unmappedXmp"}]
+    env = _import([2], [_dup(1, "A0001.ARW")], warnings=warnings)
+    runner = Runner({"library.import": env})
+    got = import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
+    assert got.imported == (2,) and got.duplicates == (1,)
+    assert [w["code"] for w in got.warnings] == ["cameraProfile", "unmappedXmp"]
+    resets = runner.calls_of("develop.reset")
+    assert len(resets) == 1 and json.loads(resets[0][0][5]) == {"ids": [2]}
+    assert got.xmp_notice is not None
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        3,
+        "x",
+        {},
+        {"existing": "1", "path": "p", "reason": "path"},
+        {"existing": 1, "reason": "path"},
+        {"existing": 1, "path": "p"},
+    ],
+)
+def test_bad_duplicate_items_are_rejected(cli, tmp_path, item):
+    runner = Runner({"library.import": _import([], [item])})
+    with pytest.raises(LightCraftFormatError, match=r"library\.import.*duplicates"):
+        import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
+    assert "develop.reset" not in runner.commands()
 
 
 def test_recorded_fixture_parses(cli, fixtures_dir, tmp_path):

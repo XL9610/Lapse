@@ -410,9 +410,17 @@ def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any
     _check_fields(command, "result.", result, set(_IMPORT_FIELDS), {"warnings"})
     for name, kind in _IMPORT_FIELDS.items():
         _expect(command, f"result.{name}", result[name], kind)
-    for name in ("imported", "duplicates"):
-        for index, value in enumerate(result[name]):
-            _expect(command, f"result.{name}[{index}]", value, int)
+    for index, value in enumerate(result["imported"]):
+        _expect(command, f"result.imported[{index}]", value, int)
+    existing_ids = []
+    for index, item in enumerate(result["duplicates"]):
+        prefix = f"result.duplicates[{index}]"
+        _expect(command, prefix, item, dict)
+        for name, kind in (("existing", int), ("path", str), ("reason", str)):
+            if name not in item:
+                raise LightCraftFormatError(f"{command}: {prefix}.{name} 缺失")
+            _expect(command, f"{prefix}.{name}", item[name], kind)
+        existing_ids.append(item["existing"])
     warnings = result.get("warnings", [])
     _expect(command, "result.warnings", warnings, list)
     for index, warning in enumerate(warnings):
@@ -420,7 +428,7 @@ def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any
         if "code" not in warning:
             raise LightCraftFormatError(f"{command}: result.warnings[{index}].code 缺失")
         _expect(command, f"result.warnings[{index}].code", warning["code"], str)
-    return result["imported"], result["duplicates"], warnings
+    return result["imported"], existing_ids, warnings
 
 
 def _count_xmp(paths: list[PathArg]) -> int:
