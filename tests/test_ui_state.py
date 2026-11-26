@@ -8,6 +8,7 @@ from pathlib import Path
 from lapse.core.project import Project
 from lapse.core.workflow import Change
 from lapse.lightcraft import LightCraftConfig
+from lapse.lock import refusal_message
 from lapse.ui_state import STATES, build_state, state_json
 
 WEB = Path(__file__).resolve().parent.parent / "lapse" / "web"
@@ -47,7 +48,13 @@ def test_complete_state_for_several_situations():
         check_complete(state)
     assert build_state(None, CONFIGURED)["project"] is None
     info = build_state(opened, CONFIGURED, name="p", frame_count=100)["project"]
-    assert info == {"name": "p", "footage": "footage", "frame_count": 100, "clip_range": [3, 90]}
+    assert info == {
+        "name": "p",
+        "footage": "footage",
+        "frame_count": 100,
+        "clip_range": [3, 90],
+        "caption": "88 帧 · 剪辑 0003–0090",
+    }
 
 
 def test_equal_inputs_give_identical_text():
@@ -70,6 +77,34 @@ def test_no_project_states():
         "可用",
         "可用",
     ]
+
+
+def test_recent_is_capped_at_eight_newest_first():
+    paths = [f"/p/project{n}" for n in range(12)]
+    entries = build_state(None, CONFIGURED, recent=paths)["recent"]
+    assert [e["path"] for e in entries] == paths[:8]
+    assert [e["name"] for e in entries] == [f"project{n}" for n in range(8)]
+    assert build_state(None, CONFIGURED)["recent"] == []
+
+
+def test_notice_is_the_refusal_message_or_none():
+    assert build_state(None, CONFIGURED)["notice"] is None
+    text = refusal_message(4242, "cli")
+    state = build_state(None, CONFIGURED, notice=text)
+    assert state["notice"] == "该项目正被 cli 使用（进程 4242）"
+    assert state["project"] is None
+
+
+def test_caption_uses_absolute_four_digit_frames():
+    def caption(clip, count):
+        state = build_state(project(clip_range=clip), CONFIGURED, frame_count=count)
+        return state["project"]["caption"]
+
+    assert caption((17, 1061), 1200) == "1045 帧 · 剪辑 0017–1061"
+    assert caption((3, 9), 20) == "7 帧 · 剪辑 0003–0009"
+    assert caption(None, 20) == "20 帧"
+    assert caption((3, 9), None) == ""
+    assert build_state(None, CONFIGURED)["project"] is None
 
 
 def test_all_six_states():

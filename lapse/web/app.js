@@ -5,36 +5,114 @@
   let apply = null;
   let pending = null;
 
-  function infoLine(project) {
-    const parts = [project.name, project.footage];
-    if (project.frame_count !== null) {
-      let frames = project.frame_count + ' 帧';
-      if (project.clip_range !== null) {
-        frames += '（剪辑 ' + project.clip_range[0] + '–' + project.clip_range[1] + '）';
-      }
-      parts.push(frames);
+  let bridge = null;
+  const call = (name, ...args) => {
+    if (bridge !== null) {
+      bridge[name](...args);
     }
-    return parts.join(' · ');
+  };
+
+  // Menus and the notice live in a layer on <body>, a sibling of #root: never inside a glass
+  // container, so no backdrop-filter layer can cover them (UI-R12).
+  const layer = document.createElement('div');
+  layer.className = 'lg layer';
+  document.body.appendChild(layer);
+
+  function Chevron() {
+    return html`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
+      stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3 4.5 6 7.5 9 4.5"></path>
+    </svg>`;
   }
 
-  function Header({ project }) {
+  function Menu({ anchor, recent, onClose }) {
+    const rect = anchor.getBoundingClientRect();
+    const pick = (action) => () => {
+      onClose();
+      action();
+    };
+    return ReactDOM.createPortal(
+      html`<div class="scrim" onMouseDown=${onClose}>
+        <div class="glass menu" role="menu" aria-label="项目"
+          style=${{ left: rect.left + 'px', top: rect.bottom + 8 + 'px' }}
+          onMouseDown=${(e) => e.stopPropagation()}>
+          <button class="mi" role="menuitem" onClick=${pick(() => call('new_project'))}>
+            <span class="grow">新建项目…</span><kbd class="kc">Ctrl</kbd><kbd class="kc">N</kbd>
+          </button>
+          <button class="mi" role="menuitem" onClick=${pick(() => call('open_project'))}>
+            <span class="grow">打开项目…</span><kbd class="kc">Ctrl</kbd><kbd class="kc">O</kbd>
+          </button>
+          <div class="sep"></div>
+          <div class="mh">最近项目</div>
+          ${recent.length === 0
+            ? html`<div class="empty">还没有最近项目</div>`
+            : recent.map(
+                (entry) => html`<button class="mi" role="menuitem" key=${entry.path}
+                  title=${entry.path} onClick=${pick(() => call('open_recent', entry.path))}>
+                  <span class="grow ellipsis">${entry.name}</span>
+                </button>`
+              )}
+        </div>
+      </div>`,
+      layer
+    );
+  }
+
+  function Notice({ text, beside }) {
+    return ReactDOM.createPortal(
+      html`<div class=${beside ? "glass notice beside" : "glass notice"} role="alert">
+        <span class="text">${text}</span>
+        <button class="close" aria-label="关闭" onClick=${() => call('dismiss_notice')}>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 3 9 9M9 3 3 9"></path>
+          </svg>
+        </button>
+      </div>`,
+      layer
+    );
+  }
+
+  function Header({ project, recent }) {
+    const [open, setOpen] = React.useState(false);
+    const anchor = React.useRef(null);
+    React.useEffect(() => {
+      if (!open) {
+        return undefined;
+      }
+      const onKey = (e) => {
+        if (e.key === 'Escape') {
+          setOpen(false);
+        }
+      };
+      document.addEventListener('keydown', onKey);
+      return () => document.removeEventListener('keydown', onKey);
+    }, [open]);
     if (project === null) {
       return html`<div class="head head-actions">
-        <button class="pill pill-light">新建项目</button>
-        <button class="pill pill-outline">打开项目</button>
+        <button class="pb" data-action="open" title="打开一个项目文件夹（Ctrl+O）"
+          onClick=${() => call('open_project')}>打开项目…</button>
+        <button class="sb" data-action="new" title="从素材文件夹新建项目（Ctrl+N）"
+          onClick=${() => call('new_project')}>新建项目…</button>
       </div>`;
     }
     return html`<div class="head">
-      <div class="title">${project.name}</div>
-      <div class="info">${infoLine(project)}</div>
+      <button class="name" ref=${anchor} aria-haspopup="menu" aria-expanded=${open}
+        onClick=${() => setOpen(!open)}>
+        <span class="title">${project.name} <${Chevron} /></span>
+        <span class="info">${project.caption}</span>
+      </button>
+      ${open
+        ? html`<${Menu} anchor=${anchor.current} recent=${recent} onClose=${() => setOpen(false)} />`
+        : null}
     </div>`;
   }
 
-  function Step({ step }) {
+  function Step({ step, disabled }) {
     const title = step.name + ' · ' + step.state + (step.detail ? ' · ' + step.detail : '');
     const common = { 'data-step': step.step, 'data-state': step.state, title, 'aria-label': title };
     if (step.step === 7) {
-      return html`<button class="export" ...${common}>${step.name}</button>`;
+      return html`<button class="export" disabled=${disabled} ...${common}>${step.name}</button>`;
     }
     return html`<button class="step" ...${common}>
       <span class="dot">${step.step}</span>
@@ -59,28 +137,55 @@
     if (current === null) {
       return null;
     }
+    const noProject = current.project === null;
+    const steps = noProject ? current.steps.filter((step) => step.step === 7) : current.steps;
     return html`<div class="stage lg">
       <div class="photo"></div>
+      ${noProject
+        ? html`<div class="none">
+            <div class="none-title">没有打开的项目</div>
+            <div class="none-hint">打开或新建一个项目开始 · <kbd class="kc">Ctrl</kbd>
+              <kbd class="kc">O</kbd> 打开 · <kbd class="kc">Ctrl</kbd> <kbd class="kc">N</kbd> 新建</div>
+          </div>`
+        : null}
       <div class="bar glass">
-        <${Header} project=${current.project} />
+        <${Header} project=${current.project} recent=${current.recent} />
         <span class="rule"></span>
         <div class="steps">
-          ${current.steps.map((step) => html`<${Step} key=${step.step} step=${step} />`)}
+          ${steps.map(
+            (step) => html`<${Step} key=${step.step} step=${step} disabled=${noProject} />`
+          )}
         </div>
       </div>
-      <div class="side glass"></div>
-      <div class="source clear"></div>
-      <div class="band">
-        <div class="clockrow"></div>
-        <div class="strip">
-          <div class="keys"></div>
-          <div class="curve"></div>
-          <div class="ribbon"></div>
-          <div class="ticks"></div>
-        </div>
-        <div class="tasks"></div>
-      </div>
+      ${current.notice === null ? null : html`<${Notice} text=${current.notice} beside=${!noProject} />`}
+      ${noProject
+        ? null
+        : html`<div class="side glass"></div>
+        <div class="source clear"></div>
+        <div class="band">
+          <div class="clockrow"></div>
+          <div class="strip">
+            <div class="keys"></div>
+            <div class="curve"></div>
+            <div class="ribbon"></div>
+            <div class="ticks"></div>
+          </div>
+          <div class="tasks"></div>
+        </div>`}
     </div>`;
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'o')) {
+      e.preventDefault();
+      call(e.key.toLowerCase() === 'n' ? 'new_project' : 'open_project');
+    }
+  });
+
+  if (typeof QWebChannel !== 'undefined') {
+    new QWebChannel(qt.webChannelTransport, (channel) => {
+      bridge = channel.objects.bridge;
+    });
   }
 
   window.lapse = {

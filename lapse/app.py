@@ -5,7 +5,13 @@ only for the `ui` command. The page is a pure function of the JSON state: `MainW
 the whole state (`lapse.ui_state.state_json`) to `window.lapse.setState` and is the single path
 for state, wired to `state_changed`. A state pushed before the page has loaded is kept and sent
 when loading finishes. The web view uses an off-the-record profile, so Qt writes no cache or
-cookie file; the shell opens no project and does not call `guard.init`.
+cookie file.
+
+The page talks back through a QWebChannel object `bridge` (`Bridge`): new, open, open a recent
+entry and dismiss the notice. The folder dialogs live here; the open flow, the project lock
+(opener `ui`) and the recent list are `lapse.ui_session.Session`, which calls `guard.init` when
+a project opens and releases the lock on window close and exit. After every action the whole
+state is pushed again; the page keeps no state of its own.
 """
 
 import json
@@ -13,23 +19,66 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QUrl, Signal
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+from PySide6.QtCore import QObject, QResource, QTimer, QUrl, Signal, Slot
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import (
+    QWebEnginePage,
+    QWebEngineProfile,
+    QWebEngineScript,
+    QWebEngineSettings,
+)
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 
 from lapse.lightcraft import lightcraft_config
-from lapse.ui_state import build_state, state_json
+from lapse.ui_session import Session
+from lapse.ui_state import state_json
 
 INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 WINDOW_SIZE = (1600, 1000)
 
 
+def _channel_script() -> QWebEngineScript:
+    """Qt's own `qwebchannel.js` (from its resources, no network), injected before the page."""
+    resource = QResource(":/qtwebchannel/qwebchannel.js")
+    script = QWebEngineScript()
+    script.setName("qwebchannel")
+    script.setSourceCode(bytes(resource.uncompressedData().data()).decode("utf-8"))
+    script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+    script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+    return script
+
+
+class Bridge(QObject):
+    """What the page may ask for; each call runs the dialog or the flow, then pushes the state."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(window)
+        self._window = window
+
+    @Slot()
+    def new_project(self) -> None:
+        QTimer.singleShot(0, self._window.new_project)
+
+    @Slot()
+    def open_project(self) -> None:
+        QTimer.singleShot(0, self._window.open_project)
+
+    @Slot(str)
+    def open_recent(self, path: str) -> None:
+        QTimer.singleShot(0, lambda: self._window.open_path(path))
+
+    @Slot()
+    def dismiss_notice(self) -> None:
+        QTimer.singleShot(0, self._window.dismiss_notice)
+
+
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
 
-    def __init__(self) -> None:
+    def __init__(self, session: Session | None = None) -> None:
         super().__init__()
+        self.session = Session() if session is None else session
         self.setWindowTitle("Lapse")
         self.resize(*WINDOW_SIZE)
         self._profile = QWebEngineProfile(QApplication.instance())
@@ -37,6 +86,10 @@ class MainWindow(QMainWindow):
         self._page.settings().setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True
         )
+        self._page.scripts().insert(_channel_script())
+        self._channel = QWebChannel(self)
+        self._channel.registerObject("bridge", Bridge(self))
+        self._page.setWebChannel(self._channel)
         self.view = QWebEngineView(self)
         self.view.setPage(self._page)
         self.setCentralWidget(self.view)
@@ -52,6 +105,35 @@ class MainWindow(QMainWindow):
         if self._loaded:
             self._send()
 
+    def refresh(self) -> None:
+        self.state_changed.emit(self.session.state(lightcraft_config()))
+
+    def new_project(self) -> None:
+        footage = QFileDialog.getExistingDirectory(self, "选择素材文件夹")
+        if footage:
+            project_dir = QFileDialog.getExistingDirectory(self, "选择项目文件夹")
+            if project_dir:
+                self.session.create(footage, project_dir)
+        self.refresh()
+
+    def open_project(self) -> None:
+        project_dir = QFileDialog.getExistingDirectory(self, "选择项目文件夹")
+        if project_dir:
+            self.session.open_dir(project_dir)
+            self.refresh()
+
+    def open_path(self, path: str) -> None:
+        self.session.open_dir(path)
+        self.refresh()
+
+    def dismiss_notice(self) -> None:
+        self.session.dismiss()
+        self.refresh()
+
+    def closeEvent(self, event) -> None:
+        self.session.close()
+        super().closeEvent(event)
+
     def _send(self) -> None:
         self._page.runJavaScript(f"window.lapse.setState({json.dumps(self._text)})")
 
@@ -64,6 +146,10 @@ class MainWindow(QMainWindow):
 def run_ui() -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     window = MainWindow()
-    window.state_changed.emit(build_state(None, lightcraft_config()))
+    app.aboutToQuit.connect(window.session.close)
+    window.refresh()
     window.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        window.session.close()
