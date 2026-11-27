@@ -162,7 +162,8 @@ def _fit_channel(values: np.ndarray, reference: np.ndarray, strength: float) -> 
     fitted = np.clip(identity + _smooth(offset, weight), 0, 255)
     used = np.flatnonzero(weight > 0)
     if len(used):
-        fitted = np.interp(identity, used, _isotonic(fitted[used], weight[used]))
+        correction = _isotonic(fitted[used], weight[used]) - used
+        fitted = np.clip(identity + np.interp(identity, used, correction), 0, 255)
     else:
         fitted = identity.copy()
     fitted[0] = np.clip(fitted[1] - 1, 0, 255)
@@ -176,8 +177,8 @@ def fit_lut(window: Sequence[np.ndarray], k: int, strength: float = DEFAULT_STRE
     ``window`` holds the frames ``window_bounds`` gives for the frame, as 8-bit RGB arrays.
     Step 4: levels 0 and 255 take no part; the others are smoothed with a 9-level mean
     weighted by pixel count, then made non-decreasing by a pixel-count-weighted isotonic
-    regression (levels without pixels are interpolated). Levels 0 and 255 copy the
-    corrections of levels 1 and 254.
+    regression (the correction of levels without pixels is interpolated and held flat past
+    the outermost ones). Levels 0 and 255 copy the corrections of levels 1 and 254.
     """
     stack = np.stack([np.asarray(f, np.uint8) for f in window])
     if stack.ndim != 4 or stack.shape[3] != 3:

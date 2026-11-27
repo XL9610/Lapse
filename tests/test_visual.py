@@ -279,6 +279,17 @@ def test_levels_0_and_255_copy_the_correction_of_their_neighbour():
     assert lut[255] == pytest.approx(min(lut[254] + 1, 255))
 
 
+def test_levels_beyond_the_populated_range_keep_the_nearest_correction():
+    """VIS-R6 step 3-4: no pixels above or below the fitted levels keeps a flat correction."""
+    rng = np.random.default_rng(2)
+    values = rng.integers(20, 181, 60000).astype(np.uint8)
+    reference = values + 5.0
+    lut = _fit_channel(values, reference, 100.0)
+    for level in (0, 10, 190, 200, 230, 250):
+        assert lut[level] - level == pytest.approx(5, abs=0.5)
+    assert (np.diff(lut) >= 0).all()
+
+
 def test_smoothing_keeps_the_offset_without_pixels_and_isotonic_is_weighted():
     """VIS-R6 step 4: an empty window keeps its offset; 5 (w 1) then 3 (w 3) pool to 3.5."""
     offset = np.arange(256.0)
