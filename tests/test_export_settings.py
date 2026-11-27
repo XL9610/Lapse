@@ -111,3 +111,21 @@ def test_valid_update_makes_nothing_stale_and_round_trips():
     update_export_settings(p, size=(3840, 2160), crf=20, apply_deflicker=True, output="x.mp4")
     assert p.workflow.stale_steps() == set()
     assert from_dict(to_dict(p)).export == p.export
+
+
+def test_marks_and_tokens_round_trip_and_old_files_load():
+    p = make()
+    for step in range(1, 8):
+        p.workflow.complete(step)
+    p.workflow.reset_to_available(5)
+    back = from_dict(to_dict(p))
+    assert back.workflow == p.workflow
+    assert back.workflow.upstream_causes(6) == [5]
+    data = to_dict(p)
+    for key in ("runs", "exported"):
+        del data["workflow"][key]
+    for record in data["workflow"]["steps"].values():
+        record.pop("upstream", None)
+    old = from_dict(data).workflow
+    assert old.runs == {} and old.exported == {}
+    assert not old.is_stale(7)

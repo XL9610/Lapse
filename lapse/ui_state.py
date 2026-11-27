@@ -8,10 +8,16 @@ and no ASCII escaping, so equal inputs give byte-identical text. The stale rules
 Step states, in order of precedence: a step with a running task is 运行中; steps 3, 4 and 5 are
 未配置 while LightCraft is not configured (`detail` names the missing variables, e.g.
 "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"); otherwise the workflow decides: stale 过期
-(`detail` is the reasons in Chinese joined by "、", e.g. "关键帧有改动"), not needed 不需要, done
-已完成, anything else 可用. A running step also has `progress`, its percent or None. With no project
-open the workflow is an empty `Workflow()`, so step 1, 2, 6 and 7 are 可用 and steps 3 to 5 are 可用
-or 未配置 by the same rules.
+(`detail` is the reasons in Chinese joined by "、", e.g. "关键帧有改动"; a finished step whose
+earlier step was cancelled back to 可用 reads "<步骤名>没有跑完", and step 7, once exported, names
+the earliest of steps 4 to 6 that is "<步骤名>已过期", "没有跑完" or "重跑过"), not needed
+不需要, done 已完成, anything else 可用. A running step also has `progress`, its percent or None.
+With no project open the workflow is an empty `Workflow()`, so step 1, 2, 6 and 7 are 可用 and
+steps 3 to 5 are 可用 or 未配置 by the same rules.
+
+Step 7 has `rerun_text` (WF-R4), None when steps 4, 5 (and 6 while it is done) are done and not
+stale, else e.g. "重跑读回并过渡、视觉预览，然后导出": step names, no numbers, also the label of the
+"重跑并导出" button. The step 7 button itself stays clickable when 过期.
 
 Tip text (UI-R12) is state too, so the page computes nothing. Each step has `tip`: two lines joined
 by "\n", what the step does and then why it is in its state (the whole status label for 过期 and
@@ -59,7 +65,7 @@ from typing import Any
 
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.visual import flagged
-from lapse.core.workflow import Change, Status, Workflow
+from lapse.core.workflow import Change, Status, Workflow, export_check
 from lapse.headless import first_blocking_step
 from lapse.lightcraft import LightCraftConfig
 
@@ -92,6 +98,7 @@ ABOUT = (
     "按渲染后亮度去掉残余闪动；有帧超过阈值时建议运行",
     "第 7 步：渲染导出。打开导出对话框",
 )
+EXPORT_CAUSES = {"stale": "已过期", "unfinished": "没有跑完", "rerun": "重跑过"}
 NOT_NEEDED_WHY = {6: "没有帧超过阈值"}
 TIPS = {
     "columns": {
@@ -142,13 +149,25 @@ def _step_state(
     if step in LIGHTCRAFT_STEPS and not lightcraft.configured:
         return "未配置", "、".join(lightcraft.missing)
     if workflow.is_stale(step):
-        causes = workflow.stale_causes(step)
-        return "过期", "、".join(STALE_REASONS[cause] for cause in causes)
+        reasons = [STALE_REASONS[cause] for cause in workflow.stale_causes(step)]
+        reasons += [STEP_NAMES[s - 1] + "没有跑完" for s in workflow.upstream_causes(step)]
+        export = workflow.export_cause() if step == 7 else None
+        if export is not None:
+            reasons.append(STEP_NAMES[export[0] - 1] + EXPORT_CAUSES[export[1]])
+        return "过期", "、".join(dict.fromkeys(reasons))
     if workflow.status(step) is Status.NOT_NEEDED:
         return "不需要", ""
     if workflow.status(step) is Status.DONE:
         return "已完成", ""
     return "可用", ""
+
+
+def _rerun_text(workflow: Workflow) -> str | None:
+    """WF-R4: the steps to re-run before export by name, or None when nothing is needed."""
+    check = export_check(workflow, workflow.status(6) is Status.DONE)
+    if not check.rerun:
+        return None
+    return "重跑" + "、".join(STEP_NAMES[s - 1] for s in check.rerun) + "，然后导出"
 
 
 def _tip(
@@ -412,6 +431,7 @@ def build_state(
                 ),
             }
             | ({} if card is None else {"card": card})
+            | ({"rerun_text": _rerun_text(workflow)} if step == 7 else {})
         )
     info = None
     if project is not None:

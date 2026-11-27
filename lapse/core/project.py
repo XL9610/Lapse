@@ -117,8 +117,11 @@ def to_dict(project: Project) -> dict:
             "inputs": _encode_changes(workflow.inputs),
             "steps": {
                 str(step): {"status": record.status.name, "basis": _encode_changes(record.basis)}
+                | ({"upstream": list(record.upstream)} if record.upstream else {})
                 for step, record in workflow.steps.items()
             },
+            "runs": {str(step): count for step, count in workflow.runs.items()},
+            "exported": {str(step): token for step, token in workflow.exported.items()},
         },
     }
 
@@ -144,8 +147,14 @@ def from_dict(data: dict) -> Project:
         workflow=Workflow(
             inputs=_decode_changes(workflow["inputs"]),
             steps={
-                int(step): StepRecord(Status[record["status"]], _decode_changes(record["basis"]))
+                int(step): StepRecord(
+                    Status[record["status"]],
+                    _decode_changes(record["basis"]),
+                    tuple(record.get("upstream", ())),
+                )
                 for step, record in workflow["steps"].items()
             },
+            runs={int(step): n for step, n in workflow.get("runs", {}).items()},
+            exported={int(step): n for step, n in workflow.get("exported", {}).items()},
         ),
     )
