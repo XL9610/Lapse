@@ -104,9 +104,9 @@ a{color:#ececea}a:hover{color:#ffffff}
     </div>
   </sc-if>
 
-  <!-- ===== GLASS: "project in use" notice (UI-R13): top centre of the preview area, of the window when no project is open ===== -->
+  <!-- ===== GLASS: "project in use" notice (UI-R11): centred between the sidebar and the step card, never over the card; top centre of the window when no project is open ===== -->
   <sc-if value="{{showNotice}}" hint-placeholder-val="{{false}}">
-    <div class="glass" role="alert" style="position: absolute; left: {{noticeLeft}}; top: 160px; transform: translateX(-50%); z-index: 15; max-width: 640px; display: flex; align-items: center; gap: 12px; padding: 0 8px 0 18px; height: 48px; box-sizing: border-box; border-radius: 16px; font-size: 13px; line-height: 18px">
+    <div class="glass" role="alert" style="position: absolute; left: {{noticeLeft}}; top: 160px; transform: translateX(-50%); z-index: 15; width: max-content; max-width: {{noticeMaxW}}; display: flex; align-items: center; gap: 12px; padding: 6px 8px 6px 18px; min-height: 48px; box-sizing: border-box; border-radius: 16px; font-size: 13px; line-height: 18px">
       <span>该项目正被 命令行 使用（进程 4242）</span>
       <button onClick="{{closeNotice}}" aria-label="关闭" data-tip="关闭" style="width: 32px; height: 32px; border: none; border-radius: 50%; background: transparent; color: inherit; display: grid; place-items: center; cursor: pointer"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"></path></svg></button>
     </div>
@@ -724,7 +724,8 @@ class Component extends DCLogic {
     return {
       hasProject, noProject,
       showNotice: (this.props.projectInUse ?? false) && !s.noticeClosed,
-      noticeLeft: noProject ? '50%' : '1142px',
+      noticeLeft: noProject ? '50%' : '974px',
+      noticeMaxW: noProject ? '640px' : '588px',
       closeNotice: () => this.setState({ noticeClosed: true }),
       steps,
       menuOpen: s.menuOpen,
