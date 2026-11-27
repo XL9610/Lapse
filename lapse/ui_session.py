@@ -24,7 +24,9 @@ page is not trusted, so each checks type and range (bool and non-numbers refused
 sets a notice. An accepted value is set on a copy of the project with the matching WF-R3 input
 (`Change.LEVEL`, `Change.DEFLICKER_PARAMS`), saved, and only then taken. While a step runs, or
 with no project, every setter is refused with a notice that clears when the task ends, so the
-end-of-task reread cannot drop an edit. `on_change` runs after every call.
+end-of-task reread cannot drop an edit. A finished step that never recorded the input (a
+project from before it was recorded) takes the value before the change as its basis, so setting it
+back returns the step to 已完成 (WF-R2). `on_change` runs after every call.
 
 Advice (VIS-R4): with step 5 done, the VIS-R3 scores of the clip-range frames, in the order of
 step 4's `frames.csv` (the project's frame order, one small file, no footage scan), are computed by
@@ -397,8 +399,10 @@ class Session:
         if not valid:
             return self._settle(False, f"{setting}需要是{allowed}")
         copied = copy.deepcopy(self.project)
+        before = inputs(copied)
         if not apply(copied):
             return self._settle(True)
+        copied.workflow.adopt_unrecorded(change, before)
         copied.workflow.set_input(change, inputs(copied))
         try:
             save(self.project_dir, copied)

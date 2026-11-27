@@ -855,3 +855,95 @@ def test_scores_are_dropped_when_frames_csv_does_not_match_the_clip_range(made, 
     session.close()
     assert session.open_dir(made[1])
     assert session.scores is None
+
+
+# A setting changed back returns the step to 已完成 (WF-R2), also for a project whose steps never
+# recorded the input.
+REVERT = [
+    ("set_level_enabled", False, True, (3, 4, 5)),
+    ("set_level_strength", 50, 100, (3, 4, 5)),
+    ("set_deflicker_threshold", 0.05, 0.04, (5,)),
+    ("set_deflicker_radius", 9, 7, (5,)),
+    ("set_deflicker_strength", 80, 100, (5,)),
+]
+
+
+def legacy_project(session, record_level):
+    """Steps 4 to 6 finished before the inputs were recorded: their basis entries are None."""
+    workflow = session.project.workflow
+    if record_level:
+        workflow.set_input(Change.LEVEL, (True, 100.0))
+    for step in (4, 5, 6):
+        workflow.complete(step)
+    save(session.project_dir, session.project)
+
+
+def revert_project(session, legacy, level):
+    if not legacy:
+        done_project(session)
+    elif level:
+        legacy_project(session, record_level=False)
+    else:
+        legacy_project(session, record_level=True)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(("setter", "changed", "back", "stale"), REVERT)
+def test_setting_changed_back_returns_to_done(made, tmp_path, setter, changed, back, stale, legacy):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    revert_project(session, legacy, setter.startswith("set_level"))
+    assert step_states(session)[3:6] == ["已完成"] * 3
+    assert getattr(session, setter)(changed)
+    assert [n for n in range(3, 6) if step_states(session)[n] == "过期"] == list(stale)
+    again = Session(tmp_path / "recent2.json")
+    session.close()
+    assert again.open_dir(made[1])
+    assert getattr(again, setter)(back)
+    state = again.state(CONFIG)
+    assert step_states(again)[3:6] == ["已完成"] * 3
+    assert all("有改动" not in (state["steps"][n]["detail"] or "") for n in (3, 4, 5))
+    assert state["stale_pill"] is None
+    assert open_project(again.project_dir).project.workflow.stale_steps() == set()
+
+
+def test_legacy_deflicker_basis_is_adopted_not_stale(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    legacy_project(session, record_level=True)
+    assert session.set_deflicker_strength(80)
+    assert step_states(session)[5] == "过期"
+    assert session.state(CONFIG)["steps"][5]["detail"] == "去闪参数有改动"
+    assert session.set_deflicker_strength(100)
+    assert step_states(session)[5] == "已完成"
+
+
+def test_recorded_different_basis_stays_stale_after_a_setter_call(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    done_project(session)
+    workflow = session.project.workflow
+    workflow.steps[6].basis[Change.DEFLICKER_PARAMS] = (0.04, 7, 50.0)
+    save(session.project_dir, session.project)
+    assert step_states(session)[5] == "过期"
+    assert session.set_deflicker_radius(9)
+    assert session.set_deflicker_radius(7)
+    assert step_states(session)[5] == "过期"
+
+
+def test_basis_spelled_as_int_in_project_json_is_not_stale(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    done_project(session)
+    path = session.project_dir / "project.json"
+    text = path.read_text(encoding="utf-8")
+    assert "100.0" in text
+    session.close()
+    guard.init([made[0]])
+    guard.write_text(path, text.replace("100.0", "100"))
+    guard.reset()
+    reopened = Session(tmp_path / "recent2.json")
+    assert reopened.open_dir(made[1])
+    assert reopened.set_deflicker_strength(80)
+    assert reopened.set_deflicker_strength(100)
+    assert step_states(reopened)[3:6] == ["已完成"] * 3
