@@ -28,8 +28,9 @@ lines (`text`, `muted`); `note` is one more line of text; `missing` the variable
 中打开), style "outline" for 不需要 and 取消, "filled" otherwise. Step 2 and every 未配置 step
 have no button. A step 3 to 6 card whose earlier steps (those before the headless step it runs
 from, 3 for steps 3 and 4) are not done or are stale, by `headless.first_blocking_step` (the check
-of `run --from`), has no button and the note "需要先完成步骤 N 名称" (UI step name of the first
-blocker); 未配置 and 运行中 win over it, and the `stale_pill` of such a step is None.
+of `run --from`), has no button and the note "需要先完成步骤 N 名称" (the UI step whose button
+clears the first blocker: headless step 2 is UI step 1, 3 is UI step 4);
+未配置 and 运行中 win over it, and the `stale_pill` of such a step is None.
 Only facts the project or the caller knows are listed: the frame count of the scan, the keyframe
 count, and `previews`, the preview files on disk. The top-level `stale_pill` is
 `{"step", "text"}` when the preview `source` ("visual" or "deflick", None when the page has no
@@ -269,6 +270,14 @@ def _controls(
     return []
 
 
+def _ui_step(headless_step: int) -> int:
+    """The UI step whose run completes `headless_step` (2 is run by step 1, 3 by step 4)."""
+    for ui_step, (first, last) in HEADLESS_STEPS.items():
+        if first <= headless_step <= last:
+            return ui_step
+    return headless_step
+
+
 def _card(
     step: int,
     state: str,
@@ -386,7 +395,7 @@ def build_state(
             if project is not None and step >= 3:
                 from_step = 3 if step == 3 else HEADLESS_STEPS[step][0]
                 blocked = first_blocking_step(workflow, from_step)
-                blocker = None if blocked is None else blocked.step
+                blocker = None if blocked is None else _ui_step(blocked.step)
             card = _card(
                 step, state, detail, percent, lightcraft, facts, controls, advice, lock_tip, blocker
             )

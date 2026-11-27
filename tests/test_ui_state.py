@@ -606,8 +606,42 @@ def test_blocker_matches_check_ready(tmp_path):
                 note = card(state, step)["note"]
                 assert (expected is None) == (card(state, step)["button"] is not None)
                 if expected is not None:
-                    assert note.startswith(f"需要先完成步骤 {expected} ")
+                    ui_step = {2: 1, 3: 4}.get(expected, expected)
+                    assert note.startswith(f"需要先完成步骤 {ui_step} ")
     guard.reset()
+
+
+def test_blocker_names_the_ui_step_whose_button_clears_it():
+    state = build_state(done_through(1, 2), CONFIGURED)
+    assert card(state, 3)["button"]["label"] == "在 LightCraft 中打开"
+    assert card(state, 4)["button"]["label"] == "运行"
+    for step in (5, 6):
+        assert card(state, step)["button"] is None
+        assert card(state, step)["note"] == "需要先完成步骤 4 读回并过渡"
+    state = build_state(done_through(1), CONFIGURED)
+    for step in (3, 4):
+        assert card(state, step)["button"] is None
+        assert card(state, step)["note"] == "需要先完成步骤 1 打开文件夹"
+
+
+def test_stale_step_five_behind_a_fresh_step_four_keeps_its_button_and_pill():
+    p = done_through(1, 2, 3, 4, 5, 6)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    p.workflow.complete(3)
+    p.workflow.complete(4)
+    state = build_state(p, CONFIGURED, source="visual")
+    assert state["steps"][3]["state"] != "过期"
+    assert state["steps"][4]["state"] == "过期"
+    assert card(state, 5)["button"]["label"] == "重跑"
+    assert state["stale_pill"]["step"] == 5 and state["stale_pill"]["text"].startswith("过期")
+
+
+def test_deflicker_change_leaves_step_six_stale_with_a_rerun_button():
+    p = done_through(1, 2, 3, 4, 5, 6)
+    p.workflow.set_input(Change.DEFLICKER_PARAMS, (0.05, 7, 100.0))
+    state = build_state(p, CONFIGURED)
+    assert state["steps"][5]["state"] == "过期"
+    assert card(state, 6)["button"] == {"label": "重跑", "action": "run", "style": "filled"}
 
 
 def test_unconfigured_note_wins_over_the_blocked_note():
