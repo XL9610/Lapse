@@ -947,3 +947,15 @@ def test_basis_spelled_as_int_in_project_json_is_not_stale(made, tmp_path):
     assert reopened.set_deflicker_strength(80)
     assert reopened.set_deflicker_strength(100)
     assert step_states(reopened)[3:6] == ["已完成"] * 3
+
+
+def test_legacy_stale_deflicker_stays_stale_after_changing_and_back(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    legacy_project(session, record_level=True)
+    session.project.workflow.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 80.0))
+    save(session.project_dir, session.project)
+    assert step_states(session)[5] == "过期"
+    assert session.set_deflicker_strength(90)
+    assert session.set_deflicker_strength(80)
+    assert step_states(session)[5] == "过期"

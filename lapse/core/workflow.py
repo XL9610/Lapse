@@ -69,15 +69,16 @@ class Workflow:
     def adopt_unrecorded(self, change: Change, value: Any) -> None:
         """Fill a never-recorded input and the `None` basis of finished steps with `value`.
 
-        A finished step that shows no stale reason is in step with the settings in force, so
-        `value` (the setting before a change) is what it was built from. Recorded values stay.
+        An input never set means no finished step shows a stale reason for it, so `value` (the
+        setting before a change) is what they were built from. An input already set leaves
+        everything alone: a `None` basis there is a step that is stale and stays so.
         """
-        if self.inputs[change] is None:
-            self.inputs[change] = copy.deepcopy(value)
+        if self.inputs[change] is not None:
+            return
+        self.inputs[change] = copy.deepcopy(value)
         for record in self.steps.values():
-            if record.status is Status.DONE and change in record.basis:
-                if record.basis[change] is None:
-                    record.basis[change] = copy.deepcopy(value)
+            if record.status is Status.DONE and record.basis.get(change, 0) is None:
+                record.basis[change] = copy.deepcopy(value)
 
     def complete(self, step: int) -> None:
         basis = {c: copy.deepcopy(self.inputs[c]) for c in dependencies(step)}
