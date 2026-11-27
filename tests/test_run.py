@@ -300,6 +300,54 @@ def test_deflicker_run_records_the_parameter_basis_for_staleness(rig, tmp_path):
     assert project.workflow.stale_causes(6) == [Change.DEFLICKER_PARAMS]
 
 
+def old_record_project(tmp_path, **deflicker):
+    """A finished deflicker project rewritten as an old file: step 6 holds the three values.
+
+    The given settings replace the project's and the current input, as the app stores them.
+    """
+    path = tmp_path / "proj" / "project.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    old = {"$tuple": [0.04, 7, 100.0]}
+
+    def widen(node):
+        if isinstance(node, dict):
+            if node == {"$tuple": [7, 100.0]}:
+                return dict(old)
+            return {key: widen(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [widen(item) for item in node]
+        return node
+
+    data["workflow"] = widen(data["workflow"])
+    data["deflicker"].update(deflicker)
+    now = {"threshold": 0.04, "radius": 7, "strength": 100.0} | deflicker
+    data["workflow"]["inputs"][Change.DEFLICKER_PARAMS.name] = {
+        "$tuple": [now["threshold"], now["radius"], now["strength"]]
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert json.dumps(old) in json.dumps(data["workflow"]["steps"]["6"])
+
+
+def step_6_state(capsys, tmp_path):
+    capsys.readouterr()
+    assert entry.main(["status", str(tmp_path / "proj"), "--json"]) == 0
+    return json.loads(capsys.readouterr().out)["steps"][5]["state"]
+
+
+def test_threshold_change_on_an_old_record_keeps_step_6_done(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    old_record_project(tmp_path, threshold=0.06)
+    assert step_6_state(capsys, tmp_path) == "已完成"
+    assert go(rig, tmp_path, "--from", "7") == 0
+
+
+def test_radius_change_on_an_old_record_makes_step_6_stale(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    old_record_project(tmp_path, radius=9)
+    assert step_6_state(capsys, tmp_path) == "已过期"
+    refused(rig, tmp_path, capsys, "--from", "7", step=6, text="已过期")
+
+
 def test_jump_triggers_auto_and_lowers_score(rig, tmp_path):
     rig.jumps = {18: 30}
     assert go(rig, tmp_path) == 0

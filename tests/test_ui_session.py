@@ -964,7 +964,17 @@ def test_legacy_stale_deflicker_stays_stale_after_changing_and_back(made, tmp_pa
 def test_threshold_change_leaves_an_old_three_value_record_done(made, tmp_path):
     session = Session(tmp_path / "recent.json")
     assert session.open_dir(made[1])
-    done_project(session)
+    workflow = session.project.workflow
+    workflow.inputs[Change.LEVEL] = (True, 100.0)
+    workflow.inputs[Change.DEFLICKER_PARAMS] = (0.04, 7, 100.0)
+    for step in (4, 5, 6):
+        workflow.complete(step)
+    assert workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (0.04, 7, 100.0)
+    save(session.project_dir, session.project)
+    saved = json.loads((session.project_dir / "project.json").read_text(encoding="utf-8"))
+    triple = json.dumps({"$tuple": [0.04, 7, 100.0]})
+    assert json.dumps(saved["workflow"]["inputs"]).count(triple) == 1
+    assert json.dumps(saved["workflow"]["steps"]["6"]).count(triple) == 1
     session.close()
     again = Session(tmp_path / "recent2.json")
     assert again.open_dir(made[1])

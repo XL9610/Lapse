@@ -172,7 +172,7 @@ def test_stale_causes_compare_by_value_not_spelling():
     wf.complete(6)
     wf.set_input(Change.DEFLICKER_PARAMS, [0.04, 7, 100.0])
     assert wf.stale_causes(6) == []
-    for other in ([0.04, 8, 100.0], [0.04, 7, 99.0], [0.04, 7]):
+    for other in ([0.04, 8, 100.0], [0.04, 7, 99.0], [0.04, 7], [7]):
         wf.set_input(Change.DEFLICKER_PARAMS, other)
         assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
 
