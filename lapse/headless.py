@@ -209,21 +209,34 @@ def check_ready(options: RunOptions) -> None:
         workflow = open_project(options.project).project.workflow
     except FileNotFoundError:
         raise NotReady(1, "not_run", f"需要先执行步骤 1 {STEP_NAMES[0]}: 项目还不存在") from None
-    for step in range(1, options.from_step):
-        if step == 6 and options.deflicker == "off":
+    blocked = first_blocking_step(workflow, options.from_step, options.deflicker)
+    if blocked is not None:
+        raise blocked
+
+
+def first_blocking_step(
+    workflow: Workflow, from_step: int, deflicker: str = "auto"
+) -> NotReady | None:
+    """The `NotReady` for the first step before `from_step` that is stale or not done, else None.
+
+    The one prerequisite check of `run --from` (`check_ready`) and of the UI's step cards.
+    """
+    for step in range(1, from_step):
+        if step == 6 and deflicker == "off":
             continue
         name = STEP_NAMES[step - 1]
         if workflow.is_stale(step):
-            raise NotReady(step, "stale_step", f"步骤 {step} {name} 已过期,需要先执行步骤 {step}")
-        if step == 6 and options.deflicker == "on" and workflow.status(6) is not Status.DONE:
-            raise NotReady(
+            return NotReady(step, "stale_step", f"步骤 {step} {name} 已过期,需要先执行步骤 {step}")
+        if step == 6 and deflicker == "on" and workflow.status(6) is not Status.DONE:
+            return NotReady(
                 6,
                 "bad_args",
                 f"步骤 6 {name} 没有可用的去闪结果,--deflicker on 无法生效;"
                 "请先执行 --from 6 --deflicker on",
             )
         if workflow.status(step) is Status.NOT_DONE:
-            raise NotReady(step, "not_run", f"需要先执行步骤 {step} {name}")
+            return NotReady(step, "not_run", f"需要先执行步骤 {step} {name}")
+    return None
 
 
 def _top(scores: np.ndarray, frames: list[FrameResult]) -> Top:
@@ -445,9 +458,7 @@ class _Run:
             self.folder, self.frames, self.folder / "deflicker", settings.radius, settings.strength
         )
         self.deflicker_ran = True
-        project.workflow.set_input(
-            Change.DEFLICKER_PARAMS, (settings.threshold, settings.radius, settings.strength)
-        )
+        project.workflow.set_input(Change.DEFLICKER_PARAMS, (settings.radius, settings.strength))
         project.workflow.complete(6)
         self.store()
         return (

@@ -276,6 +276,7 @@ def test_second_run_during_a_run_is_refused(rig):
 def test_cancel_returns_to_available_and_keeps_finished_output(rig):
     session = rig.session
     session.project.workflow.complete(1)
+    session.project.workflow.complete(2)
     save(session.project_dir, session.project)
     before = listing(session.project_dir)
     assert session.run_step(4)
@@ -286,7 +287,7 @@ def test_cancel_returns_to_available_and_keeps_finished_output(rig):
     state = session.state(CONFIG)
     assert [s["state"] for s in state["steps"]][:6] == [
         "已完成",
-        "可用",
+        "已完成",
         "可用",
         "可用",
         "可用",
@@ -599,9 +600,9 @@ def done_project(session, steps=(4, 5, 6)):
     save(session.project_dir, session.project)
 
 
-def write_frames(project_dir, names):
-    """A step 4 `frames.csv` with the given file names in project order."""
-    rows = "".join(f"{i},{name}\n" for i, name in enumerate(names))
+def write_frames(project_dir, names, first=0):
+    """A step 4 `frames.csv` with the given file names in project order, positions from `first`."""
+    rows = "".join(f"{first + i},{name}\n" for i, name in enumerate(names))
     (project_dir / "frames.csv").write_text("position,file\n" + rows, encoding="utf-8")
 
 
@@ -631,14 +632,14 @@ BAD = [
     ("set_level_strength", BAD_NUMBERS),
     ("set_deflicker_strength", BAD_NUMBERS),
     ("set_deflicker_radius", [0, 16, 7.5, True, "7", None, float("nan")]),
-    ("set_deflicker_threshold", [0, 0.004, 0.11, True, "0.05", None, float("nan")]),
+    ("set_deflicker_threshold", [0, 0.004, 0.21, True, "0.05", None, float("nan")]),
     ("set_level_enabled", [1, 0, "on", None]),
 ]
 GOOD = [
     ("set_level_strength", [0, 100, 37]),
     ("set_deflicker_strength", [0, 100, 37.5]),
     ("set_deflicker_radius", [1, 15]),
-    ("set_deflicker_threshold", [0.005, 0.1]),
+    ("set_deflicker_threshold", [0.005, 0.2]),
     ("set_level_enabled", [False]),
 ]
 
@@ -675,13 +676,14 @@ def test_boundary_values_are_accepted(made, tmp_path, setter, values):
 def test_level_change_makes_four_five_six_stale_and_back_again(made, tmp_path):
     session = Session(tmp_path / "recent.json")
     assert session.open_dir(made[1])
-    done_project(session)
+    done_project(session, (1, 2, 3, 4, 5, 6))
     assert step_states(session)[3:6] == ["已完成"] * 3
     assert session.set_level_strength(50)
     state = session.state(CONFIG)
     assert step_states(session)[3:6] == ["过期"] * 3
     assert all(state["steps"][n]["detail"] == "亮度平滑设置有改动" for n in (3, 4, 5))
-    assert all(state["steps"][n]["card"]["button"]["label"] == "重跑" for n in (3, 4, 5))
+    assert state["steps"][3]["card"]["button"]["label"] == "重跑"
+    assert all(state["steps"][n]["card"]["button"] is None for n in (4, 5))
     assert open_project(session.project_dir).project.level.strength == 50.0
     assert session.set_level_strength(100)
     assert step_states(session)[3:6] == ["已完成"] * 3
@@ -697,7 +699,7 @@ def test_deflicker_change_makes_only_step_six_stale(made, tmp_path):
     assert open_project(session.project_dir).project.deflicker.radius == 9
     assert session.set_deflicker_radius(7)
     assert session.set_deflicker_threshold(0.05)
-    assert step_states(session)[5] == "过期"
+    assert step_states(session)[5] == "已完成"
 
 
 def test_steps_never_completed_do_not_become_stale(made, tmp_path):
@@ -829,7 +831,7 @@ def test_scores_follow_the_project_order_not_the_name_order(made, tmp_path):
     shot = ["DSC09998.ARW", "DSC09999.ARW", "DSC00001.ARW", "DSC00002.ARW"]
     for name in sorted(shot):
         (made[0] / name).write_bytes(b"x")
-    write_frames(made[1], shot)
+    write_frames(made[1], shot, first=10)
     seen = []
 
     def score_fn(project_dir, files, radius):
@@ -855,3 +857,219 @@ def test_scores_are_dropped_when_frames_csv_does_not_match_the_clip_range(made, 
     session.close()
     assert session.open_dir(made[1])
     assert session.scores is None
+
+
+def test_threshold_accepts_the_bounds_up_to_point_two(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    for value in (0.2, 0.005):
+        assert session.set_deflicker_threshold(value) is True
+    before = (session.project_dir / "project.json").read_bytes()
+    for value in (0.21, 0.004, True, "0.1"):
+        assert session.set_deflicker_threshold(value) is False
+        assert "0.005 到 0.2 之间的数" in session.notice
+    assert (session.project_dir / "project.json").read_bytes() == before
+    slider = session.state(CONFIG)["steps"][5]["card"]["controls"][0]
+    assert slider["key"] == "threshold" and slider["max"] == 0.2
+
+
+def test_advice_frames_are_the_positions_of_frames_csv(made, tmp_path):
+    names = ["A.ARW", "B.ARW", "C.ARW", "D.ARW"]
+    for name in names:
+        (made[0] / name).write_bytes(b"x")
+    (made[1] / "frames.csv").write_text(
+        "position,file\n"
+        + "".join(f"{p},{n}\n" for p, n in zip((10, 11, 14, 15), names, strict=True)),
+        encoding="utf-8",
+    )
+    session = Session(tmp_path / "recent.json", score_fn=lambda *a: [0.01, 0.09, 0.01, 0.09])
+    assert session.open_dir(made[1])
+    session.project.clip_range = (10, 13)
+    done_project(session, (5,))
+    session.close()
+    assert session.open_dir(made[1])
+    assert session.state(CONFIG)["steps"][5]["advice"]["frames"] == [11, 15]
+
+
+def test_no_advice_while_step_five_is_stale_in_the_session(made, tmp_path):
+    write_frames(made[1], ["A.ARW", "B.ARW"])
+    session = Session(tmp_path / "recent.json", score_fn=lambda *a: [0.01, 0.5])
+    assert session.open_dir(made[1])
+    session.project.clip_range = (0, 1)
+    done_project(session, (5,))
+    session.close()
+    assert session.open_dir(made[1])
+    assert session.state(CONFIG)["steps"][5]["advice"] is not None
+    assert session.set_level_strength(50)
+    assert session.state(CONFIG)["steps"][5]["advice"] is None
+
+
+# A setting changed back returns the step to 已完成 (WF-R2), also for a project whose steps never
+# recorded the input.
+REVERT = [
+    ("set_level_enabled", False, True, (3, 4, 5)),
+    ("set_level_strength", 50, 100, (3, 4, 5)),
+    ("set_deflicker_threshold", 0.05, 0.04, ()),
+    ("set_deflicker_radius", 9, 7, (5,)),
+    ("set_deflicker_strength", 80, 100, (5,)),
+]
+
+
+def legacy_project(session, record_level):
+    """Steps 4 to 6 finished before the inputs were recorded: their basis entries are None."""
+    workflow = session.project.workflow
+    if record_level:
+        workflow.set_input(Change.LEVEL, (True, 100.0))
+    for step in (4, 5, 6):
+        workflow.complete(step)
+    save(session.project_dir, session.project)
+
+
+def revert_project(session, legacy, level):
+    if not legacy:
+        done_project(session)
+    elif level:
+        legacy_project(session, record_level=False)
+    else:
+        legacy_project(session, record_level=True)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(("setter", "changed", "back", "stale"), REVERT)
+def test_setting_changed_back_returns_to_done(made, tmp_path, setter, changed, back, stale, legacy):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    revert_project(session, legacy, setter.startswith("set_level"))
+    assert step_states(session)[3:6] == ["已完成"] * 3
+    assert getattr(session, setter)(changed)
+    assert [n for n in range(3, 6) if step_states(session)[n] == "过期"] == list(stale)
+    again = Session(tmp_path / "recent2.json")
+    session.close()
+    assert again.open_dir(made[1])
+    assert getattr(again, setter)(back)
+    state = again.state(CONFIG)
+    assert step_states(again)[3:6] == ["已完成"] * 3
+    assert all("有改动" not in (state["steps"][n]["detail"] or "") for n in (3, 4, 5))
+    assert state["stale_pill"] is None
+    assert open_project(again.project_dir).project.workflow.stale_steps() == set()
+
+
+def test_legacy_deflicker_basis_is_adopted_not_stale(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    legacy_project(session, record_level=True)
+    assert session.set_deflicker_strength(80)
+    assert step_states(session)[5] == "过期"
+    assert session.state(CONFIG)["steps"][5]["detail"] == "去闪参数有改动"
+    assert session.set_deflicker_strength(100)
+    assert step_states(session)[5] == "已完成"
+
+
+def test_recorded_different_basis_stays_stale_after_a_setter_call(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    done_project(session)
+    workflow = session.project.workflow
+    workflow.steps[6].basis[Change.DEFLICKER_PARAMS] = (0.04, 7, 50.0)
+    save(session.project_dir, session.project)
+    assert step_states(session)[5] == "过期"
+    assert session.set_deflicker_radius(9)
+    assert session.set_deflicker_radius(7)
+    assert step_states(session)[5] == "过期"
+
+
+def test_basis_spelled_as_int_in_project_json_is_not_stale(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    done_project(session)
+    path = session.project_dir / "project.json"
+    text = path.read_text(encoding="utf-8")
+    assert "100.0" in text
+    session.close()
+    guard.init([made[0]])
+    guard.write_text(path, text.replace("100.0", "100"))
+    guard.reset()
+    reopened = Session(tmp_path / "recent2.json")
+    assert reopened.open_dir(made[1])
+    assert reopened.set_deflicker_strength(80)
+    assert reopened.set_deflicker_strength(100)
+    assert step_states(reopened)[3:6] == ["已完成"] * 3
+
+
+def test_legacy_stale_deflicker_stays_stale_after_changing_and_back(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    legacy_project(session, record_level=True)
+    session.project.workflow.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 80.0))
+    save(session.project_dir, session.project)
+    assert step_states(session)[5] == "过期"
+    assert session.set_deflicker_strength(90)
+    assert session.set_deflicker_strength(80)
+    assert step_states(session)[5] == "过期"
+
+
+def test_threshold_change_leaves_an_old_three_value_record_done(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    workflow = session.project.workflow
+    workflow.inputs[Change.LEVEL] = (True, 100.0)
+    workflow.inputs[Change.DEFLICKER_PARAMS] = (0.04, 7, 100.0)
+    for step in (4, 5, 6):
+        workflow.complete(step)
+    assert workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (0.04, 7, 100.0)
+    save(session.project_dir, session.project)
+    saved = json.loads((session.project_dir / "project.json").read_text(encoding="utf-8"))
+    triple = json.dumps({"$tuple": [0.04, 7, 100.0]})
+    assert json.dumps(saved["workflow"]["inputs"]).count(triple) == 1
+    assert json.dumps(saved["workflow"]["steps"]["6"]).count(triple) == 1
+    session.close()
+    again = Session(tmp_path / "recent2.json")
+    assert again.open_dir(made[1])
+    assert step_states(again)[3:6] == ["已完成"] * 3
+    assert again.set_deflicker_threshold(0.06)
+    assert step_states(again)[3:6] == ["已完成"] * 3
+    assert open_project(again.project_dir).project.deflicker.threshold == 0.06
+    for setter, changed, back in [
+        (again.set_deflicker_radius, 9, 7),
+        (again.set_deflicker_strength, 80, 100),
+    ]:
+        assert setter(changed)
+        assert step_states(again)[5] == "过期"
+        assert again.state(CONFIG)["steps"][5]["detail"] == "去闪参数有改动"
+        assert setter(back)
+        assert step_states(again)[5] == "已完成"
+    assert open_project(again.project_dir).project.deflicker.threshold == 0.06
+
+
+def test_threshold_saved_and_drives_the_advice(made, tmp_path):
+    write_frames(made[1], [f"F{i}.ARW" for i in range(4)])
+    session = Session(tmp_path / "recent.json", score_fn=lambda *_: [0.01, 0.05, 0.02, 0.06])
+    assert session.open_dir(made[1])
+    done_project(session, (5,))
+    session.close()
+    assert session.open_dir(made[1])
+    assert session.set_deflicker_threshold(0.09)
+    assert session.state(CONFIG)["steps"][5]["state"] == "不需要"
+    assert open_project(session.project_dir).project.deflicker.threshold == 0.09
+    assert session.set_deflicker_threshold(0.015)
+    assert session.state(CONFIG)["steps"][5]["advice"]["frames"] == [1, 2, 3]
+    assert open_project(session.project_dir).project.deflicker.threshold == 0.015
+
+
+def test_legacy_unrecorded_project_reverts_and_ignores_the_threshold(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    legacy_project(session, record_level=True)
+    session.close()
+    again = Session(tmp_path / "recent2.json")
+    assert again.open_dir(made[1])
+    assert again.set_deflicker_threshold(0.06)
+    assert step_states(again)[5] == "已完成"
+    assert again.set_deflicker_strength(80)
+    assert step_states(again)[5] == "过期"
+    assert again.set_deflicker_strength(100)
+    assert step_states(again)[5] == "已完成"
+    saved = open_project(again.project_dir).project
+    assert saved.workflow.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    assert saved.workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    assert saved.workflow.stale_steps() == set()

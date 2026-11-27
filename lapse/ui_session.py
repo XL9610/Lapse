@@ -20,11 +20,13 @@ task body (`run_job`), replaceable in tests.
 Settings (UI-R8, UI-R9): `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`,
 `set_deflicker_radius` and `set_deflicker_strength` return True when the value was accepted. The
 page is not trusted, so each checks type and range (bool and non-numbers refused; strengths 0 to
-100, threshold 0.005 to 0.1, radius an int 1 to 15) and a rejected value changes nothing and
+100, threshold 0.005 to 0.2, radius an int 1 to 15) and a rejected value changes nothing and
 sets a notice. An accepted value is set on a copy of the project with the matching WF-R3 input
 (`Change.LEVEL`, `Change.DEFLICKER_PARAMS`), saved, and only then taken. While a step runs, or
 with no project, every setter is refused with a notice that clears when the task ends, so the
-end-of-task reread cannot drop an edit. `on_change` runs after every call.
+end-of-task reread cannot drop an edit. A finished step that never recorded the input (a
+project from before it was recorded) takes the value before the change as its basis, so setting it
+back returns the step to 已完成 (WF-R2). `on_change` runs after every call.
 
 Advice (VIS-R4): with step 5 done, the VIS-R3 scores of the clip-range frames, in the order of
 step 4's `frames.csv` (the project's frame order, one small file, no footage scan), are computed by
@@ -55,11 +57,10 @@ from lapse.preview import score_previews
 from lapse.project import PROJECT_FILE, create, open_project, save
 from lapse.recent import save as save_recent
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
-from lapse.ui_state import STEP_NAMES, build_state
+from lapse.ui_state import HEADLESS_STEPS, STEP_NAMES, build_state
 
 OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
-HEADLESS_STEPS = {1: (1, 2), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
@@ -127,11 +128,13 @@ def score_job(project_dir: Path, files: list[str], radius: int) -> list[float] |
         return None
 
 
-def frames_file_names(project_dir: Path) -> list[str] | None:
-    """The clip-range file names in project order from step 4's `frames.csv`; no footage scan."""
+def frames_rows(project_dir: Path) -> tuple[list[str], list[int]] | None:
+    """The file names and absolute frame numbers (`position`) in project order from step 4's
+    `frames.csv`, read once; no footage scan."""
     try:
         with (project_dir / "frames.csv").open(encoding="utf-8", newline="") as f:
-            return [row["file"] for row in csv.DictReader(f)]
+            rows = list(csv.DictReader(f))
+        return [row["file"] for row in rows], [int(row["position"]) for row in rows]
     except (OSError, KeyError, ValueError):
         return None
 
@@ -156,6 +159,7 @@ class Session:
         self.scheduler = scheduler
         self.score_fn = score_fn
         self.scores: list[float] | None = None
+        self.frame_numbers: list[int] | None = None
         self._score_id = 0
         self._score_task: TaskHandle | None = None
         self._rejection: str | None = None
@@ -339,7 +343,7 @@ class Session:
         self.running = self._task = self.percent = None
         self._run_id += 1
         self._score_id += 1
-        self.scores = None
+        self.scores = self.frame_numbers = None
         if self.project_dir is not None:
             lock.release(self.project_dir)
         self.project = self.project_dir = None
@@ -347,15 +351,18 @@ class Session:
     def _refresh_scores(self) -> None:
         """Compute the scores for the advice (VIS-R4); a result for an older request is dropped."""
         self._score_id += 1
-        self.scores = None
+        self.scores = self.frame_numbers = None
         project, project_dir = self.project, self.project_dir
         if project is None or project_dir is None or project.workflow.status(5) is not Status.DONE:
             return
         if not project.footage.is_dir():
             return
-        names = frames_file_names(project_dir)
+        rows = frames_rows(project_dir)
+        if rows is None:
+            return
+        names, self.frame_numbers = rows
         first, last = project.clip_range or (0, None)
-        if names is None or (last is not None and len(names) != last - first + 1):
+        if last is not None and len(names) != last - first + 1:
             return
         radius = project.deflicker.radius
         score_id = self._score_id
@@ -397,8 +404,10 @@ class Session:
         if not valid:
             return self._settle(False, f"{setting}需要是{allowed}")
         copied = copy.deepcopy(self.project)
+        before = inputs(copied)
         if not apply(copied):
             return self._settle(True)
+        copied.workflow.adopt_unrecorded(change, before)
         copied.workflow.set_input(change, inputs(copied))
         try:
             save(self.project_dir, copied)
@@ -436,7 +445,7 @@ class Session:
             valid,
             apply,
             Change.DEFLICKER_PARAMS,
-            lambda p: (p.deflicker.threshold, p.deflicker.radius, p.deflicker.strength),
+            lambda p: (p.deflicker.radius, p.deflicker.strength),
         )
         if accepted and field == "radius":
             self._refresh_scores()
@@ -452,9 +461,9 @@ class Session:
         )
 
     def set_deflicker_threshold(self, value: Any) -> bool:
-        valid = _number(value) and 0.005 <= value <= 0.1
+        valid = _number(value) and 0.005 <= value <= 0.2
         return self._set_deflicker(
-            "去闪阈值", "0.005 到 0.1 之间的数", valid, "threshold", _as_float(value, valid)
+            "去闪阈值", "0.005 到 0.2 之间的数", valid, "threshold", _as_float(value, valid)
         )
 
     def set_deflicker_radius(self, value: Any) -> bool:
@@ -492,4 +501,5 @@ class Session:
             progress=progress,
             previews=previews,
             scores=self.scores,
+            frame_numbers=self.frame_numbers,
         )
