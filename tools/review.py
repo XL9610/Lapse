@@ -6,7 +6,9 @@ e.g. VIS-AC7.
 
 `--crop` is the region of the rendered frame, in pixels, that a comparison recipe also writes at
 native size (TR-AC7, VIS-AC7); the recipe has a default region. `--project` is a project folder
-that VIS-AC7 reuses (cached metering, previews, renders) and writes its `comparison` folder into.
+that VIS-AC7 and VIS-AC8 reuse (cached metering, previews, renders) and write their `comparison`
+folder into. VIS-AC8 writes the full-clip (positions 0 to 297) 去闪前 / 去闪后 video to
+`comparison/vis-ac8/comparison.mp4`.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
 
@@ -119,20 +121,18 @@ FIT_LONG_EDGE = 960
 FIT_QUALITY = 95
 
 
-def _vis_ac7_frames(project_dir: Path) -> list[str]:
-    """The render names of positions 225 to 297, in `frames.csv` order."""
-    import csv
-
-    path = project_dir / "frames.csv"
-    if not path.is_file():
-        raise SystemExit(f"VIS-AC7: {path} is missing (the run did not reach step 4)")
-    first, last = VIS_AC7_RANGE
-    rows = {}
-    for row in csv.DictReader(path.read_text(encoding="utf-8").splitlines()):
-        if first <= int(row["position"]) <= last:
-            rows[int(row["position"])] = Path(row["file"]).stem
+def _vis_ac7_frames(
+    project_dir: Path, name: str = "VIS-AC7", span: tuple[int, int] = VIS_AC7_RANGE
+) -> list[str]:
+    """The render names of the positions `span` (inclusive), in `frames.csv` order."""
+    first, last = span
+    rows = {
+        position: stem
+        for position, stem in _positions(project_dir, name).items()
+        if first <= position <= last
+    }
     if sorted(rows) != list(range(first, last + 1)):
-        raise SystemExit(f"VIS-AC7: frames.csv lacks positions {first} to {last}")
+        raise SystemExit(f"{name}: frames.csv lacks positions {first} to {last}")
     return [rows[position] for position in range(first, last + 1)]
 
 
@@ -239,8 +239,8 @@ def vis_ac7_compare(
     return out_dir
 
 
-def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path:
-    """Run the pipeline once with deflicker on and compare render/ with render/lut/ (VIS-AC7)."""
+def _deflicker_run(name: str, project: Path | None) -> tuple[Path, Path]:
+    """Run the pipeline once with deflicker on for recipe `name`; return (project, comparison)."""
     from lapse import guard
     from lapse import project as project_store
     from lapse.env import load_env_local
@@ -249,10 +249,10 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
     load_env_local()
     footage = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
     if not footage:
-        raise SystemExit("VIS-AC7 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
+        raise SystemExit(f"{name} needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
     kept = None
     if project is None:
-        work = Path(tempfile.mkdtemp(prefix="lapse-vis-ac7-"))
+        work = Path(tempfile.mkdtemp(prefix=f"lapse-{name.lower()}-"))
         project_dir = work / "project"
         out_dir = work / "comparison"
     else:
@@ -268,7 +268,7 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
             RunOptions(
                 footage=Path(footage).resolve(),
                 project=project_dir,
-                output=out_dir / "vis-ac7.mp4",
+                output=out_dir / f"{name.lower()}.mp4",
                 clip_range=(0, 297),
                 deflicker="on",
             )
@@ -284,11 +284,51 @@ def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path
                 # a failed restore must not hide the error from the run
                 if in_flight is None:
                     raise
-                print(f"VIS-AC7 could not put back the project's export settings: {error}")
+                print(f"{name} could not put back the project's export settings: {error}")
+    return project_dir, out_dir
+
+
+def vis_ac7(crop: CropRegion | None = None, project: Path | None = None) -> Path:
+    """Run the pipeline once with deflicker on and compare render/ with render/lut/ (VIS-AC7)."""
+    project_dir, out_dir = _deflicker_run("VIS-AC7", project)
     return vis_ac7_compare(project_dir, crop, CANDIDATES, out_dir)
 
 
 RECIPES["VIS-AC7"] = vis_ac7
+
+
+VIS_AC8_RANGE = (0, 297)
+
+
+def vis_ac8(project: Path | None = None) -> Path:
+    """Run the pipeline with deflicker on and write the full-clip comparison video (VIS-AC8)."""
+    from lapse.export import encode_comparison
+    from lapse.guard import make_dir
+
+    project_dir, comparison_dir = _deflicker_run("VIS-AC8", project)
+    stems = _vis_ac7_frames(project_dir, "VIS-AC8", VIS_AC8_RANGE)
+    before = [project_dir / "render" / f"{stem}.jpg" for stem in stems]
+    after = [project_dir / "render" / "lut" / f"{stem}.jpg" for stem in stems]
+    for frame in before + after:
+        if not frame.is_file():
+            raise SystemExit(f"VIS-AC8: {frame} is missing (was the deflicker step run?)")
+    out_dir = comparison_dir / "vis-ac8"
+    make_dir(out_dir, exist_ok=True)
+    try:
+        files = encode_comparison(
+            [("去闪前", before), ("去闪后", after)],
+            fps=25,
+            out_dir=out_dir,
+            crop=None,
+            slow_factor=None,
+        )
+    except ValueError as error:
+        raise SystemExit(f"VIS-AC8: cannot encode the comparison: {error}") from None
+    print(f"VIS-AC8 full: {files['full']}")
+    return out_dir
+
+
+RECIPES["VIS-AC8"] = vis_ac8
 
 
 VIS_AC14_SOURCES = (
