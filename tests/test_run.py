@@ -293,7 +293,10 @@ def test_deflicker_run_records_the_parameter_basis_for_staleness(rig, tmp_path):
     project = load_project(tmp_path)
     assert project.workflow.status(6) is Status.DONE
     assert not project.workflow.is_stale(6)
-    project.workflow.set_input(Change.DEFLICKER_PARAMS, (0.05, 7, 100.0))
+    assert project.workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    project.workflow.set_input(Change.DEFLICKER_PARAMS, (7, 100.0))
+    assert project.workflow.stale_causes(6) == []
+    project.workflow.set_input(Change.DEFLICKER_PARAMS, (8, 100.0))
     assert project.workflow.stale_causes(6) == [Change.DEFLICKER_PARAMS]
 
 
