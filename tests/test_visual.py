@@ -8,6 +8,9 @@ import pytest
 from lapse.core.visual import (
     DEFAULT_THRESHOLD,
     RADIUS,
+    _fit_channel,
+    _isotonic,
+    _smooth,
     apply_lut,
     band_residuals,
     band_scores,
@@ -235,6 +238,59 @@ def test_level_offsets_weights_and_interpolation():
     assert offsets[0] == pytest.approx(full)
     assert offsets[255] == pytest.approx(half)
     assert (level_offsets(values[200:210], reference[200:210]) == 0).all()
+
+
+def _ac15_channel():
+    """One channel: clipped pixels at levels 0 and 1 over a big level 3, the rest identity."""
+    levels = [0, 1, *range(2, 255)]
+    counts = [450, 300, *[32000 if v == 3 else 200 for v in range(2, 255)]]
+    means = {0: 27.0, 1: 18.0, 3: 3.3}
+    values = np.repeat(np.array(levels, np.uint8), counts)
+    reference = np.repeat(np.array([means.get(v, float(v)) for v in levels]), counts)
+    return values, reference
+
+
+def _old_fit(values, reference):
+    """The pre-KI-8 step 4: unweighted edge-padded 9-level mean, then a running maximum."""
+    offset = level_offsets(values, reference)
+    smooth = np.convolve(np.pad(offset, 4, mode="edge"), np.full(9, 1 / 9), mode="valid")
+    return np.maximum.accumulate(np.clip(np.arange(256) + smooth, 0, 255))
+
+
+def test_vis_ac15_clipped_pixels_do_not_drag_the_low_levels():
+    """VIS-AC15: a few clipped pixels at levels 0 and 1 leave level 3 and levels 0-8 low."""
+    values, reference = _ac15_channel()
+    old = _old_fit(values, reference)
+    assert old[3] >= 16.5
+    lut = _fit_channel(values, reference, 100.0)
+    assert lut[3] <= 4.5
+    assert lut[0:9].max() <= 9
+    assert (np.diff(lut) >= 0).all()
+
+
+def test_levels_0_and_255_copy_the_correction_of_their_neighbour():
+    """VIS-R6 step 4: levels 0 and 255 take no part and get the corrections of 1 and 254."""
+    rng = np.random.default_rng(1)
+    values = rng.integers(0, 256, 60000).astype(np.uint8)
+    reference = np.clip(values + 5.0 + rng.normal(0, 3, values.shape), 0, 255)
+    lut = _fit_channel(values, reference, 100.0)
+    assert lut[1] - 1 > 0
+    assert lut[0] == pytest.approx(lut[1] - 1)
+    assert lut[255] == pytest.approx(min(lut[254] + 1, 255))
+
+
+def test_smoothing_keeps_the_offset_without_pixels_and_isotonic_is_weighted():
+    """VIS-R6 step 4: an empty window keeps its offset; 5 (w 1) then 3 (w 3) pool to 3.5."""
+    offset = np.arange(256.0)
+    weight = np.zeros(256)
+    weight[100:103] = 1.0
+    smooth = _smooth(offset, weight)
+    assert smooth[200] == 200.0
+    assert smooth[101] == pytest.approx(101.0)
+    assert smooth[96] == pytest.approx(100.0)
+    pooled = _isotonic(np.array([5.0, 3.0]), np.array([1.0, 3.0]))
+    np.testing.assert_allclose(pooled, [3.5, 3.5])
+    assert np.maximum.accumulate([5.0, 3.0])[1] == 5.0
 
 
 def test_apply_lut_at_any_resolution():

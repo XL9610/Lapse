@@ -101,42 +101,89 @@ def flagged(
     return bool(len(over)), [int(i) for i in over]
 
 
+def _level_stats(values: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The ``level_offsets`` result and the pixel count of every level."""
+    v = np.asarray(values).ravel().astype(np.intp)
+    counts = np.bincount(v, minlength=256)
+    sums = np.bincount(v, weights=np.asarray(reference, np.float64).ravel(), minlength=256)
+    good = np.flatnonzero(counts >= MIN_PIXELS)
+    if not len(good):
+        return np.zeros(256), counts
+    weight = np.minimum(counts[good] / FULL_PIXELS, 1.0)
+    offset = (sums[good] / counts[good] - good) * weight
+    return np.interp(np.arange(256), good, offset), counts
+
+
 def level_offsets(values: np.ndarray, reference: np.ndarray) -> np.ndarray:
     """VIS-R6 steps 2-3 for one channel: the weighted offset per level, before smoothing.
 
     Levels with ``MIN_PIXELS`` or more pixels take (fit - v) * min(n / ``FULL_PIXELS``, 1);
     the others are interpolated from those levels and held flat past the outermost ones.
     """
-    v = np.asarray(values).ravel().astype(np.intp)
-    counts = np.bincount(v, minlength=256)
-    sums = np.bincount(v, weights=np.asarray(reference, np.float64).ravel(), minlength=256)
-    good = np.flatnonzero(counts >= MIN_PIXELS)
-    if not len(good):
-        return np.zeros(256)
-    weight = np.minimum(counts[good] / FULL_PIXELS, 1.0)
-    offset = (sums[good] / counts[good] - good) * weight
-    return np.interp(np.arange(256), good, offset)
+    return _level_stats(values, reference)[0]
+
+
+def _smooth(offset: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """The mean of ``offset`` over ``SMOOTH_WIDTH`` levels weighted by ``weight``.
+
+    Windows are cut at the ends of the table; a window of zero weight keeps its own offset.
+    """
+    pad = SMOOTH_WIDTH // 2
+    box = np.ones(SMOOTH_WIDTH)
+    total = np.convolve(np.pad(weight, pad), box, mode="valid")
+    mass = np.convolve(np.pad(weight * offset, pad), box, mode="valid")
+    return np.where(total > 0, mass / np.where(total > 0, total, 1.0), offset)
+
+
+def _isotonic(y: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """Non-decreasing fit of ``y`` with positive ``weight`` (pool adjacent violators)."""
+    means: list[float] = []
+    weights: list[float] = []
+    sizes: list[int] = []
+    for value, w in zip(y.tolist(), weight.tolist(), strict=True):
+        means.append(value)
+        weights.append(w)
+        sizes.append(1)
+        while len(means) > 1 and means[-2] > means[-1]:
+            w2 = weights[-2] + weights[-1]
+            means[-2] = (means[-2] * weights[-2] + means[-1] * weights[-1]) / w2
+            weights[-2] = w2
+            sizes[-2] += sizes[-1]
+            del means[-1], weights[-1], sizes[-1]
+    return np.repeat(means, sizes)
+
+
+def _fit_channel(values: np.ndarray, reference: np.ndarray, strength: float) -> np.ndarray:
+    """The 256-entry LUT of one channel (VIS-R6 steps 2-5)."""
+    identity = np.arange(256, dtype=np.float64)
+    offset, counts = _level_stats(values, reference)
+    weight = counts.astype(np.float64)
+    weight[[0, 255]] = 0.0
+    fitted = np.clip(identity + _smooth(offset, weight), 0, 255)
+    used = np.flatnonzero(weight > 0)
+    if len(used):
+        fitted = np.interp(identity, used, _isotonic(fitted[used], weight[used]))
+    else:
+        fitted = identity.copy()
+    fitted[0] = np.clip(fitted[1] - 1, 0, 255)
+    fitted[255] = np.clip(fitted[254] + 1, 0, 255)
+    return identity + strength / 100 * (fitted - identity)
 
 
 def fit_lut(window: Sequence[np.ndarray], k: int, strength: float = DEFAULT_STRENGTH) -> np.ndarray:
     """The ``(3, 256)`` LUT of ``window[k]`` against the median of ``window`` (VIS-R6).
 
     ``window`` holds the frames ``window_bounds`` gives for the frame, as 8-bit RGB arrays.
+    Step 4: levels 0 and 255 take no part; the others are smoothed with a 9-level mean
+    weighted by pixel count, then made non-decreasing by a pixel-count-weighted isotonic
+    regression (levels without pixels are interpolated). Levels 0 and 255 copy the
+    corrections of levels 1 and 254.
     """
     stack = np.stack([np.asarray(f, np.uint8) for f in window])
     if stack.ndim != 4 or stack.shape[3] != 3:
         raise ValueError("frames must be HxWx3 RGB arrays")
-    identity = np.arange(256, dtype=np.float64)
-    pad = SMOOTH_WIDTH // 2
-    kernel = np.full(SMOOTH_WIDTH, 1.0 / SMOOTH_WIDTH)
     ref = np.median(stack, axis=0)
-    lut = np.empty((3, 256))
-    for c in range(3):
-        offset = level_offsets(stack[k, ..., c], ref[..., c])
-        smooth = np.convolve(np.pad(offset, pad, mode="edge"), kernel, mode="valid")
-        fitted = np.maximum.accumulate(np.clip(identity + smooth, 0, 255))
-        lut[c] = identity + strength / 100 * (fitted - identity)
-    return lut
+    return np.stack([_fit_channel(stack[k, ..., c], ref[..., c], strength) for c in range(3)])
 
 
 def fit_luts(
