@@ -536,8 +536,14 @@ def test_ac8_full_clip_video(review, renderer, tmp_path, monkeypatch, capsys):
     right = (slice(LABEL_BAND, LABEL_BAND + 20), slice(SIZE[0], SIZE[0] + 30))
     assert not np.array_equal(first[number], second[number])
     assert not np.array_equal(first[right], second[right])
-    # the second loop restarts at frame 1 (lossy encode: compare within a small tolerance)
-    assert np.abs(first[number] - _decode(video, 298)[number]).max() < 40
+    # the second loop restarts at frame 1: video frame 298 is closer to frame 0 than to frame 297
+    # (float maths, mean over the number area, so lossy encodes and uint8 wrap do not matter)
+
+    def distance(a, b):
+        return np.abs(a[number].astype(float) - b[number].astype(float)).mean()
+
+    again, last = _decode(video, 298), _decode(video, 297)
+    assert distance(again, first) < distance(again, last)
     assert f"VIS-AC8 full: {video}" in capsys.readouterr().out
 
 
