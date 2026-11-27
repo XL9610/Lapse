@@ -2,11 +2,13 @@
 
 import copy
 import json
+import math
 import os
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,7 +20,7 @@ from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import OPENER_NAMES, Session
-from lapse.ui_state import build_state
+from lapse.ui_state import build_state, state_json
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
 
@@ -1125,3 +1127,147 @@ def test_set_frame_clamps_keeps_memory_only_and_pushes_the_state(made, tmp_path)
     assert listing(made[1]) == before
     session.close()
     assert session.frame == 0
+
+
+def write_cache(project_dir, n=60, lum_nan=(), no_shutter=()):
+    """A step 1 `cache/frames.csv`: 2 s cadence with one gap after frame 4, so 0-4 are stray."""
+    rows = ["index,file,capture_time,shutter_s,aperture,iso,program,model,lum_ev"]
+    seconds = 0
+    for i in range(n):
+        seconds += 600 if i == 5 else 2
+        stamp = (datetime(2025, 1, 1, 10) + timedelta(seconds=seconds)).isoformat(
+            timespec="milliseconds"
+        )
+        shutter = "" if i in no_shutter else "0.01"
+        lum = "nan" if i in lum_nan else repr(0.5 + i / 100)
+        rows.append(f"{i},F{i:04d}.ARW,{stamp},{shutter},8.0,100,M,cam,{lum}")
+    (project_dir / "cache").mkdir(exist_ok=True)
+    (project_dir / "cache" / "frames.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def write_graded(project_dir, first, last, keys=()):
+    rows = ["position,file,lum,corr,exposure,temperature,tint,is_keyframe"]
+    for i in range(first, last + 1):
+        flag = "true" if i in keys else "false"
+        rows.append(f"{i},F{i:04d}.ARW,{0.5 + i / 100!r},0.05,0.0,5000,0,{flag}")
+    (project_dir / "frames.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def table_session(made, tmp_path, clip=(17, 59), **kwargs):
+    session = Session(tmp_path / "recent.json", **kwargs)
+    assert session.open_dir(made[1])
+    session.project.clip_range = clip
+    save(session.project_dir, session.project)
+    session._reload_table()
+    return session
+
+
+def table_of(session):
+    return session.state(CONFIG)["project"]["table"]
+
+
+def test_table_after_step_one_has_only_the_cached_values(made, tmp_path):
+    write_cache(made[1])
+    table = table_of(table_session(made, tmp_path))
+    assert table["rows"] == 43 and table["frames"][0] == 17 and table["cells"]["index"][0] == "0017"
+    first = {k: v[0] for k, v in table["cells"].items()}
+    assert (
+        first["file"] == "F0017.ARW" and first["shutter"] == "1/100" and first["aperture"] == "f/8"
+    )
+    assert first["time"] == "10:10:34" and first["iso"] == "100" and first["raw"] == "+0.67"
+    assert first["correction"] is first["key"] is first["rendered"] is first["score"] is None
+
+
+def test_table_after_step_four_adds_correction_and_key_frames(made, tmp_path):
+    write_cache(made[1])
+    write_graded(made[1], 17, 59, keys={17, 40})
+    table = table_of(table_session(made, tmp_path))
+    assert table["cells"]["correction"][0] == "+0.05"
+    assert table["cells"]["key"][0] == "◆" and table["cells"]["key"][1] == ""
+    assert table["frames"].index(40) == 23 and table["cells"]["key"][23] == "◆"
+
+
+def test_table_has_no_rows_before_step_one_or_without_a_clip_range(made, tmp_path):
+    session = table_session(made, tmp_path)
+    assert table_of(session)["rows"] == 0
+    write_cache(made[1])
+    session.project.clip_range = None
+    session._reload_table()
+    assert table_of(session)["rows"] == 0
+
+
+def test_table_marks(made, tmp_path):
+    write_cache(made[1], lum_nan={30})
+    table = table_of(table_session(made, tmp_path, clip=(0, 59)))
+    marks = table["marks"]
+    assert all("疑似乱帧" in marks[i] for i in range(5)) and not any(marks[i] for i in range(7, 30))
+    assert marks[5] == ["断档"] and marks[30] == ["补值"] and marks[31] == []
+    assert table["cells"]["raw"][30] is None
+
+
+def test_table_without_timing_has_no_stray_or_gap_marks_but_marks_missing_exposure(made, tmp_path):
+    write_cache(made[1], no_shutter={40})
+    table = table_of(table_session(made, tmp_path, clip=(0, 59)))
+    assert table["marks"][40] == ["补值"] and table["cells"]["shutter"][40] is None
+    assert not any(m for i, m in enumerate(table["marks"]) if i != 40)
+
+
+def test_table_scores_rendered_and_over_rows(made, tmp_path):
+    write_cache(made[1])
+    write_graded(made[1], 17, 59)
+    names = [f"F{i:04d}.ARW" for i in range(17, 60)]
+    scores = [0.01] * 43
+    scores[3] = scores[10] = 0.5
+    session = table_session(
+        made,
+        tmp_path,
+        score_fn=lambda *_: scores,
+        rendered_fn=lambda d, files: [1.5 if f == names[0] else math.nan for f in files],
+    )
+    done_project(session, (4, 5))
+    session._refresh_scores()
+    table = table_of(session)
+    assert table["over"] == [3, 10]
+    assert table["cells"]["score"][3] == "0.5000" and table["cells"]["rendered"][0] == "1.50"
+    assert table["cells"]["rendered"][1] is None
+    advice = session.state(CONFIG)["steps"][5]["advice"]
+    assert [table["frames"][i] for i in table["over"]] == advice["frames"]
+
+
+def test_set_frame_reuses_the_table_and_reads_no_file(made, tmp_path, monkeypatch):
+    write_cache(made[1])
+    session = table_session(made, tmp_path)
+    (made[0] / "A.ARW").write_bytes(b"")
+    first = table_of(session)
+    calls = []
+    monkeypatch.setattr("lapse.ui_session.read_table", lambda *a: calls.append(a))
+    monkeypatch.setattr("lapse.ui_session.frames_rows", lambda *a: calls.append(a))
+    for n in (0, 0, 0):
+        assert session.set_frame(n)
+        state = session.state(CONFIG)
+        assert state["project"]["frame"] == n and state["project"]["table"] is first
+    assert calls == []
+
+
+def test_the_table_is_rebuilt_when_a_step_ends(made, tmp_path):
+    write_cache(made[1])
+    session = table_session(made, tmp_path)
+    before = table_of(session)
+    assert before["cells"]["correction"][0] is None
+    write_graded(made[1], 17, 59)
+    session._end()
+    after = table_of(session)
+    assert after is not before and after["cells"]["correction"][0] == "+0.05"
+
+
+def test_2000_frames_stay_under_300_kb(made, tmp_path):
+    write_cache(made[1], n=2000)
+    write_graded(made[1], 0, 1999)
+    session = table_session(made, tmp_path, clip=(0, 1999))
+    done_project(session, (4, 5))
+    session.scores = [0.0123] * 2000
+    session.frame_numbers = list(range(2000))
+    session.rendered = {i: 1.23 for i in range(2000)}
+    session._table = None
+    assert table_of(session)["rows"] == 2000
+    assert len(state_json(session.state(CONFIG))) < 300_000

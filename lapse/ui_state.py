@@ -55,11 +55,32 @@ the project's threshold decides: any frame over gives state 可用 and `advice` 
 without them), none gives 不需要. 建议 is not a seventh state: the step stays 可用 and
 `advice` (None for every other step) is drawn as an amber tag and note. The card then reads
 "建议 · N 帧超过阈值"; with scores known a step 6 card also lists "最高分 x.xxxx".
+
+The per-frame table (UI-R3, UI-R14, UI-R17): `project.table` is `{"columns", "rows", "frames",
+"cells", "marks", "over"}`, always present (`rows` 0 with no project or no data). `columns` is the
+12 `{"key", "name"}` entries of UI-R3 in order (序号 文件名 时间 快门 光圈 ISO ◆ 拍摄亮度 曝光修正
+渲染后 去闪分数 标记; their tooltips are `tips["columns"]`, same keys). It is column-major so 2000
+frames stay small: `frames` are the absolute frame numbers, `cells[key]` one display string per row
+for every column but `flags` (index "0017", time "HH:MM:SS", shutter "1/250" or "0.5s", aperture
+"f/8", ISO, key "◆" or "", brightness and correction signed "+0.12", rendered "0.00", score
+"0.0000"), `marks[i]` the marks of row i (疑似乱帧, 断档 on the frame after a gap, 补值 when the
+metering or the camera exposure E is missing, as `lapse.core.level` fills it), `over` the row
+indices whose score is over the threshold (the `flagged` rule of the advice). A cell with no value
+is None, shown as "—". Rows come from `build_table`, which `Session` calls with what it read from
+disk, once per input change, not per push: no rows before step 1 (no `cache/frames.csv`) or
+without a clip range; after step 1 the clip-range rows of `cache/frames.csv` (file, time, shutter,
+aperture, ISO, shot brightness) with no correction, key frame, rendered brightness or score; after
+step 4 `frames.csv` adds the correction, the key frame flag and its brightness; after step 5 the
+rendered brightness (the preview brightness, measured once when the table is rebuilt) and, once
+computed, the scores. Cells of a stale step stay as they are on disk.
 """
 
 import copy
 import json
+import math
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +159,20 @@ CARD_NOTES = {
     2: "在当前帧按 1 添加、0 移除，或用传输条上的 ◆ 按钮。关键帧有改动时，步骤 4、5、6 会过期。"
 }
 LOCK_TIP = "运行中，暂时不能改设置。等它完成或取消后再调。"
+COLUMNS = (
+    ("index", "序号"),
+    ("file", "文件名"),
+    ("time", "时间"),
+    ("shutter", "快门"),
+    ("aperture", "光圈"),
+    ("iso", "ISO"),
+    ("key", "◆"),
+    ("raw", "拍摄亮度"),
+    ("correction", "曝光修正"),
+    ("rendered", "渲染后"),
+    ("score", "去闪分数"),
+    ("flags", "标记"),
+)
 STATES = ("可用", "运行中", "已完成", "过期", "不需要", "未配置")
 
 
@@ -356,6 +391,89 @@ def caption(frame_count: int | None, clip_range: tuple[int, int] | None) -> str:
     return f"{last - first + 1} 帧 · 剪辑 {first:04d}–{last:04d}"
 
 
+@dataclass(frozen=True)
+class TableBase:
+    """What the table knows from disk, one entry per row; None is a value that does not exist.
+
+    `lum` and `corr` may be NaN (shown "—"). `marks` are the row's marks (UI-R3).
+    """
+
+    frames: list[int]
+    files: list[str]
+    times: list[datetime | None]
+    shutter: list[float | None]
+    aperture: list[float | None]
+    iso: list[float | None]
+    lum: list[float | None]
+    corr: list[float | None]
+    key: list[bool | None]
+    marks: list[list[str]]
+
+
+def _text(value: float | None, pattern: str) -> str | None:
+    if value is None or not math.isfinite(value):
+        return None
+    return format(value, pattern)
+
+
+def _shutter(seconds: float | None) -> str | None:
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return f"1/{round(1 / seconds)}" if seconds < 0.4 else f"{seconds:g}s"
+
+
+def _empty_table() -> dict[str, Any]:
+    return {
+        "columns": [{"key": key, "name": name} for key, name in COLUMNS],
+        "rows": 0,
+        "frames": [],
+        "cells": {key: [] for key, _ in COLUMNS if key != "flags"},
+        "marks": [],
+        "over": [],
+    }
+
+
+def build_table(
+    base: TableBase | None,
+    rendered: Mapping[int, float] | None = None,
+    scores: Sequence[float] | None = None,
+    score_frames: Sequence[int] | None = None,
+    threshold: float = 0.0,
+) -> dict[str, Any]:
+    """The `project.table` value (UI-R3). `rendered` is the preview brightness by absolute frame
+    number, `scores` the VIS-R3 scores of `score_frames` (absolute numbers, same length)."""
+    table = _empty_table()
+    if base is None or not base.frames:
+        return table
+    by_frame: dict[int, float] = {}
+    over: set[int] = set()
+    if scores is not None and score_frames is not None and len(scores) == len(score_frames):
+        by_frame = dict(zip(score_frames, scores, strict=True))
+        over = {score_frames[i] for i in flagged(scores, threshold)[1]}
+    rendered = rendered or {}
+    cells = table["cells"]
+    for i, frame in enumerate(base.frames):
+        when = base.times[i]
+        key = base.key[i]
+        cells["index"].append(f"{frame:04d}")
+        cells["file"].append(base.files[i])
+        cells["time"].append(None if when is None else when.strftime("%H:%M:%S"))
+        cells["shutter"].append(_shutter(base.shutter[i]))
+        aperture = _text(base.aperture[i], "g")
+        cells["aperture"].append(None if aperture is None else "f/" + aperture)
+        cells["iso"].append(_text(base.iso[i], ".0f"))
+        cells["key"].append(None if key is None else "◆" if key else "")
+        cells["raw"].append(_text(base.lum[i], "+.2f"))
+        cells["correction"].append(_text(base.corr[i], "+.2f"))
+        cells["rendered"].append(_text(rendered.get(frame), ".2f"))
+        cells["score"].append(_text(by_frame.get(frame), ".4f"))
+    table["rows"] = len(base.frames)
+    table["frames"] = list(base.frames)
+    table["marks"] = [list(marks) for marks in base.marks]
+    table["over"] = [i for i, frame in enumerate(base.frames) if frame in over]
+    return table
+
+
 def build_state(
     project: Project | None,
     lightcraft: LightCraftConfig,
@@ -372,6 +490,7 @@ def build_state(
     frame_numbers: Sequence[int] | None = None,
     frame: int = 0,
     keyframe_frames: Sequence[int] | None = None,
+    table: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -384,6 +503,7 @@ def build_state(
     of the keyframes, None when unknown (no markers are drawn).
     `frame_numbers` are their absolute frame numbers (the `position` column of `frames.csv`), the
     same length and order; without them (or with another length) there is no advice.
+    `table` is a `build_table` result; without it the table is empty.
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -447,6 +567,7 @@ def build_state(
             "caption": caption(frame_count, project.clip_range),
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
+            "table": _empty_table() if table is None else table,
         }
     pill = None
     stale_step = {"visual": 5, "deflick": 6}.get(source or "")

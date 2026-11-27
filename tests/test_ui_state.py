@@ -1,16 +1,18 @@
 """UI-AC9: the Qt-free UI state and the front-end files (UI-R1, UI-R1a, UI-R2, UI-R7)."""
 
 import json
+import math
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from lapse.core.project import Project
 from lapse.core.workflow import Change, Status
 from lapse.lightcraft import LightCraftConfig
 from lapse.lock import refusal_message
-from lapse.ui_state import STATES, build_state, state_json
+from lapse.ui_state import STATES, TIPS, TableBase, build_state, build_table, state_json
 
 WEB = Path(__file__).resolve().parent.parent / "lapse" / "web"
 CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
@@ -57,7 +59,9 @@ def test_complete_state_for_several_situations():
         "caption": "88 帧 · 剪辑 0003–0090",
         "frame": 0,
         "keyframe_frames": [],
+        "table": info["table"],
     }
+    assert info["table"]["rows"] == 0
 
 
 def test_equal_inputs_give_identical_text():
@@ -771,3 +775,83 @@ def test_project_carries_the_frame_cursor_and_the_keyframe_marker_list():
     state = build_state(project(), CONFIGURED, frame_count=1062, frame=7, keyframe_frames=(1, 900))
     assert state["project"]["frame"] == 7 and state["project"]["keyframe_frames"] == [1, 900]
     assert json.loads(state_json(state))["project"]["frame"] == 7
+
+
+def base(n=3, **fields) -> TableBase:
+    columns = dict(
+        frames=list(range(10, 10 + n)),
+        files=[f"A{i}.ARW" for i in range(n)],
+        times=[datetime(2025, 1, 1, 9, 5, 7) + timedelta(seconds=i) for i in range(n)],
+        shutter=[1 / 250, 0.5, 2.0][:n] + [None] * (n - 3),
+        aperture=[8.0] * n,
+        iso=[100.0] * n,
+        lum=[0.5, -0.25, math.nan][:n] + [None] * (n - 3),
+        corr=[None] * n,
+        key=[None] * n,
+        marks=[[] for _ in range(n)],
+    )
+    return TableBase(**(columns | fields))
+
+
+def test_table_columns_are_the_chinese_names_in_ui_r3_order():
+    table = build_table(base())
+    assert [c["name"] for c in table["columns"]] == [
+        "序号", "文件名", "时间", "快门", "光圈", "ISO", "◆", "拍摄亮度", "曝光修正", "渲染后",
+        "去闪分数", "标记",
+    ]  # fmt: skip
+    assert [c["key"] for c in table["columns"]] == list(TIPS["columns"])
+    shown = "".join(c["name"] for c in table["columns"])
+    assert "lum" not in shown and "corr" not in shown
+    assert table["rows"] == 3 and all(len(v) == 3 for v in table["cells"].values())
+
+
+def test_table_display_strings_and_missing_values():
+    cells = build_table(base(), {10: 0.123}, [0.01, 0.2, 0.0], [10, 11, 12], 0.05)["cells"]
+    assert cells["index"] == ["0010", "0011", "0012"]
+    assert cells["time"][0] == "09:05:07"
+    assert cells["shutter"] == ["1/250", "0.5s", "2s"]
+    assert cells["aperture"] == ["f/8"] * 3 and cells["iso"] == ["100"] * 3
+    assert cells["raw"] == ["+0.50", "-0.25", None]
+    assert cells["correction"] == [None] * 3 and cells["key"] == [None] * 3
+    assert cells["rendered"] == ["0.12", None, None]
+    assert cells["score"] == ["0.0100", "0.2000", "0.0000"]
+
+
+def test_table_key_frames_and_over_threshold_rows_match_the_advice():
+    key = [True, False, False]
+    scores = [0.01, 0.09, 0.07]
+    table = build_table(base(key=key, corr=[0.1, 0.0, 0.0]), None, scores, [10, 11, 12], 0.06)
+    assert table["cells"]["key"] == ["◆", "", ""] and table["cells"]["correction"][0] == "+0.10"
+    assert table["over"] == [1, 2]
+    p = project(clip_range=(10, 12))
+    p.workflow.complete(5)
+    advice = build_state(p, CONFIGURED, scores=scores, frame_numbers=[10, 11, 12])["steps"][5]
+    assert [table["frames"][i] for i in table["over"]] == advice["advice"]["frames"]
+
+
+def test_table_is_empty_not_missing_without_data():
+    assert build_table(None)["rows"] == 0
+    for table in (None, build_table(None)):
+        info = build_state(project(), CONFIGURED, table=table)["project"]
+        assert info["table"]["rows"] == 0 and info["table"]["cells"]["index"] == []
+        assert json.loads(state_json({"t": info["table"]})) == {"t": info["table"]}
+
+
+def test_state_json_of_2000_frames_stays_small():
+    n = 2000
+    table = build_table(
+        base(
+            n,
+            shutter=[1 / 250] * n,
+            lum=[0.5] * n,
+            corr=[0.01] * n,
+            key=[False] * n,
+            marks=[["疑似乱帧", "补值"]] * n,
+        ),
+        {10 + i: 1.234 for i in range(n)},
+        [0.0123] * n,
+        list(range(10, 10 + n)),
+        0.05,
+    )
+    state = build_state(project(clip_range=(0, n - 1)), CONFIGURED, table=table)
+    assert len(state_json(state)) < 300_000
