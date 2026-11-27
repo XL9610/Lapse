@@ -318,7 +318,7 @@
 
   // The timeline (UI-R18): the frame being dragged is transient state here; the backend is called
   // once, on release, and only when the frame differs from the state's. Never waits on images.
-  function Timeline({ project, frame, onDrag }) {
+  function Timeline({ project, frame, onDrag, onHold }) {
     const surface = React.useRef(null);
     const drag = React.useRef(null);
     const [hover, setHover] = React.useState(null);
@@ -354,10 +354,13 @@
       }
       const final = e.type === 'pointercancel' ? project.frame : drag.current;
       drag.current = null;
-      ReactDOM.flushSync(() => onDrag(null));
-      if (final !== project.frame) {
-        call('set_frame', final);
+      if (final === project.frame) {
+        ReactDOM.flushSync(() => onDrag(null));
+        return;
       }
+      // the released frame stays on screen until the state that carries it is pushed
+      onHold();
+      call('set_frame', final);
     };
     return html`<div class="strip">
       <div class="keys">
@@ -387,10 +390,19 @@
     const [selected, setSelected] = React.useState(1);
     const [serial, setSerial] = React.useState(0);
     const [dragFrame, setDragFrame] = React.useState(null);
+    const held = React.useRef(null);
     const tip = useTips();
     React.useEffect(() => {
       apply = (next) =>
         ReactDOM.flushSync(() => {
+          const hold = held.current;
+          if (
+            hold !== null &&
+            (next.project === null || next.project.name !== hold.name || next.project.frame !== hold.from)
+          ) {
+            held.current = null;
+            setDragFrame(null);
+          }
           setCurrent(next);
           setSerial((n) => n + 1);
         });
@@ -413,6 +425,25 @@
     const steps = noProject ? current.steps.filter((step) => step.step === 7) : current.steps;
     const frame = noProject ? 0 : dragFrame === null ? current.project.frame : dragFrame;
     return html`<div class="stage lg" data-frame=${frame}>
+      ${noProject
+        ? html`<div class="scene" data-scene="" aria-hidden="true">
+            <div class="sc-bloom"></div>
+            <div class="sc-sun"></div>
+            <div class="sc-far"></div>
+            <div class="sc-mountain"></div>
+            <div class="sc-haze"></div>
+            <div class="sc-ridge"></div>
+            <div class="sc-sea"></div>
+            <div class="sc-glint"></div>
+            <svg class="sc-grain">
+              <filter id="scene-grain"><feTurbulence type="fractalNoise" baseFrequency="0.9"
+                numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix
+                values="0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0.6 0"></feColorMatrix></filter>
+              <rect width="100%" height="100%" filter="url(#scene-grain)"></rect>
+            </svg>
+            <div class="sc-vignette"></div>
+          </div>`
+        : null}
       <div class="photo">
         ${noProject ? null : html`<div class="nopreview">未生成</div>`}
       </div>
@@ -440,12 +471,16 @@
       ${noProject
         ? null
         : html`<div class="side glass"></div>
-        <div class="source clear"></div>
         ${current.stale_pill ? html`<${StalePill} pill=${current.stale_pill} />` : null}
         ${shown === undefined || !shown.card ? null : html`<${Card} step=${shown} serial=${serial} />`}
         <div class="band">
           <div class="clockrow"><span class="frameno">${String(frame).padStart(4, '0')}</span></div>
-          <${Timeline} project=${current.project} frame=${frame} onDrag=${setDragFrame} />
+          <${Timeline} project=${current.project} frame=${frame} onDrag=${(n) => {
+          held.current = null;
+          setDragFrame(n);
+        }} onHold=${() => {
+          held.current = { name: current.project.name, from: current.project.frame };
+        }} />
           <div class="tasks"></div>
         </div>`}
     </div>`;

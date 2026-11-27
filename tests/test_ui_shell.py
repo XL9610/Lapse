@@ -134,7 +134,7 @@ def test_no_project_hides_steps_and_menu_is_outside_glass():
     shells = evaluate(
         app,
         window,
-        "['.side', '.source', '.band'].filter(c => document.querySelector(c) !== null).length",
+        "['.side', '.band'].filter(c => document.querySelector(c) !== null).length",
     )
     assert shells == 0
     centre = evaluate(
@@ -149,9 +149,9 @@ def test_no_project_hides_steps_and_menu_is_outside_glass():
     shells = evaluate(
         app,
         window,
-        "['.side', '.source', '.band'].filter(c => document.querySelector(c) !== null).length",
+        "['.side', '.band'].filter(c => document.querySelector(c) !== null).length",
     )
-    assert shells == 3
+    assert shells == 2
     evaluate(app, window, "document.querySelector('.name').click()")
     wait(app, 0.5)
     inside = evaluate(
@@ -161,6 +161,41 @@ def test_no_project_hides_steps_and_menu_is_outside_glass():
         " return m !== null && m.parentElement.closest('.glass') === null; })()",
     )
     assert inside is True
+    window.close()
+
+
+def test_no_project_scene_fills_the_window_and_is_absent_with_a_project():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    state = sample(("可用",) * 7)
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.5)
+    read_scene = (
+        "(() => { const e = document.querySelector('[data-scene]'); if (!e) return null;"
+        " const r = e.getBoundingClientRect(); const c = getComputedStyle(e);"
+        " return JSON.stringify({w: r.width, h: r.height, iw: window.innerWidth,"
+        " ih: window.innerHeight, image: c.backgroundImage, text: e.textContent.trim(),"
+        " bad: e.querySelectorAll('img, table, canvas').length,"
+        " hidden: e.getAttribute('aria-hidden'), events: c.pointerEvents,"
+        " none: document.querySelector('.none').textContent}); })()"
+    )
+    scene = json.loads(evaluate(app, window, read_scene))
+    assert scene["w"] == scene["iw"] and scene["h"] == scene["ih"]
+    assert scene["image"].startswith("linear-gradient(")
+    assert scene["text"] == "" and scene["bad"] == 0
+    assert scene["hidden"] == "true" and scene["events"] == "none"
+    assert scene["none"].startswith("没有打开的项目")
+    window.state_changed.emit(with_project(state))
+    wait(app, 0.5)
+    assert not evaluate(app, window, read_scene)
+    window.state_changed.emit(state)
+    wait(app, 0.5)
+    assert evaluate(app, window, read_scene)
     window.close()
 
 
@@ -182,13 +217,12 @@ def test_notice_is_centred_in_the_top_layer_and_clears_the_shells():
             window,
             "(() => { const n = document.querySelector('.notice');"
             " const r = n.getBoundingClientRect();"
-            " const s = document.querySelector('.source').getBoundingClientRect();"
             " const d = document.querySelector('.side').getBoundingClientRect();"
             " const mid = (d.right + 12 + window.innerWidth) / 2;"
             " return JSON.stringify({layer: n.closest('.layer') !== null,"
             " glass: n.parentElement.closest('.glass') === null,"
             " centred: Math.abs((r.left + r.right) / 2 - mid) < 1,"
-            " clear: r.top >= s.bottom,"
+            " clear: r.top >= 152,"
             " apart: r.left >= d.right || r.right <= d.left || r.top >= d.bottom"
             " || r.bottom <= d.top}); })()",
         )
@@ -424,7 +458,7 @@ READ_CARD = (
 
 def read_card(app, window) -> dict | None:
     got = evaluate(app, window, READ_CARD)
-    return None if got in (None, "null") else json.loads(got)
+    return json.loads(got) if got and got != "null" else None
 
 
 def test_card_follows_the_selected_step_and_its_button_calls_the_bridge():
@@ -689,7 +723,7 @@ BOXES = (
     "(() => { const box = (s) => { const e = document.querySelector(s); if (!e) return null;"
     " const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };"
     " return JSON.stringify({side: box('.side'), band: box('.band'), photo: box('.photo'),"
-    " bar: box('.bar'), notice: box('.notice'), card: box('.card'), source: box('.source')}); })()"
+    " bar: box('.bar'), notice: box('.notice'), card: box('.card')}); })()"
 )
 
 
@@ -721,7 +755,7 @@ def test_sidebar_and_timeline_keep_their_pixel_sizes_at_any_window_size():
         side, band, photo = got["side"], got["band"], got["photo"]
         assert side[2] - side[0] == 660 and side[0] == 12
         assert band[3] - band[1] == 300 and photo[3] - photo[1] == view_height - 300
-        assert got["bar"][3] - got["bar"][1] == 88 and got["source"][0] == 696
+        assert got["bar"][3] - got["bar"][1] == 88
         assert view_width >= 1440 and view_height >= 900
         window.close()
 
@@ -778,11 +812,44 @@ def test_dragging_the_timeline_calls_the_backend_once_on_release():
     evaluate(app, window, FIRE % ("0.8", "fire('pointerup', 0.8);"))
     wait(app, 0.3)
     assert calls == [849]
+    # the released frame stays on screen until a pushed state carries it
+    assert evaluate(app, window, "document.querySelector('.stage').dataset.frame") == "849"
     evaluate(app, window, FIRE % ("0.0", "fire('pointermove', -0.5); fire('pointerup', -0.5);"))
     evaluate(app, window, FIRE % ("1.0", "fire('pointermove', 1.5); fire('pointerup', 1.5);"))
     wait(app, 0.3)
     assert calls == [849, 0, 1061]
     window.close()
+
+
+def test_keyframe_markers_are_centred_on_the_playhead_position_of_their_frame():
+    """Marker centre = seek left + seek width * frame / last index, equal to the playhead centre."""
+    keys = (0, 17, 531, 1061)
+    for width, height in ((1440, 900), (2560, 1440)):
+        state = with_project(sample(("已完成",) * 7))
+        state["project"].update(frame_count=1062, keyframe_frames=list(keys), frame=0)
+        app, window = sized_window(width, height, state)
+        for k in keys:
+            state["project"]["frame"] = k
+            window.state_changed.emit(state)
+            wait(app, 0.3)
+            got = json.loads(
+                evaluate(
+                    app,
+                    window,
+                    "(() => { const c = (e) => { const r = e.getBoundingClientRect();"
+                    " return (r.left + r.right) / 2; };"
+                    " const s = document.querySelector('.seek').getBoundingClientRect();"
+                    " const m = Array.from(document.querySelectorAll('.km'))"
+                    f".find(b => b.getAttribute('aria-label').endsWith(' ' + '{k:04d}'));"
+                    " const g = document.querySelector('.grab');"
+                    " return JSON.stringify({marker: c(m), grab: c(g), left: s.left,"
+                    " width: s.width}); })()",
+                )
+            )
+            expected = got["left"] + got["width"] * k / 1061
+            assert abs(got["marker"] - expected) <= 1
+            assert abs(got["marker"] - got["grab"]) <= 1
+        window.close()
 
 
 def test_a_click_without_moving_calls_the_backend_only_when_the_frame_differs():

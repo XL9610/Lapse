@@ -414,21 +414,17 @@ def ui_ac11() -> Path:
     from PySide6.QtWidgets import QApplication
 
     from lapse.app import MainWindow
-    from lapse.ui_state import STEP_NAMES
+    from lapse.lightcraft import lightcraft_config
+    from lapse.ui_state import build_state
 
     words = ("可用", "运行中", "已完成", "过期", "不需要", "未配置", "可用")
-    steps = [
-        {
-            "step": n,
-            "name": STEP_NAMES[n - 1],
-            "state": word,
-            "detail": "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP" if word == "未配置" else "",
-        }
-        for n, word in enumerate(words, start=1)
-    ]
+    state = build_state(None, lightcraft_config())
+    for step, word in zip(state["steps"], words, strict=True):
+        step["state"] = word
+        step["detail"] = "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP" if word == "未配置" else ""
     app = QApplication.instance() or QApplication(sys.argv[:1])
     window = MainWindow()
-    window.state_changed.emit({"project": None, "steps": steps})
+    window.state_changed.emit(state)
     window.show()
     out = Path(tempfile.mkdtemp(prefix="lapse-ui-ac11-")) / "shell.png"
 
@@ -495,6 +491,34 @@ def ui_ac16() -> Path:
 
 
 RECIPES["UI-AC16"] = ui_ac16
+
+
+def ui_r13() -> Path:
+    """Open the shell with no project (sunset scene background) and save a PNG of the window."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from lapse.lightcraft import lightcraft_config
+    from lapse.ui_state import build_state
+
+    state = build_state(None, lightcraft_config())
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    window = MainWindow()
+    window.state_changed.emit(state)
+    window.show()
+    out = Path(tempfile.mkdtemp(prefix="lapse-ui-r13-")) / "scene.png"
+
+    def grab() -> None:
+        window.grab().save(str(out))
+        window.close()
+
+    window.view.loadFinished.connect(lambda ok: QTimer.singleShot(1500, grab))
+    app.exec()
+    return out
+
+
+RECIPES["UI-R13"] = ui_r13
 
 
 def main(argv: list[str]) -> int:
