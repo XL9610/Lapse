@@ -1106,3 +1106,22 @@ def test_legacy_unrecorded_project_reverts_and_ignores_the_threshold(made, tmp_p
     assert saved.workflow.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
     assert saved.workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
     assert saved.workflow.stale_steps() == set()
+
+
+def test_set_frame_clamps_keeps_memory_only_and_pushes_the_state(made, tmp_path):
+    footage = made[0]
+    for n in range(10):
+        (footage / f"F{n}.ARW").write_bytes(b"")
+    session = Session(tmp_path / "recent.json")
+    assert not session.set_frame(3)
+    assert session.open_dir(made[1])
+    before = listing(made[1])
+    pushed = []
+    session.on_change = lambda: pushed.append(session.state(CONFIG)["project"]["frame"])
+    assert session.state(CONFIG)["project"]["frame"] == 0
+    assert session.set_frame(5000) and session.set_frame(-3) and session.set_frame(4)
+    assert pushed == [9, 0, 4]
+    assert session.state(CONFIG)["project"]["frame"] == 4
+    assert listing(made[1]) == before
+    session.close()
+    assert session.frame == 0

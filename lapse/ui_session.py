@@ -176,6 +176,7 @@ class Session:
         self.project: Project | None = None
         self.project_dir: Path | None = None
         self.notice: str | None = None
+        self.frame = 0
 
     def open_dir(self, project_dir: Path | str) -> bool:
         """Lock and open ``project_dir``; on failure set the notice and change nothing else."""
@@ -347,6 +348,7 @@ class Session:
         if self.project_dir is not None:
             lock.release(self.project_dir)
         self.project = self.project_dir = None
+        self.frame = 0
 
     def _refresh_scores(self) -> None:
         """Compute the scores for the advice (VIS-R4); a result for an older request is dropped."""
@@ -479,10 +481,24 @@ class Session:
     def dismiss(self) -> None:
         self.notice = None
 
-    def state(self, lightcraft: LightCraftConfig) -> dict:
-        frame_count = None
+    def _frame_count(self) -> int | None:
         if self.project is not None and self.project.footage.is_dir():
-            frame_count = len(list_arw(self.project.footage))
+            return len(list_arw(self.project.footage))
+        return None
+
+    def set_frame(self, frame: int) -> bool:
+        """UI-R18: the timeline cursor, clamped to 0 .. frame_count - 1; kept in memory only."""
+        if self.project is None:
+            return False
+        frame_count = self._frame_count()
+        top = 0 if frame_count is None else max(frame_count - 1, 0)
+        self.frame = min(max(int(frame), 0), top)
+        if self.on_change is not None:
+            self.on_change()
+        return True
+
+    def state(self, lightcraft: LightCraftConfig) -> dict:
+        frame_count = self._frame_count()
         previews = None
         if self.project_dir is not None:
             previews = len(list((self.project_dir / "preview").glob("*.jpg")))
@@ -502,4 +518,5 @@ class Session:
             previews=previews,
             scores=self.scores,
             frame_numbers=self.frame_numbers,
+            frame=self.frame,
         )

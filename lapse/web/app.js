@@ -316,10 +316,77 @@
     </button>`;
   }
 
+  // The timeline (UI-R18): the frame being dragged is transient state here; the backend is called
+  // once, on release, and only when the frame differs from the state's. Never waits on images.
+  function Timeline({ project, frame, onDrag }) {
+    const surface = React.useRef(null);
+    const drag = React.useRef(null);
+    const [hover, setHover] = React.useState(null);
+    const last = project.frame_count === null ? 0 : Math.max(project.frame_count - 1, 0);
+    const at = (e) => {
+      const box = surface.current.getBoundingClientRect();
+      const ratio = box.width > 0 ? (e.clientX - box.left) / box.width : 0;
+      return Math.round(Math.min(Math.max(ratio, 0), 1) * last);
+    };
+    const left = (n) => (last === 0 ? 0 : (n / last) * 100) + '%';
+    const down = (e) => {
+      if (last === 0 || e.button > 0) {
+        return;
+      }
+      try {
+        surface.current.setPointerCapture(e.pointerId);
+      } catch (error) {
+        // a pointer the engine does not track (a synthetic event) cannot be captured
+      }
+      drag.current = at(e);
+      onDrag(drag.current);
+    };
+    const move = (e) => {
+      setHover(at(e));
+      if (drag.current !== null) {
+        drag.current = at(e);
+        onDrag(drag.current);
+      }
+    };
+    const end = (e) => {
+      if (drag.current === null) {
+        return;
+      }
+      const final = e.type === 'pointercancel' ? project.frame : drag.current;
+      drag.current = null;
+      onDrag(null);
+      if (final !== project.frame) {
+        call('set_frame', final);
+      }
+    };
+    return html`<div class="strip">
+      <div class="keys">
+        ${project.keyframe_frames.map(
+          (k) => html`<button class="km" key=${k} style=${{ left: left(k) }}
+            aria-label=${'关键帧 ' + String(k).padStart(4, '0')} onClick=${() => call('set_frame', k)}>
+            <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path>
+            </svg>
+          </button>`
+        )}
+      </div>
+      <div class="curve"></div>
+      <div class="ribbon"></div>
+      <div class="ticks"></div>
+      <button class="seek" ref=${surface} data-dragging=${drag.current !== null}
+        aria-label="在时间线上定位帧（按住可拖动）" onPointerDown=${down} onPointerMove=${move}
+        onPointerUp=${end} onPointerCancel=${end} onPointerLeave=${() => setHover(null)}>
+        ${hover === null ? null : html`<span class="ghost" style=${{ left: left(hover) }}></span>`}
+        <span class="grab" style=${{ left: left(frame) }}><span class="ph"></span></span>
+      </button>
+    </div>`;
+  }
+
   function App({ state }) {
     const [current, setCurrent] = React.useState(state);
     const [selected, setSelected] = React.useState(1);
     const [serial, setSerial] = React.useState(0);
+    const [dragFrame, setDragFrame] = React.useState(null);
     const tip = useTips();
     React.useEffect(() => {
       apply = (next) =>
@@ -344,8 +411,11 @@
     }
     const shown = noProject ? undefined : current.steps.find((step) => step.step === selected);
     const steps = noProject ? current.steps.filter((step) => step.step === 7) : current.steps;
-    return html`<div class="stage lg">
-      <div class="photo"></div>
+    const frame = noProject ? 0 : dragFrame === null ? current.project.frame : dragFrame;
+    return html`<div class="stage lg" data-frame=${frame}>
+      <div class="photo">
+        ${noProject ? null : html`<div class="nopreview">未生成</div>`}
+      </div>
       ${noProject
         ? html`<div class="none">
             <div class="none-title">没有打开的项目</div>
@@ -374,13 +444,8 @@
         ${current.stale_pill ? html`<${StalePill} pill=${current.stale_pill} />` : null}
         ${shown === undefined || !shown.card ? null : html`<${Card} step=${shown} serial=${serial} />`}
         <div class="band">
-          <div class="clockrow"></div>
-          <div class="strip">
-            <div class="keys"></div>
-            <div class="curve"></div>
-            <div class="ribbon"></div>
-            <div class="ticks"></div>
-          </div>
+          <div class="clockrow"><span class="frameno">${String(frame).padStart(4, '0')}</span></div>
+          <${Timeline} project=${current.project} frame=${frame} onDrag=${setDragFrame} />
           <div class="tasks"></div>
         </div>`}
     </div>`;

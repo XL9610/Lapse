@@ -1,7 +1,7 @@
 /* Design tokens and component styles of the workbench shell, written from ui/Main.dc.html (UI-R10).
    Values are the design's: #0e0e0f ground, #ececea text, #adadb3 secondary, #f2a12e amber (only
    for 过期), 12 px outer gap, 88 px bar, 28 px bar radius, 999px pills. The design is 1600x1000;
-   widths are percentages of that and the band starts at 70% of the height. */
+   the sidebar is 660 px wide and the timeline band 300 px high at any window size (UI-R16). */
 :root {
   --ground: #0e0e0f;
   --text: #ececea;
@@ -75,7 +75,8 @@ body {
   position: relative;
   width: 100%;
   height: 100%;
-  min-width: 1280px;
+  min-width: 1440px;
+  min-height: 900px;
   overflow: hidden;
 }
 
@@ -84,7 +85,7 @@ body {
   left: 0;
   top: 0;
   width: 100%;
-  height: 70%;
+  height: calc(100% - 300px);
   overflow: hidden;
   background: var(--ground);
 }
@@ -530,16 +531,16 @@ body {
 
 /* With a project open, centre on the preview area to the right of .side */
 .notice.beside {
-  left: calc(12px + 70.625%);
+  left: calc(50% + 342px);
 }
 
-/* With a step card open (UI-R11): between the sidebar's right edge (12px + 41.25%) and the card's
+/* With a step card open (UI-R11): between the sidebar's right edge (12px + 660px) and the card's
    left edge (24px + 300px from the right), centred there, wrapping, 8px clear of both. */
 .notice.aside {
-  left: calc(70.625% - 156px);
+  left: calc(50% + 174px);
   box-sizing: border-box;
   width: max-content;
-  max-width: calc(58.75% - 352px);
+  max-width: calc(100% - 1012px);
 }
 
 .lg .notice .text {
@@ -571,14 +572,18 @@ body {
   position: absolute;
   left: 12px;
   top: 112px;
-  width: 41.25%;
-  height: calc(70% - 124px);
+  width: 660px;
+  height: calc(100% - 424px);
   border-radius: 24px;
+}
+
+.side[data-collapsed="true"] {
+  height: 48px;
 }
 
 .source {
   position: absolute;
-  left: 43.5%;
+  left: 696px;
   top: 112px;
   width: 234px;
   height: 40px;
@@ -590,7 +595,7 @@ body {
   position: absolute;
   left: 0;
   right: 0;
-  top: 70%;
+  height: 300px;
   bottom: 0;
   padding: 18px 28px 14px;
   box-sizing: border-box;
@@ -612,7 +617,77 @@ body {
 }
 
 .keys {
-  height: 16px;
+  height: 24px;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.km {
+  position: absolute;
+  top: 0;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.seek {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 24px;
+  bottom: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.seek[data-dragging="true"] {
+  cursor: ew-resize;
+}
+
+.ghost {
+  position: absolute;
+  top: 0;
+  bottom: 4px;
+  width: 1px;
+  margin-left: -0.5px;
+  background: rgba(255, 255, 255, 0.45);
+  pointer-events: none;
+}
+
+.grab {
+  position: absolute;
+  top: 0;
+  bottom: 4px;
+  width: 10px;
+  margin-left: -5px;
+  cursor: ew-resize;
+}
+
+.grab .ph {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.frameno {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .curve {
@@ -762,7 +837,7 @@ body {
 
 .lg .pill {
   position: absolute;
-  left: 43.5%;
+  left: 696px;
   top: 160px;
   display: flex;
   align-items: center;
@@ -784,4 +859,16 @@ body {
 
 .lg .pill:active {
   background: #594018;
+}
+
+.nopreview {
+  position: absolute;
+  left: 684px;
+  right: 0;
+  top: 112px;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  color: var(--text-muted);
 }

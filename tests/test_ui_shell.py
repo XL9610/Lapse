@@ -47,7 +47,15 @@ def sample(words: tuple[str, ...]) -> dict:
 
 
 def with_project(state: dict) -> dict:
-    info = {"name": "p", "footage": "f", "frame_count": 9, "clip_range": None, "caption": "9 帧"}
+    info = {
+        "name": "p",
+        "footage": "f",
+        "frame_count": 9,
+        "clip_range": None,
+        "caption": "9 帧",
+        "frame": 0,
+        "keyframe_frames": [],
+    }
     return {**state, "project": info}
 
 
@@ -673,4 +681,155 @@ def test_slider_drag_sends_nothing_before_release_and_one_call_after():
     )
     wait(app, 0.5)
     assert calls == [("level_strength", 50.0)]
+    window.close()
+
+
+SIZES = ((1440, 900), (1920, 1080), (2560, 1440))
+BOXES = (
+    "(() => { const box = (s) => { const e = document.querySelector(s); if (!e) return null;"
+    " const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };"
+    " return JSON.stringify({side: box('.side'), band: box('.band'), photo: box('.photo'),"
+    " bar: box('.bar'), notice: box('.notice'), card: box('.card'), source: box('.source')}); })()"
+)
+
+
+def sized_window(width, height, state):
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.resize(width, height)
+    window.state_changed.emit(state)
+    window.show()
+    wait(app, 1.0)
+    return app, window
+
+
+def boxes(app, window) -> dict:
+    return json.loads(evaluate(app, window, BOXES))
+
+
+def test_sidebar_and_timeline_keep_their_pixel_sizes_at_any_window_size():
+    """UI-AC1, UI-AC2 of #129: .side is 660 px wide, .band 300 px high, .photo the rest."""
+    for width, height in SIZES:
+        app, window = sized_window(width, height, card_state(("已完成",) * 7))
+        got = boxes(app, window)
+        view_height = evaluate(app, window, "window.innerHeight")
+        view_width = evaluate(app, window, "window.innerWidth")
+        side, band, photo = got["side"], got["band"], got["photo"]
+        assert side[2] - side[0] == 660 and side[0] == 12
+        assert band[3] - band[1] == 300 and photo[3] - photo[1] == view_height - 300
+        assert got["bar"][3] - got["bar"][1] == 88 and got["source"][0] == 696
+        assert view_width >= 1440 and view_height >= 900
+        window.close()
+
+
+def test_notice_centres_follow_the_fixed_pixel_formula_with_and_without_a_card():
+    """UI-AC3 of #129: centre W/2 + 342 beside, W/2 + 174 aside, never wider than W - 1012."""
+    for width, height in SIZES:
+        for card in (False, True):
+            state = card_state(("已完成",) * 7)
+            state["notice"] = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
+            if not card:
+                state["steps"][0].pop("card")
+            app, window = sized_window(width, height, state)
+            got = boxes(app, window)
+            view_width = evaluate(app, window, "window.innerWidth")
+            notice = got["notice"]
+            centre = (notice[0] + notice[2]) / 2
+            assert abs(centre - (view_width / 2 + (174 if card else 342))) <= 1
+            if card:
+                assert notice[2] - notice[0] <= view_width - 1012 + 1
+                assert notice[0] >= got["side"][2] + 8 - 1 and notice[2] <= got["card"][0] - 8 + 1
+            window.close()
+
+
+def timeline_window(frame_count=1062, keys=(17, 500)):
+    state = with_project(sample(("已完成",) * 7))
+    state["project"].update(frame_count=frame_count, keyframe_frames=list(keys), frame=10)
+    app, window = sized_window(1600, 1000, state)
+    calls: list = []
+    window.set_frame = lambda frame: calls.append(frame)
+    return app, window, calls
+
+
+FIRE = (
+    "(() => { const s = document.querySelector('.seek'); const r = s.getBoundingClientRect();"
+    " const fire = (type, ratio) => s.dispatchEvent(new PointerEvent(type, {bubbles: true,"
+    " pointerId: 1, clientX: r.left + r.width * ratio, clientY: r.top + 20}));"
+    " const frame = () => document.querySelector('.stage').dataset.frame;"
+    " const ph = () => document.querySelector('.grab').getBoundingClientRect().left;"
+    " const got = []; fire('pointerdown', %s); got.push([frame(), ph()]);"
+    " %s"
+    " return JSON.stringify({got, r: [r.left, r.right]}); })()"
+)
+
+
+def test_dragging_the_timeline_calls_the_backend_once_on_release():
+    """UI-AC5 to UI-AC7 of #129 with 1062 frames: 50% -> frame 531, 80% -> 849, then up."""
+    app, window, calls = timeline_window()
+    move = "fire('pointermove', 0.8); got.push([frame(), ph()]);"
+    first = json.loads(evaluate(app, window, FIRE % ("0.5", move)))
+    wait(app, 0.2)
+    assert calls == [] and [int(f) for f, _ in first["got"]] == [531, 849]
+    assert first["got"][1][1] > first["got"][0][1]
+    evaluate(app, window, FIRE % ("0.8", "fire('pointerup', 0.8);"))
+    wait(app, 0.3)
+    assert calls == [849]
+    evaluate(app, window, FIRE % ("0.0", "fire('pointermove', -0.5); fire('pointerup', -0.5);"))
+    evaluate(app, window, FIRE % ("1.0", "fire('pointermove', 1.5); fire('pointerup', 1.5);"))
+    wait(app, 0.3)
+    assert calls == [849, 0, 1061]
+    window.close()
+
+
+def test_a_click_without_moving_calls_the_backend_only_when_the_frame_differs():
+    app, window, calls = timeline_window(frame_count=11)
+    evaluate(app, window, FIRE % ("1.0", "fire('pointerup', 1.0);"))
+    wait(app, 0.3)
+    assert calls == []
+    evaluate(app, window, FIRE % ("0.0", "fire('pointerup', 0.0);"))
+    wait(app, 0.3)
+    assert calls == [0]
+    window.close()
+
+
+def test_keyframe_markers_are_24_px_buttons_that_set_their_frame_and_cannot_drag():
+    app, window, calls = timeline_window()
+    sizes = json.loads(
+        evaluate(
+            app,
+            window,
+            "JSON.stringify(Array.from(document.querySelectorAll('.km')).map(b => {"
+            " const r = b.getBoundingClientRect(); return [r.width, r.height]; }))",
+        )
+    )
+    assert sizes == [[24, 24], [24, 24]]
+    evaluate(app, window, "document.querySelectorAll('.km')[1].click()")
+    wait(app, 0.3)
+    assert calls == [500]
+    before = evaluate(app, window, "document.querySelector('.stage').dataset.frame")
+    evaluate(
+        app,
+        window,
+        "(() => { const b = document.querySelector('.km'); const r = b.getBoundingClientRect();"
+        " for (const t of ['pointerdown', 'pointermove', 'pointerup']) b.dispatchEvent("
+        "new PointerEvent(t, {bubbles: true, pointerId: 1, clientX: r.left + 200,"
+        " clientY: r.top}));"
+        " })()",
+    )
+    wait(app, 0.3)
+    assert evaluate(app, window, "document.querySelector('.stage').dataset.frame") == before
+    assert calls == [500]
+    window.close()
+
+
+def test_a_frame_without_a_preview_shows_the_missing_text_while_dragging():
+    app, window, calls = timeline_window()
+    text = evaluate(app, window, "document.querySelector('.photo').textContent.trim()")
+    assert text == "未生成"
+    got = json.loads(evaluate(app, window, FIRE % ("0.1", "fire('pointermove', 0.9);")))
+    assert [int(f) for f, _ in got["got"]] == [106] and calls == []
     window.close()

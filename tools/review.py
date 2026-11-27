@@ -444,6 +444,59 @@ def ui_ac11() -> Path:
 RECIPES["UI-AC11"] = ui_ac11
 
 
+def ui_ac16() -> Path:
+    """Open the shell with a complete sample project state at 1440x900 and 2560x1440, without a
+    card, with a step card, and with a long notice beside a card, and save a PNG of each."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from lapse.core.project import Project
+    from lapse.lightcraft import LightCraftConfig
+    from lapse.ui_state import build_state
+
+    config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+    long_notice = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
+    variants = (("plain", None, False), ("card", None, True), ("notice", long_notice, True))
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    out = Path(tempfile.mkdtemp(prefix="lapse-ui-ac16-"))
+    window = MainWindow()
+    jobs = [(size, variant) for size in ((1440, 900), (2560, 1440)) for variant in variants]
+
+    def show(index: int) -> None:
+        if index == len(jobs):
+            window.close()
+            return
+        (width, height), (label, notice, card) = jobs[index]
+        window.resize(width, height)
+        state = build_state(
+            Project(footage=Path("sample")),
+            config,
+            name="sample",
+            frame_count=1062,
+            notice=notice,
+            frame=531,
+            keyframe_frames=(17, 150, 300, 450, 600, 750, 900, 1061),
+        )
+        if not card:
+            for step in state["steps"]:
+                step.pop("card", None)
+        window.state_changed.emit(state)
+        QTimer.singleShot(1500, lambda: save(index, f"{width}x{height}-{label}"))
+
+    def save(index: int, name: str) -> None:
+        window.grab().save(str(out / f"{name}.png"))
+        show(index + 1)
+
+    window.show()
+    window.view.loadFinished.connect(lambda ok: show(0))
+    app.exec()
+    return out
+
+
+RECIPES["UI-AC16"] = ui_ac16
+
+
 def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
