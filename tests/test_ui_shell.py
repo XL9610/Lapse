@@ -184,10 +184,10 @@ def test_no_project_scene_fills_the_window_and_is_absent_with_a_project():
     assert scene["none"].startswith("没有打开的项目")
     window.state_changed.emit(with_project(state))
     wait(app, 0.5)
-    assert evaluate(app, window, read_scene) is None
+    assert not evaluate(app, window, read_scene)
     window.state_changed.emit(state)
     wait(app, 0.5)
-    assert evaluate(app, window, read_scene) is not None
+    assert evaluate(app, window, read_scene)
     window.close()
 
 
@@ -451,7 +451,7 @@ READ_CARD = (
 
 def read_card(app, window) -> dict | None:
     got = evaluate(app, window, READ_CARD)
-    return None if got in (None, "null") else json.loads(got)
+    return json.loads(got) if got and got != "null" else None
 
 
 def test_card_follows_the_selected_step_and_its_button_calls_the_bridge():
