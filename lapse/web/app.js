@@ -432,11 +432,13 @@
 
   // The per-frame table (UI-R3, UI-R17): a native scroller of rows * 24 px with only the rows in
   // view in the DOM. It follows `frame`; a manual scroll pauses that until the frame changes or
-  // the button is pressed. A scroll the table made itself is told apart by the position it set.
+  // the button is pressed. Only the user's own input (wheel, scrollbar drag, keys, touch) pauses it:
+  // a scroll the program or the browser makes (clamping when the table gets shorter) does not.
+  const INTENT_MS = 300;
   function Table({ project, frame, tips }) {
     const table = project.table;
     const scroller = React.useRef(null);
-    const own = React.useRef(null);
+    const intent = React.useRef(0);
     const paused = React.useRef(false);
     const seen = React.useRef(null);
     const [pausedShown, setPausedShown] = React.useState(false);
@@ -462,7 +464,7 @@
       }
       if (next !== element.scrollTop) {
         element.scrollTop = next;
-        own.current = element.scrollTop;
+        intent.current = 0;
       }
       setScrollTop(element.scrollTop);
     };
@@ -484,13 +486,26 @@
       if (!paused.current) {
         follow();
       }
-    }, [frame, table.rows, viewHeight]);
+    }, [frame, table.rows, table.frames[0], table.frames[table.rows - 1], viewHeight]);
+    // The user's input arms `intent`; the scroll events it causes (they come later) pause the follow.
+    const arm = () => {
+      intent.current = Date.now() + INTENT_MS;
+    };
+    const onPointerDown = (e) => {
+      if (e.target === e.currentTarget) {
+        intent.current = Infinity;
+        const release = () => {
+          document.removeEventListener('pointerup', release, true);
+          document.removeEventListener('pointercancel', release, true);
+          arm();
+        };
+        document.addEventListener('pointerup', release, true);
+        document.addEventListener('pointercancel', release, true);
+      }
+    };
     const onScroll = (e) => {
       const top = e.currentTarget.scrollTop;
-      if (own.current !== null && Math.abs(top - own.current) < 1) {
-        own.current = null;
-      } else {
-        own.current = null;
+      if (Date.now() < intent.current) {
         pause(true);
       }
       ReactDOM.flushSync(() => setScrollTop(top));
@@ -519,7 +534,8 @@
             data-tip=${tips.columns[column.key]}>${column.name}</span>`
         )}
       </div>
-      <div class="tbl-scroll" ref=${scroller} onScroll=${onScroll}>
+      <div class="tbl-scroll" ref=${scroller} onScroll=${onScroll}
+        onWheel=${arm} onKeyDown=${arm} onTouchMove=${arm} onPointerDown=${onPointerDown}>
         <div class="tbl-space" style=${{ height: table.rows * ROW_HEIGHT + 'px' }}>${rows}</div>
       </div>
     </div>`;

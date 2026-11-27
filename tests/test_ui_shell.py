@@ -956,8 +956,15 @@ def read_rows(app, window) -> dict:
     return json.loads(evaluate(app, window, READ_ROWS))
 
 
-def scroll_to(app, window, top: int) -> None:
-    evaluate(app, window, f"document.querySelector('.tbl-scroll').scrollTop = {top}")
+def scroll_to(app, window, top: int, user: bool = True) -> None:
+    """Set the scroll position; with `user`, a wheel event comes first (only user input pauses)."""
+    wheel = "s.dispatchEvent(new WheelEvent('wheel', {bubbles: true, deltaY: 1}));" if user else ""
+    evaluate(
+        app,
+        window,
+        f"(() => {{ const s = document.querySelector('.tbl-scroll'); {wheel}"
+        f" s.scrollTop = {top}; }})()",
+    )
     wait(app, 0.4)  # the scroll event is asynchronous
 
 
@@ -993,6 +1000,35 @@ def test_the_table_follows_the_frame_and_a_manual_scroll_pauses_it():
     wait(app, 0.5)
     got = read_rows(app, window)
     assert not got["back"] and got["inView"] and got["stage"] == "700" and calls == []
+    window.close()
+
+
+def test_a_scroll_the_program_or_the_browser_makes_does_not_pause_the_follow():
+    app, window, calls = table_window()
+    window.state_changed.emit(table_state(1900))
+    wait(app, 0.5)
+    scroll_to(app, window, 0, user=False)
+    assert not read_rows(app, window)["back"]
+    # a shorter table clamps scrollTop in the browser: that is not the user scrolling
+    window.state_changed.emit(table_state(1100, rows=1200))
+    wait(app, 0.8)
+    got = read_rows(app, window)
+    assert not got["back"] and got["selected"] == 1100 and got["inView"]
+    window.close()
+
+
+def test_a_new_table_with_the_same_row_count_is_followed_again():
+    app, window, calls = table_window()
+    window.state_changed.emit(table_state(1500))
+    wait(app, 0.5)
+    shifted = table_state(1500)
+    table = shifted["project"]["table"]
+    table["frames"] = [f + 300 for f in table["frames"]]
+    shifted["project"]["frame"] = 1500
+    window.state_changed.emit(shifted)
+    wait(app, 0.5)
+    got = read_rows(app, window)
+    assert got["selected"] == 1500 and got["inView"] and not got["back"]
     window.close()
 
 
