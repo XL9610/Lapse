@@ -26,7 +26,10 @@ lines (`text`, `muted`); `note` is one more line of text; `missing` the variable
 未配置 step, one per entry; `button` is `{"label", "action", "style"}` or None. Labels: 取消
 (action "cancel") while running, otherwise 运行 (过期 and 已完成: 重跑; step 3: 在 LightCraft
 中打开), style "outline" for 不需要 and 取消, "filled" otherwise. Step 2 and every 未配置 step
-have no button.
+have no button. A step 3 to 6 card whose earlier steps (those before the headless step it runs
+from, 3 for steps 3 and 4) are not done or are stale, by `headless.first_blocking_step` (the check
+of `run --from`), has no button and the note "需要先完成步骤 N 名称" (UI step name of the first
+blocker); 未配置 and 运行中 win over it, and the `stale_pill` of such a step is None.
 Only facts the project or the caller knows are listed: the frame count of the scan, the keyframe
 count, and `previews`, the preview files on disk. The top-level `stale_pill` is
 `{"step", "text"}` when the preview `source` ("visual" or "deflick", None when the page has no
@@ -41,7 +44,8 @@ says why (else None).
 Advice (UI-R19, VIS-R4): `scores` are the VIS-R3 scores of the clip-range frames, None when
 unknown. With step 5 done and a step 6 that is 可用 or 不需要, `lapse.core.visual.flagged` against
 the project's threshold decides: any frame over gives state 可用 and `advice` `{"text", "frames"}`
-(absolute frame numbers), none gives 不需要. 建议 is not a seventh state: the step stays 可用 and
+(the `position` values of `frames.csv` via `frame_numbers`; none while step 5 is stale or
+without them), none gives 不需要. 建议 is not a seventh state: the step stays 可用 and
 `advice` (None for every other step) is drawn as an amber tag and note. The card then reads
 "建议 · N 帧超过阈值"; with scores known a step 6 card also lists "最高分 x.xxxx".
 """
@@ -55,6 +59,7 @@ from typing import Any
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow
+from lapse.headless import first_blocking_step
 from lapse.lightcraft import LightCraftConfig
 
 STEP_NAMES = (
@@ -66,6 +71,8 @@ STEP_NAMES = (
     "视觉去闪",
     "渲染导出…",
 )
+# The headless steps a UI step runs (UI-R15): step 4 is headless steps 3 and 4.
+HEADLESS_STEPS = {1: (1, 2), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = frozenset({3, 4, 5})
 RECENT_LIMIT = 8
 STALE_REASONS = {
@@ -241,7 +248,7 @@ def _controls(
                 "阈值",
                 deflicker.threshold,
                 0.005,
-                0.1,
+                0.2,
                 0.001,
                 f"{deflicker.threshold:.3f}",
             ),
@@ -272,6 +279,7 @@ def _card(
     controls: list[dict[str, Any]],
     advice: dict[str, Any] | None,
     lock_tip: str | None,
+    blocker: int | None = None,
 ) -> dict[str, Any]:
     if state == "运行中":
         status = state if percent is None else f"{state} {percent}%"
@@ -289,6 +297,8 @@ def _card(
     elif state == "未配置":
         missing = list(lightcraft.missing)
         note = "需要在 .env.local 里设置："
+    elif blocker is not None:
+        note = f"需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}"
     elif step != 2:
         if step == 3:
             label = "在 LightCraft 中打开"
@@ -331,6 +341,7 @@ def build_state(
     previews: int | None = None,
     source: str | None = None,
     scores: Sequence[float] | None = None,
+    frame_numbers: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -339,11 +350,12 @@ def build_state(
     a running step without an entry has `progress` None. `previews` is the number of preview files
     on disk and `source` the preview source shown ("visual" or "deflick"), None when unknown.
     `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
+    `frame_numbers` are their absolute frame numbers (the `position` column of `frames.csv`), the
+    same length and order; without them (or with another length) there is no advice.
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
     deflicker = DeflickerSettings() if project is None else project.deflicker
-    first = 0 if project is None or project.clip_range is None else project.clip_range[0]
     lock_tip = LOCK_TIP if running else None
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
@@ -354,12 +366,15 @@ def build_state(
             and scores is not None
             and state in ("可用", "不需要")
             and workflow.status(5) is Status.DONE
+            and not workflow.is_stale(5)
+            and frame_numbers is not None
+            and len(frame_numbers) == len(scores)
         ):
             over = flagged(scores, deflicker.threshold)[1]
             if over:
                 state = "可用"
                 text = f"建议 · {len(over)} 帧超过阈值"
-                advice = {"text": text, "frames": [first + i for i in over]}
+                advice = {"text": text, "frames": [frame_numbers[i] for i in over]}
             else:
                 state = "不需要"
         percent = None if progress is None or state != "运行中" else progress.get(step)
@@ -367,8 +382,13 @@ def build_state(
         if step <= 6:
             facts = _facts(step, project, frame_count, previews, scores)
             controls = _controls(step, level, deflicker, bool(running))
+            blocker = None
+            if project is not None and step >= 3:
+                from_step = 3 if step == 3 else HEADLESS_STEPS[step][0]
+                blocked = first_blocking_step(workflow, from_step)
+                blocker = None if blocked is None else blocked.step
             card = _card(
-                step, state, detail, percent, lightcraft, facts, controls, advice, lock_tip
+                step, state, detail, percent, lightcraft, facts, controls, advice, lock_tip, blocker
             )
         steps.append(
             {
@@ -396,7 +416,9 @@ def build_state(
     pill = None
     stale_step = {"visual": 5, "deflick": 6}.get(source or "")
     if stale_step is not None and steps[stale_step - 1]["state"] == "过期":
-        pill = {"step": stale_step, "text": "过期 · " + steps[stale_step - 1]["detail"]}
+        card = steps[stale_step - 1]["card"]
+        if card["button"] is not None:
+            pill = {"step": stale_step, "text": "过期 · " + steps[stale_step - 1]["detail"]}
     entries = [{"name": Path(path).name, "path": str(path)} for path in recent[:RECENT_LIMIT]]
     return {
         "project": info,
