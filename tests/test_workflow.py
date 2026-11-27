@@ -164,3 +164,95 @@ def test_export_check_deflicker():
     assert off.ready
     assert off.rerun == ()
     assert not off.offer_rerun_and_export
+
+
+def test_stale_causes_compare_by_value_not_spelling():
+    wf = Workflow()
+    wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 100))
+    wf.complete(6)
+    wf.set_input(Change.DEFLICKER_PARAMS, [0.04, 7, 100.0])
+    assert wf.stale_causes(6) == []
+    for other in ([0.04, 8, 100.0], [0.04, 7, 99.0], [0.04, 7], [7]):
+        wf.set_input(Change.DEFLICKER_PARAMS, other)
+        assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
+
+
+def test_none_equals_only_none():
+    wf = Workflow()
+    wf.complete(6)
+    assert wf.stale_causes(6) == []
+    wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
+    assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
+
+
+def test_adopt_unrecorded_fills_only_none_entries_of_done_steps():
+    wf = Workflow()
+    wf.complete(4)
+    wf.complete(5)
+    wf.complete(6)
+    wf.steps[5].basis[Change.LEVEL] = (False, 50.0)
+    wf.mark_not_needed(7)
+    before_not_done = copy.deepcopy(wf.steps[1])
+    wf.adopt_unrecorded(Change.LEVEL, (True, 70.0))
+    assert wf.inputs[Change.LEVEL] == (True, 70.0)
+    assert wf.steps[4].basis[Change.LEVEL] == (True, 70.0)
+    assert wf.steps[5].basis[Change.LEVEL] == (False, 50.0)
+    assert wf.steps[6].basis[Change.LEVEL] == (True, 70.0)
+    assert wf.steps[1] == before_not_done
+    assert wf.steps[7].basis == {}
+    wf2 = Workflow()
+    wf2.complete(6)
+    wf2.steps[6].basis[Change.DEFLICKER_PARAMS] = None
+    wf2.adopt_unrecorded(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
+    assert wf2.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    assert wf2.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
+
+
+def test_adopt_unrecorded_leaves_a_set_input_with_none_basis_stale():
+    wf = Workflow()
+    wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 80.0))
+    wf.complete(6)
+    wf.steps[6].basis[Change.DEFLICKER_PARAMS] = None
+    assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
+    for value in ((0.04, 7, 80.0), (0.04, 7, 90.0)):
+        wf.adopt_unrecorded(Change.DEFLICKER_PARAMS, value)
+        wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 90.0))
+    wf.adopt_unrecorded(Change.DEFLICKER_PARAMS, (0.04, 7, 90.0))
+    wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 80.0))
+    assert wf.steps[6].basis[Change.DEFLICKER_PARAMS] is None
+    assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
+
+
+def test_threshold_change_does_not_make_step_six_stale():
+    wf = Workflow()
+    wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
+    wf.complete(6)
+    wf.set_input(Change.DEFLICKER_PARAMS, (0.09, 7, 100.0))
+    assert wf.stale_causes(6) == []
+    for other in ((0.04, 8, 100.0), (0.04, 7, 99.0)):
+        wf.set_input(Change.DEFLICKER_PARAMS, other)
+        assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
+
+
+def test_old_three_value_record_is_normalised_in_the_workflow():
+    wf = Workflow()
+    wf.inputs[Change.DEFLICKER_PARAMS] = [0.04, 7, 100]
+    wf.complete(6)
+    for value in ((7, 100.0), (0.09, 7, 100.0), [0.01, 7, 100.0], [7, 100]):
+        wf.inputs[Change.DEFLICKER_PARAMS] = value
+        assert wf.stale_causes(6) == []
+    for value in ((8, 100.0), (7, 99.0), (0.04, 8, 100.0), [0.04, 7]):
+        wf.inputs[Change.DEFLICKER_PARAMS] = value
+        assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
+    wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
+    assert wf.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    wf.set_input(Change.LEVEL, (1, 2, 3))
+    assert wf.inputs[Change.LEVEL] == (1, 2, 3)
+
+
+def test_adopt_unrecorded_stores_the_deflicker_pair():
+    wf = Workflow()
+    wf.complete(6)
+    wf.adopt_unrecorded(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
+    assert wf.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    assert wf.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)

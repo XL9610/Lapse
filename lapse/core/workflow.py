@@ -45,6 +45,20 @@ def dependencies(step: int) -> tuple[Change, ...]:
     return tuple(c for c in Change if step in STALE_TABLE[c])
 
 
+def same_value(a: Any, b: Any) -> bool:
+    """Equal by value, ignoring spelling: 100 and 100.0, a tuple and a list with equal items."""
+    if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)):
+        return len(a) == len(b) and all(same_value(x, y) for x, y in zip(a, b, strict=True))
+    return a == b
+
+
+def _normalise(change: Change, value: Any) -> Any:
+    """Drop the threshold from an old `(threshold, radius, strength)` deflicker record (WF-R3)."""
+    if change is Change.DEFLICKER_PARAMS and isinstance(value, (tuple, list)) and len(value) == 3:
+        return tuple(value[1:])
+    return value
+
+
 @dataclass
 class StepRecord:
     status: Status = Status.NOT_DONE
@@ -57,7 +71,22 @@ class Workflow:
     steps: dict[int, StepRecord] = field(default_factory=lambda: {s: StepRecord() for s in STEPS})
 
     def set_input(self, change: Change, value: Any) -> None:
+        self.inputs[change] = _normalise(change, copy.deepcopy(value))
+
+    def adopt_unrecorded(self, change: Change, value: Any) -> None:
+        """Fill a never-recorded input and the `None` basis of finished steps with `value`.
+
+        An input never set means no finished step shows a stale reason for it, so `value` (the
+        setting before a change) is what they were built from. An input already set leaves
+        everything alone: a `None` basis there is a step that is stale and stays so.
+        """
+        if self.inputs[change] is not None:
+            return
+        value = _normalise(change, copy.deepcopy(value))
         self.inputs[change] = copy.deepcopy(value)
+        for record in self.steps.values():
+            if record.status is Status.DONE and record.basis.get(change, 0) is None:
+                record.basis[change] = copy.deepcopy(value)
 
     def complete(self, step: int) -> None:
         basis = {c: copy.deepcopy(self.inputs[c]) for c in dependencies(step)}
@@ -74,7 +103,12 @@ class Workflow:
         record = self.steps[step]
         if record.status is not Status.DONE:
             return []
-        return [c for c in Change if c in record.basis and record.basis[c] != self.inputs[c]]
+        return [
+            c
+            for c in Change
+            if c in record.basis
+            and not same_value(_normalise(c, record.basis[c]), _normalise(c, self.inputs[c]))
+        ]
 
     def is_stale(self, step: int) -> bool:
         return bool(self.stale_causes(step))
