@@ -339,13 +339,13 @@
         // a pointer the engine does not track (a synthetic event) cannot be captured
       }
       drag.current = at(e);
-      onDrag(drag.current);
+      ReactDOM.flushSync(() => onDrag(drag.current));
     };
     const move = (e) => {
       setHover(at(e));
       if (drag.current !== null) {
         drag.current = at(e);
-        onDrag(drag.current);
+        ReactDOM.flushSync(() => onDrag(drag.current));
       }
     };
     const end = (e) => {
@@ -354,7 +354,7 @@
       }
       const final = e.type === 'pointercancel' ? project.frame : drag.current;
       drag.current = null;
-      onDrag(null);
+      ReactDOM.flushSync(() => onDrag(null));
       if (final !== project.frame) {
         call('set_frame', final);
       }

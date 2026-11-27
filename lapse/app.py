@@ -219,7 +219,6 @@ class MainWindow(QMainWindow):
 
     def set_frame(self, frame: int) -> None:
         self.session.set_frame(frame)
-        self.refresh()
 
     def closeEvent(self, event) -> None:
         self.session.close()
