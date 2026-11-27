@@ -204,6 +204,13 @@ def test_preview_curve_length_and_missing(env):
     assert preview_curve(proj, frames[:4]).shape == (4,)
 
 
+def _blue_deviation(images, first, last):
+    """Largest blue-channel deviation from the neighbours' mean (log2), bottom third."""
+    third = [im[-(im.shape[0] // 3) :, :, 2].mean() for im in images[first - 1 : last + 2]]
+    log = np.log2(np.array(third) + 1)
+    return float(np.abs(log[1:-1] - (log[:-2] + log[2:]) / 2).max())
+
+
 @pytest.mark.footage
 @pytest.mark.lightcraft
 def test_vis_ac6_skytree_sunrise_deflicker(tmp_path, fixtures_dir):
@@ -239,6 +246,9 @@ def test_vis_ac6_skytree_sunrise_deflicker(tmp_path, fixtures_dir):
     b, a = before.score, after_scores.score
     ib, ia = int(np.nanargmax(b)), int(np.nanargmax(a))
     still = [int(i) for i in np.flatnonzero(a > THRESHOLD)]
+    corrected = [apply_lut(im, lut) for im, lut in zip(images, luts, strict=True)]
+    blue_before = _blue_deviation(images, 228, 238)
+    blue_after = _blue_deviation(corrected, 228, 238)
     report = "\n".join(
         [
             f"frames: {len(images)}  preview_curve length: {len(curve)}",
@@ -246,6 +256,8 @@ def test_vis_ac6_skytree_sunrise_deflicker(tmp_path, fixtures_dir):
             f"max before: {b[ib]:.5f} at frame {ib}",
             f"max after: {a[ia]:.5f} at frame {ia}",
             f"frames still above {THRESHOLD} after: {still}",
+            f"blue deviation, frames 228-238, bottom third: before {blue_before:.5f} "
+            f"after {blue_after:.5f}",
             f"before, frames 233 and 292-295: "
             f"{[round(float(b[i]), 5) for i in (233, 292, 293, 294, 295)]}",
         ]
@@ -254,6 +266,7 @@ def test_vis_ac6_skytree_sunrise_deflicker(tmp_path, fixtures_dir):
     assert len(images) == 298 and len(curve) == 298, report
     assert all(a[i] < THRESHOLD for i in range(292, 296)), report
     assert a[ia] <= b[ib] / 2, report
+    assert blue_after <= blue_before + 0.01, report
 
 
 # The windowed passes of the headless run: same values as the whole-range functions.
