@@ -486,3 +486,127 @@ def test_default_candidate_makes_a_third_column(review, renderer):
     assert _probe(out / "comparison.mp4")["width"] == 3 * SIZE[0]
     frame = _decode(out / "comparison.mp4", 0)
     assert frame[:LABEL_BAND, 2 * SIZE[0] :].max() > 200
+
+
+def test_ac8_registered_needs_footage_and_takes_no_crop(review, monkeypatch, tmp_path, capsys):
+    assert "VIS-AC8" in review.RECIPES
+    assert review.main(["NOPE"]) == 1
+    assert "VIS-AC8" in capsys.readouterr().out
+    assert review.main(["VIS-AC8", "--crop", "0,0,10,10"]) == 2
+    assert "VIS-AC8 takes no --crop." in capsys.readouterr().out
+    assert review.main(["VIS-AC8", "--frames", "0,5"]) == 2
+    monkeypatch.setenv("LAPSE_FOOTAGE_SKYTREE_SUNRISE", "")
+    with pytest.raises(SystemExit, match="VIS-AC8 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE"):
+        review.main(["VIS-AC8"])
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_ac8_full_clip_video(review, renderer, tmp_path, monkeypatch, capsys):
+    import lapse.export
+
+    seen = []
+    real = lapse.export.encode_comparison
+
+    def spy(versions, **kwargs):
+        seen.append((versions, kwargs))
+        return real(versions, **kwargs)
+
+    monkeypatch.setattr(lapse.export, "encode_comparison", spy)
+    out = review.vis_ac8()
+    assert len(renderer) == 1
+    assert renderer[0].clip_range == (0, 297) and renderer[0].deflicker == "on"
+    assert out.name == "vis-ac8" and out.parent.parent.parent == tmp_path / "tmp"
+    assert sorted(p.name for p in out.iterdir()) == ["comparison.mp4"]
+    assert len(seen) == 1
+    versions, kwargs = seen[0]
+    assert [name for name, _ in versions] == ["去闪前", "去闪后"]
+    expected = [f"{_name(p)}.jpg" for p in range(298)]
+    for _, paths in versions:
+        assert [Path(p).name for p in paths] == expected
+    assert kwargs["fps"] == 25 and kwargs["crop"] is None and kwargs["slow_factor"] is None
+    video = out / "comparison.mp4"
+    info = _probe(video)
+    assert info["r_frame_rate"] == "25/1" and info["nb_read_frames"] == str(298 * 4)
+    assert info["width"] == 2 * SIZE[0]
+    first, second = _decode(video, 0), _decode(video, 1)
+    assert first[:LABEL_BAND, : SIZE[0]].max() > 200 and first[:LABEL_BAND, SIZE[0] :].max() > 200
+    assert _near(first[LABEL_BAND + 100, 80], BEFORE)
+    assert _near(first[LABEL_BAND + 100, SIZE[0] + 80], AFTER)
+    number = (slice(LABEL_BAND, LABEL_BAND + 20), slice(0, 30))
+    right = (slice(LABEL_BAND, LABEL_BAND + 20), slice(SIZE[0], SIZE[0] + 30))
+    assert not np.array_equal(first[number], second[number])
+    assert not np.array_equal(first[right], second[right])
+    # the second loop restarts at frame 1: video frame 298 is closer to frame 0 than to frame 297
+    # (float maths, mean over the number area, so lossy encodes and uint8 wrap do not matter)
+
+    def distance(a, b):
+        return np.abs(a[number].astype(float) - b[number].astype(float)).mean()
+
+    again, last = _decode(video, 298), _decode(video, 297)
+    assert distance(again, first) < distance(again, last)
+    assert f"VIS-AC8 full: {video}" in capsys.readouterr().out
+
+
+def test_ac8_project_option(review, renderer, tmp_path):
+    project = tmp_path / "mine"
+    out = review.vis_ac8(project=project)
+    assert out == project.resolve() / "comparison" / "vis-ac8"
+    assert (out / "comparison.mp4").is_file()
+
+
+def test_ac8_project_option_restores_export_settings(review, monkeypatch, tmp_path):
+    from lapse import project as project_store
+
+    (tmp_path / "footage").mkdir()
+    project_dir = tmp_path / "mine"
+    created = project_store.create(project_dir, tmp_path / "footage")
+    created.export.output = str(tmp_path / "mine.mp4")
+    created.export.apply_deflicker = False
+    project_store.save(project_dir, created)
+    fail = []
+
+    def fake(options, *args, **kwargs):
+        _write_project(options.project)
+        opened = project_store.open_project(options.project).project
+        opened.export.output = str(options.output)
+        opened.export.apply_deflicker = True
+        project_store.save(options.project, opened)
+        if fail:
+            raise KeyboardInterrupt
+        assert options.output == project_dir.resolve() / "comparison" / "vis-ac8.mp4"
+
+    monkeypatch.setattr("lapse.headless.run_headless", fake)
+    for failing in (False, True):
+        fail[:] = [True] if failing else []
+        if failing:
+            with pytest.raises(KeyboardInterrupt):
+                review.vis_ac8(project=project_dir)
+        else:
+            review.vis_ac8(project=project_dir)
+        export = project_store.open_project(project_dir).project.export
+        assert export.output == str(tmp_path / "mine.mp4")
+        assert export.apply_deflicker is False
+
+
+def test_ac8_missing_frames_csv_or_lut_frame(review, renderer, monkeypatch, tmp_path):
+    def no_csv(options, *args, **kwargs):
+        return 0
+
+    monkeypatch.setattr("lapse.headless.run_headless", no_csv)
+    with pytest.raises(SystemExit, match="^VIS-AC8: .*frames.csv is missing"):
+        review.vis_ac8()
+
+    def missing_lut(options, *args, **kwargs):
+        _write_project(options.project)
+        (options.project / "render" / "lut" / f"{_name(100)}.jpg").unlink()
+
+    monkeypatch.setattr("lapse.headless.run_headless", missing_lut)
+    with pytest.raises(SystemExit, match="^VIS-AC8: .*is missing"):
+        review.vis_ac8()
+
+    def gap(options, *args, **kwargs):
+        _write_project(options.project, positions=[p for p in range(298) if p != 5])
+
+    monkeypatch.setattr("lapse.headless.run_headless", gap)
+    with pytest.raises(SystemExit, match="^VIS-AC8: frames.csv lacks positions 0 to 297"):
+        review.vis_ac8()
