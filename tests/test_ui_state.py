@@ -368,6 +368,8 @@ def test_card_button_follows_the_step_state():
     for word, label in labels.items():
         state = with_state(word)
         for step in (1, 3, 4, 5, 6):
+            if (word == "可用" and step != 1) or (word == "过期" and step in (5, 6)):
+                continue  # blocked by an earlier step, see the blocker tests
             got = card(state, step)["button"]
             if step == 3 and word != "运行中":
                 assert got["label"] == "在 LightCraft 中打开" and got["action"] == "run"
@@ -385,9 +387,8 @@ def test_unconfigured_cards_list_the_variables_and_have_no_button():
         assert got["button"] is None
         assert got["missing"] == ["LAPSE_LIGHTCRAFT_CLI", "LAPSE_LIGHTCRAFT_APP"]
         assert got["status"] == "未配置 · LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"
-    for step in (1, 6):
-        assert card(state, step)["missing"] == []
-        assert card(state, step)["button"] is not None
+    assert card(state, 1)["missing"] == [] and card(state, 1)["button"] is not None
+    assert card(state, 6)["missing"] == []
 
 
 def test_step_two_has_no_button_and_step_seven_no_card():
@@ -438,11 +439,14 @@ def test_stale_pill_follows_the_source_and_the_step():
     for step in range(1, 7):
         p.workflow.complete(step)
     assert build_state(p, CONFIGURED, source="visual")["stale_pill"] is None
-    p.workflow.set_input(Change.KEYFRAMES, ["a"])
-    pill = build_state(p, CONFIGURED, source="visual")["stale_pill"]
-    assert pill == {"step": 5, "text": "过期 · 关键帧有改动"}
-    assert build_state(p, CONFIGURED, source="deflick")["stale_pill"]["step"] == 6
+    p.workflow.set_input(Change.DEFLICKER_PARAMS, (0.05, 7, 100.0))
+    pill = build_state(p, CONFIGURED, source="deflick")["stale_pill"]
+    assert pill == {"step": 6, "text": "过期 · 去闪参数有改动"}
     assert build_state(p, CONFIGURED)["stale_pill"] is None
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    # steps 5 and 6 are stale behind a stale step 4: no button, so no pill that would fail
+    for source in ("visual", "deflick"):
+        assert build_state(p, CONFIGURED, source=source)["stale_pill"] is None
 
 
 SCORES = [0.01, 0.05, 0.02, 0.06]
@@ -450,13 +454,14 @@ SCORES = [0.01, 0.05, 0.02, 0.06]
 
 def with_previews(**fields) -> Project:
     p = project(**fields)
-    p.workflow.complete(5)
+    for step in range(1, 6):
+        p.workflow.complete(step)
     return p
 
 
 def test_advice_lists_the_absolute_frames_over_the_threshold():
     p = with_previews(clip_range=(10, 13))
-    state = build_state(p, CONFIGURED, scores=SCORES)
+    state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[10, 11, 12, 13])
     step = state["steps"][5]
     assert step["state"] == "可用" and step["detail"] == ""
     assert step["advice"] == {"text": "建议 · 2 帧超过阈值", "frames": [11, 13]}
@@ -470,20 +475,21 @@ def test_advice_lists_the_absolute_frames_over_the_threshold():
 
 
 def test_advice_frames_start_at_zero_without_a_clip_range():
-    step = build_state(with_previews(), CONFIGURED, scores=SCORES)["steps"][5]
-    assert step["advice"]["frames"] == [1, 3]
+    state = build_state(with_previews(), CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
+    assert state["steps"][5]["advice"]["frames"] == [1, 3]
 
 
 def test_threshold_at_or_above_a_score_clears_the_advice():
     for threshold in (0.06, 0.1):
         p = with_previews()
         p.deflicker.threshold = threshold
-        state = build_state(p, CONFIGURED, scores=SCORES)
+        state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
         assert state["steps"][5]["state"] == "不需要" and state["steps"][5]["advice"] is None
         assert card(state, 6)["note"] == ""
     p = with_previews()
     p.workflow.mark_not_needed(6)
-    assert build_state(p, CONFIGURED, scores=SCORES)["steps"][5]["state"] == "可用"
+    state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
+    assert state["steps"][5]["state"] == "可用"
 
 
 def test_no_advice_without_scores_or_without_step_five_or_after_a_run():
@@ -511,7 +517,7 @@ def test_controls_for_steps_four_and_six():
     assert [
         (c["key"], c["label"], c["value"], c["min"], c["max"], c["step"], c["text"]) for c in six
     ] == [
-        ("threshold", "阈值", 0.04, 0.005, 0.1, 0.001, "0.040"),
+        ("threshold", "阈值", 0.04, 0.005, 0.2, 0.001, "0.040"),
         ("radius", "窗口半径", 7, 1, 15, 1, "7 帧"),
         ("strength", "强度", 100.0, 0, 100, 5, "100%"),
     ]
@@ -528,3 +534,111 @@ def test_running_locks_every_control_with_the_tip():
 
 def test_unconfigured_card_shows_no_controls():
     assert card(build_state(project(), UNCONFIGURED), 4)["controls"] == []
+
+
+def done_through(*steps: int, project_: Project | None = None) -> Project:
+    p = project_ or project()
+    for step in steps:
+        p.workflow.complete(step)
+    return p
+
+
+def test_cards_before_step_one_is_done_name_step_one():
+    state = build_state(project(), CONFIGURED)
+    for step in (3, 4, 5, 6):
+        got = card(state, step)
+        assert got["button"] is None and got["missing"] == []
+        assert got["note"] == "需要先完成步骤 1 打开文件夹"
+    assert card(state, 1)["button"]["label"] == "运行"
+    assert card(state, 2)["button"] is None and card(state, 2)["note"] == ""
+    assert build_state(None, CONFIGURED)["steps"][2]["card"]["button"] is not None
+
+
+def test_step_five_needs_step_four_done_and_not_stale():
+    p = done_through(1, 2, 3, 4)
+    state = build_state(p, CONFIGURED)
+    assert card(state, 5)["button"]["label"] == "运行" and card(state, 5)["note"] == ""
+    assert card(state, 6)["note"] == "需要先完成步骤 5 视觉预览"
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    note = "需要先完成步骤 4 读回并过渡"
+    assert card(build_state(p, CONFIGURED), 5)["button"] is None
+    assert card(build_state(p, CONFIGURED), 5)["note"] == note
+    # the toolbar keeps the step's own state
+    assert build_state(p, CONFIGURED)["steps"][3]["state"] == "过期"
+    q = done_through(1, 2, 3)
+    assert card(build_state(q, CONFIGURED), 5)["note"] == note
+    assert card(build_state(q, CONFIGURED), 5)["button"] is None
+
+
+def test_blocker_matches_check_ready(tmp_path):
+    import itertools
+
+    from lapse import guard
+    from lapse.headless import RunOptions, check_ready, first_blocking_step
+    from lapse.project import save
+
+    guard.init([tmp_path / "footage"])
+    for done in itertools.chain.from_iterable(
+        itertools.combinations(range(1, 6), n) for n in range(6)
+    ):
+        for stale in (False, True):
+            p = done_through(*done)
+            if stale:
+                p.workflow.set_input(Change.KEYFRAMES, ["a"])
+            save(tmp_path, p)
+            state = build_state(p, CONFIGURED)
+            for step in (3, 4, 5, 6):
+                from_step = 3 if step == 3 else {4: 3, 5: 5, 6: 6}[step]
+                options = RunOptions(
+                    footage=tmp_path / "footage",
+                    project=tmp_path,
+                    output=tmp_path / "o.mp4",
+                    from_step=from_step,
+                    to_step=from_step,
+                )
+                try:
+                    check_ready(options)
+                    expected = None
+                except Exception as error:  # NotReady
+                    expected = error.step
+                blocked = first_blocking_step(p.workflow, from_step)
+                assert (None if blocked is None else blocked.step) == expected
+                note = card(state, step)["note"]
+                assert (expected is None) == (card(state, step)["button"] is not None)
+                if expected is not None:
+                    assert note.startswith(f"需要先完成步骤 {expected} ")
+    guard.reset()
+
+
+def test_unconfigured_note_wins_over_the_blocked_note():
+    got = card(build_state(project(), UNCONFIGURED), 4)
+    assert got["note"] == "需要在 .env.local 里设置：" and got["button"] is None
+    assert got["missing"]
+    running = card(build_state(project(), CONFIGURED, {5}), 5)
+    assert running["button"]["label"] == "取消"
+
+
+def test_stale_pill_is_none_when_the_stale_step_is_blocked():
+    p = done_through(1, 2, 3, 4, 5, 6)
+    p.workflow.set_input(Change.DEFLICKER_PARAMS, (0.05, 7, 100.0))
+    assert build_state(p, CONFIGURED, source="deflick")["stale_pill"]["step"] == 6
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    assert build_state(p, CONFIGURED, source="deflick")["stale_pill"] is None
+
+
+def test_advice_frames_are_the_given_frame_numbers():
+    p = with_previews(clip_range=(10, 15))
+    state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[10, 11, 14, 15])
+    assert state["steps"][5]["advice"]["frames"] == [11, 15]
+    for numbers in (None, [10, 11, 14]):
+        assert (
+            build_state(p, CONFIGURED, scores=SCORES, frame_numbers=numbers)["steps"][5]["advice"]
+            is None
+        )
+
+
+def test_no_advice_while_step_five_is_stale():
+    p = with_previews()
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
+    assert state["steps"][5]["advice"] is None and state["steps"][5]["state"] != "不需要"
