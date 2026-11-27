@@ -18,6 +18,7 @@ from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import OPENER_NAMES, Session
+from lapse.ui_state import build_state
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
 
@@ -447,6 +448,38 @@ def test_cancelled_rerun_of_a_completed_step_goes_back_to_available(rig):
     assert state["steps"][4]["card"]["button"]["label"] == "运行"
     assert {"text": "已有 6 张预览", "muted": False} in state["steps"][4]["card"]["facts"]
     assert open_project(session.project_dir).project.workflow.status(5) is Status.NOT_DONE
+
+
+def test_cancelled_rerun_marks_finished_downstream_steps_and_survives_reopening(rig):
+    session = rig.session
+    for step in (1, 2, 3, 4, 5, 6, 7):
+        session.project.workflow.complete(step)
+    save(session.project_dir, session.project)
+    session.work = rig.work
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    assert session.cancel_step(5)
+    rig.settle()
+    reopened = open_project(session.project_dir).project
+    for state in (session.state(CONFIG), build_state(reopened, CONFIG)):
+        steps = state["steps"]
+        assert steps[3]["state"] == "已完成"
+        assert steps[4]["state"] == "可用"
+        for step in (steps[5], steps[6]):
+            assert (step["state"], step["detail"]) == ("过期", "视觉预览没有跑完")
+
+
+def test_cancelled_step_3_changes_nothing_downstream(rig):
+    session = rig.session
+    for step in (1, 2, 3, 4, 5, 6, 7):
+        session.project.workflow.complete(step)
+    save(session.project_dir, session.project)
+    session.work = rig.work
+    assert session.run_step(3)
+    assert rig.started.wait(5)
+    assert session.cancel_step(3)
+    rig.settle()
+    assert [s["state"] for s in session.state(CONFIG)["steps"]] == ["已完成"] * 7
 
 
 def test_closing_during_a_rerun_resets_the_step_and_reopening_shows_it(rig):

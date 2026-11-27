@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from lapse.core.project import Project
-from lapse.core.workflow import Change
+from lapse.core.workflow import Change, Status
 from lapse.lightcraft import LightCraftConfig
 from lapse.lock import refusal_message
 from lapse.ui_state import STATES, build_state, state_json
@@ -676,3 +676,88 @@ def test_no_advice_while_step_five_is_stale():
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
     assert state["steps"][5]["advice"] is None and state["steps"][5]["state"] != "不需要"
+
+
+def exported(deflicker: bool = False) -> Project:
+    p = project()
+    for change in Change:
+        p.workflow.set_input(change, "a")
+    for step in (1, 2, 3, 4, 5):
+        p.workflow.complete(step)
+    if deflicker:
+        p.workflow.complete(6)
+        p.workflow.complete(7)
+    else:
+        p.workflow.mark_not_needed(6)
+        p.workflow.complete(7)
+    return p
+
+
+def step7(p: Project) -> dict:
+    return build_state(p, CONFIGURED)["steps"][6]
+
+
+def test_step_7_stale_after_export_names_the_earliest_step():
+    p = exported()
+    assert (step7(p)["state"], step7(p)["detail"]) == ("已完成", "")
+    assert step7(p)["rerun_text"] is None
+    p.workflow.set_input(Change.LEVEL, "b")
+    assert (step7(p)["state"], step7(p)["detail"]) == ("过期", "读回并过渡已过期")
+    p.workflow.complete(4)
+    assert step7(p)["detail"] == "读回并过渡重跑过"
+    p.workflow.steps[4].status = Status.NOT_DONE
+    assert step7(p)["detail"] == "读回并过渡没有跑完"
+    p.workflow.complete(4)
+    p.workflow.complete(5)
+    assert step7(p)["detail"] == "读回并过渡重跑过"
+    p.workflow.complete(7)
+    assert (step7(p)["state"], step7(p)["detail"]) == ("已完成", "")
+
+
+def test_step_7_rerun_of_5_with_same_inputs_is_stale():
+    p = exported()
+    p.workflow.complete(5)
+    assert (step7(p)["state"], step7(p)["detail"]) == ("过期", "视觉预览重跑过")
+
+
+def test_step_7_and_step_6_deflicker_record():
+    p = exported(deflicker=True)
+    assert step7(p)["state"] == "已完成"
+    p.workflow.set_input(Change.DEFLICKER_PARAMS, "b")
+    assert step7(p)["detail"] == "视觉去闪已过期"
+    assert step7(p)["rerun_text"] == "重跑视觉去闪，然后导出"
+    off = exported()
+    off.workflow.complete(6)
+    off.workflow.set_input(Change.DEFLICKER_PARAMS, "b")
+    assert step7(off)["state"] == "已完成"
+
+
+def test_step_7_without_export_record_is_as_before():
+    p = exported()
+    p.workflow.exported = {}
+    p.workflow.set_input(Change.LEVEL, "b")
+    assert step7(p)["state"] == "已完成"
+    q = project()
+    q.workflow.complete(5)
+    q.workflow.set_input(Change.LEVEL, "b")
+    assert step7(q)["state"] == "可用"
+
+
+def test_step_7_rerun_text_names_steps_and_the_button_stays_enabled():
+    p = exported()
+    p.workflow.set_input(Change.LEVEL, "b")
+    entry = step7(p)
+    assert entry["rerun_text"] == "重跑读回并过渡、视觉预览，然后导出"
+    assert not re.search(r"\d", entry["rerun_text"])
+    p = exported(deflicker=True)
+    p.workflow.set_input(Change.LEVEL, "b")
+    assert step7(p)["rerun_text"] == "重跑读回并过渡、视觉预览、视觉去闪，然后导出"
+
+
+def test_cancelled_upstream_shows_on_the_downstream_cards():
+    p = exported(deflicker=True)
+    p.workflow.reset_to_available(5)
+    steps = build_state(p, CONFIGURED)["steps"]
+    assert steps[4]["state"] == "可用"
+    for step in (steps[5], steps[6]):
+        assert (step["state"], step["detail"]) == ("过期", "视觉预览没有跑完")

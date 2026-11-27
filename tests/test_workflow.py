@@ -57,7 +57,8 @@ def test_wf_ac1_stale_table(change, expected):
     wf = all_done()
     assert wf.stale_steps() == set()
     wf.set_input(change, CHANGED[change])
-    assert wf.stale_steps() == expected
+    # step 7 exported from steps 4 to 6, so it is stale too when one of them is
+    assert wf.stale_steps() == expected | ({7} if expected else set())
     for step in expected:
         assert wf.stale_causes(step) == [change]
 
@@ -79,6 +80,8 @@ def test_rerun_clears_only_own_stale_mark():
     assert wf.stale_causes(6) == [Change.KEYFRAMES]
     wf.complete(5)
     wf.complete(6)
+    assert wf.stale_steps() == {7}
+    wf.complete(7)
     assert wf.stale_steps() == set()
 
 
@@ -140,7 +143,7 @@ def test_wf_ac2_export_lists_stale_step_5():
     wf = all_done()
     wf.set_input(Change.LEVEL, CHANGED[Change.LEVEL])
     wf.complete(4)
-    assert wf.stale_steps() == {5, 6}
+    assert wf.stale_steps() == {5, 6, 7}
     before = copy.deepcopy(wf)
     check = export_check(wf, deflicker_enabled=False)
     assert not check.ready
@@ -154,7 +157,7 @@ def test_wf_ac2_export_lists_stale_step_5():
 def test_export_check_deflicker():
     wf = all_done()
     wf.set_input(Change.DEFLICKER_PARAMS, CHANGED[Change.DEFLICKER_PARAMS])
-    assert wf.stale_steps() == {6}
+    assert wf.stale_steps() == {6, 7}
     on = export_check(wf, deflicker_enabled=True)
     assert not on.ready
     assert on.rerun == (6,)
@@ -256,3 +259,97 @@ def test_adopt_unrecorded_stores_the_deflicker_pair():
     wf.adopt_unrecorded(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
     assert wf.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
     assert wf.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
+
+
+def cancelled(step: int) -> Workflow:
+    wf = all_done()
+    wf.reset_to_available(step)
+    return wf
+
+
+def test_cancelled_rerun_marks_finished_downstream_steps():
+    wf = cancelled(5)
+    assert wf.status(5) is Status.NOT_DONE
+    assert wf.upstream_causes(6) == [5]
+    assert wf.upstream_causes(7) == [5]
+    assert wf.is_stale(6) and wf.is_stale(7)
+    assert not wf.is_stale(4)
+    assert wf.stale_causes(6) == []
+
+
+def test_cancelled_rerun_leaves_not_needed_alone():
+    wf = all_done()
+    wf.mark_not_needed(6)
+    wf.reset_to_available(5)
+    assert wf.status(6) is Status.NOT_NEEDED
+    assert not wf.is_stale(6)
+    assert wf.is_stale(7)
+
+
+def test_completing_again_clears_the_marks():
+    wf = cancelled(5)
+    wf.complete(5)
+    assert wf.upstream_causes(6) == []
+    assert not wf.is_stale(6)
+    assert wf.export_cause() == (5, "rerun")
+    wf.complete(7)
+    assert wf.stale_steps() == set()
+
+
+def test_completing_again_keeps_table_staleness():
+    wf = cancelled(5)
+    wf.set_input(Change.DEFLICKER_PARAMS, CHANGED[Change.DEFLICKER_PARAMS])
+    wf.complete(5)
+    assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
+    assert wf.is_stale(6)
+
+
+def test_completing_the_marked_step_clears_its_mark():
+    wf = cancelled(4)
+    wf.complete(6)
+    assert wf.upstream_causes(6) == []
+    assert wf.upstream_causes(5) == [4]
+
+
+def test_export_cause_names_the_earliest_step():
+    wf = all_done()
+    assert wf.export_cause() is None
+    wf.set_input(Change.KEYFRAMES, CHANGED[Change.KEYFRAMES])
+    assert wf.export_cause() == (4, "stale")
+    wf.complete(4)
+    wf.complete(5)
+    assert wf.export_cause() == (4, "rerun")
+    wf.reset_to_available(5)
+    wf.complete(4)
+    assert wf.export_cause() == (4, "rerun")
+    wf2 = all_done()
+    wf2.steps[5] = wf2.steps[5].__class__()
+    assert wf2.export_cause() == (5, "unfinished")
+
+
+def test_step_6_only_counts_when_done_at_export():
+    wf = Workflow()
+    for step in (1, 2, 3, 4, 5):
+        wf.complete(step)
+    wf.mark_not_needed(6)
+    wf.complete(7)
+    assert set(wf.exported) == {4, 5}
+    wf.complete(6)
+    assert not wf.is_stale(7)
+    wf.set_input(Change.DEFLICKER_PARAMS, CHANGED[Change.DEFLICKER_PARAMS])
+    assert not wf.is_stale(7)
+    on = all_done()
+    assert set(on.exported) == {4, 5, 6}
+    on.complete(6)
+    assert on.export_cause() == (6, "rerun")
+
+
+def test_no_export_record_leaves_step_7_alone():
+    wf = all_done()
+    wf.exported = {}
+    wf.set_input(Change.KEYFRAMES, CHANGED[Change.KEYFRAMES])
+    assert not wf.is_stale(7)
+    fresh = Workflow()
+    fresh.complete(5)
+    fresh.reset_to_available(5)
+    assert not fresh.is_stale(7)

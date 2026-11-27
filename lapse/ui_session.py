@@ -49,7 +49,7 @@ from lapse.core.frames import list_arw, load_folder, read_tags
 from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project, from_dict
 from lapse.core.transition_frames import FrameResult
-from lapse.core.workflow import Change, Status, StepRecord
+from lapse.core.workflow import Change, Status
 from lapse.guard import init
 from lapse.headless import RunCancelledError, RunOptions, check_options, check_ready, run_headless
 from lapse.lightcraft import LightCraftConfig, edit_in_lightcraft, lightcraft_config
@@ -303,7 +303,7 @@ class Session:
             return
         project = open_project(job.project_dir).project
         if project.workflow.status(job.step) is Status.DONE:
-            project.workflow.steps[job.step] = StepRecord()
+            project.workflow.reset_to_available(job.step)
             save(job.project_dir, project)
 
     def _partial(self, run_id: int, partial: Any) -> None:

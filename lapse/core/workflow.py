@@ -1,4 +1,12 @@
-"""Step state and stale propagation for the seven steps (WF-R2 to WF-R5). No Qt, no disk I/O."""
+"""Step state and stale propagation for the seven steps (WF-R2 to WF-R5). No Qt, no disk I/O.
+
+Besides the WF-R3 table there are two more stale rules (WF-R3). A cancelled re-run puts step S back
+to 可用 (`reset_to_available`) and marks every finished later step in `StepRecord.upstream`; the
+mark is cleared when S or the marked step is completed again. Step 7 records the run token of
+steps 4, 5 and 6 (6 only when it was done) it exported from (`Workflow.exported`); it is stale
+when one of them is stale, no longer done, or was completed again (`export_cause`). Without a
+record (never exported, or an older project) the second rule does not apply.
+"""
 
 import copy
 from dataclasses import dataclass, field
@@ -63,12 +71,15 @@ def _normalise(change: Change, value: Any) -> Any:
 class StepRecord:
     status: Status = Status.NOT_DONE
     basis: dict[Change, Any] = field(default_factory=dict)
+    upstream: tuple[int, ...] = ()  # earlier steps whose cancelled re-run made this one stale
 
 
 @dataclass
 class Workflow:
     inputs: dict[Change, Any] = field(default_factory=lambda: dict.fromkeys(Change))
     steps: dict[int, StepRecord] = field(default_factory=lambda: {s: StepRecord() for s in STEPS})
+    runs: dict[int, int] = field(default_factory=dict)  # per-step count of completions
+    exported: dict[int, int] = field(default_factory=dict)  # step -> run token at the export
 
     def set_input(self, change: Change, value: Any) -> None:
         self.inputs[change] = _normalise(change, copy.deepcopy(value))
@@ -91,6 +102,23 @@ class Workflow:
     def complete(self, step: int) -> None:
         basis = {c: copy.deepcopy(self.inputs[c]) for c in dependencies(step)}
         self.steps[step] = StepRecord(Status.DONE, basis)
+        self.runs[step] = self.runs.get(step, 0) + 1
+        for record in self.steps.values():
+            record.upstream = tuple(s for s in record.upstream if s != step)
+        if step == 7:
+            self.exported = {
+                s: self.runs.get(s, 0)
+                for s in (4, 5, 6)
+                if s != 6 or self.steps[6].status is Status.DONE
+            }
+
+    def reset_to_available(self, step: int) -> None:
+        """A cancelled re-run: `step` goes back to 可用 and the finished later steps go stale."""
+        self.steps[step] = StepRecord()
+        for later in range(step + 1, max(STEPS) + 1):
+            record = self.steps[later]
+            if record.status is Status.DONE and step not in record.upstream:
+                record.upstream = (*record.upstream, step)
 
     def mark_not_needed(self, step: int) -> None:
         self.steps[step] = StepRecord(Status.NOT_NEEDED)
@@ -110,8 +138,31 @@ class Workflow:
             and not same_value(_normalise(c, record.basis[c]), _normalise(c, self.inputs[c]))
         ]
 
+    def upstream_causes(self, step: int) -> list[int]:
+        """Earlier steps whose cancelled re-run made a finished `step` stale."""
+        record = self.steps[step]
+        return sorted(record.upstream) if record.status is Status.DONE else []
+
+    def export_cause(self) -> tuple[int, str] | None:
+        """Why the export of step 7 is out of date: the earliest of steps 4 to 6 it was built
+        from that is "stale", "unfinished" or "rerun" since; None without a record or when fine."""
+        if self.steps[7].status is not Status.DONE:
+            return None
+        for step, token in sorted(self.exported.items()):
+            if self.status(step) is not Status.DONE:
+                return step, "unfinished"
+            if self.is_stale(step):
+                return step, "stale"
+            if self.runs.get(step, 0) != token:
+                return step, "rerun"
+        return None
+
     def is_stale(self, step: int) -> bool:
-        return bool(self.stale_causes(step))
+        return (
+            bool(self.stale_causes(step))
+            or bool(self.upstream_causes(step))
+            or (step == 7 and self.export_cause() is not None)
+        )
 
     def stale_steps(self) -> set[int]:
         return {s for s in STEPS if self.is_stale(s)}
