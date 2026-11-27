@@ -700,6 +700,172 @@ body {
   border-radius: 24px;
 }
 
+/* The per-frame table (UI-R3, UI-R17). The grid is the design's; the glass is .side. */
+.lg .side {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.lg .tbl-head {
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 14px 0 20px;
+  gap: 8px;
+  box-sizing: border-box;
+}
+
+.lg .tbl-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lg .tbl-fill {
+  flex: 1;
+}
+
+.lg .tbl-count {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.lg .tbl-back {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--ring);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+.lg .tbl-back:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.lg .tbl-cols,
+.lg .tbl-row {
+  display: grid;
+  grid-template-columns: 46px 96px 56px 50px 36px 40px 22px 56px 56px 50px 56px 1fr;
+  align-items: center;
+  height: 24px;
+  box-sizing: border-box;
+}
+
+.lg .tbl-cols {
+  flex-shrink: 0;
+  padding: 0 16px 0 20px;
+  color: var(--text-secondary);
+}
+
+.lg .tbl-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+}
+
+.lg .tbl-space {
+  position: relative;
+}
+
+.lg .tbl-row {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  margin: 0;
+  padding: 0 8px 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+.lg .tbl-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.lg .tbl-row[data-selected="true"] {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.lg .tbl-cols > span,
+.lg .tbl-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lg [data-col="index"],
+.lg [data-col="shutter"],
+.lg [data-col="aperture"],
+.lg [data-col="iso"] {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+.lg .tbl-cols > [data-col="index"],
+.lg .tbl-cols > [data-col="shutter"],
+.lg .tbl-cols > [data-col="aperture"],
+.lg .tbl-cols > [data-col="iso"] {
+  font-family: inherit;
+}
+
+.lg .tbl-row > [data-col="file"],
+.lg .tbl-row > [data-col="correction"],
+.lg .tbl-row > [data-col="score"] {
+  color: var(--text-secondary);
+}
+
+.lg [data-col="key"] {
+  text-align: center;
+}
+
+.lg .tbl-row > [data-col="key"] {
+  font-size: 9px;
+}
+
+.lg [data-col="raw"],
+.lg [data-col="correction"],
+.lg [data-col="rendered"],
+.lg [data-col="score"] {
+  text-align: right;
+}
+
+.lg [data-col="flags"] {
+  padding-left: 10px;
+}
+
+.lg .tbl-row > [data-col="flags"] {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.lg .tbl-row > .nil {
+  color: var(--text-muted);
+}
+
+.lg .tbl-row > [data-col="score"].over {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.lg .tbl-row > [data-col="flags"].hot {
+  color: #ff7d52;
+}
+
 .side[data-collapsed="true"] {
   height: 48px;
 }

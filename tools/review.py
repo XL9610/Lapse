@@ -533,6 +533,78 @@ def ui_ac16() -> Path:
 RECIPES["UI-AC16"] = ui_ac16
 
 
+def ui_r10_table() -> Path:
+    """Open the shell with a 1062-frame sample table (frames 0-16 stray, a gap before 300, a
+    filled value at 400, scores over the threshold, current frame 531) and save a PNG following the
+    current frame and one after scrolling to the top, with the 回到当前帧 button."""
+    import math
+    from datetime import datetime, timedelta
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from lapse.core.project import Project
+    from lapse.lightcraft import LightCraftConfig
+    from lapse.ui_state import TableBase, build_state, build_table
+
+    n = 1062
+    start = datetime(2025, 1, 1, 18, 30)
+    marks = [
+        ["疑似乱帧"] * (i < 17) + ["断档"] * (i == 300) + ["补值"] * (i == 400) for i in range(n)
+    ]
+    base = TableBase(
+        frames=list(range(n)),
+        files=[f"DSC{i + 1000:05d}.ARW" for i in range(n)],
+        times=[start + timedelta(seconds=2 * i) for i in range(n)],
+        shutter=[1 / 250] * n,
+        aperture=[8.0] * n,
+        iso=[100.0] * n,
+        lum=[math.nan if i == 400 else 0.5 + i / 400 for i in range(n)],
+        corr=[0.02 * math.sin(i / 7) for i in range(n)],
+        key=[i in (17, 300, 531, 800) for i in range(n)],
+        marks=marks,
+    )
+    scores = [0.01 + 0.07 * (i % 97 == 0) for i in range(n)]
+    table = build_table(base, {i: 1.0 + i / 500 for i in range(n)}, scores, list(range(n)), 0.05)
+    config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    out = Path(tempfile.mkdtemp(prefix="lapse-ui-r10-table-"))
+    window = MainWindow()
+    window.resize(1600, 1000)
+    state = build_state(
+        Project(footage=Path("sample")),
+        config,
+        name="sample",
+        frame_count=n,
+        frame=531,
+        keyframe_frames=(17, 300, 531, 800),
+        table=table,
+    )
+
+    def save(name: str) -> None:
+        window.grab().save(str(out / f"{name}.png"))
+
+    def scrolled() -> None:
+        save("scrolled-to-top")
+        window.close()
+
+    def follow() -> None:
+        save("following")
+        window.view.page().runJavaScript("document.querySelector('.tbl-scroll').scrollTop = 0")
+        QTimer.singleShot(1000, scrolled)
+
+    window.show()
+    window.view.loadFinished.connect(
+        lambda ok: (window.state_changed.emit(state), QTimer.singleShot(1500, follow))
+    )
+    app.exec()
+    return out
+
+
+RECIPES["UI-R10-TABLE"] = ui_r10_table
+
+
 def ui_r13() -> Path:
     """Open the shell with no project (sunset scene background) and save a PNG of the window."""
     from PySide6.QtCore import QTimer

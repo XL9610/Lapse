@@ -385,6 +385,146 @@
     </div>`;
   }
 
+  // The visible rows of the table (UI-R17): the rows in the scroll window plus an overscan each side.
+  const ROW_HEIGHT = 24;
+  const OVERSCAN = 8;
+  function tableWindow(scrollTop, viewHeight, rows) {
+    const first = Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN;
+    const last = Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + OVERSCAN;
+    return { start: Math.min(Math.max(first, 0), rows), end: Math.min(Math.max(last, 0), rows) };
+  }
+
+  // The row of an absolute frame number (the frames are ascending), or -1.
+  function rowOf(frames, frame) {
+    let low = 0;
+    let high = frames.length - 1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (frames[mid] === frame) {
+        return mid;
+      }
+      if (frames[mid] < frame) {
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return -1;
+  }
+
+  function Row({ table, i, selected }) {
+    const mark = table.marks[i];
+    const cell = (key) => {
+      const text = table.cells[key][i];
+      return html`<span role="cell" data-col=${key} class=${text === null ? 'nil' : null}>${text === null ? '—' : text}</span>`;
+    };
+    return html`<button class="tbl-row" role="row" data-frame=${table.frames[i]}
+      data-selected=${selected ? 'true' : 'false'} style=${{ top: i * ROW_HEIGHT + 'px' }}
+      onClick=${() => call('set_frame', table.frames[i])}>
+      ${cell('index')}${cell('file')}${cell('time')}${cell('shutter')}${cell('aperture')}${cell('iso')}${cell('key')}
+      ${cell('raw')}${cell('correction')}${cell('rendered')}
+      <span role="cell" data-col="score"
+        class=${table.over.includes(i) ? 'over' : table.cells.score[i] === null ? 'nil' : null}>${table.cells.score[i] === null ? '—' : table.cells.score[i]}</span>
+      <span role="cell" data-col="flags"
+        class=${mark.includes('疑似乱帧') || mark.includes('断档') ? 'hot' : null}>${mark.join('、')}</span>
+    </button>`;
+  }
+
+  // The per-frame table (UI-R3, UI-R17): a native scroller of rows * 24 px with only the rows in
+  // view in the DOM. It follows `frame`; a manual scroll pauses that until the frame changes or
+  // the button is pressed. A scroll the table made itself is told apart by the position it set.
+  function Table({ project, frame, tips }) {
+    const table = project.table;
+    const scroller = React.useRef(null);
+    const own = React.useRef(null);
+    const paused = React.useRef(false);
+    const seen = React.useRef(null);
+    const [pausedShown, setPausedShown] = React.useState(false);
+    const [scrollTop, setScrollTop] = React.useState(0);
+    const [viewHeight, setViewHeight] = React.useState(504);
+    const pause = (value) => {
+      paused.current = value;
+      setPausedShown(value);
+    };
+    const follow = () => {
+      const element = scroller.current;
+      const row = rowOf(table.frames, frame);
+      if (element === null || row < 0) {
+        return;
+      }
+      const top = row * ROW_HEIGHT;
+      const height = element.clientHeight;
+      let next = element.scrollTop;
+      if (top < next) {
+        next = top;
+      } else if (top + ROW_HEIGHT > next + height) {
+        next = top + ROW_HEIGHT - height;
+      }
+      if (next !== element.scrollTop) {
+        element.scrollTop = next;
+        own.current = element.scrollTop;
+      }
+      setScrollTop(element.scrollTop);
+    };
+    React.useLayoutEffect(() => {
+      const element = scroller.current;
+      setViewHeight(element.clientHeight);
+      if (typeof ResizeObserver === 'undefined') {
+        return undefined;
+      }
+      const observer = new ResizeObserver(() => setViewHeight(element.clientHeight));
+      observer.observe(element);
+      return () => observer.disconnect();
+    }, []);
+    React.useLayoutEffect(() => {
+      if (seen.current !== frame) {
+        seen.current = frame;
+        pause(false);
+      }
+      if (!paused.current) {
+        follow();
+      }
+    }, [frame, table.rows, viewHeight]);
+    const onScroll = (e) => {
+      const top = e.currentTarget.scrollTop;
+      if (own.current !== null && Math.abs(top - own.current) < 1) {
+        own.current = null;
+      } else {
+        own.current = null;
+        pause(true);
+      }
+      ReactDOM.flushSync(() => setScrollTop(top));
+    };
+    const back = () => {
+      pause(false);
+      follow();
+    };
+    const { start, end } = tableWindow(scrollTop, viewHeight, table.rows);
+    const rows = [];
+    for (let i = start; i < end; i++) {
+      rows.push(html`<${Row} key=${table.frames[i]} table=${table} i=${i} selected=${table.frames[i] === frame} />`);
+    }
+    return html`<div class="side glass" role="table" aria-label="每帧数据">
+      <div class="tbl-head">
+        <span class="tbl-title">每帧</span>
+        <span class="tbl-fill"></span>
+        ${pausedShown
+          ? html`<button class="tbl-back" data-tip="表格回到当前帧并继续跟随播放" onClick=${back}>回到当前帧</button>`
+          : null}
+        <span class="tbl-count">${project.keyframe_frames.length} 个关键帧</span>
+      </div>
+      <div class="tbl-cols" role="row">
+        ${table.columns.map(
+          (column) => html`<span role="columnheader" key=${column.key} data-col=${column.key}
+            data-tip=${tips.columns[column.key]}>${column.name}</span>`
+        )}
+      </div>
+      <div class="tbl-scroll" ref=${scroller} onScroll=${onScroll}>
+        <div class="tbl-space" style=${{ height: table.rows * ROW_HEIGHT + 'px' }}>${rows}</div>
+      </div>
+    </div>`;
+  }
+
   function App({ state }) {
     const [current, setCurrent] = React.useState(state);
     const [selected, setSelected] = React.useState(1);
@@ -470,7 +610,7 @@
       ${tip === null ? null : html`<${Tip} text=${tip.text} rect=${tip.rect} />`}
       ${noProject
         ? null
-        : html`<div class="side glass"></div>
+        : html`<${Table} project=${current.project} frame=${frame} tips=${current.tips} />
         ${current.stale_pill ? html`<${StalePill} pill=${current.stale_pill} />` : null}
         ${shown === undefined || !shown.card ? null : html`<${Card} step=${shown} serial=${serial} />`}
         <div class="band">
@@ -500,6 +640,7 @@
   }
 
   window.lapse = {
+    tableWindow,
     setState(text) {
       const next = typeof text === 'string' ? JSON.parse(text) : text;
       if (apply === null) {

@@ -2,13 +2,14 @@
 
 import json
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from lapse.core.project import Project
 from lapse.lightcraft import LightCraftConfig
-from lapse.ui_state import LOCK_TIP, STATES, build_state
+from lapse.ui_state import LOCK_TIP, STATES, TIPS, TableBase, build_state, build_table
 
 pytestmark = pytest.mark.gui
 
@@ -42,7 +43,7 @@ def sample(words: tuple[str, ...]) -> dict:
         }
         for n, word in enumerate(words, start=1)
     ]
-    tips = {"controls": {"close_notice": "关闭提示"}}
+    tips = {"controls": {"close_notice": "关闭提示"}, "columns": TIPS["columns"]}
     return {"project": None, "steps": steps, "recent": [], "notice": None, "tips": tips}
 
 
@@ -55,6 +56,7 @@ def with_project(state: dict) -> dict:
         "caption": "9 帧",
         "frame": 0,
         "keyframe_frames": [],
+        "table": build_table(None),
     }
     return {**state, "project": info}
 
@@ -899,4 +901,157 @@ def test_a_frame_without_a_preview_shows_the_missing_text_while_dragging():
     assert text == "未生成"
     got = json.loads(evaluate(app, window, FIRE % ("0.1", "fire('pointermove', 0.9);")))
     assert [int(f) for f, _ in got["got"]] == [106] and calls == []
+    window.close()
+
+
+TABLE_ROWS = 2000
+AMBER = "rgb(242, 161, 46)"
+ORANGE_RED = "rgb(255, 125, 82)"
+
+
+def table_state(frame=0, rows=TABLE_ROWS):
+    """A pushed state with a sample table: stray frame 5, gap frame 6, filled 7, row 10 over."""
+    marks = {5: ["疑似乱帧"], 6: ["断档"], 7: ["补值"]}
+    base = TableBase(
+        frames=list(range(rows)),
+        files=[f"F{i:04d}.ARW" for i in range(rows)],
+        times=[datetime(2025, 1, 1, 18) + timedelta(seconds=2 * i) for i in range(rows)],
+        shutter=[1 / 250] * rows,
+        aperture=[8.0] * rows,
+        iso=[100.0] * rows,
+        lum=[None if i == 2 else 0.5 for i in range(rows)],
+        corr=[None] * rows,
+        key=[None] * rows,
+        marks=[marks.get(i, []) for i in range(rows)],
+    )
+    scores = [0.01] * rows
+    scores[10] = 0.9
+    table = build_table(base, None, scores, list(range(rows)), 0.05)
+    state = with_project(sample(("已完成",) * 7))
+    state["project"].update(frame_count=rows, frame=frame, keyframe_frames=[3, 9], table=table)
+    return state
+
+
+def table_window(frame=0):
+    app, window = sized_window(1600, 1000, table_state(frame))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    return app, window, calls
+
+
+READ_ROWS = (
+    "(() => { const s = document.querySelector('.tbl-scroll'); const r = s.getBoundingClientRect();"
+    " const rows = Array.from(document.querySelectorAll('.side [role=row][data-frame]'));"
+    " const sel = rows.find(e => e.dataset.selected === 'true');"
+    " const b = sel ? sel.getBoundingClientRect() : null;"
+    " return JSON.stringify({n: rows.length, frames: rows.map(e => Number(e.dataset.frame)),"
+    " top: s.scrollTop, height: s.scrollHeight, back: document.querySelector('.tbl-back') !== null,"
+    " stage: document.querySelector('.stage').dataset.frame,"
+    " selected: sel ? Number(sel.dataset.frame) : null,"
+    " inView: b !== null && b.top >= r.top - 0.5 && b.bottom <= r.bottom + 0.5}); })()"
+)
+
+
+def read_rows(app, window) -> dict:
+    return json.loads(evaluate(app, window, READ_ROWS))
+
+
+def scroll_to(app, window, top: int) -> None:
+    evaluate(app, window, f"document.querySelector('.tbl-scroll').scrollTop = {top}")
+    wait(app, 0.4)  # the scroll event is asynchronous
+
+
+def test_table_renders_only_the_visible_rows_and_scrolls_to_any_frame():
+    app, window, calls = table_window()
+    got = read_rows(app, window)
+    assert 0 < got["n"] < 100 and got["height"] >= TABLE_ROWS * 24 and got["frames"][0] == 0
+    scroll_to(app, window, 999 * 24)
+    got = read_rows(app, window)
+    assert 0 < got["n"] < 100 and got["frames"][0] <= 999 <= got["frames"][-1]
+    scroll_to(app, window, TABLE_ROWS * 24)
+    assert read_rows(app, window)["frames"][-1] == TABLE_ROWS - 1
+    assert calls == []
+    window.close()
+
+
+def test_the_table_follows_the_frame_and_a_manual_scroll_pauses_it():
+    app, window, calls = table_window()
+    window.state_changed.emit(table_state(1500))
+    wait(app, 0.5)
+    got = read_rows(app, window)
+    assert got["selected"] == 1500 and got["inView"] and not got["back"]
+    scroll_to(app, window, 0)
+    got = read_rows(app, window)
+    assert got["back"] and got["stage"] == "1500" and calls == []
+    window.state_changed.emit(table_state(700))
+    wait(app, 0.5)
+    got = read_rows(app, window)
+    assert not got["back"] and got["selected"] == 700 and got["inView"]
+    scroll_to(app, window, 0)
+    assert read_rows(app, window)["back"]
+    evaluate(app, window, "document.querySelector('.tbl-back').click()")
+    wait(app, 0.5)
+    got = read_rows(app, window)
+    assert not got["back"] and got["inView"] and got["stage"] == "700" and calls == []
+    window.close()
+
+
+def test_clicking_a_row_calls_set_frame_once_and_a_timeline_drag_moves_the_table():
+    app, window, calls = table_window()
+    scroll_to(app, window, 100 * 24)
+    evaluate(app, window, "document.querySelector('.side [data-frame=\"104\"]').click()")
+    wait(app, 0.3)
+    assert calls == [104]
+    move = "fire('pointermove', 0.9);"
+    evaluate(app, window, FIRE % ("0.1", move))
+    wait(app, 0.4)
+    got = read_rows(app, window)
+    assert got["selected"] == int(got["stage"]) and got["selected"] > 1500 and got["inView"]
+    evaluate(app, window, FIRE % ("0.9", "fire('pointerup', 0.9);"))
+    window.close()
+
+
+def test_table_colours_and_missing_values():
+    app, window, _ = table_window()
+    got = json.loads(
+        evaluate(
+            app,
+            window,
+            "(() => { const q = (f, c) => document.querySelector("
+            '`.side [data-frame="${f}"] [data-col="${c}"]`);'
+            " const color = (f, c) => getComputedStyle(q(f, c)).color;"
+            " const amber = Array.from(document.querySelectorAll('.side [role=cell]'))"
+            ".filter(e => getComputedStyle(e).color === 'rgb(242, 161, 46)')"
+            ".map(e => e.dataset.col);"
+            " return JSON.stringify({over: color(10, 'score'), plain: color(11, 'score'),"
+            " stray: color(5, 'flags'), gap: color(6, 'flags'), filled: color(7, 'flags'),"
+            " amber, none: q(1, 'correction').textContent, text: q(7, 'flags').textContent}); })()",
+        )
+    )
+    assert got["over"] == AMBER and got["plain"] != AMBER
+    assert got["stray"] == ORANGE_RED and got["gap"] == ORANGE_RED and got["filled"] != ORANGE_RED
+    assert got["amber"] == ["score"] and got["none"] == "—" and got["text"] == "补值"
+    window.close()
+
+
+def test_column_headers_carry_the_tips_and_show_the_card_on_hover():
+    app, window, _ = table_window()
+    got = json.loads(
+        evaluate(
+            app,
+            window,
+            "JSON.stringify(Array.from(document.querySelectorAll('.side [role=columnheader]'))"
+            ".map(e => [e.textContent, e.dataset.tip]))",
+        )
+    )
+    assert len(got) == 12 and got[0] == ["序号", TIPS["columns"]["index"]]
+    assert [tip for _, tip in got] == list(TIPS["columns"].values())
+    evaluate(
+        app,
+        window,
+        "document.querySelector('.side [role=columnheader]')"
+        ".dispatchEvent(new PointerEvent('pointerover', {bubbles: true}))",
+    )
+    wait(app, 0.8)
+    assert json.loads(evaluate(app, window, READ_TIP))["text"] == TIPS["columns"]["index"]
     window.close()
