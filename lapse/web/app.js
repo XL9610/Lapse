@@ -345,6 +345,25 @@
     const shown = noProject ? undefined : current.steps.find((step) => step.step === selected);
     const steps = noProject ? current.steps.filter((step) => step.step === 7) : current.steps;
     return html`<div class="stage lg">
+      ${noProject
+        ? html`<div class="scene" data-scene="" aria-hidden="true">
+            <div class="sc-bloom"></div>
+            <div class="sc-sun"></div>
+            <div class="sc-far"></div>
+            <div class="sc-mountain"></div>
+            <div class="sc-haze"></div>
+            <div class="sc-ridge"></div>
+            <div class="sc-sea"></div>
+            <div class="sc-glint"></div>
+            <svg class="sc-grain">
+              <filter id="scene-grain"><feTurbulence type="fractalNoise" baseFrequency="0.9"
+                numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix
+                values="0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0.6 0"></feColorMatrix></filter>
+              <rect width="100%" height="100%" filter="url(#scene-grain)"></rect>
+            </svg>
+            <div class="sc-vignette"></div>
+          </div>`
+        : null}
       <div class="photo"></div>
       ${noProject
         ? html`<div class="none">
