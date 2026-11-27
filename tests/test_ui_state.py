@@ -55,6 +55,8 @@ def test_complete_state_for_several_situations():
         "frame_count": 100,
         "clip_range": [3, 90],
         "caption": "88 帧 · 剪辑 0003–0090",
+        "frame": 0,
+        "keyframe_frames": [],
     }
 
 
@@ -761,3 +763,11 @@ def test_cancelled_upstream_shows_on_the_downstream_cards():
     assert steps[4]["state"] == "可用"
     for step in (steps[5], steps[6]):
         assert (step["state"], step["detail"]) == ("过期", "视觉预览没有跑完")
+
+
+def test_project_carries_the_frame_cursor_and_the_keyframe_marker_list():
+    info = build_state(project(), CONFIGURED, frame_count=1062)["project"]
+    assert info["frame"] == 0 and info["keyframe_frames"] == []
+    state = build_state(project(), CONFIGURED, frame_count=1062, frame=7, keyframe_frames=(1, 900))
+    assert state["project"]["frame"] == 7 and state["project"]["keyframe_frames"] == [1, 900]
+    assert json.loads(state_json(state))["project"]["frame"] == 7

@@ -44,6 +44,7 @@ from lapse.ui_state import state_json
 
 INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 WINDOW_SIZE = (1600, 1000)
+MIN_SIZE = (1440, 900)
 
 
 def _channel_script() -> QWebEngineScript:
@@ -121,6 +122,10 @@ class Bridge(QObject):
     def set_deflicker_strength(self, value: float) -> None:
         QTimer.singleShot(0, lambda: self._window.set_deflicker_strength(value))
 
+    @Slot(int)
+    def set_frame(self, frame: int) -> None:
+        QTimer.singleShot(0, lambda: self._window.set_frame(frame))
+
 
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
@@ -133,6 +138,7 @@ class MainWindow(QMainWindow):
         )
         self.session.on_change = self.refresh
         self.setWindowTitle("Lapse")
+        self.setMinimumSize(*MIN_SIZE)
         self.resize(*WINDOW_SIZE)
         self._profile = QWebEngineProfile(QApplication.instance())
         self._page = QWebEnginePage(self._profile, self)
@@ -210,6 +216,9 @@ class MainWindow(QMainWindow):
     def set_deflicker_strength(self, value: float) -> None:
         self.session.set_deflicker_strength(value)
         self.refresh()
+
+    def set_frame(self, frame: int) -> None:
+        self.session.set_frame(frame)
 
     def closeEvent(self, event) -> None:
         self.session.close()

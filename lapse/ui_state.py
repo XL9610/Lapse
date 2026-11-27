@@ -370,6 +370,8 @@ def build_state(
     source: str | None = None,
     scores: Sequence[float] | None = None,
     frame_numbers: Sequence[int] | None = None,
+    frame: int = 0,
+    keyframe_frames: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -378,6 +380,8 @@ def build_state(
     a running step without an entry has `progress` None. `previews` is the number of preview files
     on disk and `source` the preview source shown ("visual" or "deflick"), None when unknown.
     `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
+    `frame` is the timeline cursor (UI-R18, memory only) and `keyframe_frames` the frame indices
+    of the keyframes, None when unknown (no markers are drawn).
     `frame_numbers` are their absolute frame numbers (the `position` column of `frames.csv`), the
     same length and order; without them (or with another length) there is no advice.
     """
@@ -441,6 +445,8 @@ def build_state(
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
             "caption": caption(frame_count, project.clip_range),
+            "frame": frame,
+            "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
         }
     pill = None
     stale_step = {"visual": 5, "deflick": 6}.get(source or "")
