@@ -52,6 +52,13 @@ def same_value(a: Any, b: Any) -> bool:
     return a == b
 
 
+def _normalise(change: Change, value: Any) -> Any:
+    """Drop the threshold from an old `(threshold, radius, strength)` deflicker record (WF-R3)."""
+    if change is Change.DEFLICKER_PARAMS and isinstance(value, (tuple, list)) and len(value) == 3:
+        return tuple(value[1:])
+    return value
+
+
 @dataclass
 class StepRecord:
     status: Status = Status.NOT_DONE
@@ -64,7 +71,7 @@ class Workflow:
     steps: dict[int, StepRecord] = field(default_factory=lambda: {s: StepRecord() for s in STEPS})
 
     def set_input(self, change: Change, value: Any) -> None:
-        self.inputs[change] = copy.deepcopy(value)
+        self.inputs[change] = _normalise(change, copy.deepcopy(value))
 
     def adopt_unrecorded(self, change: Change, value: Any) -> None:
         """Fill a never-recorded input and the `None` basis of finished steps with `value`.
@@ -75,6 +82,7 @@ class Workflow:
         """
         if self.inputs[change] is not None:
             return
+        value = _normalise(change, copy.deepcopy(value))
         self.inputs[change] = copy.deepcopy(value)
         for record in self.steps.values():
             if record.status is Status.DONE and record.basis.get(change, 0) is None:
@@ -98,7 +106,8 @@ class Workflow:
         return [
             c
             for c in Change
-            if c in record.basis and not same_value(record.basis[c], self.inputs[c])
+            if c in record.basis
+            and not same_value(_normalise(c, record.basis[c]), _normalise(c, self.inputs[c]))
         ]
 
     def is_stale(self, step: int) -> bool:

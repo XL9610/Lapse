@@ -440,7 +440,7 @@ class Session:
             valid,
             apply,
             Change.DEFLICKER_PARAMS,
-            lambda p: (p.deflicker.threshold, p.deflicker.radius, p.deflicker.strength),
+            lambda p: (p.deflicker.radius, p.deflicker.strength),
         )
         if accepted and field == "radius":
             self._refresh_scores()
