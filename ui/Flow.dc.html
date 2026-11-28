@@ -18,7 +18,7 @@ a{color:#22221f}a:hover{color:#000000}
 .rp .wrap{white-space:normal}
 .rp .mono{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 .rp .lbl{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;line-height:12px;letter-spacing:0.14em;color:#7b7a72;text-transform:uppercase;display:flex;align-items:center;gap:8px}
-.rp .lbl b{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;font-weight:500;letter-spacing:0.06em;color:#4a4943;font-size:11px}
+.rp .lbl b{text-transform:none;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;font-weight:500;letter-spacing:0.06em;color:#4a4943;font-size:11px}
 .rp .scr{background:#0a0d0b;border-radius:8px;box-shadow:inset 0 2px 8px rgba(0,0,0,0.95),inset 0 0 0 1px #000000,0 1px 0 rgba(255,255,255,0.9),0 -1px 0 rgba(0,0,0,0.14);position:relative;overflow:hidden}
 .rp .scr::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(125deg,rgba(255,255,255,0.055) 0%,rgba(255,255,255,0) 24%)}
 .rp .key{position:relative;border:none;border-radius:6px;background:linear-gradient(180deg,#f8f7f3 0%,#eae9e4 100%);box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.05),0 2px 0 #b5b4ad,0 3px 0 #a3a29b,0 5px 7px -2px rgba(0,0,0,0.32);cursor:pointer;color:#22221f;transition:transform 80ms ease-out,box-shadow 80ms ease-out,filter 120ms ease-out}
@@ -30,14 +30,11 @@ a{color:#22221f}a:hover{color:#000000}
 .rp .key:focus-visible{outline:2px solid #22221f;outline-offset:3px}
 .rp .groove{position:absolute;left:24px;right:24px;height:2px;background:linear-gradient(180deg,rgba(0,0,0,0.13) 0 1px,rgba(255,255,255,0.75) 1px 2px)}
 .rp .fld{cursor:pointer;border:none;background:transparent;font:inherit;color:inherit;padding:2px 8px;border-radius:4px}
-.rp .plate{background:linear-gradient(160deg,#eceae5 0%,#dedcd6 100%);border-radius:14px;box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.08),0 30px 60px -18px rgba(0,0,0,0.6),0 8px 16px -6px rgba(0,0,0,0.35)}
-</style>
-</helmet>
-<div style="width: 4960px; height: 2192px; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 80px; background: #1a1a19; font-family: -apple-system, BlinkMacSystemFont, &quot;SF Pro Text&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei UI&quot;, &quot;Segoe UI&quot;, system-ui, sans-serif">
+.rp .plate{background:linear-gradient(160deg,#eceae5 0%,#dedcd6 100%);border-radius:14px;box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.08),0 30px 60px -18px rgba(0,0,0,0.6),0 8px 16px -6px rgba(0,0,0,0.35)}<div style="width: 3280px; height: 2192px; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 80px; background: #1a1a19; font-family: -apple-system, BlinkMacSystemFont, &quot;SF Pro Text&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei UI&quot;, &quot;Segoe UI&quot;, system-ui, sans-serif">
 <div style="width: 1600px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px">
   <div style="height: 42px; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px">
     <span style="font-size: 20px; line-height: 24px; font-weight: 600; color: #f2f2f0; white-space: nowrap">1 · 打开程序</span>
-    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">面板本身就是完整的画面，不借用任何照片。监视器待机，告诉你从哪开始；其余模块都是暗的。</span>
+    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">没有「项目」要新建或打开。文件夹屏常驻在左边，监视器待机，告诉你点哪里。</span>
   </div>
   <div style="width: 1600px; height: 1000px; border-radius: 14px; overflow: hidden">
     <dc-import name="Main" scene="standby" hint-size="1600px,1000px"></dc-import>
@@ -45,17 +42,8 @@ a{color:#22221f}a:hover{color:#000000}
 </div>
 <div style="width: 1600px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px">
   <div style="height: 42px; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px">
-    <span style="font-size: 20px; line-height: 24px; font-weight: 600; color: #f2f2f0; white-space: nowrap">2 · 选好文件夹后，只确认一次</span>
-    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">项目名取文件夹名，保存位置取默认的项目根目录，都可以改。缩略图是文件夹里的第一张。</span>
-  </div>
-  <div style="width: 1600px; height: 1000px; border-radius: 14px; overflow: hidden">
-    <dc-import name="Main" scene="new" hint-size="1600px,1000px"></dc-import>
-  </div>
-</div>
-<div style="width: 1600px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px">
-  <div style="height: 42px; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px">
-    <span style="font-size: 20px; line-height: 24px; font-weight: 600; color: #f2f2f0; white-space: nowrap">3 · 一两秒后：已经有图了</span>
-    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">拍摄信息和相机内嵌的快速预览先到：记录屏填满，监视器亮起，可以马上拖动和播放。</span>
+    <span style="font-size: 20px; line-height: 24px; font-weight: 600; color: #f2f2f0; white-space: nowrap">2 · 点了一个文件夹，一两秒后</span>
+    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">拍摄信息和相机内嵌的快速预览先到：记录屏填满，监视器亮起，可以马上拖动和播放。这时还没有往文件夹里写任何东西。</span>
   </div>
   <div style="width: 1600px; height: 1000px; border-radius: 14px; overflow: hidden">
     <dc-import name="Main" scene="import-start" hint-size="1600px,1000px"></dc-import>
@@ -63,8 +51,8 @@ a{color:#22221f}a:hover{color:#000000}
 </div>
 <div style="width: 1600px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px">
   <div style="height: 42px; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px">
-    <span style="font-size: 20px; line-height: 24px; font-weight: 600; color: #f2f2f0; white-space: nowrap">4 · 测光进行到 87 / 285</span>
-    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">亮度一行行填进记录屏，曲线和颜色条从左往右长出来。进度在步骤条里，「取消」是第 8 个键。</span>
+    <span style="font-size: 20px; line-height: 24px; font-weight: 600; color: #f2f2f0; white-space: nowrap">3 · 测光自动进行到 87 / 285</span>
+    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">亮度一行行填进记录屏，曲线和颜色条从左往右长出来。想停就按「停止测光」；点别的文件夹也会停，已测的保留。</span>
   </div>
   <div style="width: 1600px; height: 1000px; border-radius: 14px; overflow: hidden">
     <dc-import name="Main" scene="import-mid" hint-size="1600px,1000px"></dc-import>
@@ -72,16 +60,19 @@ a{color:#22221f}a:hover{color:#000000}
 </div>
 <div style="width: 1600px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px">
   <div style="height: 42px; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px">
-    <span style="font-size: 20px; line-height: 24px; font-weight: 600; color: #f2f2f0; white-space: nowrap">5 · 刚完成</span>
-    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">步骤条给出断档、疑似乱帧和建议剪辑范围；橙色键是「采用建议范围」，旁边是「保留全部」。</span>
+    <span style="font-size: 20px; line-height: 24px; font-weight: 600; color: #f2f2f0; white-space: nowrap">4 · 测光完成</span>
+    <span style="font-size: 13px; line-height: 16px; color: #9a9a94; white-space: nowrap">数据写进这个文件夹的 .lapse 里，文件夹屏上多了一个圆点。步骤条给出建议剪辑范围，橙色键采用，旁边的键保留全部。</span>
   </div>
   <div style="width: 1600px; height: 1000px; border-radius: 14px; overflow: hidden">
     <dc-import name="Main" scene="import-done" hint-size="1600px,1000px"></dc-import>
   </div>
 </div>
 </div>
+/div>
+</div>
+</div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":4960,"height":2192}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":3280,"height":2192}}'>
 class Component extends DCLogic {
   renderVals() { return {}; }
 }
