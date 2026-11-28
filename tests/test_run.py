@@ -1147,3 +1147,51 @@ def test_tr_ac13_failure_in_the_second_run_marks_steps_stale(rig, tmp_path, monk
     assert project.workflow.inputs[Change.CURVE] == stored
     assert project.workflow.status(5) != Status.DONE
     assert project.workflow.is_stale(6)
+
+
+def _graded_render(rig):
+    """A render stand-in whose brightness follows the frame's white balance setting."""
+    real = rig.render
+
+    def render(args):
+        result = real(args)
+        out = Path(args[args.index("-o") + 1])
+        temp = json.loads(Path(args[args.index("--settings") + 1]).read_text("utf-8"))["wb"]["temp"]
+        Image.fromarray(np.full((64, 96, 3), int(temp / 30), np.uint8), "RGB").save(out)
+        return result
+
+    rig.render = render
+
+
+@pytest.mark.parametrize("exported", [True, False])
+def test_tr_ac13_compares_the_preview_frames_each_run_rendered(
+    rig, tmp_path, monkeypatch, exported
+):
+    import shutil
+
+    import lapse.export
+
+    review, runs = _recipe_rig(rig, tmp_path, monkeypatch, "linear")
+    if not exported:
+        shutil.rmtree(tmp_path / "proj" / "render")
+    _graded_render(rig)
+    before = len(rig.calls_of("render"))
+    seen = {}
+
+    def encode(versions, **kwargs):
+        for name, frames in versions:
+            seen[name] = {p.name: p.read_bytes() for p in frames}
+        return {}
+
+    monkeypatch.setattr(lapse.export, "encode_comparison", encode)
+    review.tr_ac13(project=tmp_path / "proj")
+    targets = {
+        Path(a[a.index("-o") + 1]).name.replace(".part", "")
+        for a in rig.calls_of("render")[before:]
+        if Path(a[a.index("-o") + 1]).parent.name == "preview"
+    }
+    folders = {Path(a[a.index("-o") + 1]).parent.name for a in rig.calls_of("render")[before:]}
+    assert folders == {"preview"}
+    assert len(rig.calls_of("render")[before:]) == 2 * len(targets)
+    assert set(seen["直线"]) == set(seen["平滑"]) == targets
+    assert any(seen["直线"][n] != seen["平滑"][n] for n in targets)

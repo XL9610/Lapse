@@ -95,7 +95,7 @@ def tr_ac7(crop: CropRegion | None = None) -> Path:
         run_headless(options)
         fps = open_project(project_dir).project.export.fps
         frames = sorted(
-            p for p in (project_dir / "render").glob("*.jpg") if not p.name.endswith(".part.jpg")
+            p for p in (project_dir / "preview").glob("*.jpg") if not p.name.endswith(".part.jpg")
         )
         versions.append((name, frames))
     if crop is None:
@@ -112,7 +112,11 @@ RECIPES["TR-AC7"] = tr_ac7
 
 
 def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path:
-    """Render a graded project with the linear and the smooth curve and compare them (TR-AC13)."""
+    """Render a graded project with the linear and the smooth curve and compare them (TR-AC13).
+
+    Steps 4 and 5 run once per curve; the compared frames are the long-edge-960 `preview/` frames
+    each run rendered, copied out before the next run. Step 7 and `render/` are not touched.
+    """
     from PIL import Image
 
     from lapse import guard
@@ -142,6 +146,11 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
     try:
         for curve in order:
             name = "直线" if curve == "linear" else "平滑"
+            # a preview frame is skipped as unchanged when its settings and stamp match; clear
+            # them so every frame compared was rendered by this run
+            for old in (project_dir / "preview").glob("*"):
+                if old.is_file():
+                    guard.delete(old)
             run_headless(
                 RunOptions(
                     footage=Path(footage).resolve(),
@@ -159,7 +168,7 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
             guard.make_dir(folder, parents=True, exist_ok=True)
             for frame in sorted(
                 p
-                for p in (project_dir / "render").glob("*.jpg")
+                for p in (project_dir / "preview").glob("*.jpg")
                 if not p.name.endswith(".part.jpg")
             ):
                 guard.write_bytes(folder / frame.name, frame.read_bytes())
