@@ -1307,12 +1307,12 @@ def scope_of(session):
     return session.state(CONFIG)["project"]["scope"]
 
 
-def write_browse(project_dir, name, color):
+def write_browse(project_dir, name, color, size=(8, 6)):
     from PIL import Image
 
     folder = project_dir / "cache" / "browse"
     folder.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (8, 6), color).save(folder / f"{name}.jpg", quality=100)
+    Image.new("RGB", size, color).save(folder / f"{name}.jpg", quality=100)
 
 
 def scope_session(made, tmp_path, steps=(), **kwargs):
@@ -1495,3 +1495,195 @@ def test_colors_job_and_deflick_job_read_the_cached_images(tmp_path):
     plain, lifted = deflick_job(tmp_path, ["A.ARW", "A.ARW", "C.ARW"], [0, 1, 2])[:2]
     assert lifted > plain
     assert math.isnan(deflick_job(tmp_path, ["C.ARW"], [0])[0])
+
+
+# The monitor, the sources and playback (UI-R5, UI-R22).
+def monitor_session(made, tmp_path, count=6, **kwargs):
+    """A session over `count` cached frames with their ARW files and 3:2 browse images."""
+    footage, project_dir = made
+    for n in range(count):
+        (footage / f"F{n}.ARW").write_bytes(b"")
+        write_browse(project_dir, f"F{n}", (10 * n, 20, 30), size=(30, 20))
+    write_cache(project_dir, count=count)
+    session = Session(tmp_path / "recent.json", **kwargs)
+    assert session.open_dir(project_dir)
+    return session
+
+
+def write_preview(project_dir, name, size=(20, 30), color=(100, 100, 100)):
+    from PIL import Image
+
+    folder = project_dir / "preview"
+    folder.mkdir(exist_ok=True)
+    Image.new("RGB", size, color).save(folder / f"{name}.jpg", quality=100)
+
+
+def monitor_of(session):
+    return session.state(CONFIG)["project"]["monitor"]
+
+
+def sources_of(session):
+    return {s["id"]: s for s in session.state(CONFIG)["project"]["sources"]}
+
+
+def test_a_source_without_its_image_for_the_frame_is_unmade_and_never_falls_back(made, tmp_path):
+    session = monitor_session(made, tmp_path)
+    assert {k: v["state"] for k, v in sources_of(session).items()} == {
+        "browse": "正常",
+        "visual": "未生成",
+        "deflick": "未生成",
+    }
+    shown = monitor_of(session)
+    assert shown["image"].startswith("file:///") and shown["size"] == [30, 20]
+    assert shown["output"] == "16:9 输出" and shown["missing"] is None
+    for source, word in (("visual", "视觉预览"), ("deflick", "视觉去闪")):
+        assert session.set_source(source)
+        shown = monitor_of(session)
+        assert shown["image"] is None and shown["missing"] == "未生成"
+        assert shown["reason"].startswith(word) and shown["output"] is None
+        assert sources_of(session)[source]["current"] is True
+    # previews only: the browse source is the unmade one, and shows no preview
+    session.close()
+    (made[1] / "cache" / "browse" / "F0.jpg").unlink()
+    write_preview(made[1], "F0")
+    assert session.open_dir(made[1])
+    done_project(session, (4, 5))
+    assert sources_of(session)["browse"]["state"] == "未生成"
+    assert sources_of(session)["visual"]["state"] == "正常"
+    shown = monitor_of(session)
+    assert shown["image"] is None and shown["reason"].startswith("浏览图")
+    assert session.set_source("visual") and monitor_of(session)["size"] == [20, 30]
+    assert monitor_of(session)["output"] == "9:16 输出"
+    session.close()
+
+
+def test_a_stale_step_makes_its_source_stale_and_the_monitor_says_so(made, tmp_path):
+    session = monitor_session(made, tmp_path)
+    write_preview(made[1], "F0")
+    done_project(session, (4, 5, 6))
+    session.project.workflow.set_input(Change.DEFLICKER_PARAMS, (0.08, 3, 50.0))
+    assert sources_of(session)["visual"]["state"] == "正常"
+    assert sources_of(session)["deflick"]["state"] == "未生成"  # no LUT for the frame
+    assert session.set_source("visual") and monitor_of(session)["stale"] is False
+    session.project.workflow.set_input(Change.KEYFRAMES, ["a"])
+    assert sources_of(session)["visual"]["state"] == "过期"
+    assert monitor_of(session)["stale"] is True
+    session.close()
+
+
+def test_the_deflicked_image_is_made_in_memory_from_the_preview_and_its_lut(made, tmp_path):
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from lapse.deflicker import save_lut
+
+    session = monitor_session(made, tmp_path)
+    write_preview(made[1], "F0", size=(40, 30), color=(100, 100, 100))
+    done_project(session, (4, 5, 6))
+    identity = np.tile(np.arange(256, dtype=np.float32), (3, 1))
+    save_lut(made[1] / "deflicker", 0, np.clip(identity + 50, 0, 255))
+    before = listing(made[1])
+    assert session.set_source("deflick")
+    shown = monitor_of(session)
+    assert sources_of(session)["deflick"]["state"] == "正常" and shown["size"] == [40, 30]
+    assert shown["image"].startswith("data:image/jpeg;base64,")
+    data = base64.b64decode(shown["image"].split(",", 1)[1])
+    with Image.open(io.BytesIO(data)) as image:
+        assert abs(image.convert("RGB").getpixel((5, 5))[0] - 150) <= 3
+    assert listing(made[1]) == before  # nothing is written
+    assert session.set_frame(1) and monitor_of(session)["image"] is None
+    assert monitor_of(session)["reason"].startswith("这一帧")
+    session.close()
+
+
+def test_a_state_push_for_the_same_frame_reads_no_image_file(made, tmp_path, monkeypatch):
+    import lapse.ui_session as module
+
+    session = monitor_session(made, tmp_path)
+    first = monitor_of(session)
+
+    def fail(*args):
+        raise AssertionError("an image file was read")
+
+    monkeypatch.setattr(module, "_file_image", fail)
+    monkeypatch.setattr(module, "_deflicked", fail)
+    assert monitor_of(session) == first and monitor_of(session)["image"] == first["image"]
+    session.close()
+
+
+def test_the_source_setter_rejects_unknown_ids_and_non_strings(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert not session.set_source("visual")  # no folder
+    session = monitor_session(made, tmp_path)
+    pushed = []
+    session.on_change = lambda: pushed.append(session.source)
+    for bad in ("nope", "", None, 3, ["visual"], True, "Browse"):
+        assert not session.set_source(bad) and session.source == "browse"
+    assert pushed == []
+    assert session.set_source("deflick") and pushed == ["deflick"]
+    for bad in (26, "25", None, 25.0, True):
+        assert not session.set_fps(bad) and session.fps == 25
+    assert session.set_fps(30) and session.fps == 30
+    session.close()
+
+
+def test_choices_and_play_state_reset_when_the_folder_closes_or_another_opens(made, tmp_path):
+    session = monitor_session(made, tmp_path)
+    assert session.set_source("visual") and session.set_fps(24) and session.play()
+    state = session.state(CONFIG)["project"]
+    assert state["play"] == {"playing": True, "fps": 24, "fps_choices": [24, 25, 30]}
+    footage = made[0].parent / "other"
+    footage.mkdir()
+    guard.init([footage])
+    create(made[1].parent / "proj2", footage)
+    assert session.open_dir(made[1].parent / "proj2")
+    assert (session.source, session.fps, session.playing, session.frame) == ("browse", 25, False, 0)
+    assert session.state(CONFIG)["project"]["play"]["playing"] is False
+    session.close()
+
+
+def test_play_steps_to_the_last_clip_frame_stops_and_restarts_from_the_first(made, tmp_path):
+    session = monitor_session(made, tmp_path)
+    session.project.clip_range = (1, 4)
+    seen = []
+    session.on_change = lambda: seen.append((session.frame, session.playing))
+    assert not session.tick()  # nothing is playing
+    assert session.set_frame(2)
+    seen.clear()
+    assert session.play() and session.playing
+    while session.tick():
+        pass
+    assert seen == [(2, True), (3, True), (4, False)]
+    assert session.frame == 4 and not session.playing
+    assert session.play() and session.frame == 1 and session.playing  # restart at the first
+    assert session.tick() and session.frame == 2
+    session.close()
+
+
+def test_stepping_clamps_at_the_cached_frames_and_a_step_or_jump_keeps_playing(made, tmp_path):
+    session = monitor_session(made, tmp_path)
+    assert session.set_frame(5)
+    assert session.step(1) and session.frame == 5
+    assert session.set_frame(0) and session.step(-1) and session.frame == 0
+    assert session.step(1) and session.frame == 1
+    assert not session.step(2) and not session.step("1") and not session.step(True)
+    assert session.frame == 1
+    assert session.play() and session.step(1) and session.playing and session.frame == 2
+    assert session.set_frame(4) and session.playing
+    assert not session.tick() and session.frame == 5  # the last frame of the cache stops play
+    assert not session.playing
+    assert session.toggle_play() and session.playing
+    assert session.toggle_play() and not session.playing
+    session.close()
+    assert not session.play() and not session.toggle_play()
+
+
+def test_play_needs_cached_frames(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert not session.play() and not session.step(1)
+    assert session.open_dir(made[1])  # before step 1 there is no table
+    assert not session.play() and not session.playing
+    session.close()
