@@ -2,6 +2,7 @@
 
 import copy
 import json
+import math
 import os
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
-from lapse.ui_session import OPENER_NAMES, Session
+from lapse.ui_session import OPENER_NAMES, Session, colors_job, data_folder, deflick_job
 from lapse.ui_state import build_state
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -39,6 +40,24 @@ def made(tmp_path):
     create(project_dir, footage)
     guard.reset()
     return footage, project_dir
+
+
+def test_data_folder_finds_project_json_in_the_folder_or_its_dot_lapse(made, tmp_path):
+    footage, project_dir = made
+    assert data_folder(project_dir) == project_dir
+    assert data_folder(footage) is None
+    dot_lapse = footage / ".lapse"
+    dot_lapse.mkdir()
+    (dot_lapse / "project.json").write_text((project_dir / "project.json").read_text("utf-8"))
+    assert data_folder(footage) == dot_lapse
+    assert data_folder(tmp_path / "missing") is None
+
+
+def test_ui_command_with_a_folder_without_data_exits_2_and_opens_no_window(tmp_path, capsys):
+    from lapse import __main__ as entry
+
+    assert entry.main(["ui", str(tmp_path)]) == 2
+    assert "project.json" in capsys.readouterr().err
 
 
 def listing(folder):
@@ -107,7 +126,7 @@ def test_stale_lock_is_cleared_and_release_removes_it(made, tmp_path):
     data = json.loads((project_dir / lock.LOCK_FILE).read_text(encoding="utf-8"))
     assert data == {"pid": os.getpid(), "opener": "ui"}
     state = session.state(CONFIG)
-    assert state["project"]["name"] == "proj"
+    assert state["project"]["name"] == session.project.footage.name
     assert state["notice"] is None
     session.close()
     assert not (project_dir / lock.LOCK_FILE).exists()
@@ -149,7 +168,7 @@ def test_switching_releases_the_previous_lock_and_a_refusal_keeps_it(made, tmp_p
             json.dumps({"pid": other.pid, "opener": "mcp"}), encoding="utf-8"
         )
         assert not session.open_dir(first)
-        assert session.state(CONFIG)["project"]["name"] == "proj2"
+        assert session.project_dir == second
         assert (second / lock.LOCK_FILE).exists()
     finally:
         other.kill()
@@ -258,7 +277,7 @@ def test_run_step_marks_running_with_progress_then_finishes(rig):
     rig.drain_until(lambda: session.percent == 40)
     step = session.state(CONFIG)["steps"][4]
     assert (step["state"], step["progress"]) == ("运行中", 40)
-    assert step["card"]["button"]["action"] == "cancel"
+    assert step["execute"]["action"] == "cancel"
     assert rig.jobs[0].step == 5 and rig.jobs[0].project_dir == session.project_dir
     rig.release.set()
     rig.settle()
@@ -290,11 +309,12 @@ def test_cancel_returns_to_available_and_keeps_finished_output(rig):
         "已完成",
         "已完成",
         "可用",
-        "可用",
+        "未完成",
         "可用",
         "可用",
     ]
-    assert state["steps"][3]["card"]["button"]["label"] == "运行"
+    assert state["steps"][3]["cancelled"] == 40 and state["steps"][3]["small"] == "未完成 40%"
+    assert state["steps"][3]["execute"]["label"] == "运行步骤 4"
     assert listing(session.project_dir) == before
     rig.release.set()
     assert session.run_step(4)
@@ -444,9 +464,8 @@ def test_cancelled_rerun_of_a_completed_step_goes_back_to_available(rig):
     assert session.cancel_step(5)
     rig.settle()
     state = session.state(CONFIG)
-    assert [s["state"] for s in state["steps"][:6]] == ["已完成"] * 4 + ["可用", "可用"]
-    assert state["steps"][4]["card"]["button"]["label"] == "运行"
-    assert {"text": "已有 6 张预览", "muted": False} in state["steps"][4]["card"]["facts"]
+    assert [s["state"] for s in state["steps"][:6]] == ["已完成"] * 4 + ["未完成", "可用"]
+    assert state["steps"][4]["execute"]["label"] == "重跑步骤 5"
     assert open_project(session.project_dir).project.workflow.status(5) is Status.NOT_DONE
 
 
@@ -464,7 +483,7 @@ def test_cancelled_rerun_marks_finished_downstream_steps_and_survives_reopening(
     for state in (session.state(CONFIG), build_state(reopened, CONFIG)):
         steps = state["steps"]
         assert steps[3]["state"] == "已完成"
-        assert steps[4]["state"] == "可用"
+        assert steps[4]["state"] == "未完成"
         for step in (steps[5], steps[6]):
             assert (step["state"], step["detail"]) == ("过期", "视觉预览没有跑完")
 
@@ -507,8 +526,7 @@ def test_closing_during_a_rerun_resets_the_step_and_reopening_shows_it(rig):
     session.close()
     assert session.open_dir(project_dir)
     state = session.state(CONFIG)
-    assert state["steps"][4]["state"] == "可用"
-    assert {"text": "已有 6 张预览", "muted": False} in state["steps"][4]["card"]["facts"]
+    assert state["steps"][4]["state"] == "未完成"
     assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE
 
 
@@ -646,10 +664,11 @@ def step_states(session):
 def test_defaults_are_ui_ac7_values(made, tmp_path):
     session = Session(tmp_path / "recent.json")
     assert session.open_dir(made[1])
+    done_project(session, (1, 4, 5))
     controls = {
         c["key"]: c["value"]
         for n in (4, 6)
-        for c in session.state(CONFIG)["steps"][n - 1]["card"]["controls"]
+        for c in session.state(CONFIG)["steps"][n - 1]["display"]["parameters"]
     }
     assert controls == {
         "level_enabled": True,
@@ -715,8 +734,8 @@ def test_level_change_makes_four_five_six_stale_and_back_again(made, tmp_path):
     state = session.state(CONFIG)
     assert step_states(session)[3:6] == ["过期"] * 3
     assert all(state["steps"][n]["detail"] == "亮度平滑设置有改动" for n in (3, 4, 5))
-    assert state["steps"][3]["card"]["button"]["label"] == "重跑"
-    assert all(state["steps"][n]["card"]["button"] is None for n in (4, 5))
+    assert state["steps"][3]["execute"]["label"] == "重跑步骤 4"
+    assert state["steps"][3]["execute"]["sub"] == "亮度平滑设置有改动"
     assert open_project(session.project_dir).project.level.strength == 50.0
     assert session.set_level_strength(100)
     assert step_states(session)[3:6] == ["已完成"] * 3
@@ -787,12 +806,10 @@ def test_controls_lock_while_a_step_runs_and_an_edit_after_it_survives(rig):
     assert listing(session.project_dir) == before
     assert "步骤 5" in session.notice
     state = session.state(CONFIG)
-    assert all(c["disabled"] for n in (3, 5) for c in state["steps"][n]["card"]["controls"])
-    assert state["steps"][3]["card"]["lock_tip"]
+    assert all(state["steps"][n]["display"]["parameters"] == [] for n in (3, 5))
     rig.release.set()
     rig.settle()
     assert session.notice is None
-    assert session.state(CONFIG)["steps"][3]["card"]["lock_tip"] is None
     assert session.set_level_strength(50)
     assert open_project(session.project_dir).project.level.strength == 50.0
     assert session.project.level.strength == 50.0
@@ -902,8 +919,9 @@ def test_threshold_accepts_the_bounds_up_to_point_two(made, tmp_path):
         assert session.set_deflicker_threshold(value) is False
         assert "0.005 到 0.2 之间的数" in session.notice
     assert (session.project_dir / "project.json").read_bytes() == before
-    slider = session.state(CONFIG)["steps"][5]["card"]["controls"][0]
-    assert slider["key"] == "threshold" and slider["max"] == 0.2
+    done_project(session, (1, 4, 5))
+    first = session.state(CONFIG)["steps"][5]["display"]["parameters"][0]
+    assert first["key"] == "threshold" and first["plus"] == 0.01
 
 
 def test_advice_frames_are_the_positions_of_frames_csv(made, tmp_path):
@@ -983,7 +1001,6 @@ def test_setting_changed_back_returns_to_done(made, tmp_path, setter, changed, b
     state = again.state(CONFIG)
     assert step_states(again)[3:6] == ["已完成"] * 3
     assert all("有改动" not in (state["steps"][n]["detail"] or "") for n in (3, 4, 5))
-    assert state["stale_pill"] is None
     assert open_project(again.project_dir).project.workflow.stale_steps() == set()
 
 
@@ -1125,3 +1142,356 @@ def test_set_frame_clamps_keeps_memory_only_and_pushes_the_state(made, tmp_path)
     assert listing(made[1]) == before
     session.close()
     assert session.frame == 0
+
+
+# The per-frame table (UI-R3, UI-R14).
+TABLE_KEYS = [
+    "index",
+    "file",
+    "time",
+    "shutter",
+    "aperture",
+    "iso",
+    "key",
+    "raw",
+    "correction",
+    "rendered",
+    "score",
+    "flags",
+]
+
+
+def write_cache(project_dir, count=30, gap_after=None, blank=None):
+    """A `cache/frames.csv` with a frame every 2 s; `gap_after` inserts a 60 s gap after that
+    frame, `blank` is an index whose ISO and brightness are missing."""
+    lines = ["index,file,capture_time,shutter_s,aperture,iso,program,model,lum_ev"]
+    seconds = 0
+    for i in range(count):
+        if gap_after is not None and i == gap_after + 1:
+            seconds += 60
+        stamp = f"2026-01-01T10:{seconds // 60:02d}:{seconds % 60:02d}.000"
+        iso, lum = ("", "") if i == blank else ("100", f"{-0.5 + i / 100}")
+        lines.append(f"{i},F{i}.ARW,{stamp},0.01,8.0,{iso},,,{lum}")
+        seconds += 2
+    (project_dir / "cache").mkdir(exist_ok=True)
+    (project_dir / "cache" / "frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def table_of(session):
+    return session.state(CONFIG)["project"]["table"]
+
+
+def test_table_is_empty_with_no_project_or_before_step_one(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    state = session.state(CONFIG)
+    assert state["project"] is None
+    assert session.open_dir(made[1])
+    table = table_of(session)
+    assert table["rows"] == 0 and table["frames"] == [] and table["marks"] == []
+    assert [c["key"] for c in table["columns"]] == TABLE_KEYS
+
+
+def test_table_cells_none_for_missing_values_and_keys_and_all_frames(made, tmp_path):
+    write_cache(made[1], blank=4)
+    (made[1] / "frames.csv").write_text(
+        "position,file,lum,corr,is_keyframe\n2,F2.ARW,-0.4,0.12,true\n", encoding="utf-8"
+    )
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    session.project.keyframes["F2.ARW"] = {}
+    session.project.clip_range = (5, 20)
+    session._reload_table()
+    table = table_of(session)
+    assert table["rows"] == 30 and table["frames"] == list(range(30))
+    cells = table["cells"]
+    assert set(cells) == set(TABLE_KEYS) - {"flags"}
+    assert cells["index"][:2] == ["0000", "0001"]
+    assert cells["file"][3] == "F3.ARW" and cells["time"][0] == "10:00:00"
+    assert cells["shutter"][0] == "1/100" and cells["aperture"][0] == "f/8"
+    assert cells["iso"][4] is None and cells["raw"][4] is None
+    assert cells["correction"][2] == "+0.12" and cells["correction"][3] is None
+    assert cells["raw"][2] == "-0.40"  # frames.csv wins over the cache
+    assert cells["raw"][3] == "-0.47"
+    assert cells["rendered"][0] is None and cells["score"][0] is None
+    assert [i for i, k in enumerate(cells["key"]) if k == "◆"] == [2]
+    assert table["inside"] == [5 <= i <= 20 for i in range(30)]
+
+
+def test_flags_appear_only_after_step_one_on_the_right_rows(made, tmp_path):
+    write_cache(made[1], count=40, gap_after=24, blank=8)
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    assert all(marks == [] for marks in table_of(session)["marks"])
+    session.project.workflow.complete(1)
+    session._reload_table()
+    marks = table_of(session)["marks"]
+    flagged = {i: m for i, m in enumerate(marks) if m}
+    assert flagged[25] == ["乱帧?", "断档"]
+    assert flagged[8] == ["补值"]
+    # the 15 frames after the gap are a short run: suspected shuffled frames
+    assert [i for i, m in flagged.items() if "乱帧?" in m] == list(range(25, 40))
+    assert 24 not in flagged
+
+
+def test_shot_brightness_is_the_frame_value_until_effective_lum_exists(made, tmp_path):
+    write_cache(made[1], count=3)
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    assert table_of(session)["cells"]["raw"] == ["-0.50", "-0.49", "-0.48"]
+    (made[1] / "frames.csv").write_text(
+        "position,file,lum,corr,is_keyframe\n1,F1.ARW,1.5,0,false\n", encoding="utf-8"
+    )
+    session._reload_table()
+    assert table_of(session)["cells"]["raw"] == ["-0.50", "+1.50", "-0.48"]
+
+
+def test_over_threshold_rows_and_rendered_brightness(made, tmp_path):
+    write_cache(made[1], count=4)
+    write_frames(made[1], [f"F{i}.ARW" for i in range(4)])
+    session = Session(
+        tmp_path / "recent.json",
+        score_fn=lambda *args: [0.01, 0.05, 0.02, 0.06],
+        rendered_fn=lambda d, files: [1.0, 1.1, float("nan"), 1.3],
+    )
+    assert session.open_dir(made[1])
+    done_project(session, (5,))
+    session.close()
+    assert session.open_dir(made[1])
+    table = table_of(session)
+    assert table["over"] == [1, 3]
+    assert table["cells"]["score"] == ["0.0100", "0.0500", "0.0200", "0.0600"]
+    assert table["cells"]["rendered"] == ["1.00", "1.10", None, "1.30"]
+
+
+def test_table_is_built_once_per_change_and_set_frame_keeps_it(made, tmp_path, monkeypatch):
+    import lapse.ui_session as module
+
+    write_cache(made[1], count=10)
+    for n in range(10):
+        (made[0] / f"F{n}.ARW").write_bytes(b"")
+    reads = []
+    real = module.read_table
+    monkeypatch.setattr(module, "read_table", lambda *a: reads.append(1) or real(*a))
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    assert len(reads) == 1
+    first = table_of(session)
+    assert table_of(session) is first
+    assert session.set_frame(6)
+    state = session.state(CONFIG)
+    assert state["project"]["frame"] == 6 and state["project"]["table"] is first
+    assert len(reads) == 1
+    session._reload_table()
+    assert len(reads) == 2 and table_of(session) is not first
+
+
+def test_table_is_read_again_after_a_task_ends(rig, monkeypatch):
+    import lapse.ui_session as module
+
+    assert table_of(rig.session)["rows"] == 0
+    reads = []
+    real = module.read_table
+    monkeypatch.setattr(module, "read_table", lambda *a: reads.append(1) or real(*a))
+    assert rig.session.run_step(1)
+    rig.started.wait(5)
+    write_cache(rig.session.project_dir, count=6)
+    assert table_of(rig.session)["rows"] == 0 and reads == []
+    rig.release.set()
+    rig.settle()
+    assert len(reads) == 1
+    assert table_of(rig.session)["rows"] == 6
+
+
+# The curve screen value (UI-R4, UI-AC8, UI-AC15).
+def scope_of(session):
+    return session.state(CONFIG)["project"]["scope"]
+
+
+def write_browse(project_dir, name, color):
+    from PIL import Image
+
+    folder = project_dir / "cache" / "browse"
+    folder.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (8, 6), color).save(folder / f"{name}.jpg", quality=100)
+
+
+def scope_session(made, tmp_path, steps=(), **kwargs):
+    """A session over a 4-frame cache whose step 4 `frames.csv` has lum and corr."""
+    write_cache(made[1], count=4)
+    (made[1] / "frames.csv").write_text(
+        "position,file,lum,corr,is_keyframe\n"
+        + "".join(f"{i},F{i}.ARW,{i * 0.5},{0.25},false\n" for i in range(4)),
+        encoding="utf-8",
+    )
+    session = Session(
+        tmp_path / "recent.json",
+        score_fn=lambda *args: [0.01, 0.05, 0.02, 0.06],
+        rendered_fn=lambda d, files: [1.0, 1.1, float("nan"), 1.3],
+        **kwargs,
+    )
+    assert session.open_dir(made[1])
+    if steps:
+        done_project(session, steps)
+        session.close()
+        assert session.open_dir(made[1])
+    return session
+
+
+def test_scope_is_empty_before_step_one_and_without_a_project(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.state(CONFIG)["project"] is None
+    assert session.open_dir(made[1])
+    scope = scope_of(session)
+    assert scope["raw"] == [] and scope["color"] == [] and scope["over"] == []
+
+
+def test_scope_has_one_entry_per_row_with_target_colour_and_time(made, tmp_path):
+    write_browse(made[1], "F1", (200, 100, 50))
+    session = scope_session(made, tmp_path)
+    scope = scope_of(session)
+    assert len(scope["raw"]) == len(scope["time"]) == len(scope["color"]) == 4
+    assert scope["raw"] == [0.0, 0.5, 1.0, 1.5]
+    assert scope["target"] == [0.25, 0.75, 1.25, 1.75]
+    assert scope["rendered"] == [None] * 4 and scope["deflick"] == [None] * 4
+    assert scope["color"][0] is None and scope["color"][2] is None
+    assert all(abs(a - b) <= 2 for a, b in zip(scope["color"][1], (200, 100, 50), strict=True))
+    assert scope["time"][0] == "2026-01-01T10:00:00"
+    assert scope["target_dashed"] is False and scope["rendered_dashed"] is False
+
+
+def test_scope_rendered_deflick_over_and_dashes_follow_the_steps(made, tmp_path):
+    session = scope_session(
+        made, tmp_path, (4, 5), deflick_fn=lambda d, files, positions: [2.0] * 4
+    )
+    scope = scope_of(session)
+    assert scope["rendered"] == [1.0, 1.1, None, 1.3]
+    assert scope["deflick"] == [None] * 4  # step 6 has not run
+    assert scope["over"] == [1, 3]
+    assert session.set_level_enabled(False)
+    assert scope_of(session)["target_dashed"] is True
+    session.project.workflow.set_input(Change.KEYFRAMES, ["a"])
+    session._table = None
+    assert scope_of(session)["rendered_dashed"] is True
+    session.close()
+    done = scope_session(
+        made,
+        tmp_path,
+        (4, 5, 6),
+        deflick_fn=lambda d, files, positions: [2.0, 2.1, math_nan(), 2.3],
+    )
+    scope = scope_of(done)
+    assert scope["deflick"] == [2.0, 2.1, None, 2.3]
+    assert scope["over"] == []
+    done.project.workflow.set_input(Change.DEFLICKER_PARAMS, (0.08, 3, 50.0))
+    done._table = None
+    assert scope_of(done)["deflick"] == [None] * 4  # step 6 is stale
+
+
+def math_nan():
+    return float("nan")
+
+
+def test_scope_suspect_rows_are_the_flagged_ones(made, tmp_path):
+    write_cache(made[1], count=40, gap_after=24)
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    session.project.workflow.complete(1)
+    session._reload_table()
+    table = table_of(session)
+    expected = [i for i, m in enumerate(table["marks"]) if "乱帧?" in m or "断档" in m]
+    assert expected and scope_of(session)["suspect"] == expected
+
+
+def test_scope_row_matches_the_table_row_of_the_cursor(made, tmp_path):
+    session = scope_session(made, tmp_path)
+    for n in range(4):
+        (made[0] / f"F{n}.ARW").write_bytes(b"")
+    assert session.set_frame(2)
+    state = session.state(CONFIG)["project"]
+    row = state["table"]["frames"].index(state["frame"])
+    assert state["frame"] == 2 and row == 2
+    assert state["scope"]["raw"][row] == 1.0
+
+
+def test_keyframe_frames_come_from_the_table(made, tmp_path):
+    session = scope_session(made, tmp_path)
+    session.project.keyframes["F2.ARW"] = {}
+    session._reload_table()
+    assert session.state(CONFIG)["project"]["keyframe_frames"] == [2]
+
+
+def test_colours_and_deflicked_values_are_measured_once_in_the_task(made, tmp_path, monkeypatch):
+    import lapse.ui_session as module
+
+    calls = []
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    write_cache(made[1], count=2)
+    write_frames(made[1], ["F0.ARW", "F1.ARW"])
+    session = Session(
+        tmp_path / "recent.json",
+        scheduler,
+        score_fn=lambda *a: [0.01, 0.01],
+        rendered_fn=lambda d, files: [1.0, 1.0],
+        colors_fn=lambda d, files: calls.append("colors") or [(1, 2, 3), None],
+        deflick_fn=lambda d, files, positions: calls.append("deflick") or [2.0, 2.0],
+    )
+    try:
+        assert session.open_dir(made[1])
+        done_project(session, (4, 5, 6))
+        session.close()
+        dispatcher.drain()
+        calls.clear()
+        assert session.open_dir(made[1])
+        assert scope_of(session)["color"] == [None, None]  # the task has not finished
+        deadline = time.monotonic() + 5
+        while session.colors is None and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        scope = scope_of(session)
+        assert scope["color"] == [[1, 2, 3], None] and scope["deflick"] == [2.0, 2.0]
+        assert calls == ["colors", "deflick"]
+        monkeypatch.setattr(module, "read_table", lambda *a: pytest.fail("read again"))
+        first = scope_of(session)
+        assert scope_of(session) is first and session.set_frame(1)
+        assert scope_of(session) is first and calls == ["colors", "deflick"]
+    finally:
+        session.close()
+        scheduler.shutdown()
+
+
+def test_building_a_state_twice_reads_no_file(made, tmp_path):
+    import lapse.ui_session as module
+
+    session = scope_session(made, tmp_path)
+    session.state(CONFIG)
+
+    def fail(*args):
+        raise AssertionError("a file was read")
+
+    session.colors_fn = session.deflick_fn = session.rendered_fn = fail
+    session.score_fn = fail
+    first = session.state(CONFIG)
+    second = session.state(CONFIG)
+    assert first == second and module.colors_job is not fail
+
+
+def test_colors_job_and_deflick_job_read_the_cached_images(tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    from lapse.deflicker import save_lut
+
+    write_browse(tmp_path, "A", (10, 20, 30))
+    assert colors_job(tmp_path, ["A.ARW", "B.ARW"])[1] is None
+    assert colors_job(tmp_path, ["A.ARW"])[0] == pytest.approx((10, 20, 30), abs=2)
+    preview = tmp_path / "preview"
+    preview.mkdir()
+    Image.new("RGB", (8, 6), (100, 100, 100)).save(preview / "A.jpg", quality=100)
+    guard.init([tmp_path / "footage"])
+    identity = np.tile(np.arange(256, dtype=np.float32), (3, 1))
+    save_lut(tmp_path / "deflicker", 0, identity)
+    save_lut(tmp_path / "deflicker", 1, np.clip(identity + 40, 0, 255))
+    plain, lifted = deflick_job(tmp_path, ["A.ARW", "A.ARW", "C.ARW"], [0, 1, 2])[:2]
+    assert lifted > plain
+    assert math.isnan(deflick_job(tmp_path, ["C.ARW"], [0])[0])

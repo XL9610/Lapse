@@ -7,18 +7,19 @@ for state, wired to `state_changed`. A state pushed before the page has loaded i
 when loading finishes. The web view uses an off-the-record profile, so Qt writes no cache or
 cookie file.
 
-The page talks back through a QWebChannel object `bridge` (`Bridge`): new, open, open a recent
-entry, dismiss the notice, and `run_step` / `cancel_step` for the step card's button (UI-R15),
-and `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`, `set_deflicker_radius`
-and `set_deflicker_strength` for the card controls (UI-R8, UI-R9). Each setting goes to the
-matching `Session` setter, which validates it; the state is pushed again either way, so a refused
-value snaps back on the page.
+The page talks back through a QWebChannel object `bridge` (`Bridge`): dismiss the notice,
+`run_step` / `cancel_step` for the execute key (UI-R15), and `set_level_enabled`,
+`set_level_strength`, `set_deflicker_threshold`, `set_deflicker_radius` and
+`set_deflicker_strength` for the - / + keys of the step display (UI-R8, UI-R9). Each setting
+goes to the matching `Session` setter, which validates it; the state is pushed again either way,
+so a refused value snaps back on the page.
 Steps run as heavy tasks of a `TaskScheduler` whose dispatcher (`UiDispatcher`) hands every
 callback to the UI thread; progress and the end of a run refresh the state through
-`Session.on_change`. The folder dialogs live here; the open flow, the project lock
+`Session.on_change`. There is no folder dialog (UI-R21); the open flow, the project lock
 (opener `ui`) and the recent list are `lapse.ui_session.Session`, which calls `guard.init` when
-a project opens and releases the lock on window close and exit. After every action the whole
-state is pushed again; the page keeps no state of its own.
+a project opens and releases the lock on window close and exit. `run_ui(folder)` opens a data
+folder from the command line (temporary, until #151); without one the window starts in standby.
+After every action the whole state is pushed again; the page keeps no state of its own.
 """
 
 import json
@@ -35,7 +36,7 @@ from PySide6.QtWebEngineCore import (
     QWebEngineSettings,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
+from PySide6.QtWidgets import QApplication, QMainWindow
 
 from lapse.lightcraft import lightcraft_config
 from lapse.tasks import TaskScheduler
@@ -77,18 +78,6 @@ class Bridge(QObject):
     def __init__(self, window: "MainWindow") -> None:
         super().__init__(window)
         self._window = window
-
-    @Slot()
-    def new_project(self) -> None:
-        QTimer.singleShot(0, self._window.new_project)
-
-    @Slot()
-    def open_project(self) -> None:
-        QTimer.singleShot(0, self._window.open_project)
-
-    @Slot(str)
-    def open_recent(self, path: str) -> None:
-        QTimer.singleShot(0, lambda: self._window.open_path(path))
 
     @Slot()
     def dismiss_notice(self) -> None:
@@ -167,24 +156,6 @@ class MainWindow(QMainWindow):
     def refresh(self) -> None:
         self.state_changed.emit(self.session.state(lightcraft_config()))
 
-    def new_project(self) -> None:
-        footage = QFileDialog.getExistingDirectory(self, "选择素材文件夹")
-        if footage:
-            project_dir = QFileDialog.getExistingDirectory(self, "选择项目文件夹")
-            if project_dir:
-                self.session.create(footage, project_dir)
-        self.refresh()
-
-    def open_project(self) -> None:
-        project_dir = QFileDialog.getExistingDirectory(self, "选择项目文件夹")
-        if project_dir:
-            self.session.open_dir(project_dir)
-            self.refresh()
-
-    def open_path(self, path: str) -> None:
-        self.session.open_dir(path)
-        self.refresh()
-
     def dismiss_notice(self) -> None:
         self.session.dismiss()
         self.refresh()
@@ -233,10 +204,12 @@ class MainWindow(QMainWindow):
             self._send()
 
 
-def run_ui() -> int:
+def run_ui(folder: Path | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     window = MainWindow()
     app.aboutToQuit.connect(window.session.close)
+    if folder is not None:
+        window.session.open_dir(folder)
     window.refresh()
     window.show()
     try:
