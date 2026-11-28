@@ -1033,3 +1033,48 @@ def test_scope_hover_clears_when_the_table_shrinks_and_legend_resets_with_the_fo
     now = scope_info(app, window)
     assert "raw" in now["curves"] and {e["id"]: e["opacity"] for e in now["legend"]}["raw"] == "1"
     window.close()
+
+
+def test_space_on_a_focused_diamond_jumps_and_keeps_the_log_following():
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = open_window(scope_state(30), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: (calls.append(n), push_now(window, n))[0]
+
+    def push_now(window, n):
+        window.state_changed.emit(scope_state(n))
+
+    box = js_json(
+        app,
+        window,
+        "(() => { const r = document.querySelector('[data-keyframe=\"100\"]')"
+        ".getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()",
+    )
+    pointer(app, window, "press", box["x"], box["y"])
+    pointer(app, window, "release", box["x"], box["y"])
+    wait(app, 0.4)
+    assert calls == [100]
+    evaluate(app, window, "document.querySelector('[data-keyframe=\"100\"]').focus()")
+    window.state_changed.emit(scope_state(30))
+    wait(app, 0.4)
+    assert scope_info(app, window)["current"] == "30"
+    QTest.keyClick(window.view.focusProxy() or window.view, Qt.Key.Key_Space)
+    wait(app, 0.5)
+    info = scope_info(app, window)
+    assert calls == [100, 100] and info["current"] == "100" and info["follow"] == "on"
+    window.close()
+
+
+def test_log_follow_survives_a_resize_and_a_frame_near_either_end():
+    app, window = open_window(scope_state(100), (1600, 1000))
+    wait(app, 0.5)
+    window.resize(1500, 900)
+    wait(app, 0.6)
+    assert scope_info(app, window)["follow"] == "on"
+    for frame in (0, 1, SCOPE_COUNT - 1, SCOPE_COUNT - 2, 100):
+        push(app, window, scope_state(frame))
+        info = scope_info(app, window)
+        assert info["follow"] == "on" and info["current"] == str(frame) and info["inView"]
+    window.close()

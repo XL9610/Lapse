@@ -269,7 +269,9 @@
     React.useEffect(() => {
       const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
       const onKey = (e) => {
-        if (keys.includes(e.key)) {
+        // typed on a control (Space presses a focused button) a key does not scroll the log
+        const control = e.target.closest ? e.target.closest('button, input, select, textarea, [contenteditable]') : null;
+        if (control === null && !e.ctrlKey && !e.altKey && !e.metaKey && keys.includes(e.key)) {
           touch(false);
         }
       };
