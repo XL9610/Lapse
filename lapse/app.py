@@ -8,11 +8,11 @@ when loading finishes. The web view uses an off-the-record profile, so Qt writes
 cookie file.
 
 The page talks back through a QWebChannel object `bridge` (`Bridge`): new, open, open a recent
-entry, dismiss the notice, and `run_step` / `cancel_step` for the step card's button (UI-R15),
+entry, dismiss the notice, and `run_step` / `cancel_step` for the execute key (UI-R15),
 and `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`, `set_deflicker_radius`
-and `set_deflicker_strength` for the card controls (UI-R8, UI-R9). Each setting goes to the
-matching `Session` setter, which validates it; the state is pushed again either way, so a refused
-value snaps back on the page.
+and `set_deflicker_strength` for the - / + keys of the step display (UI-R8, UI-R9). Each setting
+goes to the matching `Session` setter, which validates it; the state is pushed again either way,
+so a refused value snaps back on the page.
 Steps run as heavy tasks of a `TaskScheduler` whose dispatcher (`UiDispatcher`) hands every
 callback to the UI thread; progress and the end of a run refresh the state through
 `Session.on_change`. The folder dialogs live here; the open flow, the project lock

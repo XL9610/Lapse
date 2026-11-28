@@ -6,14 +6,17 @@ open project stays as it was. The previous project's lock is released when anoth
 opened and on `close`. `state` is the complete UI state (`lapse.ui_state.build_state`).
 
 Running a step (UI-R15): `run_step` starts a heavy task of the injected `TaskScheduler` over a
-frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to stop. The toolbar's
+frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to stop. The panel's
 step 1 is headless steps 1 and 2 (it suggests keyframes only when there are none), step 4 is
 headless steps 3 and 4, 5 and 6 are the same numbers, and
 step 3 is `edit_in_lightcraft` on the in-range keyframes (it ends when LightCraft closes; cancel
 terminates it). Only one step runs at a time; step 2, step 7 and an 未配置 step start nothing.
 `run_headless` writes the project after every finished step, so a cancelled or failed run keeps
 what finished and marks nothing else done; when the task ends, successfully or not, the open
-project is read again from disk (`on_ended`). A failure becomes the notice. `on_change` is called
+project is read again from disk (`on_ended`). A cancelled run is remembered with its percent in
+`cancelled` (the 未完成 state of UI-R2; the state ignores it for a step whose workflow status is
+done, so a done step 3 stays 已完成) until the step runs again or the project closes. A failure
+becomes the notice. `on_change` is called
 on the dispatcher's thread after the running step, its progress or its end changes. `work` is the
 task body (`run_job`), replaceable in tests.
 
@@ -50,9 +53,15 @@ from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project, from_dict
 from lapse.core.transition_frames import FrameResult
 from lapse.core.workflow import Change, Status
+from lapse.export import FfmpegNotFoundError, find_ffmpeg
 from lapse.guard import init
 from lapse.headless import RunCancelledError, RunOptions, check_options, check_ready, run_headless
-from lapse.lightcraft import LightCraftConfig, edit_in_lightcraft, lightcraft_config
+from lapse.lightcraft import (
+    EXPECTED_VERSION,
+    LightCraftConfig,
+    edit_in_lightcraft,
+    lightcraft_config,
+)
 from lapse.preview import score_previews
 from lapse.project import PROJECT_FILE, create, open_project, save
 from lapse.recent import save as save_recent
@@ -139,6 +148,14 @@ def frames_rows(project_dir: Path) -> tuple[list[str], list[int]] | None:
         return None
 
 
+def _ffmpeg_found() -> bool:
+    try:
+        find_ffmpeg()
+    except FfmpegNotFoundError:
+        return False
+    return True
+
+
 def _number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -168,6 +185,8 @@ class Session:
         self.on_change: Callable[[], None] | None = None
         self.running: int | None = None
         self.percent: int | None = None
+        self.cancelled: dict[int, int | None] = {}
+        self._cancel_asked = False
         self._task: TaskHandle | None = None
         self._run_id = 0
         self._refusal: str | None = None
@@ -267,6 +286,8 @@ class Session:
             step, project.footage, project_dir, project.clip_range, tuple(project.keyframes)
         )
         self.running, self.percent, self.notice = step, None, None
+        self.cancelled.pop(step, None)
+        self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
         self._task = self.scheduler.submit_heavy(
@@ -280,6 +301,7 @@ class Session:
         """Ask the running step ``step`` to stop; its finished part stays on disk."""
         if self._task is None or self.running != step:
             return False
+        self._cancel_asked = True
         self._task.cancel()
         if self._task.state is TaskState.INCOMPLETE:  # it never started, so no end is posted
             self._end()
@@ -324,6 +346,8 @@ class Session:
     def _end(self) -> None:
         if self.notice is not None and self.notice == self._refusal:
             self.notice = None
+        if self._cancel_asked:
+            self.cancelled[self.running] = self.percent
         self.running = self._task = self.percent = None
         self._run_id += 1
         self._reread()
@@ -342,6 +366,7 @@ class Session:
             self._task.cancel()
             self._task.wait()
         self.running = self._task = self.percent = None
+        self.cancelled = {}
         self._run_id += 1
         self._score_id += 1
         self.scores = self.frame_numbers = None
@@ -515,8 +540,11 @@ class Session:
             recent=self.recent,
             notice=self.notice,
             progress=progress,
+            cancelled=self.cancelled,
             previews=previews,
             scores=self.scores,
             frame_numbers=self.frame_numbers,
             frame=self.frame,
+            lightcraft_version=EXPECTED_VERSION if lightcraft.configured else None,
+            ffmpeg=_ffmpeg_found(),
         )
