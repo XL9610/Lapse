@@ -38,6 +38,7 @@ class Rig:
 
     def __init__(self, footage):
         self.footage = footage
+        self.project_in_lapse = False
         self.calls = []
         self.catalog = {}
         self.gradings = {}
@@ -139,7 +140,11 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "run_headless", run_with_stand_ins)
     before = listing(footage)
     yield stand_in
-    assert outside_lapse(listing(footage)) == outside_lapse(before)
+    if stand_in.project_in_lapse:
+        before, after = outside_lapse(before), outside_lapse(listing(footage))
+    else:
+        after = listing(footage)
+    assert after == before
 
 
 def outside_lapse(files):
@@ -274,6 +279,7 @@ def test_project_in_footage_lapse_changes_nothing_else(rig, tmp_path):
             if p.is_file() and not p.relative_to(folder).as_posix().startswith(".lapse/")
         }
 
+    rig.project_in_lapse = True
     before, contents = stamped(rig.footage), outside_lapse(listing(rig.footage))
     assert go(rig, tmp_path, project=rig.footage / ".lapse") == 0
     assert (rig.footage / ".lapse" / "project.json").is_file()

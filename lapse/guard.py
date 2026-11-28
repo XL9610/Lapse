@@ -97,7 +97,8 @@ def _refused(path: Path, folder: Path) -> bool:
     """Whether `path` is the footage `folder` or inside it, other than in its `.lapse`."""
     if not _within(path, folder):
         return False
-    first = _parts(path)[len(folder.parts) : len(folder.parts) + 1]
+    depth = len(_parts(folder))
+    first = _parts(path)[depth : depth + 1]
     return first != (".lapse",)
 
 

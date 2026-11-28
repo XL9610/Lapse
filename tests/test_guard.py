@@ -1224,8 +1224,11 @@ def test_lapse_allows_operation(lapse, dirs, name):
     footage, project = dirs
     (lapse / "f.bin").write_bytes(b"f")
     (lapse / "d").mkdir()
+    (project / "a.bin").write_bytes(b"a")
     ops, _ = _lapse_operations(footage, project)
     ops[name][0](lapse)
+    gone = name in {"delete", "remove_dir", "move_src", "replace_src"}
+    assert (lapse / ops[name][1]).exists() is not gone
 
 
 @pytest.mark.parametrize(
