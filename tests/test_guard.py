@@ -1115,3 +1115,184 @@ def test_replace_waits_for_open_handle(ready):
     finally:
         thread.join()
     assert target.read_bytes() == b"new"
+
+
+# PRJ-R5 item 4, PRJ-AC13: the footage folder's first-level `.lapse` is writable
+
+
+@pytest.fixture
+def lapse(ready):
+    footage, project = ready
+    (footage / ".lapse").mkdir()
+    return footage / ".lapse"
+
+
+def test_allows_lapse_folder_and_below(ready):
+    footage, _ = ready
+    make_dir(footage / ".lapse")
+    write_text(footage / ".lapse" / "project.json", "{}")
+    make_dir(footage / ".lapse" / "cache" / "browse", parents=True)
+    write_bytes(footage / ".lapse" / "cache" / "browse" / "a.jpg", b"jpg")
+    assert (footage / ".lapse" / "cache" / "browse" / "a.jpg").read_bytes() == b"jpg"
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "DSC0001.ARW",
+        "DSC0001.xmp",
+        ".lapse2/a",
+        ".Lapse backup/a",
+        "sub/.lapse/a",
+        ".lapse/../DSC0001.ARW",
+        "empty/.lapse",
+    ],
+)
+def test_lapse_refuses_other_paths(lapse, relative):
+    footage = lapse.parent
+    _assert_refused(footage / relative, footage)
+
+
+def test_lapse_refuses_data_stream_when_windows(lapse, monkeypatch):
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    _assert_refused(str(lapse) + ":stream", lapse.parent)
+
+
+def test_lapse_name_is_case_insensitive_when_windows(ready, monkeypatch):
+    footage, _ = ready
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    check_write(footage / ".LAPSE" / "a")
+
+
+def test_lapse_name_is_exact_when_not_windows(ready, monkeypatch):
+    footage, _ = ready
+    monkeypatch.setattr(guard, "WINDOWS", False)
+    with pytest.raises(FootageWriteError):
+        check_write(footage / ".LAPSE" / "a")
+    check_write(footage / ".lapse" / "a")
+
+
+def test_lapse_symlink_to_other_footage_folder_is_refused(ready):
+    footage, _ = ready
+    _link_dir(footage / "empty", footage / ".lapse")
+    _assert_refused(footage / ".lapse" / "a", footage)
+    assert list((footage / "empty").iterdir()) == []
+
+
+def test_lapse_through_outside_link_to_footage(ready, tmp_path):
+    footage, _ = ready
+    (footage / ".lapse").mkdir()
+    link = tmp_path / "link"
+    _link_dir(footage, link)
+    _assert_refused(link / "DSC0001.ARW", footage)
+    write_text(link / ".lapse" / "a", "x")
+    assert (footage / ".lapse" / "a").read_text() == "x"
+
+
+def test_lapse_second_footage_folder_has_its_own(tmp_path):
+    first, second = tmp_path / "one", tmp_path / "two"
+    first.mkdir()
+    second.mkdir()
+    guard.init([first, second])
+    check_write(second / ".lapse" / "a")
+    with pytest.raises(FootageWriteError):
+        check_write(first / "two" / ".lapse")
+    check_write(first / ".lapse")
+
+
+def _lapse_operations(footage, project):
+    lap = footage / ".lapse"
+    return {
+        "delete": (lambda p: delete(p / "f.bin"), "f.bin"),
+        "remove_dir": (lambda p: remove_dir(p / "d"), "d"),
+        "make_dir": (lambda p: make_dir(p / "new" / "deep", parents=True), "new"),
+        "move_src": (lambda p: move(p / "f.bin", project / "moved.bin"), "f.bin"),
+        "move_dst": (lambda p: move(project / "a.bin", p / "moved.bin"), "moved.bin"),
+        "replace_src": (lambda p: replace(p / "f.bin", project / "moved.bin"), "f.bin"),
+        "replace_dst": (lambda p: replace(project / "a.bin", p / "f.bin"), "f.bin"),
+        "save_image": (lambda p: save_image(Image.new("RGB", (2, 2)), p / "x.png"), "x.png"),
+        "save_npy": (lambda p: save_npy(p / "x.npy", np.zeros(3)), "x.npy"),
+    }, lap
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["delete", "remove_dir", "make_dir", "move_src", "move_dst", "replace_src", "replace_dst"]
+    + ["save_image", "save_npy"],
+)
+def test_lapse_allows_operation(lapse, dirs, name):
+    footage, project = dirs
+    (lapse / "f.bin").write_bytes(b"f")
+    (lapse / "d").mkdir()
+    (project / "a.bin").write_bytes(b"a")
+    ops, _ = _lapse_operations(footage, project)
+    ops[name][0](lapse)
+    gone = name in {"delete", "remove_dir", "move_src", "replace_src"}
+    assert (lapse / ops[name][1]).exists() is not gone
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["delete", "remove_dir", "make_dir", "move_src", "move_dst", "replace_src", "replace_dst"]
+    + ["save_image", "save_npy"],
+)
+def test_lapse_refuses_same_operation_on_footage(lapse, dirs, tmp_path, name):
+    footage, project = dirs
+    ops, _ = _lapse_operations(footage, project)
+    (footage / "empty" / "f.bin").write_bytes(b"f")
+    (footage / "empty" / "d").mkdir()
+    before = _snapshot(tmp_path)
+    with pytest.raises(FootageWriteError):
+        ops[name][0](footage / "empty")
+    assert _snapshot(tmp_path) == before
+
+
+def test_lapse_remove_link_inside_lapse(lapse, tmp_path):
+    target = tmp_path / "project" / "t.bin"
+    target.write_bytes(b"t")
+    _link_file(target, lapse / "ln")
+    remove_link(lapse / "ln")
+    assert not (lapse / "ln").is_symlink()
+    assert target.read_bytes() == b"t"
+
+
+def test_lapse_remove_link_refused_next_to_footage_files(lapse, tmp_path):
+    footage = lapse.parent
+    target = tmp_path / "project" / "t.bin"
+    target.write_bytes(b"t")
+    _link_file(target, footage / "empty" / "ln")
+    with pytest.raises(FootageWriteError):
+        remove_link(footage / "empty" / "ln")
+    assert (footage / "empty" / "ln").is_symlink()
+
+
+def test_lapse_move_itself_to_project(lapse, dirs):
+    footage, project = dirs
+    (lapse / "f.bin").write_bytes(b"f")
+    move(lapse, project / "moved")
+    assert (project / "moved" / "f.bin").read_bytes() == b"f"
+    assert not lapse.exists()
+
+
+def test_lapse_move_containing_footage_still_refused(lapse):
+    footage = lapse.parent
+    with pytest.raises(FootageWriteError):
+        move(footage.parent, footage.parent.parent / "elsewhere")
+
+
+def test_lapse_run_in_lapse_starts_program(lapse, stand_in):
+    output = lapse / "out.txt"
+    result = run(_stand_in_args(stand_in, output), outputs=[output], cwd=lapse)
+    assert stand_in[1].read_text() == "started"
+    assert result.returncode == EXIT_CODE
+
+
+def test_lapse_run_refuses_output_and_cwd_outside_it(lapse, stand_in, no_launch):
+    footage = lapse.parent
+    output = footage / "out.bin"
+    with pytest.raises(FootageWriteError):
+        run(_stand_in_args(stand_in, output), outputs=[output], cwd=lapse)
+    with pytest.raises(FootageWriteError):
+        run(_stand_in_args(stand_in, lapse / "o"), outputs=[lapse / "o"], cwd=footage)
+    assert not stand_in[1].exists()
+    assert not output.exists()

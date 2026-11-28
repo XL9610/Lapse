@@ -2,13 +2,14 @@
 
 `init` must be called with the project's footage folders before any write; until then every
 operation is refused (default deny). `check_write` refuses any target that is a footage folder
-or lies inside one, and on Windows any path with a colon other than the drive colon (NTFS data
-streams). The operations `write_bytes`, `write_text`, `delete`, `remove_dir`, `make_dir`,
-`move`, `replace`, `save_image` and `save_npy` call it first and act only on the paths it
-approved. `remove_link` removes a symlink or junction itself without following it, after checking
-both the link's target and the link's own location. `run` is the only way to start an external
-program: it checks every declared output path and the working directory first, takes the
-arguments as a list and never uses a shell.
+or lies inside one, except the footage folder's first-level `.lapse` sub-folder and everything
+under it (the project data, PRJ-R5 item 4), and on Windows any path with a colon other than the
+drive colon (NTFS data streams). The operations `write_bytes`, `write_text`, `delete`,
+`remove_dir`, `make_dir`, `move`, `replace`, `save_image` and `save_npy` call it first and act
+only on the paths it approved. `remove_link` removes a symlink or junction itself without
+following it, after checking both the link's target and the link's own location. `run` is the
+only way to start an external program: it checks every declared output path and the working
+directory first, takes the arguments as a list and never uses a shell.
 Given a `cancelled` check, `run` polls it while the program runs and on cancel terminates the
 program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`.
 """
@@ -92,6 +93,15 @@ def _within(path: Path, folder: Path) -> bool:
     return path_parts[: len(folder_parts)] == folder_parts
 
 
+def _refused(path: Path, folder: Path) -> bool:
+    """Whether `path` is the footage `folder` or inside it, other than in its `.lapse`."""
+    if not _within(path, folder):
+        return False
+    depth = len(_parts(folder))
+    first = _parts(path)[depth : depth + 1]
+    return first != (".lapse",)
+
+
 def check_write(target: PathArg) -> Path:
     """Resolve `target` and return it, or raise if it is a footage folder or inside one."""
     folders = _footage_folders()
@@ -101,7 +111,7 @@ def check_write(target: PathArg) -> Path:
     if WINDOWS:
         _check_stream(str(resolved))
     for folder in folders:
-        if _within(resolved, folder):
+        if _refused(resolved, folder):
             raise FootageWriteError(
                 f"refusing to write {resolved}: it is inside the footage folder {folder}"
             )
@@ -153,7 +163,7 @@ def remove_link(target: PathArg) -> None:
     path = Path(target)
     location = check_write(path.parent) / path.name
     for folder in _footage_folders():
-        if _within(location, folder):
+        if _refused(location, folder):
             raise FootageWriteError(
                 f"refusing to write {location}: it is inside the footage folder {folder}"
             )
