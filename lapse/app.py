@@ -10,9 +10,12 @@ cookie file.
 The page talks back through a QWebChannel object `bridge` (`Bridge`): dismiss the notice,
 `run_step` / `cancel_step` for the execute key (UI-R15), and `set_level_enabled`,
 `set_level_strength`, `set_deflicker_threshold`, `set_deflicker_radius` and
-`set_deflicker_strength` for the - / + keys of the step display (UI-R8, UI-R9). Each setting
-goes to the matching `Session` setter, which validates it; the state is pushed again either way,
-so a refused value snaps back on the page.
+`set_deflicker_strength` for the - / + keys of the step display (UI-R8, UI-R9). `set_frame`,
+`set_source`, `set_fps`, `toggle_play` and `step_frame` drive the monitor and the transport
+(UI-R5, UI-R22). Playback is a `QTimer` of the window (not a page timer) that calls
+`Session.tick` every 1000 / fps ms and stops with the session's play state, the window or the
+project. Each setting goes to the matching `Session` setter, which validates it; the state is
+pushed again either way, so a refused value snaps back on the page.
 Steps run as heavy tasks of a `TaskScheduler` whose dispatcher (`UiDispatcher`) hands every
 callback to the UI thread; progress and the end of a run refresh the state through
 `Session.on_change`. There is no folder dialog (UI-R21); the open flow, the project lock
@@ -27,7 +30,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QResource, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QResource, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
     QWebEnginePage,
@@ -115,6 +118,22 @@ class Bridge(QObject):
     def set_frame(self, frame: int) -> None:
         QTimer.singleShot(0, lambda: self._window.set_frame(frame))
 
+    @Slot(str)
+    def set_source(self, source: str) -> None:
+        QTimer.singleShot(0, lambda: self._window.set_source(source))
+
+    @Slot(int)
+    def set_fps(self, fps: int) -> None:
+        QTimer.singleShot(0, lambda: self._window.set_fps(fps))
+
+    @Slot()
+    def toggle_play(self) -> None:
+        QTimer.singleShot(0, self._window.toggle_play)
+
+    @Slot(int)
+    def step_frame(self, delta: int) -> None:
+        QTimer.singleShot(0, lambda: self._window.step_frame(delta))
+
 
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
@@ -143,6 +162,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.view)
         self._text: str | None = None
         self._loaded = False
+        self._ticker = QTimer(self)
+        self._ticker.setTimerType(Qt.TimerType.PreciseTimer)
+        self._ticker.timeout.connect(self.tick)
         self.view.loadFinished.connect(self._on_loaded)
         self.state_changed.connect(self.push)
         self.view.load(QUrl.fromLocalFile(str(INDEX)))
@@ -154,7 +176,23 @@ class MainWindow(QMainWindow):
             self._send()
 
     def refresh(self) -> None:
+        self._sync_ticker()
         self.state_changed.emit(self.session.state(lightcraft_config()))
+
+    def _sync_ticker(self) -> None:
+        """Run the playback timer while the session plays; a running timer is left alone so a state
+        push never delays the next tick."""
+        if not self.session.playing:
+            self._ticker.stop()
+            return
+        interval = round(1000 / self.session.fps)
+        if not self._ticker.isActive() or self._ticker.interval() != interval:
+            self._ticker.start(interval)
+
+    def tick(self) -> None:
+        self.session.tick()
+        if not self.session.playing:
+            self._ticker.stop()
 
     def dismiss_notice(self) -> None:
         self.session.dismiss()
@@ -191,7 +229,20 @@ class MainWindow(QMainWindow):
     def set_frame(self, frame: int) -> None:
         self.session.set_frame(frame)
 
+    def set_source(self, source: str) -> None:
+        self.session.set_source(source)
+
+    def set_fps(self, fps: int) -> None:
+        self.session.set_fps(fps)
+
+    def toggle_play(self) -> None:
+        self.session.toggle_play()
+
+    def step_frame(self, delta: int) -> None:
+        self.session.step(delta)
+
     def closeEvent(self, event) -> None:
+        self._ticker.stop()
         self.session.close()
         super().closeEvent(event)
 

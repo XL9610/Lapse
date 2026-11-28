@@ -85,12 +85,29 @@ ISO capture time or None). `target_dashed` is true while the level switch is off
 step 6 has not run) and `suspect` the rows flagged 乱帧? or 断档. With no project or before step 1
 wrote its cache every list is empty. `Session` measures the colours and the deflickered brightness
 once, in the background task of the rendered brightness, and `build_scope` only arranges them.
+
+The monitor (UI-R5, UI-R22): with a project open `project.sources` lists the three picture sources
+`browse`, `visual` and `deflick` as `{"id", "name", "state", "current"}` (state 正常, 过期 or 未生成
+for the cursor's frame) and `project.monitor` is what the black screen shows for the current frame
+of the chosen source: `source` (its name), `frame` ("帧 NNNN"), `shutter`, `aperture`, `iso` and
+`exposure` (the table's display strings, "--" where missing), `image` (a URL, or None), `aspect`
+and `size` (of the photo), `stale` (the source is 过期), `output` ("16:9 输出" or "9:16 输出") with
+`crop` (`{"x0", "x1", "y0", "y1"}` as fractions of the photo, EXP-R4) when the photo's ratio differs
+from the export's, and, without an image, `missing` ("未生成") with one `reason` line (never another
+source's image). `Session` finds the files and passes a `MonitorInput`; this module only decides.
+`project.readout` has the dot-matrix `clock` ("HH:MM:SS" of the frame's capture time or None),
+`frame` ("帧 0017 / 1061"), `exposure` ("曝光 1/100 · f/8 · ISO 100") and their values without the
+label. `project.play` is `{"playing", "fps", "fps_choices"}`. `play_start`, `play_step` and
+`step_frame` are the stepping rules (frame numbers in table order, no frame skipped); the timer
+that calls them lives in the window. `project.rev` changes when the table and scope were rebuilt, so
+the page can keep the old ones while the cursor moves.
 """
 
 import copy
 import json
 import math
 import os
+from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -196,6 +213,11 @@ COLUMNS = (
     ("score", "去闪"),
     ("flags", "标记"),
 )
+SOURCES = (("browse", "浏览图"), ("visual", "视觉预览"), ("deflick", "去闪后"))
+SOURCE_IDS = tuple(source_id for source_id, _ in SOURCES)
+FPS_CHOICES = (24, 25, 30)
+DEFAULT_FPS = 25
+OUTPUT_RATIOS = {"16:9 输出": 16 / 9, "9:16 输出": 9 / 16}
 STATES = ("可用", "运行中", "已完成", "过期", "未完成", "不需要", "未配置")
 
 
@@ -652,6 +674,187 @@ def build_scope(
     return scope
 
 
+@dataclass(frozen=True)
+class MonitorInput:
+    """What `Session` found for the cursor's frame: the chosen source, which sources can show it,
+    and the chosen source's image (a URL) with its pixel size. No file is read by this module."""
+
+    source: str = "browse"
+    available: Mapping[str, bool] | None = None
+    image: str | None = None
+    size: tuple[int, int] | None = None
+    playing: bool = False
+    fps: int = DEFAULT_FPS
+
+
+def _last_in_clip(clip_range: Sequence[int] | None, frames: Sequence[int]) -> int | None:
+    """The last cached frame at or before the clip's end (the last frame when there is no clip)."""
+    if not frames:
+        return None
+    if clip_range is None:
+        return frames[-1]
+    return frames[max(bisect_right(frames, clip_range[1]) - 1, 0)]
+
+
+def play_start(frame: int, clip_range: Sequence[int] | None, frames: Sequence[int]) -> int | None:
+    """The frame play starts from: the cursor, or the clip's first frame when it is at the clip's
+    last frame (or past it). None when there are no frames."""
+    last = _last_in_clip(clip_range, frames)
+    if last is None:
+        return None
+    if frame < last:
+        return frame
+    first = 0 if clip_range is None else bisect_left(frames, clip_range[0])
+    return frames[min(first, len(frames) - 1)]
+
+
+def play_step(
+    frame: int, clip_range: Sequence[int] | None, frames: Sequence[int]
+) -> tuple[int, bool]:
+    """One play tick: the next frame in table order and whether play stops there. At or after the
+    clip's last frame the cursor stays and play stops."""
+    last = _last_in_clip(clip_range, frames)
+    if last is None or frame >= last:
+        return frame, True
+    following = frames[bisect_right(frames, frame)]
+    return following, following >= last
+
+
+def step_frame(frame: int, delta: int, frames: Sequence[int]) -> int:
+    """The previous (-1) or next (+1) cached frame, clamped at the ends of the cached frames."""
+    if not frames:
+        return frame + delta
+    if delta > 0:
+        index = bisect_right(frames, frame) - 1 + delta
+    else:
+        index = bisect_left(frames, frame) + delta
+    return frames[min(max(index, 0), len(frames) - 1)]
+
+
+def build_sources(
+    workflow: Workflow, current: str, available: Mapping[str, bool] | None
+) -> list[dict[str, Any]]:
+    """The three picture sources and their state for the cursor's frame (UI-R5). `available` None
+    means nothing is known and no source is marked 未生成."""
+    stale = {"browse": False, "visual": workflow.is_stale(5), "deflick": workflow.is_stale(6)}
+    sources = []
+    for source_id, name in SOURCES:
+        if available is not None and not available.get(source_id, False):
+            state = "未生成"
+        else:
+            state = "过期" if stale[source_id] else "正常"
+        sources.append(
+            {"id": source_id, "name": name, "state": state, "current": source_id == current}
+        )
+    return sources
+
+
+def output_range(size: tuple[int, int] | None) -> tuple[str, dict[str, float]] | None:
+    """EXP-R4: the output label and the crop of a photo whose ratio differs from the export's
+    (landscape 16:9, portrait 9:16), as fractions of the photo. None when they match."""
+    if size is None or size[0] <= 0 or size[1] <= 0:
+        return None
+    width, height = size
+    label = "16:9 输出" if width >= height else "9:16 输出"
+    aspect, target = width / height, OUTPUT_RATIOS[label]
+    if abs(aspect - target) < 1e-3:
+        return None
+    crop = {"x0": 0.0, "x1": 1.0, "y0": 0.0, "y1": 1.0}
+    if aspect > target:  # wider than the output: the sides go
+        crop["x0"] = round((1 - target / aspect) / 2, 4)
+        crop["x1"] = round(1 - crop["x0"], 4)
+    else:  # taller: the top and bottom go
+        crop["y0"] = round((1 - aspect / target) / 2, 4)
+        crop["y1"] = round(1 - crop["y0"], 4)
+    return label, crop
+
+
+def _missing_reason(source: str, workflow: Workflow, advice: Mapping[str, Any] | None) -> str:
+    if source == "browse":
+        return "浏览图还没有生成。步骤 1 还没有处理这一帧。"
+    if source == "visual":
+        if workflow.status(5) is not Status.DONE:
+            return "视觉预览还没有生成。步骤 5 还没有执行。"
+        return "这一帧的视觉预览文件缺失，需要重跑步骤 5。"
+    if workflow.status(6) is not Status.DONE:
+        reason = "视觉去闪还没有执行。"
+        if advice is not None:
+            reason += f"{len(advice['frames'])} 帧超过阈值，建议执行步骤 6。"
+        return reason
+    return "这一帧的视觉预览或去闪参数缺失，需要重跑步骤 5、6。"
+
+
+def _dash(value: str | None) -> str:
+    return "--" if value is None else value
+
+
+def build_monitor(
+    monitor: MonitorInput,
+    workflow: Workflow,
+    table: Mapping[str, Any],
+    row: int,
+    frame: int,
+    sources: Sequence[Mapping[str, Any]],
+    advice: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """The `project.monitor` value (UI-R5, UI-R22) for the cursor's frame and the chosen source."""
+    cells = table["cells"]
+    shutter, aperture, iso = (
+        _dash(cells[key][row]) if row >= 0 else "--" for key in ("shutter", "aperture", "iso")
+    )
+    current = next(s for s in sources if s["current"])
+    has_image = monitor.image is not None
+    size = monitor.size if has_image else None
+    out = output_range(size)
+    return {
+        "source": current["name"],
+        "frame": f"帧 {frame:04d}",
+        "shutter": shutter,
+        "aperture": aperture,
+        "iso": iso,
+        "exposure": f"{shutter} · {aperture} · ISO {iso}",
+        "image": monitor.image,
+        "size": None if size is None else list(size),
+        "aspect": None if size is None else round(size[0] / size[1], 6),
+        "stale": has_image and current["state"] == "过期",
+        "output": None if out is None else out[0],
+        "crop": None if out is None else out[1],
+        "missing": None if has_image else "未生成",
+        "reason": None if has_image else _missing_reason(current["id"], workflow, advice),
+    }
+
+
+def build_readout(
+    table: Mapping[str, Any],
+    row: int,
+    frame: int,
+    clip_range: Sequence[int] | None,
+    frame_count: int | None,
+) -> dict[str, Any]:
+    """The `project.readout` value (UI-R22): the clock and the two text lines of the frame."""
+    cells = table["cells"]
+    last = None
+    if clip_range is not None:
+        last = clip_range[1]
+    elif table["frames"]:
+        last = table["frames"][-1]
+    elif frame_count:
+        last = frame_count - 1
+    frame_value = f"{frame:04d}" + ("" if last is None else f" / {last:04d}")
+    exposure_value = "--"
+    if row >= 0:
+        parts = (_dash(cells[key][row]) for key in ("shutter", "aperture", "iso"))
+        shutter, aperture, iso = parts
+        exposure_value = f"{shutter} · {aperture} · ISO {iso}"
+    return {
+        "clock": cells["time"][row] if row >= 0 else None,
+        "frame": "帧 " + frame_value,
+        "frame_value": frame_value,
+        "exposure": "曝光 " + exposure_value,
+        "exposure_value": exposure_value,
+    }
+
+
 def build_state(
     project: Project | None,
     lightcraft: LightCraftConfig,
@@ -671,6 +874,8 @@ def build_state(
     scope: Mapping[str, Any] | None = None,
     lightcraft_version: str | None = None,
     ffmpeg: bool = False,
+    monitor: MonitorInput | None = None,
+    rev: int = 0,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -688,6 +893,8 @@ def build_state(
     `table` is a `build_table` result and `scope` a `build_scope` result; without them they are
     empty.
     `lightcraft_version` and `ffmpeg` are what the top bar lamps show.
+    `monitor` is what `Session` found for the cursor's frame (default: 浏览图 without an image,
+    not playing); `rev` is the revision of `table` and `scope`.
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -773,6 +980,12 @@ def build_state(
         )
     info = None
     if project is not None:
+        table = _empty_table() if table is None else table
+        monitor = MonitorInput() if monitor is None else monitor
+        at = bisect_left(table["frames"], frame)
+        row = at if at < len(table["frames"]) and table["frames"][at] == frame else -1
+        advice = steps[5]["advice"]
+        sources = build_sources(workflow, monitor.source, monitor.available)
         info = {
             "name": name,
             "parent": str(project.footage.parent).rstrip(os.sep) + os.sep,
@@ -782,8 +995,17 @@ def build_state(
             "caption": caption(frame_count, project.clip_range),
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
-            "table": _empty_table() if table is None else table,
+            "table": table,
             "scope": _empty_scope() if scope is None else scope,
+            "rev": rev,
+            "sources": sources,
+            "monitor": build_monitor(monitor, workflow, table, row, frame, sources, advice),
+            "readout": build_readout(table, row, frame, project.clip_range, frame_count),
+            "play": {
+                "playing": monitor.playing,
+                "fps": monitor.fps,
+                "fps_choices": list(FPS_CHOICES),
+            },
         }
     return {
         "project": info,

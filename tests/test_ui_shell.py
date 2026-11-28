@@ -499,10 +499,14 @@ def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
         " row: keys.every(k => k.bottom <= lb.bottom + 4 && k.top >= mb.top - 16),"
         " flush: Math.abs(Math.max(...keys.map(k => k.right)) - mb.right) < 1,"
         " sizes: keys.map(k => [Math.round(k.width / scale), Math.round(k.height / scale)]),"
+        " lefts: keys.map(k => Math.round(k.left / scale)),"
         " folders: document.querySelector('[data-folders]').children.length,"
         " standalone: document.querySelector('[data-section=source]') === null}; })()",
     )
     sizes = got.pop("sizes")
+    # #129's `left == 696` described its old layout; here the keys sit flush right in the monitor
+    # label row: 1576 - (68 + 79 + 68 + 2 * 8) = 1345 at scale 1 (ui/previews/02-standby.jpg)
+    assert got.pop("lefts")[0] == 1345
     assert got == {
         "n": 3,
         "right": True,
@@ -1080,4 +1084,454 @@ def test_log_follow_survives_a_resize_and_a_frame_near_either_end():
         push(app, window, scope_state(frame))
         info = scope_info(app, window)
         assert info["follow"] == "on" and info["current"] == str(frame) and info["inView"]
+    window.close()
+
+
+# The monitor, the source keys, the readout and the transport (UI-R5, UI-R22, UI-AC8, UI-AC15).
+def monitor_state(
+    tmp_path, frame=2, *, source="browse", image=None, size=None, steps=(1,), **extra
+):
+    """A pushed state with a 6-frame table; `image` is a file the monitor shows."""
+    from datetime import datetime
+
+    from lapse.ui_state import MonitorInput, TableBase, build_table
+
+    p = Project(footage=Path("footage"), clip_range=(1, 4))
+    for step in steps:
+        p.workflow.complete(step)
+    count = 6
+    base = TableBase(
+        list(range(count)),
+        [f"DSC{i:04d}.ARW" for i in range(count)],
+        [datetime(2026, 1, 1, 17, 2, 5 + i) for i in range(count)],
+        [0.004] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [None] * count,
+        [0.1] * count,
+        [False] * count,
+        [[] for _ in range(count)],
+        [True] * count,
+    )
+    available = extra.pop("available", {"browse": True, "visual": True, "deflick": True})
+    url = None if image is None else image.as_uri()
+    return build_state(
+        p,
+        CONFIGURED,
+        name="p",
+        frame_count=count,
+        frame=frame,
+        table=build_table(base),
+        monitor=MonitorInput(source, available, url, size, **extra),
+        **TOOLS,
+    )
+
+
+def write_photo(path: Path, size: tuple[int, int], color=(200, 90, 40)) -> Path:
+    from PIL import Image
+
+    Image.new("RGB", size, color).save(path, quality=95)
+    return path
+
+
+MONITOR_INFO = (
+    "(() => { const q = (s) => document.querySelector(s); const box = (e) => { const r ="
+    " e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };"
+    " const img = q('[data-image]'); const tl = q('[data-overlay=tl]');"
+    " const bl = q('[data-overlay=bl]'); const label = q('[data-output]');"
+    " return { screen: box(q('[data-screen]')), img: img === null ? null : box(img),"
+    " natural: img === null ? null : [img.naturalWidth, img.naturalHeight],"
+    " imgCount: document.querySelectorAll('.glass-screen img').length,"
+    " background: getComputedStyle(q('[data-screen]')).backgroundColor,"
+    " tl: tl === null ? null : tl.innerText, bl: bl === null ? null : bl.innerText,"
+    " stale: q('[data-stale]') === null ? null : q('[data-stale]').textContent,"
+    " crops: Array.from(document.querySelectorAll('[data-crop]')).map(e => [e.dataset.crop,"
+    " ...box(e)]), photo: q('[data-photo]') === null ? null : box(q('[data-photo]')),"
+    " output: label === null ? null : label.textContent,"
+    " missing: q('[data-missing]') === null ? null : q('[data-missing]').innerText,"
+    " reason: q('[data-reason]') === null ? null : q('[data-reason]').textContent }; })()"
+)
+
+
+def monitor_info(app, window):
+    return js_json(app, window, MONITOR_INFO)
+
+
+@pytest.mark.parametrize("size", [(300, 200), (200, 300), (1920, 1080), (200, 200)])
+def test_the_monitor_shows_the_photo_whole_in_its_own_ratio_on_black(tmp_path, size):
+    photo = write_photo(tmp_path / "a.jpg", size)
+    app, window = open_window(monitor_state(tmp_path, image=photo, size=size), (1600, 1000))
+    wait(app, 0.5)
+    info = monitor_info(app, window)
+    sx0, sy0, sx1, sy1 = info["screen"]
+    ix0, iy0, ix1, iy1 = info["img"]
+    assert info["natural"] == list(size)
+    assert ix0 >= sx0 - 0.5 and iy0 >= sy0 - 0.5 and ix1 <= sx1 + 0.5 and iy1 <= sy1 + 0.5
+    assert abs((ix1 - ix0) - (iy1 - iy0) * size[0] / size[1]) <= 1
+    # as large as fits: it touches the screen on one axis, the rest is the black screen
+    assert abs((ix1 - ix0) - (sx1 - sx0)) <= 1 or abs((iy1 - iy0) - (sy1 - sy0)) <= 1
+    assert info["background"] == "rgb(6, 8, 7)"
+    window.close()
+
+
+def test_the_monitor_overlays_the_source_frame_exposure_and_the_stale_line(tmp_path):
+    photo = write_photo(tmp_path / "a.jpg", (300, 200))
+    app, window = open_window(
+        monitor_state(tmp_path, 2, source="visual", image=photo, size=(300, 200)), (1600, 1000)
+    )
+    info = monitor_info(app, window)
+    assert "视觉预览" in info["tl"] and "帧 0002" in info["tl"] and info["stale"] is None
+    assert info["bl"] == "1/250 · f/8 · ISO 100"
+    assert info["imgCount"] == 1
+    stale = monitor_state(
+        tmp_path, 2, source="visual", image=photo, size=(300, 200), steps=(1, 4, 5)
+    )
+    stale["project"]["monitor"]["stale"] = True
+    push(app, window, stale)
+    assert monitor_info(app, window)["stale"] == "过期 · 需要重跑"
+    window.close()
+
+
+def test_the_output_range_is_two_amber_lines_and_a_label_only_when_the_ratio_differs(tmp_path):
+    cases = [((300, 200), "16:9 输出", "y"), ((200, 300), "9:16 输出", "x")]
+    for size, label, axis in cases:
+        photo = write_photo(tmp_path / "a.jpg", size)
+        app, window = open_window(monitor_state(tmp_path, image=photo, size=size), (1600, 1000))
+        info = monitor_info(app, window)
+        assert info["output"] == label and len(info["crops"]) == 2
+        px0, py0, px1, py1 = info["photo"]
+        for _name, x0, y0, x1, y1 in info["crops"]:
+            inside = px0 - 1 <= x0 and x1 <= px1 + 1 and py0 - 1 <= y0 and y1 <= py1 + 1
+            assert inside
+            if axis == "y":  # thin horizontal lines across the photo
+                assert abs((x1 - x0) - (px1 - px0)) <= 1 and y1 - y0 <= 2
+            else:
+                assert abs((y1 - y0) - (py1 - py0)) <= 1 and x1 - x0 <= 2
+        window.close()
+    photo = write_photo(tmp_path / "b.jpg", (1920, 1080))
+    app, window = open_window(monitor_state(tmp_path, image=photo, size=(1920, 1080)))
+    info = monitor_info(app, window)
+    assert info["crops"] == [] and info["output"] is None
+    window.close()
+
+
+def test_a_missing_image_shows_unmade_and_the_reason_and_no_picture(tmp_path):
+    state = monitor_state(
+        tmp_path, source="deflick", available={"browse": True, "visual": True, "deflick": False}
+    )
+    app, window = open_window(state, (1600, 1000))
+    info = monitor_info(app, window)
+    assert "未生成" in info["missing"] and info["reason"] == "视觉去闪还没有执行。"
+    assert info["imgCount"] == 0 and info["tl"] is None and info["output"] is None
+    window.close()
+
+
+SOURCE_KEYS = (
+    "Array.from(document.querySelectorAll('[data-source]')).map(e => ({ id: e.dataset.source,"
+    " on: e.classList.contains('on'), checked: e.getAttribute('aria-checked'),"
+    " lamp: getComputedStyle(e.querySelector('.lamp')).backgroundColor,"
+    " sub: e.querySelector('.ssub').textContent,"
+    " subColor: getComputedStyle(e.querySelector('.ssub')).color,"
+    " disabled: e.getAttribute('aria-disabled'), left: e.getBoundingClientRect().left }))"
+)
+
+
+def test_the_source_keys_show_the_current_one_pressed_and_each_state_word(tmp_path):
+    state = monitor_state(
+        tmp_path, source="visual", available={"browse": True, "visual": True, "deflick": False}
+    )
+    app, window = open_window(state, (1600, 1000))
+    keys = js_json(app, window, SOURCE_KEYS)
+    assert [k["id"] for k in keys] == ["browse", "visual", "deflick"]
+    assert [k["on"] for k in keys] == [False, True, False]
+    assert [k["checked"] for k in keys] == ["false", "true", "false"]
+    assert [k["sub"] for k in keys] == ["", "", "未生成"]
+    assert keys[1]["lamp"] != keys[0]["lamp"] and {k["disabled"] for k in keys} == {"false"}
+    calls: list = []
+    window.set_source = calls.append
+    evaluate(app, window, "document.querySelector('[data-source=deflick]').click()")
+    wait(app, 0.4)
+    assert calls == ["deflick"]
+    stale = monitor_state(tmp_path, source="browse", steps=(1, 4, 5))
+    stale["project"]["sources"][1]["state"] = "过期"
+    push(app, window, stale)
+    keys = js_json(app, window, SOURCE_KEYS)
+    assert keys[1]["sub"] == "过期"
+    amber = evaluate(
+        app, window, "document.querySelector('[data-source=visual] .ssub').dataset.amber"
+    )
+    assert amber == "true"
+    window.close()
+
+
+TRANSPORT_KEYS = (
+    "Array.from(document.querySelectorAll('[data-transport]')).map(e => [e.dataset.transport,"
+    " e.getAttribute('aria-disabled'), e.getAttribute('aria-pressed'), e.textContent])"
+)
+
+
+def test_the_readout_and_the_transport_follow_the_state(tmp_path):
+    state = monitor_state(tmp_path, 2, fps=30, playing=True)
+    app, window = open_window(state, (1600, 1000))
+    clock = evaluate(app, window, "document.querySelector('[data-clock]').textContent")
+    assert clock == "17:02:07"
+    lines = js_json(
+        app,
+        window,
+        "Array.from(document.querySelectorAll('[data-readout]')).map(e => e.textContent)",
+    )
+    assert lines == ["0002 / 0004", "1/250 · f/8 · ISO 100"]
+    frame = evaluate(app, window, "document.querySelector('.readout').innerText")
+    assert "帧" in frame and "曝光" in frame
+    keys = js_json(
+        app,
+        window,
+        TRANSPORT_KEYS,
+    )
+    by = {k[0]: k for k in keys}
+    for name in ("previous", "play", "next", "fps-24", "fps-25", "fps-30"):
+        assert by[name][1] == "false", name
+    for name in ("add_key", "remove_key"):
+        assert by[name][1] == "true", name
+    assert by["fps-30"][2] == "true" and by["fps-25"][2] == "false" and by["fps-24"][2] == "false"
+    assert by["play"][2] == "true" and "暂停" in by["play"][3]
+    push(app, window, monitor_state(tmp_path, 2, fps=24))
+    keys = {
+        k[0]: k
+        for k in js_json(
+            app,
+            window,
+            TRANSPORT_KEYS,
+        )
+    }
+    assert keys["fps-24"][2] == "true" and "播放" in keys["play"][3]
+    calls: list = []
+    window.step_frame = lambda d: calls.append(("step", d))
+    window.toggle_play = lambda: calls.append("play")
+    window.set_fps = lambda n: calls.append(("fps", n))
+    for name in ("previous", "next", "play", "fps-30", "add_key", "remove_key"):
+        evaluate(app, window, f"document.querySelector('[data-transport={name}]').click()")
+    wait(app, 0.4)
+    assert calls == [("step", -1), ("step", 1), "play", ("fps", 30)]
+    window.close()
+
+
+# Real sessions: the window, the bridge, the timer and real key presses.
+def real_window(tmp_path, count=60, clip=None, size=(1600, 1000), photo_size=(300, 200)):
+    from PySide6.QtWidgets import QApplication
+
+    from lapse import guard
+    from lapse.app import MainWindow
+    from lapse.project import create, save
+
+    footage = tmp_path / "footage"
+    footage.mkdir()
+    project_dir = tmp_path / "proj"
+    guard.init([footage])
+    created = create(project_dir, footage)
+    if clip is not None:
+        created.clip_range = clip
+        save(project_dir, created)
+    browse = project_dir / "cache" / "browse"
+    browse.mkdir(parents=True, exist_ok=True)
+    lines = ["index,file,capture_time,shutter_s,aperture,iso,program,model,lum_ev"]
+    for n in range(count):
+        (footage / f"F{n}.ARW").write_bytes(b"")
+        write_photo(browse / f"F{n}.jpg", photo_size, (n * 4 % 256, 80, 120))
+        stamp = f"2026-01-01T10:{n // 60:02d}:{n % 60:02d}.000"
+        lines.append(f"{n},F{n}.ARW,{stamp},0.01,8.0,100,,,{-0.5 + n / 100}")
+    (project_dir / "cache" / "frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.setMinimumSize(0, 0)
+    window.resize(*size)
+    assert window.session.open_dir(project_dir)
+    window.refresh()
+    window.show()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if evaluate(app, window, "document.querySelectorAll('[data-step]').length") == 7:
+            break
+        wait(app, 0.2)
+    wait(app, 0.5)
+    return app, window
+
+
+def real_info(app, window) -> dict:
+    return js_json(
+        app,
+        window,
+        "(() => ({ follow: document.querySelector('.log .rows').dataset.follow,"
+        " current: (document.querySelector('.lrow[data-current=true]')"
+        " || {dataset: {}}).dataset.frame,"
+        " play: document.querySelector('[data-transport=play]').getAttribute('aria-pressed'),"
+        " active: document.activeElement === document.body,"
+        " clock: document.querySelector('[data-clock]').textContent,"
+        " tag: (document.querySelector('[data-tag]') || {}).textContent }))()",
+    )
+
+
+def key(window, which) -> None:
+    from PySide6.QtTest import QTest
+
+    QTest.keyClick(window.view.focusProxy() or window.view, which)
+
+
+def test_real_space_plays_and_pauses_and_the_arrows_step_one_frame_without_pausing_follow(tmp_path):
+    from PySide6.QtCore import Qt
+
+    app, window = real_window(tmp_path)
+    window.session.set_fps(30)
+    window.session.set_frame(10)
+    wait(app, 0.5)
+    assert real_info(app, window)["follow"] == "on" and real_info(app, window)["current"] == "10"
+    key(window, Qt.Key.Key_Space)
+    wait(app, 0.5)
+    info = real_info(app, window)
+    assert info["play"] == "true" and window.session.playing and info["follow"] == "on"
+    assert int(info["current"]) > 10
+    key(window, Qt.Key.Key_Space)
+    wait(app, 0.4)
+    info = real_info(app, window)
+    stopped = int(info["current"])
+    assert info["play"] == "false" and not window.session.playing and info["follow"] == "on"
+    wait(app, 0.4)
+    assert real_info(app, window)["current"] == str(stopped)
+    key(window, Qt.Key.Key_Right)
+    wait(app, 0.4)
+    assert real_info(app, window)["current"] == str(stopped + 1)
+    key(window, Qt.Key.Key_Left)
+    key(window, Qt.Key.Key_Left)
+    wait(app, 0.5)
+    info = real_info(app, window)
+    assert info["current"] == str(stopped - 1) and info["follow"] == "on"
+    assert not window.session.playing
+    window.close()
+
+
+def test_real_scroll_keys_and_the_wheel_still_pause_the_log_follow(tmp_path):
+    from PySide6.QtCore import Qt
+
+    app, window = real_window(tmp_path, count=2000)
+    window.session.set_frame(1000)
+    wait(app, 0.6)
+    assert real_info(app, window)["follow"] == "on"
+    box = js_json(
+        app,
+        window,
+        "(() => { const r = document.querySelector('.lrow[data-frame=\"1000\"]')"
+        ".getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })()",
+    )
+    pointer(app, window, "press", box["x"], box["y"])
+    pointer(app, window, "release", box["x"], box["y"])
+    wait(app, 0.4)
+    assert real_info(app, window)["follow"] == "on"
+    key(window, Qt.Key.Key_PageDown)
+    wait(app, 0.5)
+    assert real_info(app, window)["follow"] == "paused"
+    window.session.set_frame(1010)
+    wait(app, 0.5)
+    assert real_info(app, window)["follow"] == "on"
+    key(window, Qt.Key.Key_Down)
+    wait(app, 0.5)
+    assert real_info(app, window)["follow"] == "paused"
+    window.session.set_frame(1020)
+    wait(app, 0.5)
+    scroll_like_a_user(app, window, f"{LOG}.scrollTop + 300")
+    assert real_info(app, window)["follow"] == "paused"
+    window.close()
+
+
+def test_real_space_on_a_button_presses_it_and_keys_typed_in_an_input_are_ignored(tmp_path):
+    from PySide6.QtCore import Qt
+
+    app, window = real_window(tmp_path)
+    window.session.set_frame(5)
+    wait(app, 0.4)
+    evaluate(app, window, "document.querySelector('[data-transport=next]').focus()")
+    key(window, Qt.Key.Key_Space)
+    wait(app, 0.5)
+    info = real_info(app, window)
+    assert info["current"] == "6" and not window.session.playing and info["follow"] == "on"
+    evaluate(
+        app,
+        window,
+        "(() => { const i = document.createElement('input'); i.id = 'probe';"
+        " document.body.appendChild(i); i.focus(); })()",
+    )
+    for which in (Qt.Key.Key_Space, Qt.Key.Key_Right, Qt.Key.Key_Left):
+        key(window, which)
+    wait(app, 0.5)
+    assert real_info(app, window)["current"] == "6" and not window.session.playing
+    assert evaluate(app, window, "document.getElementById('probe').value") == " "
+    window.close()
+
+
+def test_real_modifier_keys_do_not_play_or_step(tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = real_window(tmp_path)
+    window.session.set_frame(5)
+    wait(app, 0.4)
+    target = window.view.focusProxy() or window.view
+    QTest.keyClick(target, Qt.Key.Key_Space, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(target, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+    wait(app, 0.5)
+    assert real_info(app, window)["current"] == "5" and not window.session.playing
+    window.close()
+
+
+def test_real_playback_steps_by_one_stops_at_the_clip_end_and_restarts_from_its_start(tmp_path):
+    app, window = real_window(tmp_path, clip=(10, 20))
+    session = window.session
+    assert session.set_fps(30) and session.set_frame(16)
+    wait(app, 0.4)
+    seen: list[int] = []
+    inner = session.on_change
+
+    def record():
+        seen.append(session.frame)
+        inner()
+
+    session.on_change = record
+    window.toggle_play()
+    for _ in range(40):
+        wait(app, 0.1)
+        window.refresh()  # a state push in the middle of the play changes nothing
+        if not session.playing:
+            break
+    assert seen[0] == 16 and 20 in seen
+    steps = [b - a for a, b in zip(seen, seen[1:], strict=False) if b != a]
+    assert steps and set(steps) == {1}
+    assert not session.playing and session.frame == 20
+    wait(app, 0.4)
+    assert real_info(app, window)["play"] == "false" and real_info(app, window)["current"] == "20"
+    seen.clear()
+    window.toggle_play()
+    wait(app, 0.15)
+    assert seen[0] == 10  # restarts from the clip's first frame
+    window.toggle_play()
+    assert not session.playing
+    window.close()
+
+
+def test_real_source_key_press_moves_the_pressed_key_and_the_frame_follows_the_log(tmp_path):
+    app, window = real_window(tmp_path)
+    evaluate(app, window, "document.querySelector('[data-source=visual]').click()")
+    wait(app, 0.5)
+    keys = js_json(app, window, SOURCE_KEYS)
+    assert [k["on"] for k in keys] == [False, True, False]
+    assert [k["sub"] for k in keys] == ["", "未生成", "未生成"]
+    info = monitor_info(app, window)
+    assert "未生成" in info["missing"] and info["imgCount"] == 0
+    evaluate(app, window, "document.querySelector('[data-source=browse]').click()")
+    wait(app, 0.6)
+    info = monitor_info(app, window)
+    assert info["imgCount"] == 1 and info["natural"] == [300, 200]
+    window.session.set_frame(7)
+    wait(app, 0.5)
+    state = real_info(app, window)
+    assert state["current"] == "7" and "帧 0007" in state["tag"]
+    assert state["clock"] == "10:00:07"
     window.close()
