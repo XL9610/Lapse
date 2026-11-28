@@ -60,12 +60,29 @@ without them), none gives 不需要. 建议 is not a seventh state: the step sta
 `advice` (None for every other step) is `suggested`: the amber lamp and small line of the key. The
 step display then reads "建议 · N 帧超过阈值" and the execute key gives it as the reason; with
 scores known the step 6 display also lists "最高分 x.xxxx".
+
+The per-frame table (UI-R3, UI-R14, UI-R17): `project.table` is `{"columns", "rows", "frames",
+"cells", "marks", "inside", "over"}`, always present (`rows` 0 with no project or before step 1
+wrote `cache/frames.csv`). `columns` are the 12 `{"key", "name"}` entries of UI-R3 in order. It is
+column-major so 2000 frames stay small: `frames` are the absolute frame numbers of all frames of the
+cached sequence in file order (not only the clip range), `cells[key]` one display string per row
+for every column but `flags` (index "0017", time "HH:MM:SS", shutter "1/250" or "0.5s", aperture
+"f/8", ISO, key "◆" or "", brightness and correction signed "+0.12", rendered "0.00", score
+"0.0000"), `marks[i]` the flags of row i ("乱帧?", "断档" on the frame after a gap, "补值" where the
+brightness or the camera exposure is missing; empty until step 1 is done, when detection has
+finished, SEQ-R7), `inside[i]` whether row i is in the clip range and `over` the row indices whose
+score is over the threshold (the `flagged` rule of the advice). A cell with no value is None, shown
+as "·". Rows come from `build_table`, which `Session` calls with what it read from disk, once per
+input change, never per push.
 """
 
 import copy
 import json
+import math
 import os
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
@@ -153,6 +170,20 @@ TIPS = {
         "increase": "增大屏上反白的参数",
     },
 }
+COLUMNS = (
+    ("index", "序号"),
+    ("file", "文件名"),
+    ("time", "时间"),
+    ("shutter", "快门"),
+    ("aperture", "光圈"),
+    ("iso", "ISO"),
+    ("key", "◆"),
+    ("raw", "亮度"),
+    ("correction", "修正"),
+    ("rendered", "渲染后"),
+    ("score", "去闪"),
+    ("flags", "标记"),
+)
 STATES = ("可用", "运行中", "已完成", "过期", "未完成", "不需要", "未配置")
 
 
@@ -463,6 +494,91 @@ def caption(frame_count: int | None, clip_range: tuple[int, int] | None) -> str:
     return f"{last - first + 1} 帧 · 剪辑 {first:04d}–{last:04d}"
 
 
+@dataclass(frozen=True)
+class TableBase:
+    """What the table knows from disk, one entry per row; None is a value that does not exist.
+
+    `lum` and `corr` may be NaN (shown "·"). `marks` are the row's flags (UI-R3).
+    """
+
+    frames: list[int]
+    files: list[str]
+    times: list[datetime | None]
+    shutter: list[float | None]
+    aperture: list[float | None]
+    iso: list[float | None]
+    lum: list[float | None]
+    corr: list[float | None]
+    key: list[bool]
+    marks: list[list[str]]
+    inside: list[bool]
+
+
+def _text(value: float | None, pattern: str) -> str | None:
+    if value is None or not math.isfinite(value):
+        return None
+    return format(value, pattern)
+
+
+def _shutter(seconds: float | None) -> str | None:
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return f"1/{round(1 / seconds)}" if seconds < 0.4 else f"{seconds:g}s"
+
+
+def _empty_table() -> dict[str, Any]:
+    return {
+        "columns": [{"key": key, "name": name} for key, name in COLUMNS],
+        "rows": 0,
+        "frames": [],
+        "cells": {key: [] for key, _ in COLUMNS if key != "flags"},
+        "marks": [],
+        "inside": [],
+        "over": [],
+    }
+
+
+def build_table(
+    base: TableBase | None,
+    rendered: Mapping[int, float] | None = None,
+    scores: Sequence[float] | None = None,
+    score_frames: Sequence[int] | None = None,
+    threshold: float = 0.0,
+) -> dict[str, Any]:
+    """The `project.table` value (UI-R3). `rendered` is the preview brightness by absolute frame
+    number, `scores` the VIS-R3 scores of `score_frames` (absolute numbers, same length)."""
+    table = _empty_table()
+    if base is None or not base.frames:
+        return table
+    by_frame: dict[int, float] = {}
+    over: set[int] = set()
+    if scores is not None and score_frames is not None and len(scores) == len(score_frames):
+        by_frame = dict(zip(score_frames, scores, strict=True))
+        over = {score_frames[i] for i in flagged(scores, threshold)[1]}
+    rendered = rendered or {}
+    cells = table["cells"]
+    for i, frame in enumerate(base.frames):
+        when = base.times[i]
+        aperture = _text(base.aperture[i], "g")
+        cells["index"].append(f"{frame:04d}")
+        cells["file"].append(base.files[i])
+        cells["time"].append(None if when is None else when.strftime("%H:%M:%S"))
+        cells["shutter"].append(_shutter(base.shutter[i]))
+        cells["aperture"].append(None if aperture is None else "f/" + aperture)
+        cells["iso"].append(_text(base.iso[i], ".0f"))
+        cells["key"].append("◆" if base.key[i] else "")
+        cells["raw"].append(_text(base.lum[i], "+.2f"))
+        cells["correction"].append(_text(base.corr[i], "+.2f"))
+        cells["rendered"].append(_text(rendered.get(frame), ".2f"))
+        cells["score"].append(_text(by_frame.get(frame), ".4f"))
+    table["rows"] = len(base.frames)
+    table["frames"] = list(base.frames)
+    table["marks"] = [list(marks) for marks in base.marks]
+    table["inside"] = list(base.inside)
+    table["over"] = [i for i, frame in enumerate(base.frames) if frame in over]
+    return table
+
+
 def build_state(
     project: Project | None,
     lightcraft: LightCraftConfig,
@@ -478,6 +594,7 @@ def build_state(
     frame_numbers: Sequence[int] | None = None,
     frame: int = 0,
     keyframe_frames: Sequence[int] | None = None,
+    table: Mapping[str, Any] | None = None,
     lightcraft_version: str | None = None,
     ffmpeg: bool = False,
 ) -> dict[str, Any]:
@@ -494,6 +611,7 @@ def build_state(
     of the keyframes, None when unknown (no markers are drawn).
     `frame_numbers` are their absolute frame numbers (the `position` column of `frames.csv`), the
     same length and order; without them (or with another length) there is no advice.
+    `table` is a `build_table` result; without it the table is empty.
     `lightcraft_version` and `ffmpeg` are what the top bar lamps show.
     """
     workflow = Workflow() if project is None else project.workflow
@@ -589,6 +707,7 @@ def build_state(
             "caption": caption(frame_count, project.clip_range),
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
+            "table": _empty_table() if table is None else table,
         }
     return {
         "project": info,
