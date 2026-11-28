@@ -224,7 +224,7 @@
           </div>`
         : html`<div class="scr namescreen" data-empty="false" data-name="">
             <span class="parent mono">\u200e${project.parent}\u200e</span>
-            <span class="name">\u200e${project.name}\u200e</span>
+            <span class="name">${'\u200e' + project.name + '\u200e'}</span>
             <span class="meta mono">${project.caption}</span>
           </div>`}
       <span class="grow"></span>
