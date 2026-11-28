@@ -11,8 +11,8 @@ taller than wide (EXP-R4), and the LUT frames keep the rendered frames' pixel si
 
 On an existing project the stored clip range, level, curve and export settings are kept; only the
 options given on the command line change them, and they are saved back. A new project gets the
-`Project` defaults (level 100, curve linear, 1080p, 30 fps, CRF 18,
-lightcraft). `__main__` prints every line as UTF-8.
+`Project` defaults (level 100, curve linear, 1080p, 30 fps, CRF 18, lightcraft). `__main__`
+prints every line as UTF-8.
 
 Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
 steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
@@ -68,8 +68,7 @@ class RunOptions:
     """The parsed arguments of `run`; the three paths are already absolute.
 
     `None` in `clip_range`, `level`, `curve`, `resolution`, `fps`, `crf` or `engine` keeps the
-    stored value;
-    `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
+    stored value; `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
     """
 
     footage: Path

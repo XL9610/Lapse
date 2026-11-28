@@ -1033,3 +1033,117 @@ def test_curve_option_rejects_unknown_value(rig, tmp_path, capsys):
         go(rig, tmp_path, "--curve", "foo")
     assert stop.value.code == 2
     assert "--curve" in capsys.readouterr().err
+
+
+def _review_module():
+    import importlib.util
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("review", root / "tools" / "review.py")
+    review = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(review)
+    return review
+
+
+def _recipe_rig(rig, tmp_path, monkeypatch, stored):
+    """A graded project stored with curve `stored`, steps 1 to 6 done; the recipe's runs go
+    through the stand-ins, and the `fail_on`-th one (1 or 2) raises the given error."""
+    _curve_keyframes(rig, tmp_path)
+    assert go(rig, tmp_path, "--level", "0", "--curve", stored, "--deflicker", "on") == 0
+    review = _review_module()
+    monkeypatch.setattr(review.tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    monkeypatch.setenv("LAPSE_FOOTAGE_FUJI_SUNSET", str(rig.footage))
+    real = headless.run_headless
+    runs = []
+
+    def staged(options, **kwargs):
+        runs.append(options.curve)
+        result = real(
+            options,
+            reader=rig.reader,
+            decoder=rig.decoder,
+            runner=rig,
+            **kwargs,
+        )
+        return result
+
+    monkeypatch.setattr(headless, "run_headless", staged)
+    return review, runs
+
+
+def _stale_after(tmp_path):
+    from lapse.project import open_project
+
+    project = open_project(tmp_path / "proj").project
+    return project, {s for s in range(4, 7) if project.workflow.is_stale(s)}
+
+
+def _frames_curve(tmp_path):
+    """The curve the project's files were built from: which one `settings/` matches."""
+    from lapse.core.transition import interpolate
+
+    project = load_project(tmp_path)
+    keys = [(int(k[3:7]), p) for k, p in project.keyframes.items()]
+    probe = _settings(tmp_path, 10)["wb"]["temp"]
+    for curve in ("linear", "smooth"):
+        if probe == pytest.approx(interpolate(keys, 10, curve)["wb"]["temp"]):
+            return curve
+
+
+@pytest.mark.parametrize("stored", ["linear", "smooth"])
+def test_tr_ac13_leaves_the_project_matching_its_files(rig, tmp_path, monkeypatch, stored):
+    review, runs = _recipe_rig(rig, tmp_path, monkeypatch, stored)
+    other = "smooth" if stored == "linear" else "linear"
+    review.tr_ac13(project=tmp_path / "proj")
+    assert runs == [other, stored]
+    project, stale = _stale_after(tmp_path)
+    assert project.curve == stored
+    assert _frames_curve(tmp_path) == stored
+    assert project.workflow.inputs[Change.CURVE] == stored
+    assert not project.workflow.stale_causes(4) and not project.workflow.stale_causes(5)
+    assert project.workflow.is_stale(6)
+
+
+@pytest.mark.parametrize("stored", ["linear", "smooth"])
+def test_tr_ac13_cancel_before_the_stored_curve_marks_steps_stale(
+    rig, tmp_path, monkeypatch, stored
+):
+    review, runs = _recipe_rig(rig, tmp_path, monkeypatch, stored)
+    real = headless.run_headless
+
+    def cancelled(options, **kwargs):
+        if runs:
+            raise headless.RunCancelledError(5, "视觉预览")
+        runs.append(options.curve)
+        return real(options, **kwargs)
+
+    monkeypatch.setattr(headless, "run_headless", cancelled)
+    with pytest.raises(headless.RunCancelledError):
+        review.tr_ac13(project=tmp_path / "proj")
+    project, stale = _stale_after(tmp_path)
+    assert project.curve == stored
+    assert project.workflow.inputs[Change.CURVE] == stored
+    assert stale == {4, 6} and project.workflow.status(5) != Status.DONE
+
+
+@pytest.mark.parametrize("stored", ["linear", "smooth"])
+def test_tr_ac13_failure_in_the_second_run_marks_steps_stale(rig, tmp_path, monkeypatch, stored):
+    review, runs = _recipe_rig(rig, tmp_path, monkeypatch, stored)
+    real = headless.run_headless
+
+    def failing(options, **kwargs):
+        if len(runs) == 1:
+            rig.fail_render_in = "preview"
+        return real(options, **kwargs)
+
+    monkeypatch.setattr(headless, "run_headless", failing)
+    with pytest.raises(headless.StepFailed):
+        review.tr_ac13(project=tmp_path / "proj")
+    rig.fail_render_in = None
+    project, stale = _stale_after(tmp_path)
+    assert project.curve == stored
+    assert project.workflow.inputs[Change.CURVE] == stored
+    assert project.workflow.status(5) != Status.DONE
+    assert project.workflow.is_stale(6)

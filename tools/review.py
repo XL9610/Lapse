@@ -117,6 +117,7 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
 
     from lapse import guard
     from lapse import project as project_store
+    from lapse.core.workflow import Change, Status
     from lapse.env import load_env_local
     from lapse.export import encode_comparison
     from lapse.headless import RunOptions, run_headless
@@ -133,10 +134,14 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
     stored = project_store.open_project(project_dir).project
     kept = (stored.curve, stored.export.output, stored.export.apply_deflicker)
     work = Path(tempfile.mkdtemp(prefix="lapse-tr-ac13-"))
-    versions = []
+    versions = {}
     fps = 0
+    # the other curve first, the stored one last: on success the project's files, setting and
+    # recorded inputs agree
+    order = sorted(("linear", "smooth"), key=lambda curve: curve == kept[0])
     try:
-        for name, curve in (("直线", "linear"), ("平滑", "smooth")):
+        for curve in order:
+            name = "直线" if curve == "linear" else "平滑"
             run_headless(
                 RunOptions(
                     footage=Path(footage).resolve(),
@@ -161,18 +166,28 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
                 copies.append(folder / frame.name)
             if len(copies) < 2:
                 raise SystemExit(f"TR-AC13: the {curve} run rendered {len(copies)} frames")
-            versions.append((name, copies))
+            versions[curve] = (name, copies)
     finally:
         in_flight = sys.exc_info()[0]
         try:
             opened = project_store.open_project(project_dir).project
             opened.curve, opened.export.output, opened.export.apply_deflicker = kept
+            # a failed or cancelled run leaves files of the other curve: the recorded input
+            # then shows steps 4 to 6 stale
+            opened.workflow.set_input(Change.CURVE, kept[0])
+            if in_flight is not None:
+                # the previews may be of the other curve: step 5 goes back to 可用
+                opened.workflow.reset_to_available(5)
+            elif opened.workflow.steps[6].status is Status.DONE:
+                # the deflicker was fitted before these runs rebuilt the previews
+                opened.workflow.steps[6].upstream = (5,)
             project_store.save(project_dir, opened)
         except Exception as error:
             # a failed restore must not hide the error from the run
             if in_flight is None:
                 raise
             print(f"TR-AC13 could not put back the project's curve: {error}")
+    versions = [versions["linear"], versions["smooth"]]
     if crop is None:
         with Image.open(fp=versions[0][1][0]) as first:
             crop = _default_crop(first.size)
