@@ -24,6 +24,7 @@ class Change(Enum):
     LC_GRADES = "步骤 3 LightCraft 调色 (LC-R5)"
     LEVEL = "level 设置 (TR-R4)"
     CURVE = "过渡方式 (TR-R9)"
+    REGION = "参考区域 (SEQ-R9)"
     DEFLICKER_PARAMS = "视觉去闪参数 (VIS-R6)"
     EXPORT_SETTINGS = "导出设置 (EXP-R2)"
 
@@ -45,6 +46,7 @@ STALE_TABLE: dict[Change, frozenset[int]] = {
     Change.LC_GRADES: frozenset({4, 5, 6}),
     Change.LEVEL: frozenset({4, 5, 6}),
     Change.CURVE: frozenset({4, 5, 6}),
+    Change.REGION: frozenset({4, 5, 6}),
     Change.DEFLICKER_PARAMS: frozenset({6}),
     Change.EXPORT_SETTINGS: frozenset(),
 }
