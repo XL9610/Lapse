@@ -788,6 +788,21 @@ def pointer(app, window, kind: str, x: float, y: float) -> None:
         QTest.mousePress(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
     elif kind == "release":
         QTest.mouseRelease(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+    elif kind == "hover":
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+
+        local = QPointF(point)
+        event = QMouseEvent(
+            QEvent.Type.MouseMove,
+            local,
+            target.mapToGlobal(local),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(target, event)
     else:
         QTest.mouseMove(target, point)
     wait(app, 0.15)
@@ -899,14 +914,14 @@ def test_scope_hover_shows_the_line_frame_time_and_visible_values_and_leaves():
     assert info["hover"] is None and info["hoverLine"] is False
     evaluate(app, window, "document.querySelector('[data-legend=\"target\"]').click()")
     x, y = scope_x(info, 80)
-    pointer(app, window, "move", x - 3, y)
-    pointer(app, window, "move", x, y)
+    pointer(app, window, "hover", x - 3, y)
+    pointer(app, window, "hover", x, y)
     now = scope_info(app, window)
     assert now["hoverLine"] and now["hover"]["frame"] == 80
     assert now["hover"]["time"] == "10:40:00"
     assert now["hover"]["curves"] == ["raw", "rendered", "deflick"]  # not the hidden one
     assert "4.00" in now["hover"]["text"]
-    pointer(app, window, "move", 5, 5)
+    pointer(app, window, "hover", 5, 5)
     now = scope_info(app, window)
     assert now["hover"] is None and now["hoverLine"] is False
     window.close()
