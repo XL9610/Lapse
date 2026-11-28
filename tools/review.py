@@ -9,6 +9,8 @@ native size (TR-AC7, VIS-AC7); the recipe has a default region. `--project` is a
 that VIS-AC7 and VIS-AC8 reuse (cached metering, previews, renders) and write their `comparison`
 folder into. VIS-AC8 writes the full-clip (positions 0 to 297) 去闪前 / 去闪后 video to
 `comparison/vis-ac8/comparison.mp4`.
+TR-AC13 needs `--project` (a graded project with at least three keyframes, steps 1 to 3 done) and
+writes the full-clip 直线 / 平滑 side-by-side video to `comparison/tr-ac13/` in a temp folder.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
 
@@ -107,6 +109,85 @@ def tr_ac7(crop: CropRegion | None = None) -> Path:
 
 
 RECIPES["TR-AC7"] = tr_ac7
+
+
+def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path:
+    """Render a graded project with the linear and the smooth curve and compare them (TR-AC13)."""
+    from PIL import Image
+
+    from lapse import guard
+    from lapse import project as project_store
+    from lapse.env import load_env_local
+    from lapse.export import encode_comparison
+    from lapse.headless import RunOptions, run_headless
+
+    load_env_local()
+    footage = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
+    if not footage:
+        raise SystemExit("TR-AC13 needs LAPSE_FOOTAGE_FUJI_SUNSET (set it in .env.local)")
+    if project is None:
+        raise SystemExit("TR-AC13 needs --project (a graded project with 3 or more keyframes)")
+    project_dir = Path(project).resolve()
+    if not (project_dir / "project.json").is_file():
+        raise SystemExit(f"TR-AC13: {project_dir} has no project.json")
+    stored = project_store.open_project(project_dir).project
+    kept = (stored.curve, stored.export.output, stored.export.apply_deflicker)
+    work = Path(tempfile.mkdtemp(prefix="lapse-tr-ac13-"))
+    versions = []
+    fps = 0
+    try:
+        for name, curve in (("直线", "linear"), ("平滑", "smooth")):
+            run_headless(
+                RunOptions(
+                    footage=Path(footage).resolve(),
+                    project=project_dir,
+                    output=work / f"{curve}.mp4",
+                    curve=curve,
+                    deflicker="off",
+                    from_step=4,
+                    to_step=5,
+                )
+            )
+            fps = project_store.open_project(project_dir).project.export.fps
+            copies = []
+            folder = work / curve
+            guard.make_dir(folder, parents=True, exist_ok=True)
+            for frame in sorted(
+                p
+                for p in (project_dir / "render").glob("*.jpg")
+                if not p.name.endswith(".part.jpg")
+            ):
+                guard.write_bytes(folder / frame.name, frame.read_bytes())
+                copies.append(folder / frame.name)
+            if len(copies) < 2:
+                raise SystemExit(f"TR-AC13: the {curve} run rendered {len(copies)} frames")
+            versions.append((name, copies))
+    finally:
+        in_flight = sys.exc_info()[0]
+        try:
+            opened = project_store.open_project(project_dir).project
+            opened.curve, opened.export.output, opened.export.apply_deflicker = kept
+            project_store.save(project_dir, opened)
+        except Exception as error:
+            # a failed restore must not hide the error from the run
+            if in_flight is None:
+                raise
+            print(f"TR-AC13 could not put back the project's curve: {error}")
+    if crop is None:
+        with Image.open(fp=versions[0][1][0]) as first:
+            crop = _default_crop(first.size)
+    out_dir = work / "comparison" / "tr-ac13"
+    guard.make_dir(out_dir, parents=True, exist_ok=True)
+    try:
+        files = encode_comparison(versions, fps=fps, out_dir=out_dir, crop=crop)
+    except ValueError as error:
+        raise SystemExit(f"TR-AC13: cannot encode the comparison: {error}") from None
+    for key, path in files.items():
+        print(f"TR-AC13 {key}: {path}")
+    return out_dir
+
+
+RECIPES["TR-AC13"] = tr_ac13
 
 
 def _vis_ac7_default_crop(size: tuple[int, int]) -> CropRegion:
