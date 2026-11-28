@@ -33,6 +33,7 @@ step not done or stale), 130 cancelled.
 
 import argparse
 import json
+import math
 import signal
 import sys
 import threading
@@ -41,7 +42,6 @@ from typing import Any
 
 from lapse import __version__
 from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINES, FRAME_RATES
-from lapse.core.meter import GRID_LONG, GRID_SHORT, align_region
 from lapse.env import load_env_local
 from lapse.guard import init
 from lapse.headless import (
@@ -89,10 +89,12 @@ def _region(text: str) -> tuple[float, float, float, float] | str:
         x0, y0, x1, y1 = (float(part) for part in text.split(","))
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text!r} 不是 X0,Y0,X1,Y1 或 none") from None
-    try:  # the grid orientation is only known once the cache is read: check against landscape
-        align_region((x0, y0, x1, y1), GRID_SHORT, GRID_LONG)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
+    values = (x0, y0, x1, y1)
+    # the 2 x 2 cell minimum depends on the picture orientation: checked once the grid is known
+    if not all(math.isfinite(v) and 0.0 <= v <= 1.0 for v in values):
+        raise argparse.ArgumentTypeError(f"参考区域 {values} 超出画面,坐标需要在 0 到 1 之间")
+    if x0 >= x1 or y0 >= y1:
+        raise argparse.ArgumentTypeError(f"参考区域 {values} 需要 x0 < x1 且 y0 < y1")
     return x0, y0, x1, y1
 
 

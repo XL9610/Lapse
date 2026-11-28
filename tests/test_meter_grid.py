@@ -5,7 +5,8 @@ import math
 import numpy as np
 import pytest
 
-from lapse.core.meter import align_region, lum_ev, meter_grid, region_lum
+from lapse.core import meter
+from lapse.core.meter import align_region, lum_ev, meter_grid, meter_lum_grid, region_lum
 from lapse.core.visual import brightness_curve, mean_log_brightness
 
 
@@ -47,7 +48,7 @@ def test_seq_ac16_clipped_and_black_pixels_are_left_out():
 )
 def test_seq_ac16_grid_shape_follows_orientation(shape, expected):
     grid = meter_grid(np.full((*shape, 3), 0.25, np.float32))
-    assert grid.shape == (2, *expected) and grid.dtype == np.float64
+    assert grid.shape == (2, *expected) and grid.dtype == np.float32
 
 
 def test_seq_ac16_counts_are_the_valid_pixels():
@@ -87,3 +88,52 @@ def test_vis_r2_region_crops_the_preview():
     curve = brightness_curve([frame, None], (0, 0, 1, 0.5))
     assert curve[0] == top and math.isnan(curve[1])
     assert np.array_equal(brightness_curve([frame]), [mean_log_brightness(frame)])
+
+
+def _old_lum_ev(lin):
+    """`lum_ev` as it was before the grid existed (a private copy)."""
+    y = meter._resize_linear(lin, meter.METER_MAX_SIDE) @ meter._WEIGHTS
+    valid = y[(y > 1e-5) & (y < 0.98)]
+    return float(np.mean(np.log2(valid))) if valid.size else float("nan")
+
+
+def _images():
+    rng = np.random.default_rng(7)
+    return [
+        rng.random((1500, 2200, 3), dtype=np.float32) ** 3,
+        rng.random((900, 600, 3), dtype=np.float32),
+        np.full((64, 96, 3), 0.25, np.float32),
+        np.zeros((200, 300, 3), np.float32),
+        np.ones((200, 300, 3), np.float32),
+        (rng.random((1100, 1100, 3), dtype=np.float32) * 1.2).clip(0, 1),
+    ]
+
+
+def test_lum_ev_without_a_region_is_bit_for_bit_the_old_computation():
+    for img in _images():
+        old = _old_lum_ev(img)
+        new = lum_ev(img)
+        assert (np.isnan(old) and np.isnan(new)) or old == new
+        pair = meter_lum_grid(img)[0]
+        assert (np.isnan(old) and np.isnan(pair)) or old == pair
+
+
+def test_metering_resizes_to_1024_once_per_frame(monkeypatch):
+    calls = []
+    real = meter._resize_linear
+    monkeypatch.setattr(meter, "_resize_linear", lambda *a: calls.append(a[1]) or real(*a))
+    meter_lum_grid(np.full((1500, 2200, 3), 0.25, np.float32))
+    assert calls == [1024]
+
+
+def test_float32_grid_whole_frame_error_is_far_below_the_limits():
+    worst = 0.0
+    for img in _images():
+        grid = meter_grid(img)
+        assert grid.dtype == np.float32
+        old = _old_lum_ev(img)
+        if np.isnan(old):
+            assert np.isnan(region_lum(grid, (0, 0, 1, 1)))
+            continue
+        worst = max(worst, abs(region_lum(grid, (0, 0, 1, 1)) - old))
+    assert worst < 1e-4

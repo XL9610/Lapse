@@ -166,7 +166,7 @@ def test_misaligned_grid_is_refused(proj):
     guard.save_npy(proj / GRID_FILE, grid[:5])
     with pytest.raises(NeedsRemeter, match="需要先重新测光"):
         effective_lum(proj, frames, base, TOP)
-    guard.save_npy(proj / GRID_FILE, np.zeros((6, 2, 48, 32)))
+    guard.save_npy(proj / GRID_FILE, np.zeros((6, 2, 48, 32), np.float32))
     with pytest.raises(NeedsRemeter):  # a stored 48-column line does not exist in 32 columns
         effective_lum(proj, frames, base, (0.0, 0.0, 1 / 48 * 40, 0.5))
     (proj / GRID_FILE).write_bytes(b"not a grid")
@@ -221,7 +221,7 @@ def test_cache_hit_without_an_old_grid_row_leaves_no_grid(proj):
     assert decoder.calls == 3  # only the new frames; the cached five are not decoded
     assert not (proj / GRID_FILE).exists()
     # a grid whose row count differs from frames.csv is not trusted either
-    guard.save_npy(proj / GRID_FILE, np.zeros((3, 2, 32, 48)))
+    guard.save_npy(proj / GRID_FILE, np.zeros((3, 2, 32, 48), np.float32))
     guard.write_text(proj / CACHE_FILE, csv_text.decode())
     meter_frames(proj, frames[:5], decoder=Decoder())
     assert not (proj / GRID_FILE).exists()
@@ -250,3 +250,84 @@ def test_failed_decode_has_a_zero_row(proj):
     meter_frames(proj, make_frames(3), decoder=bad)
     grid = np.load(proj / GRID_FILE)
     assert grid.shape == (3, 2, 32, 48) and not grid.any()
+
+
+def test_reopening_a_complete_project_does_not_rewrite_the_grid(proj, monkeypatch):
+    frames = make_frames(6)
+    meter_frames(proj, frames, decoder=Decoder())
+    before = (proj / GRID_FILE).stat().st_mtime_ns
+    saved = []
+    real = guard.save_npy
+    monkeypatch.setattr(
+        "lapse.sequence_cache.save_npy", lambda *a, **k: saved.append(a) or real(*a, **k)
+    )
+    decoder = Decoder()
+    meter_frames(proj, frames, decoder=decoder)
+    assert decoder.calls == 0 and not saved
+    assert (proj / GRID_FILE).stat().st_mtime_ns == before
+    meter_frames(proj, make_frames(7), decoder=decoder)  # a new frame is a change
+    assert len(saved) == 1 and decoder.calls == 1
+
+
+def test_grid_is_float32_and_a_float64_file_needs_a_remeter(proj):
+    frames = make_frames(4)
+    base = whole(meter_frames(proj, frames, decoder=Decoder()), 4)
+    grid = np.load(proj / GRID_FILE)
+    assert grid.dtype == np.float32
+    guard.save_npy(proj / GRID_FILE, grid.astype(np.float64))
+    with pytest.raises(NeedsRemeter, match="需要先重新测光"):
+        set_region(proj, TOP)
+    with pytest.raises(NeedsRemeter, match="需要先重新测光"):
+        effective_lum(proj, frames, base, TOP)
+    decoder = Decoder()  # a normal run does not trust it either, and --remeter makes it again
+    meter_frames(proj, frames, decoder=decoder, remeter=True)
+    assert decoder.calls == 4 and np.load(proj / GRID_FILE).dtype == np.float32
+
+
+def test_cancelled_remeter_keeps_the_decoded_grids_and_the_next_one_resumes(proj):
+    frames, base = old_project(proj, 12)
+    state = {"n": 0}
+
+    class Counting(Decoder):
+        def __call__(self, path):
+            state["n"] += 1
+            return super().__call__(path)
+
+    meter_frames(proj, frames, decoder=Counting(), cancelled=lambda: state["n"] >= 5, remeter=True)
+    done = state["n"]
+    assert 5 <= done < 12
+    # no file claims the frames that were not decoded
+    assert not (proj / GRID_FILE).exists()
+    with pytest.raises(NeedsRemeter):
+        set_region(proj, TOP)
+    assert len(load_cache(proj)) == 12 and not (proj / "cache" / "meter_grid_part.npy.tmp").exists()
+    decoder = Decoder()
+    result = meter_frames(proj, frames, decoder=decoder, remeter=True)
+    assert decoder.calls == 12 - done and whole(result, 12) == base
+    grid = np.load(proj / GRID_FILE)
+    assert grid.shape == (12, 2, 32, 48)
+    assert all(
+        np.array_equal(grid[i], meter_grid(Decoder()(f.path)[0])) for i, f in enumerate(frames)
+    )
+    assert not (proj / "cache" / "meter_grid_part.npy").exists()
+    guard.reset()  # partial progress is written through the guard
+    with pytest.raises(PermissionError):
+        meter_frames(proj, frames, decoder=Decoder(), remeter=True, cancelled=lambda: True)
+
+
+def test_failed_remeter_leaves_no_grid_with_rows_for_undecoded_frames(proj):
+    frames, _ = old_project(proj, 6)
+    state = {"n": 0}
+
+    class Boom(Decoder):
+        def __call__(self, path):
+            state["n"] += 1
+            if state["n"] > 3:
+                raise MemoryError("boom")
+            return super().__call__(path)
+
+    meter_frames(proj, frames, decoder=Boom(), remeter=True)  # decode errors become NaN rows
+    grid_file = proj / GRID_FILE
+    if grid_file.exists():
+        rows = np.load(grid_file)
+        assert rows.shape[0] == len(cache_bytes(proj).decode().splitlines()) - 1

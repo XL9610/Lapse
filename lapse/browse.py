@@ -7,7 +7,7 @@ from PIL import Image
 
 from lapse import guard
 from lapse.core.look import apply_look, linear_to_srgb8, wb_lock_gains
-from lapse.core.meter import _resize_linear, decode_frame, lum_ev, meter_grid
+from lapse.core.meter import _resize_linear, decode_frame, meter_lum_grid
 
 BROWSE_MAX_SIDE = 1600
 BROWSE_QUALITY = 88
@@ -23,8 +23,7 @@ def make_browse_grid(
     """
     try:
         lin, frame_wb = decoder(path)
-        lum = lum_ev(lin)
-        grid = meter_grid(lin)
+        lum, grid = meter_lum_grid(lin)
         if write_image:
             small = _resize_linear(lin, BROWSE_MAX_SIDE)
             rgb8 = linear_to_srgb8(apply_look(small, wb_lock_gains(locked_wb, frame_wb)))

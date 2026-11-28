@@ -8,7 +8,9 @@ decoded again. Every write goes through `lapse.guard`.
 metering grid from the same decode: shape ``(rows, 2, grid_rows, grid_cols)``. `effective_lum` is
 the only place that applies a reference region to it. A frame cached before the grid existed is
 not decoded again on a normal run; the grid is then left out, and only ``remeter`` decodes those
-frames again.
+frames again. A ``remeter`` that is cancelled keeps the grids it already has in
+``cache/meter_grid_part.npy`` (file names and their grids); the full file only exists when every
+row in ``frames.csv`` has a grid.
 """
 
 import csv
@@ -30,6 +32,7 @@ from lapse.guard import delete, replace, save_npy, write_text
 WORKERS = 4
 CACHE_FILE = "cache/frames.csv"
 GRID_FILE = "cache/meter_grid.npy"
+PART_FILE = "cache/meter_grid_part.npy"
 BROWSE_DIR = "cache/browse"
 COLUMNS = (
     "index",
@@ -109,9 +112,22 @@ def _load_grid(project_dir: Path, names: list[str]) -> np.ndarray | None:
         grid = np.load(file, allow_pickle=False)
     except (OSError, ValueError):
         return None
-    if grid.ndim != 4 or grid.shape[0] != len(names) or grid.shape[1] != 2:
+    if grid.dtype != np.float32 or grid.ndim != 4 or grid.shape[0] != len(names):
         return None
-    return grid
+    return grid if grid.shape[1] == 2 else None
+
+
+def _load_part(project_dir: Path) -> dict[str, np.ndarray]:
+    """File name to grid from the partial file; empty when it is missing or unusable."""
+    try:
+        part = np.load(Path(project_dir) / PART_FILE, allow_pickle=False)
+        if part.ndim != 1 or part.dtype.names != ("name", "grid"):
+            return {}
+        if part.dtype["grid"].base != np.float32 or part.dtype["grid"].shape[0] != 2:
+            return {}
+        return {str(row["name"]): row["grid"] for row in part}
+    except (OSError, ValueError, TypeError):
+        return {}
 
 
 def _need_grid(project_dir: Path, names: list[str]) -> np.ndarray:
@@ -162,16 +178,27 @@ def effective_lum(
     ]
 
 
-def _write_grid(project_dir: Path, rows: list[np.ndarray] | None, shape: tuple[int, int]) -> None:
-    """Write ``cache/meter_grid.npy`` from ``rows``; with None delete the file (no aligned grid)."""
+def _write_grid(project_dir: Path, array: np.ndarray) -> None:
     target = Path(project_dir) / GRID_FILE
-    if rows is None:
+    temp = target.with_name(target.name + ".tmp")
+    save_npy(temp, array)
+    replace(temp, target)
+
+
+def _write_part(project_dir: Path, known: dict[str, np.ndarray]) -> None:
+    """Keep ``known`` (file name to grid) for the next run; with none, delete the partial file."""
+    target = Path(project_dir) / PART_FILE
+    if not known:
         if target.exists():
             delete(target)
         return
-    array = np.stack(rows) if rows else np.zeros((0, 2, *shape))
+    width = max(len(name) for name in known)
+    kind = np.dtype([("name", f"U{width}"), ("grid", np.float32, next(iter(known.values())).shape)])
+    part = np.empty(len(known), kind)
+    for i, (name, grid) in enumerate(known.items()):
+        part[i] = (name, grid)
     temp = target.with_name(target.name + ".tmp")
-    save_npy(temp, array)
+    save_npy(temp, part)
     replace(temp, target)
 
 
@@ -196,7 +223,10 @@ def meter_frames(
     cache = load_cache(project_dir)
     old_names = _cache_names(project_dir)
     old_grid = _load_grid(project_dir, old_names)
-    old_row = {name: i for i, name in enumerate(old_names)} if old_grid is not None else {}
+    if old_grid is not None:
+        known = {name: old_grid[i] for i, name in enumerate(old_names)}
+    else:
+        known = _load_part(project_dir)
     result = MeterResult()
     todo: list[int] = []
     regrid: set[int] = set()
@@ -210,8 +240,8 @@ def meter_frames(
             and browse_path(project_dir, frame).is_file()
         ):
             result.lum[i] = cached
-            if frame.path.name in old_row:
-                carried[i] = old_grid[old_row[frame.path.name]]
+            if frame.path.name in known:
+                carried[i] = known[frame.path.name]
             elif remeter:
                 todo.append(i)
                 regrid.add(i)
@@ -248,21 +278,31 @@ def meter_frames(
             else:
                 result.lum[i], decoded[i] = done
     order = sorted(result.lum)
-    rows: list[np.ndarray] | None = None
-    shape = (GRID_SHORT, GRID_LONG)
-    if not gridless:
-        first = next((decoded[i] for i in order if decoded.get(i) is not None), None)
-        keep = next((carried[i] for i in order if i in carried), None)
-        reference = keep if keep is not None else first
-        if reference is not None:
-            shape = reference.shape[1:]
-        zero = np.zeros((2, *shape))
-
-        def row(i: int) -> np.ndarray:
-            grid = carried[i] if i in carried else decoded.get(i)
-            return zero if grid is None or grid.shape[1:] != shape else grid
-
-        rows = [row(i) for i in order]
-    _write_grid(project_dir, rows, shape)
+    have = {
+        i: g for i in order if (g := carried[i] if i in carried else decoded.get(i)) is not None
+    }
+    shape = next((g.shape[1:] for g in have.values()), (GRID_SHORT, GRID_LONG))
+    have = {i: g for i, g in have.items() if g.shape[1:] == shape}
+    # a frame that failed to decode has a zero row (no valid pixel); one never decoded has none
+    complete = not gridless and all(i in carried or i in decoded for i in order)
+    unchanged = (
+        complete
+        and not decoded
+        and old_grid is not None
+        and [frames[i].path.name for i in order] == old_names
+    )
+    target = project_dir / GRID_FILE
+    if not unchanged and target.exists():
+        delete(target)  # never leave rows that no longer match frames.csv
     _write_cache(project_dir, frames, result.lum)
+    if complete:
+        if not unchanged:
+            zero = np.zeros((2, *shape), np.float32)
+            rows = [have.get(i, zero) for i in order]
+            _write_grid(
+                project_dir, np.stack(rows) if rows else np.zeros((0, 2, *shape), np.float32)
+            )
+        _write_part(project_dir, {})
+    else:  # no full grid: keep what was decoded, by file name, for the next remeter
+        _write_part(project_dir, {frames[i].path.name: g for i, g in have.items()})
     return result

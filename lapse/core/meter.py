@@ -93,7 +93,11 @@ def _resize_linear(lin: np.ndarray, max_side: int) -> np.ndarray:
 
 def lum_ev(lin: np.ndarray) -> float:
     """Log2 mean luminance of the 1024 px linear image, ignoring black and clipped pixels."""
-    y = _resize_linear(lin, METER_MAX_SIDE) @ _WEIGHTS
+    return _lum_of(_resize_linear(lin, METER_MAX_SIDE))
+
+
+def _lum_of(small: np.ndarray) -> float:
+    y = small @ _WEIGHTS
     valid = y[(y > 1e-5) & (y < 0.98)]
     return float(np.mean(np.log2(valid))) if valid.size else float("nan")
 
@@ -107,13 +111,24 @@ def _lines(side: int, cells: int) -> np.ndarray:
     return np.array([round(k * side / cells) for k in range(cells + 1)])
 
 
+def meter_lum_grid(lin: np.ndarray) -> tuple[float, np.ndarray]:
+    """`lum_ev` and `meter_grid` of ``lin`` from one 1024 px resize."""
+    small = _resize_linear(lin, METER_MAX_SIDE)
+    return _lum_of(small), _grid_of(small)
+
+
 def meter_grid(lin: np.ndarray) -> np.ndarray:
     """Per cell the sum of ``log2(y)`` and the count of valid pixels (SEQ-R9).
 
-    Shape ``(2, rows, cols)``, float64: ``[0]`` sums, ``[1]`` counts. ``y`` and the validity test
-    are those of `lum_ev`; the cell lines are ``round(k * side / cells)``.
+    Shape ``(2, rows, cols)``, float32: ``[0]`` sums, ``[1]`` counts (summed in float64, then
+    stored as float32). ``y`` and the validity test are those of `lum_ev`; the cell lines are
+    ``round(k * side / cells)``.
     """
-    y = (_resize_linear(lin, METER_MAX_SIDE) @ _WEIGHTS).astype(np.float64)
+    return _grid_of(_resize_linear(lin, METER_MAX_SIDE))
+
+
+def _grid_of(small: np.ndarray) -> np.ndarray:
+    y = (small @ _WEIGHTS).astype(np.float64)
     valid = (y > 1e-5) & (y < 0.98)
     logs = np.where(valid, np.log2(np.where(valid, y, 1.0)), 0.0)
     rows, cols = grid_shape(*y.shape)
@@ -123,7 +138,7 @@ def meter_grid(lin: np.ndarray) -> np.ndarray:
         for r in range(rows):
             band = np.concatenate(([0.0], np.cumsum(values[ys[r] : ys[r + 1]].sum(axis=0))))
             grid[layer, r] = band[xs[1:]] - band[xs[:-1]]
-    return grid
+    return grid.astype(np.float32)
 
 
 def _cells(region: tuple[float, float, float, float], rows: int, cols: int) -> tuple[int, ...]:
@@ -159,8 +174,8 @@ def region_lum(grid: np.ndarray, region: tuple[float, float, float, float]) -> f
     """``lum`` of the cells inside ``region`` of one frame's grid; NaN without a valid pixel."""
     _, rows, cols = grid.shape
     c0, r0, c1, r1 = _cells(region, rows, cols)
-    count = float(grid[1, r0:r1, c0:c1].sum())
-    return float(grid[0, r0:r1, c0:c1].sum() / count) if count > 0 else float("nan")
+    count = float(grid[1, r0:r1, c0:c1].sum(dtype=np.float64))
+    return float(grid[0, r0:r1, c0:c1].sum(dtype=np.float64) / count) if count > 0 else float("nan")
 
 
 def camera_wb(raw) -> list[float] | None:

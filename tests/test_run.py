@@ -1255,15 +1255,24 @@ def test_region_change_makes_steps_4_to_6_stale(rig, tmp_path):
     assert not load_project(tmp_path).workflow.stale_steps()
 
 
-@pytest.mark.parametrize(
-    "value", ["0.1,0.2,0.3", "0,0,1.5,1", "0,0,0.01,0.01", "a,b,c,d", "1,1,0,0"]
-)
+@pytest.mark.parametrize("value", ["0.1,0.2,0.3", "0,0,1.5,1", "a,b,c,d", "1,1,0,0"])
 def test_region_option_rejects_bad_values_and_writes_nothing(rig, tmp_path, capsys, value):
     with pytest.raises(SystemExit) as stop:
         go(rig, tmp_path, "--region", value)
     assert stop.value.code == 2
     assert "--region" in capsys.readouterr().err
     assert not (tmp_path / "proj").exists()
+
+
+def test_region_option_checks_the_cell_count_only_after_the_orientation_is_known():
+    from lapse.__main__ import _region
+    from lapse.core.meter import align_region
+
+    box = "0,0.02,1,0.07"  # one cell high in a 32-row grid, two in a 48-row grid
+    assert _region(box) == (0.0, 0.02, 1.0, 0.07)
+    with pytest.raises(ValueError):
+        align_region((0.0, 0.02, 1.0, 0.07), 32, 48)
+    assert align_region((0.0, 0.02, 1.0, 0.07), 48, 32)[3] == 3 / 48
 
 
 def test_region_option_is_refused_outside_step_4(rig, tmp_path, capsys):
