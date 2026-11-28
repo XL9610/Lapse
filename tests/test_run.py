@@ -139,7 +139,11 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "run_headless", run_with_stand_ins)
     before = listing(footage)
     yield stand_in
-    assert listing(footage) == before
+    assert outside_lapse(listing(footage)) == outside_lapse(before)
+
+
+def outside_lapse(files):
+    return {name: value for name, value in files.items() if not name.startswith(".lapse/")}
 
 
 def go(rig, tmp_path, *extra, project=None, output=None):
@@ -260,6 +264,21 @@ def test_order_range_and_frame_count(rig, tmp_path, capsys):
     assert probe_frames(tmp_path / "out" / "x.mp4") == 30 < FOLDER_FRAMES
     assert "杂散帧 6 帧" in marks[1]
     assert listing(rig.footage) == before
+
+
+def test_project_in_footage_lapse_changes_nothing_else(rig, tmp_path):
+    def stamped(folder):
+        return {
+            p.relative_to(folder).as_posix(): (p.stat().st_mtime_ns, p.stat().st_size)
+            for p in sorted(folder.rglob("*"))
+            if p.is_file() and not p.relative_to(folder).as_posix().startswith(".lapse/")
+        }
+
+    before, contents = stamped(rig.footage), outside_lapse(listing(rig.footage))
+    assert go(rig, tmp_path, project=rig.footage / ".lapse") == 0
+    assert (rig.footage / ".lapse" / "project.json").is_file()
+    assert stamped(rig.footage) == before
+    assert outside_lapse(listing(rig.footage)) == contents
 
 
 def test_explicit_range(rig, tmp_path, capsys):
