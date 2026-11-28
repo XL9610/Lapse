@@ -16,6 +16,8 @@ row in ``frames.csv`` has a grid.
 import csv
 import io
 import math
+import threading
+import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -30,6 +32,7 @@ from lapse.core.meter import GRID_LONG, GRID_SHORT, align_region, decode_frame, 
 from lapse.guard import delete, replace, save_npy, write_text
 
 WORKERS = 4
+MIN_DECODED_FOR_ESTIMATE = 10
 CACHE_FILE = "cache/frames.csv"
 GRID_FILE = "cache/meter_grid.npy"
 PART_FILE = "cache/meter_grid_part.npy"
@@ -45,6 +48,15 @@ COLUMNS = (
     "model",
     "lum_ev",
 )
+
+
+@dataclass(frozen=True)
+class MeterProgress:
+    """Frames done of ``total``; ``remaining_s`` is None until 10 frames were decoded this run."""
+
+    done: int
+    total: int
+    remaining_s: float | None
 
 
 class NeedsRemeter(ValueError):
@@ -209,6 +221,7 @@ def meter_frames(
     decoder=decode_frame,
     cancelled: Callable[[], bool] = lambda: False,
     progress: Callable[[int, float], None] | None = None,
+    on_progress: Callable[[MeterProgress], None] | None = None,
     remeter: bool = False,
 ) -> MeterResult:
     """Meter and browse-render ``frames``; return ``lum`` by frame index and the skipped indices.
@@ -217,7 +230,9 @@ def meter_frames(
     in flight finish. ``progress(index, lum)`` is called from a worker thread for each frame done,
     cached or not. The cache is rewritten at the end, also after a cancel. ``remeter`` decodes
     again the cached frames that have no grid row (their browse JPEG is kept) so the grid is
-    complete; without it such frames are not decoded and no grid is written.
+    complete; without it such frames are not decoded and no grid is written. ``on_progress`` gets
+    one `MeterProgress` per frame, serialised: cached frames first (``done`` counts up from 1),
+    then decoded ones; the estimate comes from the frames decoded in this run (SEQ-R5).
     """
     project_dir = Path(project_dir)
     cache = load_cache(project_dir)
@@ -229,6 +244,23 @@ def meter_frames(
         known = _load_part(project_dir)
     result = MeterResult()
     todo: list[int] = []
+    lock = threading.Lock()
+    state: dict = {"done": 0, "decoded": 0, "start": None}
+    total = len(frames)
+
+    def report(decoded: bool) -> None:
+        if not on_progress:
+            return
+        with lock:
+            state["done"] += 1
+            remaining = None
+            if decoded:
+                state["decoded"] += 1
+            if state["decoded"] >= MIN_DECODED_FOR_ESTIMATE:
+                per_frame = (time.monotonic() - state["start"]) / state["decoded"]
+                remaining = max(0.0, (total - state["done"]) * per_frame)
+            on_progress(MeterProgress(state["done"], total, remaining))
+
     regrid: set[int] = set()
     carried: dict[int, np.ndarray] = {}
     gridless = False
@@ -250,12 +282,16 @@ def meter_frames(
                 gridless = True
             if progress:
                 progress(i, cached)
+            report(False)
         else:
             todo.append(i)
 
     def work(i: int) -> tuple[float, np.ndarray | None] | None:
         if cancelled():
             return None
+        with lock:
+            if state["start"] is None:
+                state["start"] = time.monotonic()
         lum, grid = make_browse_grid(
             frames[i].path,
             browse_path(project_dir, frames[i]),
@@ -265,6 +301,7 @@ def meter_frames(
         )
         if progress:
             progress(i, lum)
+        report(True)
         return lum, grid
 
     decoded: dict[int, np.ndarray | None] = {}

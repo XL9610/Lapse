@@ -48,11 +48,10 @@ from PIL import Image
 
 from lapse.core.clip import set_clip_range
 from lapse.core.export_settings import update_export_settings
-from lapse.core.frames import FrameMeta, load_folder, read_tags
+from lapse.core.frames import FrameMeta, read_tags
 from lapse.core.keyframes import resolve_keyframes, suggest_keyframes
 from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, Project
-from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.workflow import Change, Status, Workflow
@@ -63,7 +62,8 @@ from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import PROJECT_FILE, create, ensure_base, open_project, save
 from lapse.render import build_frames, render_export_frames, render_preview, write_frames_csv
-from lapse.sequence_cache import effective_lum, meter_frames, set_region
+from lapse.sequence_cache import effective_lum, set_region
+from lapse.step1 import run_step1
 
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
@@ -305,16 +305,25 @@ class _Run:
     def load_sequence(self) -> tuple[list, list, str]:
         """Read and meter the footage; the gaps, the stray frames and a note for the step line."""
         o = self.options
-        self.metas = load_folder(o.footage, self.reader).frames
-        if not self.metas:
-            raise ValueError(f"文件夹 {o.footage} 里没有 ARW 文件")
-        self.names = [m.path.name for m in self.metas]
-        metered = meter_frames(
-            self.folder, self.metas, None, self.decoder, self.cancelled, remeter=o.remeter
+
+        def check_found(loaded) -> None:
+            if not loaded.frames:
+                raise ValueError(f"文件夹 {o.footage} 里没有 ARW 文件")
+
+        result = run_step1(
+            o.footage,
+            self.folder,
+            reader=self.reader,
+            decoder=self.decoder,
+            cancelled=self.cancelled,
+            on_info=check_found,
+            remeter=o.remeter,
         )
-        if self.cancelled():
+        if result.cancelled:
             raise RunCancelled("cancelled while metering")
-        whole = [metered.lum.get(i, math.nan) for i in range(len(self.metas))]
+        self.metas = result.loaded.frames
+        self.names = [m.path.name for m in self.metas]
+        whole = [result.metered.lum.get(i, math.nan) for i in range(len(self.metas))]
         region = self.project.region
         if o.region == "none":
             region = None
@@ -326,17 +335,11 @@ class _Run:
             self.project.region = region
             self.project.workflow.set_input(Change.REGION, region)
         self.exposure = [m.camera_ev for m in self.metas]
+        gaps, stray, suggested = result.gaps, result.stray, result.suggested
+        assert suggested is not None
         note = ""
-        if any(None in (m.capture_time, m.shutter_s, m.aperture, m.iso) for m in self.metas):
-            gaps, stray, suggested = [], [], (0, len(self.metas) - 1)
+        if not result.complete_data:
             note = ",缺少拍摄时间或曝光数据,无法检测间隙,建议范围为全部帧"
-        else:
-            report = detect_gaps(
-                [FrameExposure(m.capture_time, m.shutter_s, m.aperture, m.iso) for m in self.metas]
-            )
-            gaps, stray = report.gaps, report.stray
-            assert report.suggested is not None
-            suggested = report.suggested
         self.suggested = suggested
         return gaps, stray, note
 
