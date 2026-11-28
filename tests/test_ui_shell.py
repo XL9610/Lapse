@@ -701,3 +701,231 @@ def test_log_follow_stays_on_when_the_frame_is_near_the_end_and_row_stays_centre
     push(app, window, log_state(1001))
     assert log_info(app, window)["follow"] == "on"
     window.close()
+
+
+# The curve screen (UI-R4, UI-R18, UI-AC8, UI-AC15).
+SCOPE_COUNT = 200
+
+
+def scope_state(frame: int, *, step6: bool = False, count: int = SCOPE_COUNT):
+    from datetime import datetime, timedelta
+
+    from lapse.ui_state import TableBase, build_scope, build_table
+
+    p = Project(footage=Path("footage"), clip_range=(20, count - 21))
+    for step in (1, 4, 5, 6) if step6 else (1,):
+        p.workflow.complete(step)
+    start = datetime(2026, 1, 1, 10, 0, 0)
+    base = TableBase(
+        list(range(count)),
+        [f"DSC{i:05d}" for i in range(count)],
+        [start + timedelta(seconds=30 * i) for i in range(count)],
+        [0.01] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [i / 20 for i in range(count)],
+        [0.1] * count,
+        [i in (10, 100) for i in range(count)],
+        [["乱帧?"] if i in (50, 51, 52, 120) else [] for i in range(count)],
+        [20 <= i <= count - 21 for i in range(count)],
+    )
+    scores = [0.5 if i in (60, 61) else 0.01 for i in range(count)]
+    table = build_table(base, None, scores, list(range(count)), 0.2)
+    rendered = {i: i / 20 + 0.2 for i in range(0, count, 2)}
+    colors = [(i % 256, 100, 50) if i % 3 else None for i in range(count)]
+    deflick = {i: i / 20 - 0.2 for i in range(count)}
+    scope = build_scope(p, base, table["over"], rendered, deflick, colors)
+    return build_state(
+        p,
+        CONFIGURED,
+        name="p",
+        frame_count=count,
+        frame=frame,
+        keyframe_frames=[10, 100],
+        table=table,
+        scope=scope,
+        **TOOLS,
+    )
+
+
+SCOPE_INFO = (
+    "(() => { const q = (s) => document.querySelector(s); const all = (s) => Array.from("
+    "document.querySelectorAll(s)); const plot = q('[data-plot]').getBoundingClientRect();"
+    " const ph = q('[data-playhead]'); const hover = q('[data-hover]');"
+    " return { plotW: plot.width, plotL: plot.left, plotT: plot.top, plotH: plot.height,"
+    " curves: all('[data-curve]').map(e => e.dataset.curve),"
+    " keys: all('[data-keyframe]').map(e => { const r = e.getBoundingClientRect();"
+    " return { frame: Number(e.dataset.keyframe), w: r.width, h: r.height }; }),"
+    " hatch: all('[data-hatch]').map(e => ({ side: e.dataset.hatch,"
+    " w: e.getBoundingClientRect().width })),"
+    " over: all('.overline').length, stripes: all('.stripes').length,"
+    " ticks: all('.scope .tick').map(e => e.textContent),"
+    " axis: all('.scope .axis').map(e => e.textContent),"
+    " playhead: ph === null ? null :"
+    " (ph.getBoundingClientRect().left + 1 - plot.left) / plot.width,"
+    " hover: hover === null ? null : { text: hover.textContent, frame: Number(hover.dataset.frame),"
+    " curves: Array.from(hover.querySelectorAll('[data-hover-curve]'))"
+    ".map(e => e.dataset.hoverCurve),"
+    " time: hover.querySelector('[data-hover-time]').textContent },"
+    " hoverLine: q('[data-hover-line]') !== null,"
+    " current: (q('.lrow[data-current=true]') || {dataset: {}}).dataset.frame,"
+    " legend: all('[data-legend]').map(e => ({ id: e.dataset.legend,"
+    " opacity: getComputedStyle(e).opacity })) }; })()"
+)
+
+
+def scope_info(app, window):
+    return js_json(app, window, SCOPE_INFO)
+
+
+def pointer(app, window, kind: str, x: float, y: float) -> None:
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    target = window.view.focusProxy() or window.view
+    point = QPoint(round(x), round(y))
+    if kind == "press":
+        QTest.mousePress(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+    elif kind == "release":
+        QTest.mouseRelease(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+    else:
+        QTest.mouseMove(target, point)
+    wait(app, 0.15)
+
+
+def scope_x(info: dict, row: int) -> tuple[float, float]:
+    """Window coordinates of the plot at frame ``row``, in the middle of the plot's height."""
+    return (
+        info["plotL"] + info["plotW"] * row / (SCOPE_COUNT - 1),
+        info["plotT"] + info["plotH"] / 2,
+    )
+
+
+def test_scope_draws_the_curves_diamonds_hatching_stripes_and_ticks():
+    app, window = open_window(scope_state(30, step6=True), (1600, 1000))
+    info = scope_info(app, window)
+    assert info["curves"] == ["raw", "target", "rendered", "deflick"]
+    assert [k["frame"] for k in info["keys"]] == [10, 100]
+    assert all(k["w"] >= 16 and k["h"] >= 16 for k in info["keys"])
+    hatch = {h["side"]: h["w"] / info["plotW"] for h in info["hatch"]}
+    assert hatch["left"] == pytest.approx(20 / (SCOPE_COUNT - 1), abs=0.003)
+    assert hatch["right"] == pytest.approx(20 / (SCOPE_COUNT - 1), abs=0.003)
+    assert info["stripes"] == 2  # rows 50-52 and 120
+    assert 5 <= len(info["ticks"]) <= 7 and info["ticks"][0] == "10:00"
+    assert info["axis"] == ["12 EV", "6", "0"]
+    assert info["playhead"] == pytest.approx(30 / (SCOPE_COUNT - 1), abs=0.003)
+    over = scope_state(30)["project"]["scope"]["over"]
+    assert over and info["over"] == 0
+    push(app, window, scope_state(30))
+    assert scope_info(app, window)["over"] == len(over)
+    assert scope_info(app, window)["curves"] == ["raw", "target", "rendered", "deflick"]
+    window.close()
+
+
+def test_scope_diamond_click_jumps_to_its_frame():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    evaluate(app, window, "document.querySelector('[data-keyframe=\"100\"]').click()")
+    wait(app, 0.3)
+    assert calls == [100]
+    window.close()
+
+
+def test_scope_click_calls_set_frame_once_with_the_frame_under_the_pointer():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    x, y = scope_x(info, 77)
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    wait(app, 0.3)
+    assert calls == [77]
+    window.close()
+
+
+def test_scope_drag_follows_live_and_calls_set_frame_only_on_release():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    x, y = scope_x(info, 40)
+    pointer(app, window, "press", x, y)
+    assert scope_info(app, window)["current"] == "40" and calls == []
+    for row in (60, 90, 120):
+        x, y = scope_x(info, row)
+        pointer(app, window, "move", x, y)
+        now = scope_info(app, window)
+        assert now["current"] == str(row)  # the log row follows
+        assert now["playhead"] == pytest.approx(row / (SCOPE_COUNT - 1), abs=0.003)
+        assert calls == []
+    pointer(app, window, "release", x, y)
+    wait(app, 0.3)
+    assert calls == [120]
+    # the dragged frame stays until the backend state for it arrives
+    assert scope_info(app, window)["current"] == "120"
+    push(app, window, scope_state(120))
+    assert scope_info(app, window)["current"] == "120"
+    window.close()
+
+
+def test_scope_legend_hides_and_shows_a_curve_and_fades_its_item():
+    app, window = open_window(scope_state(30, step6=True), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    for legend, curve in (("raw", "raw"), ("deflick", "deflick")):
+        evaluate(app, window, f"document.querySelector('[data-legend=\"{legend}\"]').click()")
+        wait(app, 0.3)
+        info = scope_info(app, window)
+        assert curve not in info["curves"] and len(info["curves"]) == 3
+        assert {e["id"]: e["opacity"] for e in info["legend"]}[legend] == "0.4"
+        evaluate(app, window, f"document.querySelector('[data-legend=\"{legend}\"]').click()")
+        wait(app, 0.3)
+        info = scope_info(app, window)
+        assert curve in info["curves"] and len(info["curves"]) == 4
+        assert {e["id"]: e["opacity"] for e in info["legend"]}[legend] == "1"
+    evaluate(app, window, "document.querySelector('[data-legend=\"keys\"]').click()")
+    evaluate(app, window, "document.querySelector('[data-legend=\"suspect\"]').click()")
+    wait(app, 0.3)
+    info = scope_info(app, window)
+    assert info["keys"] == [] and info["stripes"] == 0 and calls == []
+    window.close()
+
+
+def test_scope_hover_shows_the_line_frame_time_and_visible_values_and_leaves():
+    app, window = open_window(scope_state(30, step6=True), (1600, 1000))
+    info = scope_info(app, window)
+    assert info["hover"] is None and info["hoverLine"] is False
+    evaluate(app, window, "document.querySelector('[data-legend=\"target\"]').click()")
+    x, y = scope_x(info, 80)
+    pointer(app, window, "move", x - 3, y)
+    pointer(app, window, "move", x, y)
+    now = scope_info(app, window)
+    assert now["hoverLine"] and now["hover"]["frame"] == 80
+    assert now["hover"]["time"] == "10:40:00"
+    assert now["hover"]["curves"] == ["raw", "rendered", "deflick"]  # not the hidden one
+    assert "4.00" in now["hover"]["text"]
+    pointer(app, window, "move", 5, 5)
+    now = scope_info(app, window)
+    assert now["hover"] is None and now["hoverLine"] is False
+    window.close()
+
+
+def test_scope_with_no_folder_draws_only_the_grid_and_axis_ticks():
+    app, window = open_window(state_of(None), (1600, 1000))
+    info = scope_info(app, window)
+    assert info["axis"] == ["12 EV", "6", "0"]
+    assert info["curves"] == [] and info["keys"] == [] and info["playhead"] is None
+    assert info["stripes"] == 0 and info["over"] == 0 and info["ticks"] == []
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    x, y = info["plotL"] + info["plotW"] / 2, info["plotT"] + info["plotH"] / 2
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    evaluate(app, window, "document.querySelector('[data-legend=\"raw\"]').click()")
+    wait(app, 0.3)
+    after = scope_info(app, window)
+    assert calls == [] and after["hover"] is None
+    assert {e["id"]: e["opacity"] for e in after["legend"]}["raw"] == "1"
+    window.close()

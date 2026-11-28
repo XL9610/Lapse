@@ -925,10 +925,13 @@ body {
   gap: 6px;
 }
 
-.legend span {
+.legend .lbl {
   padding: 3px 6px;
+  border: none;
   border-radius: 4px;
-  cursor: default;
+  background: transparent;
+  cursor: pointer;
+  text-transform: uppercase;
 }
 
 .legend i {
@@ -990,6 +993,146 @@ body {
   height: 12px;
   border-radius: 2px;
   background: #131915;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.scope .stripes {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 3px;
+  background: repeating-linear-gradient(135deg, #ff7d52 0 3px, rgba(255, 125, 82, 0.25) 3px 6px);
+}
+
+.scope .curves {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.scope .hatch {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(135deg, rgba(125, 255, 176, 0.14) 0 2px, transparent 2px 6px);
+}
+
+.scope .keymark {
+  position: absolute;
+  top: -10px;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  z-index: 3;
+}
+
+.scope .keymark span {
+  width: 7px;
+  height: 7px;
+  background: #e6ffee;
+  transform: rotate(45deg);
+}
+
+.scope .overline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(255, 184, 77, 0.8);
+  pointer-events: none;
+}
+
+.scope .playhead {
+  position: absolute;
+  top: -4px;
+  bottom: -20px;
+  width: 2px;
+  margin-left: -1px;
+  background: #ffb84d;
+  box-shadow: 0 0 6px rgba(255, 184, 77, 0.7);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.scope .hoverline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(125, 255, 176, 0.5);
+  pointer-events: none;
+}
+
+.scope .hovertip {
+  position: absolute;
+  top: 2px;
+  margin-left: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: rgba(10, 13, 11, 0.88);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 12px;
+  color: #8fb09b;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.scope .hovertip.flip {
+  margin-left: 0;
+  transform: translateX(calc(-100% - 6px));
+}
+
+.scope .hovertip .hf {
+  color: #e6ffee;
+}
+
+.scope .hovertip .hv {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scope .hovertip .hv i {
+  width: 8px;
+  height: 2px;
+}
+
+.scope .tick {
+  position: absolute;
+  bottom: 7px;
+  transform: translateX(-50%);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--data-dim);
+  pointer-events: none;
+}
+
+.scope .seek {
+  position: absolute;
+  left: 44px;
+  right: 14px;
+  top: 0;
+  bottom: 26px;
+  cursor: crosshair;
+  touch-action: none;
+  z-index: 2;
 }
 
 /* footer */

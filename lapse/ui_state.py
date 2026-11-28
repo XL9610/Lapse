@@ -74,6 +74,17 @@ finished, SEQ-R7), `inside[i]` whether row i is in the clip range and `over` the
 score is over the threshold (the `flagged` rule of the advice). A cell with no value is None, shown
 as "·". Rows come from `build_table`, which `Session` calls with what it read from disk, once per
 input change, never per push.
+
+The curve screen (UI-R4): `project.scope` is built by `build_scope`, column-major like the table,
+with one entry per cached frame in table order (index i matches `table.frames[i]`): `raw` (the
+table's brightness), `target` (brightness plus correction, the smoothed target), `rendered` and
+`deflick` (EV values, None where missing or not finite; `deflick` is None for every frame unless
+step 6 is done and not stale), `color` (`[r, g, b]` or None without a browse image) and `time` (the
+ISO capture time or None). `target_dashed` is true while the level switch is off,
+`rendered_dashed` while step 5 is stale, `over` the rows over the deflicker threshold (only while
+step 6 has not run) and `suspect` the rows flagged 乱帧? or 断档. With no project or before step 1
+wrote its cache every list is empty. `Session` measures the colours and the deflickered brightness
+once, in the background task of the rendered brightness, and `build_scope` only arranges them.
 """
 
 import copy
@@ -579,6 +590,67 @@ def build_table(
     return table
 
 
+def _ev(value: float | None) -> float | None:
+    return None if value is None or not math.isfinite(value) else round(float(value), 4)
+
+
+def _empty_scope() -> dict[str, Any]:
+    return {
+        "raw": [],
+        "target": [],
+        "rendered": [],
+        "deflick": [],
+        "color": [],
+        "time": [],
+        "target_dashed": False,
+        "rendered_dashed": False,
+        "over": [],
+        "suspect": [],
+    }
+
+
+def build_scope(
+    project: Project | None,
+    base: TableBase | None,
+    over: Sequence[int] = (),
+    rendered: Mapping[int, float] | None = None,
+    deflick: Mapping[int, float] | None = None,
+    colors: Sequence[Sequence[int] | None] | None = None,
+) -> dict[str, Any]:
+    """The `project.scope` value (UI-R4). `over` are the table's over-threshold rows, `rendered`
+    and `deflick` the brightness by absolute frame number, `colors` one average colour (or None)
+    per row."""
+    scope = _empty_scope()
+    if project is None or base is None or not base.frames:
+        return scope
+    workflow = project.workflow
+    rendered = rendered or {}
+    shown = (
+        deflick
+        if deflick and workflow.status(6) is Status.DONE and not workflow.is_stale(6)
+        else {}
+    )
+    for i, frame in enumerate(base.frames):
+        lum, corr = base.lum[i], base.corr[i]
+        both = lum is not None and corr is not None
+        color = None if colors is None or i >= len(colors) else colors[i]
+        when = base.times[i]
+        scope["raw"].append(_ev(lum))
+        scope["target"].append(_ev(lum + corr) if both else None)
+        scope["rendered"].append(_ev(rendered.get(frame)))
+        scope["deflick"].append(_ev(shown.get(frame)))
+        scope["color"].append(None if color is None else [int(c) for c in color])
+        scope["time"].append(None if when is None else when.isoformat())
+    scope["target_dashed"] = not project.level.enabled
+    scope["rendered_dashed"] = workflow.is_stale(5)
+    if workflow.status(6) is not Status.DONE:
+        scope["over"] = list(over)
+    scope["suspect"] = [
+        i for i, marks in enumerate(base.marks) if "乱帧?" in marks or "断档" in marks
+    ]
+    return scope
+
+
 def build_state(
     project: Project | None,
     lightcraft: LightCraftConfig,
@@ -595,6 +667,7 @@ def build_state(
     frame: int = 0,
     keyframe_frames: Sequence[int] | None = None,
     table: Mapping[str, Any] | None = None,
+    scope: Mapping[str, Any] | None = None,
     lightcraft_version: str | None = None,
     ffmpeg: bool = False,
 ) -> dict[str, Any]:
@@ -611,7 +684,8 @@ def build_state(
     of the keyframes, None when unknown (no markers are drawn).
     `frame_numbers` are their absolute frame numbers (the `position` column of `frames.csv`), the
     same length and order; without them (or with another length) there is no advice.
-    `table` is a `build_table` result; without it the table is empty.
+    `table` is a `build_table` result and `scope` a `build_scope` result; without them they are
+    empty.
     `lightcraft_version` and `ffmpeg` are what the top bar lamps show.
     """
     workflow = Workflow() if project is None else project.workflow
@@ -708,6 +782,7 @@ def build_state(
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
             "table": _empty_table() if table is None else table,
+            "scope": _empty_scope() if scope is None else scope,
         }
     return {
         "project": info,

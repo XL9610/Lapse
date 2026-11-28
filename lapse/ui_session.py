@@ -44,6 +44,12 @@ when a project opens or a task ends. The rendered brightness of each frame (`ren
 preview brightness, step 5 done) is measured in the same task as the scores, once, never while a
 state is built. The built table is cached and dropped only when one of its inputs changes (scores,
 settings), so `set_frame` and a state push read no file.
+
+The curve screen (UI-R4): `colors_job` reads each cached frame's browse image once (downscaled to
+one pixel, one image at a time) and `deflick_job` measures the brightness of the preview with its
+stored LUT applied (step 6 done and not stale). Both run in the same task as the rendered
+brightness (`colors_fn`, `deflick_fn`), are kept in `Session` and dropped with it, and
+`build_scope` arranges them into `project.scope` once per input change; no footage or RAW decode.
 """
 
 import copy
@@ -56,13 +62,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from PIL import Image
+
 from lapse import guard, lock, recent
 from lapse.core.frames import FrameMeta, camera_exposure, list_arw, load_folder, read_tags
 from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project, from_dict
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
+from lapse.core.visual import apply_lut, mean_log_brightness
 from lapse.core.workflow import Change, Status
+from lapse.deflicker import load_lut
 from lapse.export import FfmpegNotFoundError, find_ffmpeg
 from lapse.guard import init
 from lapse.headless import RunCancelledError, RunOptions, check_options, check_ready, run_headless
@@ -75,8 +86,16 @@ from lapse.lightcraft import (
 from lapse.preview import preview_curve, score_previews
 from lapse.project import PROJECT_FILE, create, open_project, save
 from lapse.recent import save as save_recent
+from lapse.sequence_cache import BROWSE_DIR
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
-from lapse.ui_state import HEADLESS_STEPS, STEP_NAMES, TableBase, build_state, build_table
+from lapse.ui_state import (
+    HEADLESS_STEPS,
+    STEP_NAMES,
+    TableBase,
+    build_scope,
+    build_state,
+    build_table,
+)
 
 OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
@@ -172,6 +191,35 @@ def rendered_job(project_dir: Path, files: list[str]) -> list[float]:
     """The preview brightness of each of ``files`` (NaN for a missing or undecodable preview)."""
     frames = [FrameResult(i, name, 0.0, 0.0, {}, False) for i, name in enumerate(files)]
     return [float(v) for v in preview_curve(project_dir, frames)]
+
+
+def colors_job(project_dir: Path, files: list[str]) -> list[tuple[int, int, int] | None]:
+    """The average colour of each file's browse image (None when missing or undecodable)."""
+    colors: list[tuple[int, int, int] | None] = []
+    for name in files:
+        path = project_dir / BROWSE_DIR / f"{Path(name).stem}.jpg"
+        try:
+            with Image.open(fp=path) as image:
+                image.draft("RGB", (64, 64))
+                r, g, b = image.convert("RGB").resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+            colors.append((r, g, b))
+        except (OSError, ValueError):
+            colors.append(None)
+    return colors
+
+
+def deflick_job(project_dir: Path, files: list[str], positions: list[int]) -> list[float]:
+    """The brightness of each preview with its stored LUT applied (NaN when either is missing)."""
+    values = []
+    for name, position in zip(files, positions, strict=True):
+        try:
+            with Image.open(fp=project_dir / "preview" / f"{Path(name).stem}.jpg") as image:
+                rgb = np.asarray(image.convert("RGB"), np.uint8)
+            lut = load_lut(project_dir / "deflicker", position)
+            values.append(float(mean_log_brightness(apply_lut(rgb, lut))))
+        except (OSError, ValueError):
+            values.append(math.nan)
+    return values
 
 
 def _csv_rows(path: Path) -> list[dict[str, str]] | None:
@@ -291,12 +339,19 @@ class Session:
         lightcraft: Callable[[], LightCraftConfig] = lightcraft_config,
         score_fn: Callable[[Path, list[str], int], list[float] | None] = score_job,
         rendered_fn: Callable[[Path, list[str]], list[float]] = rendered_job,
+        colors_fn: Callable[[Path, list[str]], list] = colors_job,
+        deflick_fn: Callable[[Path, list[str], list[int]], list[float]] = deflick_job,
     ) -> None:
         self.scheduler = scheduler
         self.score_fn = score_fn
         self.rendered_fn = rendered_fn
+        self.colors_fn = colors_fn
+        self.deflick_fn = deflick_fn
         self.scores: list[float] | None = None
         self.rendered: dict[int, float] | None = None
+        self.colors: list | None = None
+        self.deflick: dict[int, float] | None = None
+        self._scope: dict[str, Any] | None = None
         self._base: TableBase | None = None
         self._table: dict[str, Any] | None = None
         self.frame_numbers: list[int] | None = None
@@ -495,7 +550,8 @@ class Session:
         self._run_id += 1
         self._score_id += 1
         self.scores = self.frame_numbers = self.rendered = None
-        self._base = self._table = None
+        self.colors = self.deflick = None
+        self._base = self._table = self._scope = None
         if self.project_dir is not None:
             lock.release(self.project_dir)
         self.project = self.project_dir = None
@@ -510,39 +566,53 @@ class Session:
             self._base = read_table(self.project_dir, self.project)
 
     def _refresh_scores(self) -> None:
-        """Compute the scores for the advice (VIS-R4) and the rendered brightness of the table;
-        a result for an older request is dropped."""
+        """Compute the scores for the advice (VIS-R4), the rendered brightness of the table, and the
+        colours and deflickered brightness of the curve screen; a result for an older request is
+        dropped."""
         self._score_id += 1
-        self.scores = self.frame_numbers = self.rendered = None
+        self.scores = self.frame_numbers = self.rendered = self.colors = self.deflick = None
         self._table = None
         project, project_dir = self.project, self.project_dir
-        if project is None or project_dir is None or project.workflow.status(5) is not Status.DONE:
+        if project is None or project_dir is None:
             return
-        if not project.footage.is_dir():
+        files = None if self._base is None else list(self._base.files)
+        names = rows = None
+        if project.workflow.status(5) is Status.DONE and project.footage.is_dir():
+            rows = frames_rows(project_dir)
+        if rows is not None:
+            names, numbers = rows
+            first, last = project.clip_range or (0, None)
+            if last is not None and len(names) != last - first + 1:
+                names = None
+            else:
+                self.frame_numbers = numbers
+        if files is None and names is None:
             return
-        rows = frames_rows(project_dir)
-        if rows is None:
-            return
-        names, self.frame_numbers = rows
-        first, last = project.clip_range or (0, None)
-        if last is not None and len(names) != last - first + 1:
-            return
+        workflow = project.workflow
+        deflicked = workflow.status(6) is Status.DONE and not workflow.is_stale(6)
         radius = project.deflicker.radius
         score_id = self._score_id
         numbers = self.frame_numbers
 
-        def measure() -> tuple[list[float] | None, dict[int, float]]:
+        def measure() -> tuple:
+            colors = None if files is None else self.colors_fn(project_dir, files)
+            if names is None:
+                return None, None, colors, None
             brightness = self.rendered_fn(project_dir, names)
             found = {n: v for n, v in zip(numbers, brightness, strict=True) if math.isfinite(v)}
-            return self.score_fn(project_dir, names, radius), found
+            deflick = None
+            if deflicked:
+                values = self.deflick_fn(project_dir, names, numbers)
+                deflick = {n: v for n, v in zip(numbers, values, strict=True) if math.isfinite(v)}
+            return self.score_fn(project_dir, names, radius), found, colors, deflick
 
         if self.scheduler is None:
-            self.scores, self.rendered = measure()
+            self.scores, self.rendered, self.colors, self.deflick = measure()
             return
 
-        def commit(result: tuple[list[float] | None, dict[int, float]]) -> None:
+        def commit(result: tuple) -> None:
             if score_id == self._score_id:
-                self.scores, self.rendered = result
+                self.scores, self.rendered, self.colors, self.deflick = result
                 self._table = None
                 if self.on_change is not None:
                     self.on_change()
@@ -674,6 +744,7 @@ class Session:
         progress = (
             {} if self.running is None or self.percent is None else {self.running: self.percent}
         )
+        table = self._table_state()
         return build_state(
             self.project,
             lightcraft,
@@ -687,7 +758,9 @@ class Session:
             scores=self.scores,
             frame_numbers=self.frame_numbers,
             frame=self.frame,
-            table=self._table_state(),
+            keyframe_frames=self._keyframe_frames(),
+            table=table,
+            scope=self._scope_state(table),
             lightcraft_version=EXPECTED_VERSION if lightcraft.configured else None,
             ffmpeg=_ffmpeg_found(),
         )
@@ -695,8 +768,22 @@ class Session:
     def _table_state(self) -> dict[str, Any]:
         """The cached table; built again only after `_table` was dropped by an input change."""
         if self._table is None:
+            self._scope = None
             threshold = 0.0 if self.project is None else self.project.deflicker.threshold
             self._table = build_table(
                 self._base, self.rendered, self.scores, self.frame_numbers, threshold
             )
         return self._table
+
+    def _scope_state(self, table: dict[str, Any]) -> dict[str, Any]:
+        """The cached curve screen value; built again together with the table."""
+        if self._scope is None:
+            self._scope = build_scope(
+                self.project, self._base, table["over"], self.rendered, self.deflick, self.colors
+            )
+        return self._scope
+
+    def _keyframe_frames(self) -> list[int]:
+        if self._base is None:
+            return []
+        return [frame for frame, key in zip(self._base.frames, self._base.key, strict=True) if key]
