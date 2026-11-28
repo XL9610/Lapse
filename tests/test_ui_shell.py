@@ -224,19 +224,22 @@ def test_no_project_draws_every_section_dark_and_without_data():
         "Array.from(document.querySelectorAll('[data-transport], [data-source]')).map(e =>"
         " [e.dataset.transport || e.dataset.source, e.getAttribute('aria-disabled')])",
     )
-    assert [d[0] for d in disabled] == [
-        "previous",
-        "play",
-        "next",
-        "fps-24",
-        "fps-25",
-        "fps-30",
-        "add_key",
-        "remove_key",
-        "browse",
-        "visual",
-        "deflick",
-    ]
+    # the source keys sit in the monitor label row, before the transport in the page
+    assert sorted(d[0] for d in disabled) == sorted(
+        [
+            "previous",
+            "play",
+            "next",
+            "fps-24",
+            "fps-25",
+            "fps-30",
+            "add_key",
+            "remove_key",
+            "browse",
+            "visual",
+            "deflick",
+        ]
+    )
     assert {d[1] for d in disabled} == {"true"}
     keys = key_state(app, window)
     assert keys[0]["pressed"] == "true"
