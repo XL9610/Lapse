@@ -7,10 +7,35 @@ from PIL import Image
 
 from lapse import guard
 from lapse.core.look import apply_look, linear_to_srgb8, wb_lock_gains
-from lapse.core.meter import _resize_linear, decode_frame, lum_ev
+from lapse.core.meter import _resize_linear, decode_frame, meter_lum_grid
 
 BROWSE_MAX_SIDE = 1600
 BROWSE_QUALITY = 88
+
+
+def make_browse_grid(
+    path, target, locked_wb, decoder=decode_frame, write_image=True
+) -> tuple[float, np.ndarray | None]:
+    """`make_browse` that also returns the frame's metering grid (SEQ-R9), from the same decode.
+
+    The grid is None when the decode failed. With ``write_image`` false only the metering is
+    done and ``target`` is left alone.
+    """
+    try:
+        lin, frame_wb = decoder(path)
+        lum, grid = meter_lum_grid(lin)
+        if write_image:
+            small = _resize_linear(lin, BROWSE_MAX_SIDE)
+            rgb8 = linear_to_srgb8(apply_look(small, wb_lock_gains(locked_wb, frame_wb)))
+    except Exception:
+        return float("nan"), None
+    if write_image:
+        target = Path(target)
+        guard.make_dir(target.parent, parents=True, exist_ok=True)
+        guard.save_image(
+            Image.fromarray(np.ascontiguousarray(rgb8), "RGB"), target, quality=BROWSE_QUALITY
+        )
+    return lum, grid
 
 
 def make_browse(path, target, locked_wb, decoder=decode_frame) -> float:
@@ -19,16 +44,4 @@ def make_browse(path, target, locked_wb, decoder=decode_frame) -> float:
     Decodes once. A decode failure gives NaN and writes nothing; never raises, except for the
     guard's refusals.
     """
-    try:
-        lin, frame_wb = decoder(path)
-        lum = lum_ev(lin)
-        small = _resize_linear(lin, BROWSE_MAX_SIDE)
-        rgb8 = linear_to_srgb8(apply_look(small, wb_lock_gains(locked_wb, frame_wb)))
-    except Exception:
-        return float("nan")
-    target = Path(target)
-    guard.make_dir(target.parent, parents=True, exist_ok=True)
-    guard.save_image(
-        Image.fromarray(np.ascontiguousarray(rgb8), "RGB"), target, quality=BROWSE_QUALITY
-    )
-    return lum
+    return make_browse_grid(path, target, locked_wb, decoder)[0]

@@ -9,10 +9,16 @@ never changed in place, because a re-run would apply the LUT twice. The stored e
 landscape preset; the MP4 is portrait (width and height swapped) when the first rendered frame is
 taller than wide (EXP-R4), and the LUT frames keep the rendered frames' pixel size.
 
-On an existing project the stored clip range, level, curve and export settings are kept; only the
-options given on the command line change them, and they are saved back. A new project gets the
-`Project` defaults (level 100, curve linear, 1080p, 30 fps, CRF 18, lightcraft). `__main__`
-prints every line as UTF-8.
+On an existing project the stored clip range, level, curve, reference region and export settings
+are kept; only the options given on the command line change them, and they are saved back. A new
+project gets the `Project` defaults (level 100, curve linear, 1080p, 30 fps, CRF 18,
+lightcraft). `__main__` prints every line as UTF-8.
+
+Reference region (SEQ-R9): `RunOptions.region` sets (aligned to the metering grid), clears
+(`"none"`) or keeps the project's region. It is applied while the sequence is loaded, so every
+step sees the same `lum` (`sequence_cache.effective_lum`); a region without a usable grid stops
+the run with `NeedsRemeter` (step failure) before the project is saved, and `RunOptions.remeter`
+(`--remeter`) decodes the frames that lack a grid row again.
 
 Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
 steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
@@ -56,6 +62,7 @@ from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import PROJECT_FILE, create, ensure_base, open_project, save
 from lapse.render import build_frames, render_export_frames, render_preview, write_frames_csv
+from lapse.sequence_cache import effective_lum, set_region
 from lapse.step1 import run_step1
 
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
@@ -68,6 +75,8 @@ class RunOptions:
 
     `None` in `clip_range`, `level`, `curve`, `resolution`, `fps`, `crf` or `engine` keeps the
     stored value; `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
+    `region` is the normalised box x0,y0,x1,y1 (SEQ-R9), the text `"none"` to clear the stored one,
+    or `None` to keep it. `remeter` decodes again the frames that have no metering grid row.
     """
 
     footage: Path
@@ -83,6 +92,8 @@ class RunOptions:
     engine: str | None = None
     from_step: int = 1
     to_step: int = 7
+    region: tuple[float, float, float, float] | str | None = None
+    remeter: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,6 +119,7 @@ class RunResult:
     top_before: Top | None = None
     top_after: Top | None = None
     output: Path | None = None
+    region: tuple[float, float, float, float] | None = None
 
 
 class StepFailed(Exception):
@@ -155,6 +167,7 @@ def check_options(options: RunOptions) -> None:
         ("--range", options.clip_range, 1),
         ("--level", options.level, 4),
         ("--curve", options.curve, 4),
+        ("--region", options.region, 4),
         ("--resolution", options.resolution, 7),
         ("--fps", options.fps, 7),
         ("--crf", options.crf, 7),
@@ -194,7 +207,7 @@ def project_status(project: Project) -> dict[str, Any]:
         "clip_range": list(project.clip_range) if project.clip_range else None,
         "keyframes": sorted(project.keyframes),
         "output": project.export.output,
-    }
+    } | ({"region": list(project.region)} if project.region else {})
 
 
 def check_ready(options: RunOptions) -> None:
@@ -221,7 +234,7 @@ def first_blocking_step(
 ) -> NotReady | None:
     """The `NotReady` for the first step before `from_step` that is stale or not done, else None.
 
-    The one prerequisite check of `run --from` (`check_ready`) and of the UI's step cards.
+    The one prerequisite check of `run --from` (`check_ready`).
     """
     for step in range(1, from_step):
         if step == 6 and deflicker == "off":
@@ -304,12 +317,23 @@ class _Run:
             decoder=self.decoder,
             cancelled=self.cancelled,
             on_info=check_found,
+            remeter=o.remeter,
         )
         if result.cancelled:
             raise RunCancelled("cancelled while metering")
         self.metas = result.loaded.frames
         self.names = [m.path.name for m in self.metas]
-        self.lum = [result.metered.lum.get(i, math.nan) for i in range(len(self.metas))]
+        whole = [result.metered.lum.get(i, math.nan) for i in range(len(self.metas))]
+        region = self.project.region
+        if o.region == "none":
+            region = None
+        elif o.region is not None:
+            region = set_region(self.folder, o.region)
+        self.lum = effective_lum(self.folder, self.metas, whole, region)
+        if o.region is not None:
+            self.project.workflow.adopt_unrecorded(Change.REGION, self.project.region)
+            self.project.region = region
+            self.project.workflow.set_input(Change.REGION, region)
         self.exposure = [m.camera_ev for m in self.metas]
         gaps, stray, suggested = result.gaps, result.stray, result.suggested
         assert suggested is not None
@@ -429,6 +453,7 @@ class _Run:
         if o.curve is not None:
             project.curve = o.curve
         project.workflow.set_input(Change.CURVE, project.curve)
+        project.workflow.set_input(Change.REGION, project.region)
         self.frames = build_frames(
             self.folder, project, self.names, self.lum, self.exposure, runner=self.runner
         )
@@ -534,6 +559,8 @@ def summary_lines(result: RunResult) -> list[str]:
     if result.frame_count is not None:
         lines.append(f"帧数: {result.frame_count}")
     lines.append(f"剪辑范围: {_range_text(result.clip_range)}")
+    if result.region is not None:
+        lines.append(f"参考区域: {','.join(f'{v:.4g}' for v in result.region)}")
     if result.keyframes is not None:
         lines.append(f"关键帧: {len(result.keyframes)} 个 ({', '.join(result.keyframes)})")
     if result.level_min is not None and result.level_max is not None:
@@ -563,6 +590,8 @@ def summary_event(result: RunResult) -> dict[str, Any]:
         top = getattr(result, key)
         event[key] = None if top is None else {"score": top.score, "frame": top.frame}
     event["output"] = None if result.output is None else str(result.output)
+    if result.region is not None:
+        event["region"] = list(result.region)
     event["elapsed"] = result.elapsed
     return event
 
@@ -655,6 +684,7 @@ def run_headless(
         top_before=None if before is None else _top(before, state.frames),
         top_after=None if after is None else _top(after, state.frames),
         output=options.output if options.to_step == 7 else None,
+        region=project.region,
     )
     if emit:
         emit(summary_event(result))

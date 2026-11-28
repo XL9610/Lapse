@@ -38,6 +38,7 @@ class Rig:
 
     def __init__(self, footage):
         self.footage = footage
+        self.project_in_lapse = False
         self.calls = []
         self.catalog = {}
         self.gradings = {}
@@ -139,7 +140,15 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "run_headless", run_with_stand_ins)
     before = listing(footage)
     yield stand_in
-    assert listing(footage) == before
+    if stand_in.project_in_lapse:
+        before, after = outside_lapse(before), outside_lapse(listing(footage))
+    else:
+        after = listing(footage)
+    assert after == before
+
+
+def outside_lapse(files):
+    return {name: value for name, value in files.items() if not name.startswith(".lapse/")}
 
 
 def go(rig, tmp_path, *extra, project=None, output=None):
@@ -260,6 +269,22 @@ def test_order_range_and_frame_count(rig, tmp_path, capsys):
     assert probe_frames(tmp_path / "out" / "x.mp4") == 30 < FOLDER_FRAMES
     assert "杂散帧 6 帧" in marks[1]
     assert listing(rig.footage) == before
+
+
+def test_project_in_footage_lapse_changes_nothing_else(rig, tmp_path):
+    def stamped(folder):
+        return {
+            p.relative_to(folder).as_posix(): (p.stat().st_mtime_ns, p.stat().st_size)
+            for p in sorted(folder.rglob("*"))
+            if p.is_file() and not p.relative_to(folder).as_posix().startswith(".lapse/")
+        }
+
+    rig.project_in_lapse = True
+    before, contents = stamped(rig.footage), outside_lapse(listing(rig.footage))
+    assert go(rig, tmp_path, project=rig.footage / ".lapse") == 0
+    assert (rig.footage / ".lapse" / "project.json").is_file()
+    assert stamped(rig.footage) == before
+    assert outside_lapse(listing(rig.footage)) == contents
 
 
 def test_explicit_range(rig, tmp_path, capsys):
@@ -1195,3 +1220,311 @@ def test_tr_ac13_compares_the_preview_frames_each_run_rendered(
     assert len(rig.calls_of("render")[before:]) == 2 * len(targets)
     assert set(seen["直线"]) == set(seen["平滑"]) == targets
     assert any(seen["直线"][n] != seen["平滑"][n] for n in targets)
+
+
+# SEQ-R9 reference region (SEQ-AC17 CLI, SEQ-AC19 recipe)
+
+
+def _two_tone(rig):
+    """A decoder whose top half is bright and bottom half dark, and the file names it decoded."""
+    rig.decodes = []
+
+    def decoder(path):
+        rig.decodes.append(Path(path).name)
+        index = int(Path(path).stem[3:])
+        lin = np.full((96, 128, 3), 0.02 + 0.001 * (index % 3), np.float32)
+        lin[:48] = 0.3 + 0.01 * (index % 5)
+        return lin, [2.0, 1.0, 1.5, 1.0]
+
+    rig.decoder = decoder
+
+
+def _frames_lum(tmp_path):
+    import csv
+
+    with (tmp_path / "proj" / "frames.csv").open(encoding="utf-8", newline="") as f:
+        return [float(row["lum"]) for row in csv.DictReader(f)]
+
+
+def test_region_option_is_stored_kept_cleared_and_changes_lum(rig, tmp_path):
+    _two_tone(rig)
+    assert go(rig, tmp_path, "--to", "4") == 0
+    original = _frames_lum(tmp_path)
+    assert load_project(tmp_path).region is None and len(rig.decodes) == FOLDER_FRAMES
+    assert go(rig, tmp_path, "--to", "4", "--region", "0.01,0.0,1.0,0.5") == 0
+    project = load_project(tmp_path)
+    assert project.region == (0.0, 0.0, 1.0, 0.5)
+    top = _frames_lum(tmp_path)
+    assert all(a > b + 1 for a, b in zip(top, original, strict=True))
+    assert project.workflow.inputs[Change.REGION] == (0.0, 0.0, 1.0, 0.5)
+    assert go(rig, tmp_path, "--to", "4") == 0
+    assert load_project(tmp_path).region == (0.0, 0.0, 1.0, 0.5)
+    assert _frames_lum(tmp_path) == top
+    assert go(rig, tmp_path, "--to", "4", "--region", "none") == 0
+    assert load_project(tmp_path).region is None
+    assert _frames_lum(tmp_path) == original
+    assert len(rig.decodes) == FOLDER_FRAMES
+
+
+def test_region_change_makes_steps_4_to_6_stale(rig, tmp_path):
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,1,0.5") == 0
+    workflow = load_project(tmp_path).workflow
+    assert workflow.status(5) is Status.DONE and workflow.stale_causes(5) == [Change.REGION]
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--region", "none") == 0
+    assert not load_project(tmp_path).workflow.stale_causes(5)
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--region", "0,0,1,0.5") == 0
+    assert load_project(tmp_path).workflow.stale_causes(5) == [Change.REGION]
+    # a run from step 1 over a stale project rebuilds step 5 and 6 with the region lum
+    assert go(rig, tmp_path, "--region", "0,0,1,0.5", "--deflicker", "on") == 0
+    assert not load_project(tmp_path).workflow.stale_steps()
+
+
+@pytest.mark.parametrize("value", ["0.1,0.2,0.3", "0,0,1.5,1", "a,b,c,d", "1,1,0,0"])
+def test_region_option_rejects_bad_values_and_writes_nothing(rig, tmp_path, capsys, value):
+    with pytest.raises(SystemExit) as stop:
+        go(rig, tmp_path, "--region", value)
+    assert stop.value.code == 2
+    assert "--region" in capsys.readouterr().err
+    assert not (tmp_path / "proj").exists()
+
+
+def test_region_option_checks_the_cell_count_only_after_the_orientation_is_known():
+    from lapse.__main__ import _region
+    from lapse.core.meter import align_region
+
+    box = "0,0.02,1,0.07"  # one cell high in a 32-row grid, two in a 48-row grid
+    assert _region(box) == (0.0, 0.02, 1.0, 0.07)
+    with pytest.raises(ValueError):
+        align_region((0.0, 0.02, 1.0, 0.07), 32, 48)
+    assert align_region((0.0, 0.02, 1.0, 0.07), 48, 32)[3] == 3 / 48
+
+
+def test_too_small_region_on_an_existing_project_is_refused_and_changes_nothing(
+    rig, tmp_path, capsys
+):
+    _two_tone(rig)
+    assert go(rig, tmp_path, "--to", "4") == 0
+    saved = (tmp_path / "proj" / "project.json").read_bytes()
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01") == 1
+    assert "不足 2 x 2 个格子" in capsys.readouterr().err
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01", "--json") == 1
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "不足 2 x 2 个格子" in event["message"]
+    assert (tmp_path / "proj" / "project.json").read_bytes() == saved
+    assert load_project(tmp_path).region is None
+
+
+def test_region_two_rows_high_is_accepted_on_portrait_footage_only(rig, tmp_path, capsys):
+    box = "0,0.02,1,0.07"  # 2 rows of a 48-row portrait grid, 1 row of a 32-row landscape grid
+
+    def shape(height, width):
+        def decoder(path):
+            return np.full((height, width, 3), 0.2, np.float32), [2.0, 1.0, 1.5, 1.0]
+
+        rig.decoder = decoder
+
+    shape(96, 128)
+    assert go(rig, tmp_path, "--to", "4") == 0
+    saved = (tmp_path / "proj" / "project.json").read_bytes()
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--to", "4", "--region", box) == 1
+    assert "不足 2 x 2 个格子" in capsys.readouterr().err
+    assert (tmp_path / "proj" / "project.json").read_bytes() == saved
+
+    portrait = tmp_path / "portrait"
+    portrait.mkdir()
+    shape(128, 96)
+    assert go(rig, portrait, "--to", "4", "--region", box) == 0
+    assert load_project(portrait).region == (0.0, 1 / 48, 1.0, 3 / 48)
+
+
+def test_region_option_is_refused_outside_step_4(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--region", "0,0,1,0.5", "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and event["step"] == 4 and "--region" in event["message"]
+
+
+def test_region_status_line_is_shown_only_with_a_region(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--to", "4") == 0
+    assert "参考区域" not in capsys.readouterr().out
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,1,0.5") == 0
+    assert "参考区域: 0,0,1,0.5" in capsys.readouterr().out
+
+
+def _old_project(rig, tmp_path):
+    """A project metered before the grid existed: cache and browse images, no grid file."""
+    _two_tone(rig)
+    assert go(rig, tmp_path, "--to", "4") == 0
+    guard.reset()
+    (tmp_path / "proj" / "cache" / "meter_grid.npy").unlink()
+    rig.decodes.clear()
+
+
+def test_region_on_an_old_project_needs_remeter_and_changes_nothing(rig, tmp_path, capsys):
+    _old_project(rig, tmp_path)
+    saved = (tmp_path / "proj" / "project.json").read_bytes()
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,1,0.5") == 1
+    err = capsys.readouterr().err
+    assert "需要先重新测光" in err and "--remeter" in err
+    assert (tmp_path / "proj" / "project.json").read_bytes() == saved
+    assert rig.decodes == [] and not (tmp_path / "proj" / "cache" / "meter_grid.npy").exists()
+    # the same without a region decodes nothing and still works (reopening never decodes)
+    assert go(rig, tmp_path, "--to", "4") == 0 and rig.decodes == []
+
+
+def test_stored_region_without_a_grid_fails_and_never_uses_whole_frame_lum(rig, tmp_path, capsys):
+    _two_tone(rig)
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,1,0.5") == 0
+    guard.reset()
+    (tmp_path / "proj" / "cache" / "meter_grid.npy").unlink()
+    capsys.readouterr()
+    top = _frames_lum(tmp_path)
+    assert go(rig, tmp_path, "--to", "4") == 1
+    assert "需要先重新测光" in capsys.readouterr().err
+    assert _frames_lum(tmp_path) == top
+
+
+def test_remeter_decodes_each_frame_once_then_nothing(rig, tmp_path):
+    _old_project(rig, tmp_path)
+    original = _frames_lum(tmp_path)
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,1,0.5", "--remeter") == 0
+    assert sorted(rig.decodes) == [f"DSC{i:04d}.ARW" for i in range(FOLDER_FRAMES)]
+    assert load_project(tmp_path).region == (0.0, 0.0, 1.0, 0.5)
+    rig.decodes.clear()
+    assert go(rig, tmp_path, "--to", "4", "--remeter") == 0
+    assert go(rig, tmp_path, "--to", "4", "--region", "none") == 0
+    assert rig.decodes == [] and _frames_lum(tmp_path) == original
+
+
+def _region_recipe_rig(rig, tmp_path, monkeypatch, stored, level="100"):
+    """A project with steps 1 to 6 done and region `stored`; the recipe's runs go through the
+    stand-ins and `runs` collects each run's region option."""
+    _two_tone(rig)
+    extra = () if stored is None else ("--region", ",".join(str(v) for v in stored))
+    assert go(rig, tmp_path, "--level", level, "--deflicker", "on", *extra) == 0
+    review = _review_module()
+    monkeypatch.setattr(review.tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    monkeypatch.setenv("LAPSE_FOOTAGE_FUJI_SUNSET", str(rig.footage))
+    real = headless.run_headless
+    runs = []
+
+    def staged(options, **kwargs):
+        runs.append(options)
+        return real(options, reader=rig.reader, decoder=rig.decoder, runner=rig, **kwargs)
+
+    monkeypatch.setattr(headless, "run_headless", staged)
+    return review, runs
+
+
+SKY = (0.25, 0.0, 0.75, 0.5)
+
+
+@pytest.mark.parametrize("stored", [None, SKY])
+def test_seq_ac19_leaves_the_project_matching_its_files(rig, tmp_path, monkeypatch, capsys, stored):
+    review, runs = _region_recipe_rig(rig, tmp_path, monkeypatch, stored)
+    capsys.readouterr()
+    review.seq_ac19(project=tmp_path / "proj", region=SKY)
+    expected = ["none", SKY] if stored is not None else [SKY, "none"]
+    assert [r.region for r in runs] == expected
+    assert all(r.level is None and r.remeter and (r.from_step, r.to_step) == (4, 5) for r in runs)
+    project, stale = _stale_after(tmp_path)
+    assert project.region == stored and project.level.enabled
+    assert project.workflow.inputs[Change.REGION] == stored
+    assert not project.workflow.stale_causes(4) and not project.workflow.stale_causes(5)
+    assert project.workflow.is_stale(6)
+    out = capsys.readouterr().out
+    assert "SEQ-AC19 整帧: level 修正" in out and "SEQ-AC19 参考区域: level 修正" in out
+    assert "1040: 不在范围内" in out
+
+
+def test_seq_ac19_turns_level_on_and_puts_the_stored_level_back(rig, tmp_path, monkeypatch):
+    review, runs = _region_recipe_rig(rig, tmp_path, monkeypatch, None, level="0")
+    review.seq_ac19(project=tmp_path / "proj", region=SKY)
+    assert all(r.level == 100 for r in runs)
+    project, stale = _stale_after(tmp_path)
+    assert project.level.enabled is False and project.workflow.inputs[Change.LEVEL] == (False, 0.0)
+    assert project.workflow.stale_causes(4) == [Change.LEVEL]  # the files were built with level on
+
+
+def test_seq_ac19_stored_region_other_than_the_sky_box_is_put_back(rig, tmp_path, monkeypatch):
+    review, runs = _region_recipe_rig(rig, tmp_path, monkeypatch, (0.0, 0.5, 1.0, 1.0))
+    review.seq_ac19(project=tmp_path / "proj", region=SKY)
+    project, stale = _stale_after(tmp_path)
+    assert project.region == (0.0, 0.5, 1.0, 1.0)
+    assert project.workflow.inputs[Change.REGION] == (0.0, 0.5, 1.0, 1.0)
+    assert {4, 5} <= stale
+
+
+@pytest.mark.parametrize("stored", [None, SKY])
+def test_seq_ac19_cancel_or_failure_puts_step_5_back(rig, tmp_path, monkeypatch, stored):
+    review, runs = _region_recipe_rig(rig, tmp_path, monkeypatch, stored)
+    real = headless.run_headless
+
+    def cancelled(options, **kwargs):
+        if runs:
+            raise headless.RunCancelledError(5, "视觉预览")
+        runs.append(options)
+        return real(options, **kwargs)
+
+    monkeypatch.setattr(headless, "run_headless", cancelled)
+    with pytest.raises(headless.RunCancelledError):
+        review.seq_ac19(project=tmp_path / "proj", region=SKY)
+    project, stale = _stale_after(tmp_path)
+    assert project.region == stored and project.workflow.inputs[Change.REGION] == stored
+    assert project.workflow.status(5) != Status.DONE and 4 in stale and 6 in stale
+
+
+def test_seq_ac19_compares_the_preview_frames_each_run_rendered(rig, tmp_path, monkeypatch):
+    import lapse.export
+
+    review, runs = _region_recipe_rig(rig, tmp_path, monkeypatch, None)
+    before = len(rig.calls_of("render"))
+    seen = {}
+
+    def encode(versions, **kwargs):
+        for name, frames in versions:
+            seen[name] = {p.name for p in frames}
+        return {}
+
+    monkeypatch.setattr(lapse.export, "encode_comparison", encode)
+    review.seq_ac19(project=tmp_path / "proj", region=SKY)
+    renders = rig.calls_of("render")[before:]
+    targets = {Path(a[a.index("-o") + 1]).name.replace(".part", "") for a in renders}
+    assert {Path(a[a.index("-o") + 1]).parent.name for a in renders} == {"preview"}
+    assert len(renders) == 2 * len(targets)
+    assert set(seen) == {"整帧", "参考区域"} and seen["整帧"] == seen["参考区域"] == targets
+
+
+def test_seq_ac19_needs_its_inputs(tmp_path, monkeypatch):
+    review = _review_module()
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    monkeypatch.delenv("LAPSE_FOOTAGE_FUJI_SUNSET", raising=False)
+    with pytest.raises(SystemExit, match="LAPSE_FOOTAGE_FUJI_SUNSET"):
+        review.seq_ac19(project=tmp_path)
+    monkeypatch.setenv("LAPSE_FOOTAGE_FUJI_SUNSET", str(tmp_path))
+    with pytest.raises(SystemExit, match="--project"):
+        review.seq_ac19()
+    with pytest.raises(SystemExit, match="project.json"):
+        review.seq_ac19(project=tmp_path)
+    assert "SEQ-AC19" in review.RECIPES
+    assert review.main(["TR-AC7", "--region", "0,0,1,1"]) == 2
+
+
+def test_status_states_the_region_only_when_one_is_stored(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--to", "4") == 0
+    capsys.readouterr()
+    assert entry.main(["status", str(tmp_path / "proj"), "--json"]) == 0
+    assert "region" not in json.loads(capsys.readouterr().out)
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,1,0.5") == 0
+    capsys.readouterr()
+    assert entry.main(["status", str(tmp_path / "proj")]) == 0
+    assert "参考区域: 0,0,1,0.5" in capsys.readouterr().out
+    assert entry.main(["status", str(tmp_path / "proj"), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["region"] == [0.0, 0.0, 1.0, 0.5]

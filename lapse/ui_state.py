@@ -7,7 +7,8 @@ and no ASCII escaping, so equal inputs give byte-identical text. The stale rules
 
 Step states, in order of precedence: a step with a running task is 运行中; steps 3, 4 and 5 are
 未配置 while LightCraft is not configured (`detail` names the missing variables, e.g.
-"LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"); otherwise the workflow decides: stale 过期
+"LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"); a cancelled one is 未完成; otherwise the workflow
+decides: stale 过期
 (`detail` is the reasons in Chinese joined by "、", e.g. "关键帧有改动"; a finished step whose
 earlier step was cancelled back to 可用 reads "<步骤名>没有跑完", and step 7, once exported, names
 the earliest of steps 4 to 6 that is "<步骤名>已过期", "没有跑完" or "重跑过"), not needed
@@ -16,80 +17,117 @@ With no project open the workflow is an empty `Workflow()`, so step 1, 2, 6 and 
 steps 3 to 5 are 可用 or 未配置 by the same rules.
 
 Step 7 has `rerun_text` (WF-R4), None when steps 4, 5 (and 6 while it is done) are done and not
-stale, else e.g. "重跑读回并过渡、视觉预览，然后导出": step names, no numbers, also the label of the
-"重跑并导出" button. The step 7 button itself stays clickable when 过期.
+stale, else e.g. "重跑读回并过渡、视觉预览，然后导出": step names, no numbers.
 
 Tip text (UI-R12) is state too, so the page computes nothing. Each step has `tip`: two lines joined
 by "\n", what the step does and then why it is in its state (the whole status label for 过期 and
 未配置, so a truncated label can be read in full). The top-level `tips` holds the fixed texts for
 table headers, curve legend items, transport buttons and icon-only controls; the page shows only
-the `controls` ones so far.
+the `controls` ones so far. The top-level `tools` has the two lamps of the top bar (UI-R13):
+`{"lightcraft": {"on", "label", "tip"}, "ffmpeg": {"on", "label", "tip"}}`, and `status_line` the
+one-sentence status line (UI-R23).
 
-Step cards (UI-R15): steps 1 to 6 each have a `card` (step 7 has none), the page draws it from this
-alone. `title` is "N · name"; `status` is the state word, with " · detail" for 过期 and 未配置 and
-the percent for 运行中, so a truncated toolbar label is readable in full; `facts` are the body
-lines (`text`, `muted`); `note` is one more line of text; `missing` the variable names of an
-未配置 step, one per entry; `button` is `{"label", "action", "style"}` or None. Labels: 取消
-(action "cancel") while running, otherwise 运行 (过期 and 已完成: 重跑; step 3: 在 LightCraft
-中打开), style "outline" for 不需要 and 取消, "filled" otherwise. Step 2 and every 未配置 step
-have no button. A step 3 to 6 card whose earlier steps (those before the headless step it runs
-from, 3 for steps 3 and 4) are not done or are stale, by `headless.first_blocking_step` (the check
-of `run --from`), has no button and the note "需要先完成步骤 N 名称" (the UI step whose button
-clears the first blocker: headless step 2 is UI step 1, 3 is UI step 4);
-未配置 and 运行中 win over it, and the `stale_pill` of such a step is None.
-Only facts the project or the caller knows are listed: the frame count of the scan, the keyframe
-count, and `previews`, the preview files on disk. The top-level `stale_pill` is
-`{"step", "text"}` when the preview `source` ("visual" or "deflick", None when the page has no
-such source yet) comes from a 过期 step 5 or 6, else None.
+Process keys (UI-R2): each step carries `state` (the seven words 可用, 运行中, 已完成, 过期, 未完成,
+不需要, 未配置), `lamp` ("green", "amber", "white" or "off"), `small` (the key's small line) and
+`small_amber`. A running step comes first, then 未配置, then 未完成 (a step in `cancelled`, the
+percent when it was cancelled or `(done, total)` for step 1, or a step that completed before
+(`workflow.runs`), which survives reopening; only while its status is not done, so a done step 3
+stays 已完成), then the workflow words. `suggested` is the amber 建议 of a 可用 step 6
+(VIS-R4). `blocked` is the number N of the first earlier step that never completed (还不能做:
+step 2 to 4 need step 1, step 5 steps 1 and 4, step 6 step 5 (so 1 and 4 too), step 7 step 1;
+only whether a step ever completed counts, never whether it is stale; while step 1 runs steps
+2 to 7 are blocked by 1) or None; a blocked key is dimmed, has no lamp and no small line. With no
+project open (待机, UI-R13) all seven keys read as 还不能做: `dim`, no lamp, no small line, and
+step 1 is the pressed one; with a project open an 未配置 step shows 未配置 and the variables
+instead (its `blocked` still holds N). `dim` is true for 还不能做, 未配置 and 待机.
 
-Card controls (UI-R8, UI-R9): `card["controls"]` is empty except on step 4 (`level_enabled`
-switch, `level_strength` slider) and step 6 (`threshold`, `radius`, `strength` sliders); each entry
-has `key`, `kind`, `label`, `value`, `min`, `max`, `step`, `text` and `disabled`. They are not
-listed on an 未配置 card. While any step runs every control is `disabled` and `card["lock_tip"]`
-says why (else None).
+Step display and execute key (UI-R15): `display` is `{"title", "text", "tone", "bar", "parameters"}`
+for the selected step ("编号 名称", the one-line status with its reason or the scan result, the
+tone "plain", "muted" or "amber", the progress bar `{"percent", "text"}` of a running step or
+None, and the parameters of steps 4 and 6). `execute` is `{"label", "sub", "enabled", "style",
+"action", "tip"}` per the UI-R15 table: style "orange" (the one key to press now) or "plain",
+action "run", "cancel" or None. A parameter (UI-R8, UI-R9) is `{"key", "label",
+"text", "value", "minus", "plus"}`: `minus` and `plus` are the values the - and + keys send (5% for
+strengths, 0.005 for the threshold, one frame for the radius, the toggle for smooth exposure),
+clamped to the range, so at an end they equal the current value. Steps 4 and 6 list none while
+running, unconfigured or blocked.
 
 Advice (UI-R19, VIS-R4): `scores` are the VIS-R3 scores of the clip-range frames, None when
 unknown. With step 5 done and a step 6 that is 可用 or 不需要, `lapse.core.visual.flagged` against
 the project's threshold decides: any frame over gives state 可用 and `advice` `{"text", "frames"}`
 (the `position` values of `frames.csv` via `frame_numbers`; none while step 5 is stale or
 without them), none gives 不需要. 建议 is not a seventh state: the step stays 可用 and
-`advice` (None for every other step) is drawn as an amber tag and note. The card then reads
-"建议 · N 帧超过阈值"; with scores known a step 6 card also lists "最高分 x.xxxx".
+`advice` (None for every other step) is `suggested`: the amber lamp and small line of the key. The
+step display then reads "建议 · N 帧超过阈值" and the execute key gives it as the reason; with
+scores known the step 6 display also lists "最高分 x.xxxx".
+
+The per-frame table (UI-R3, UI-R14, UI-R17): `project.table` is `{"columns", "rows", "frames",
+"cells", "marks", "inside", "over"}`, always present (`rows` 0 with no project or before step 1
+wrote `cache/frames.csv`). `columns` are the 12 `{"key", "name"}` entries of UI-R3 in order. It is
+column-major so 2000 frames stay small: `frames` are the absolute frame numbers of all frames of the
+cached sequence in file order (not only the clip range), `cells[key]` one display string per row
+for every column but `flags` (index "0017", time "HH:MM:SS", shutter "1/250" or "0.5s", aperture
+"f/8", ISO, key "◆" or "", brightness and correction signed "+0.12", rendered "0.00", score
+"0.0000"), `marks[i]` the flags of row i ("乱帧?", "断档" on the frame after a gap, "补值" where the
+brightness or the camera exposure is missing; empty until step 1 is done, when detection has
+finished, SEQ-R7), `inside[i]` whether row i is in the clip range and `over` the row indices whose
+score is over the threshold (the `flagged` rule of the advice). A cell with no value is None, shown
+as "·". Rows come from `build_table`, which `Session` calls with what it read from disk, once per
+input change, never per push.
+
+The curve screen (UI-R4): `project.scope` is built by `build_scope`, column-major like the table,
+with one entry per cached frame in table order (index i matches `table.frames[i]`): `raw` (the
+table's brightness), `target` (brightness plus correction, the smoothed target), `rendered` and
+`deflick` (EV values, None where missing or not finite; `deflick` is None for every frame unless
+step 6 is done and not stale), `color` (`[r, g, b]` or None without a browse image) and `time` (the
+ISO capture time or None). `target_dashed` is true while the level switch is off,
+`rendered_dashed` while step 5 is stale, `over` the rows over the deflicker threshold (only while
+step 6 has not run) and `suspect` the rows flagged 乱帧? or 断档. With no project or before step 1
+wrote its cache every list is empty. `Session` measures the colours and the deflickered brightness
+once, in the background task of the rendered brightness, and `build_scope` only arranges them.
 """
 
 import copy
 import json
+import math
+import os
 from collections.abc import Collection, Mapping, Sequence
-from pathlib import Path
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow, export_check
-from lapse.headless import first_blocking_step
 from lapse.lightcraft import LightCraftConfig
 
 STEP_NAMES = (
     "打开文件夹",
     "关键帧",
-    "在 LightCraft 中编辑",
+    "LightCraft 编辑",
     "读回并过渡",
     "视觉预览",
     "视觉去闪",
-    "渲染导出…",
+    "渲染导出",
 )
 # The headless steps a UI step runs (UI-R15): step 4 is headless steps 3 and 4.
 HEADLESS_STEPS = {1: (1, 2), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = frozenset({3, 4, 5})
-RECENT_LIMIT = 8
 STALE_REASONS = {
     Change.CLIP_RANGE: "剪辑范围有改动",
     Change.KEYFRAMES: "关键帧有改动",
     Change.LC_GRADES: "调色有改动",
     Change.LEVEL: "亮度平滑设置有改动",
     Change.CURVE: "过渡方式有改动",
+    Change.REGION: "参考区域有改动",
     Change.DEFLICKER_PARAMS: "去闪参数有改动",
 }
+NEEDS = {2: (1,), 3: (1,), 4: (1,), 5: (1, 4), 6: (1, 4, 5), 7: (1,)}
+STRENGTH_STEP = 5
+THRESHOLD_STEP = 0.005
+THRESHOLD_RANGE = (0.005, 0.2)
+RADIUS_RANGE = (1, 15)
+RUNNING_TEXT = {1: "正在测光和生成浏览图", 3: "正在 LightCraft 中编辑"}
 ABOUT = (
     "扫描素材文件夹：读 EXIF、测光、找断档和疑似乱帧",
     "标记关键帧，在 LightCraft 里只调这些帧（1 添加 · 0 移除）",
@@ -133,22 +171,49 @@ TIPS = {
         "add_key": "在当前帧添加关键帧（1）",
         "remove_key": "移除当前帧的关键帧（0）",
     },
-    "controls": {"close_notice": "关闭提示"},
+    "sources": {
+        "browse": "浏览图：监视器显示快速生成的浏览图",
+        "visual": "视觉预览：监视器显示步骤 5 渲染出的预览",
+        "deflick": "去闪后：监视器显示步骤 6 去闪之后的画面",
+    },
+    "controls": {
+        "close_notice": "关闭提示",
+        "decrease": "减小屏上反白的参数",
+        "increase": "增大屏上反白的参数",
+    },
 }
-CARD_NOTES = {
-    2: "在当前帧按 1 添加、0 移除，或用传输条上的 ◆ 按钮。关键帧有改动时，步骤 4、5、6 会过期。"
-}
-LOCK_TIP = "运行中，暂时不能改设置。等它完成或取消后再调。"
-STATES = ("可用", "运行中", "已完成", "过期", "不需要", "未配置")
+COLUMNS = (
+    ("index", "序号"),
+    ("file", "文件名"),
+    ("time", "时间"),
+    ("shutter", "快门"),
+    ("aperture", "光圈"),
+    ("iso", "ISO"),
+    ("key", "◆"),
+    ("raw", "亮度"),
+    ("correction", "修正"),
+    ("rendered", "渲染后"),
+    ("score", "去闪"),
+    ("flags", "标记"),
+)
+STATES = ("可用", "运行中", "已完成", "过期", "未完成", "不需要", "未配置")
 
 
 def _step_state(
-    workflow: Workflow, step: int, lightcraft: LightCraftConfig, running: Collection[int]
+    workflow: Workflow,
+    step: int,
+    lightcraft: LightCraftConfig,
+    running: Collection[int],
+    cancelled: Mapping[int, Any],
 ) -> tuple[str, str]:
     if step in running:
         return "运行中", ""
     if step in LIGHTCRAFT_STEPS and not lightcraft.configured:
         return "未配置", "、".join(lightcraft.missing)
+    if workflow.status(step) is Status.NOT_DONE and (
+        step in cancelled or workflow.runs.get(step, 0) > 0
+    ):
+        return "未完成", "上次没有跑完"
     if workflow.is_stale(step):
         reasons = [STALE_REASONS[cause] for cause in workflow.stale_causes(step)]
         reasons += [STEP_NAMES[s - 1] + "没有跑完" for s in workflow.upstream_causes(step)]
@@ -161,6 +226,19 @@ def _step_state(
     if workflow.status(step) is Status.DONE:
         return "已完成", ""
     return "可用", ""
+
+
+def _ever_done(workflow: Workflow, step: int) -> bool:
+    return workflow.status(step) is Status.DONE or workflow.runs.get(step, 0) > 0
+
+
+def _blocker(workflow: Workflow, step: int, step_one_running: bool) -> int | None:
+    """UI-R2 还不能做: the first earlier step that never completed, None when step can run."""
+    if step == 1:
+        return None
+    if step_one_running:
+        return 1
+    return next((n for n in NEEDS[step] if not _ever_done(workflow, n)), None)
 
 
 def _rerun_text(workflow: Workflow) -> str | None:
@@ -179,10 +257,13 @@ def _tip(
     *,
     no_project: bool,
     advice: dict[str, Any] | None = None,
+    blocker: int | None = None,
 ) -> str:
     """The step's tip: what it does, then why it is in this state (UI-R12)."""
-    if no_project and step == 7:
-        why = "不可用：先打开一个项目"
+    if no_project and step == 1:
+        why = "还不能做：先在文件夹屏里点一个带数字的文件夹"
+    elif blocker is not None:
+        why = f"还不能做：需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}"
     elif state == "运行中":
         why = "运行中" if percent is None else f"运行中 {percent}%"
     elif state == "已完成":
@@ -198,153 +279,221 @@ def _tip(
     return f"{ABOUT[step - 1]}\n{why}"
 
 
-def _facts(
-    step: int,
-    project: Project | None,
-    frame_count: int | None,
-    previews: int | None,
-    scores: Sequence[float] | None = None,
-) -> list[dict[str, Any]]:
-    def fact(text: str, muted: bool = False) -> dict[str, Any]:
-        return {"text": text, "muted": muted}
-
-    keys = 0 if project is None else len(project.keyframes)
-    if step == 1 and project is not None:
-        facts = [
-            fact("素材文件夹", True),
-            fact(project.footage.name),
-            fact(str(project.footage), True),
-        ]
-        if frame_count is not None:
-            facts.append(fact(f"{frame_count} 张 ARW", True))
-        return facts
-    if step == 2:
-        return [fact(f"{keys} 个关键帧"), fact(CARD_NOTES[2], True)]
-    if step == 3:
-        return [
-            fact(f"在 LightCraft 中给 {keys} 个关键帧调色。调完回到这里，运行步骤 4 读回。", True)
-        ]
-    if step == 5 and project is not None:
-        return [fact("还没有预览" if not previews else f"已有 {previews} 张预览")]
-    if step == 6 and scores is not None and len(scores) > 0:
-        return [fact(f"最高分 {max(scores):.4f}", True)]
-    return []
+def _percent_text(cancelled: Any) -> str:
+    if cancelled is None:
+        return ""
+    if isinstance(cancelled, tuple):
+        return f"{cancelled[0]} / {cancelled[1]}"
+    return f"{cancelled}%"
 
 
-def _controls(
-    step: int, level: LevelSettings, deflicker: DeflickerSettings, disabled: bool
-) -> list[dict[str, Any]]:
-    def control(key, kind, label, value, low, high, step_size, text) -> dict[str, Any]:
+def _small(
+    step: int, state: str, percent: int | None, cancelled: Any, suggested: bool, no_project: bool
+) -> tuple[str, bool]:
+    """The small line of a process key (UI-R2) and whether it is amber."""
+    if state == "运行中":
+        return ("运行中" if percent is None else f"运行中 {percent}%"), False
+    if state == "未完成":
+        text = _percent_text(cancelled)
+        return ("未完成 " + text).strip(), True
+    if suggested:
+        return "建议", True
+    return state, state == "过期"
+
+
+def _lamp(state: str, suggested: bool) -> str:
+    if state == "运行中":
+        return "white"
+    if state == "已完成":
+        return "green"
+    if state in ("过期", "未完成") or suggested:
+        return "amber"
+    return "off"
+
+
+def _parameters(step: int, level: LevelSettings, deflicker: DeflickerSettings) -> list[dict]:
+    """The parameters of steps 4 and 6 with the values their - and + keys send (UI-R8, UI-R9)."""
+
+    def clamp(value: float, low: float, high: float) -> float:
+        return min(max(value, low), high)
+
+    def parameter(
+        key: str, label: str, text: str, value: Any, minus: Any, plus: Any
+    ) -> dict[str, Any]:
         return {
             "key": key,
-            "kind": kind,
             "label": label,
-            "value": value,
-            "min": low,
-            "max": high,
-            "step": step_size,
             "text": text,
-            "disabled": disabled,
+            "value": value,
+            "minus": minus,
+            "plus": plus,
         }
+
+    def strength(key: str, value: float) -> dict[str, Any]:
+        return parameter(
+            key,
+            "强度",
+            f"{value:g}%",
+            value,
+            clamp(value - STRENGTH_STEP, 0, 100),
+            clamp(value + STRENGTH_STEP, 0, 100),
+        )
 
     if step == 4:
         return [
-            control("level_enabled", "switch", "自动平滑曝光", level.enabled, None, None, None, ""),
-            control(
-                "level_strength",
-                "slider",
-                "强度",
-                level.strength,
-                0,
-                100,
-                5,
-                f"{level.strength:g}%",
+            parameter(
+                "level_enabled",
+                "平滑曝光",
+                "开" if level.enabled else "关",
+                level.enabled,
+                not level.enabled,
+                not level.enabled,
             ),
+            strength("level_strength", level.strength),
         ]
     if step == 6:
+        threshold = deflicker.threshold
+        radius = deflicker.radius
         return [
-            control(
+            parameter(
                 "threshold",
-                "slider",
                 "阈值",
-                deflicker.threshold,
-                0.005,
-                0.2,
-                0.001,
-                f"{deflicker.threshold:.3f}",
+                f"{threshold:.3f}",
+                threshold,
+                round(clamp(threshold - THRESHOLD_STEP, THRESHOLD_RANGE[0], THRESHOLD_RANGE[1]), 3),
+                round(clamp(threshold + THRESHOLD_STEP, THRESHOLD_RANGE[0], THRESHOLD_RANGE[1]), 3),
             ),
-            control(
-                "radius", "slider", "窗口半径", deflicker.radius, 1, 15, 1, f"{deflicker.radius} 帧"
+            parameter(
+                "radius",
+                "半径",
+                f"{radius} 帧",
+                radius,
+                int(clamp(radius - 1, RADIUS_RANGE[0], RADIUS_RANGE[1])),
+                int(clamp(radius + 1, RADIUS_RANGE[0], RADIUS_RANGE[1])),
             ),
-            control(
-                "strength",
-                "slider",
-                "强度",
-                deflicker.strength,
-                0,
-                100,
-                5,
-                f"{deflicker.strength:g}%",
-            ),
+            strength("strength", deflicker.strength),
         ]
     return []
 
 
-def _ui_step(headless_step: int) -> int:
-    """The UI step whose run completes `headless_step` (2 is run by step 1, 3 by step 4)."""
-    for ui_step, (first, last) in HEADLESS_STEPS.items():
-        if first <= headless_step <= last:
-            return ui_step
-    return headless_step
+def _scan_text(
+    step: int, project: Project | None, frame_count: int | None, previews: int | None, scores
+) -> str:
+    """What the selected step knows about its result: scan, keyframes, previews, top score."""
+    keys = 0 if project is None else len(project.keyframes)
+    if step == 1 and frame_count is not None:
+        return f"{frame_count} 张 ARW"
+    if step == 2:
+        return f"{keys} 个关键帧 · 在当前帧按 1 添加、0 移除"
+    if step == 3:
+        return f"在 LightCraft 中给 {keys} 个关键帧调色，调完回来运行步骤 4"
+    if step == 5 and previews is not None:
+        return "还没有预览" if not previews else f"已有 {previews} 张预览"
+    if step == 6 and scores is not None and len(scores) > 0:
+        return f"最高分 {max(scores):.4f}"
+    return ""
 
 
-def _card(
+def _display(
     step: int,
     state: str,
     detail: str,
     percent: int | None,
-    lightcraft: LightCraftConfig,
-    facts: list[dict[str, Any]],
-    controls: list[dict[str, Any]],
+    cancelled: Any,
     advice: dict[str, Any] | None,
-    lock_tip: str | None,
-    blocker: int | None = None,
+    blocker: int | None,
+    scan: str,
+    parameters: list[dict[str, Any]],
+    *,
+    no_project: bool,
 ) -> dict[str, Any]:
-    if state == "运行中":
-        status = state if percent is None else f"{state} {percent}%"
-    elif detail:
-        status = f"{state} · {detail}"
-    elif advice is not None:
-        status = advice["text"]
-    else:
-        status = state
-    button = None
-    note = "" if advice is None else "建议做视觉去闪"
-    missing: list[str] = []
-    if state == "运行中":
-        button = {"label": "取消", "action": "cancel", "style": "outline"}
-    elif state == "未配置":
-        missing = list(lightcraft.missing)
-        note = "需要在 .env.local 里设置："
+    title = f"{step} {STEP_NAMES[step - 1]}"
+    bar = None
+    tone = "plain"
+    if no_project and step == 1:
+        title, text, tone = "没有载入序列", "在文件夹屏里点一个带数字的文件夹", "muted"
+    elif state == "运行中":
+        text = "运行中"
+        bar = {"percent": percent, "text": "" if percent is None else f"{percent}%"}
     elif blocker is not None:
-        note = f"需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}"
-    elif step != 2:
-        if step == 3:
-            label = "在 LightCraft 中打开"
-        else:
-            label = "重跑" if state in ("过期", "已完成") else "运行"
-        style = "outline" if state == "不需要" else "filled"
-        button = {"label": label, "action": "run", "style": style}
+        text, tone = f"需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}", "muted"
+    elif state == "未配置":
+        text, tone = "未配置 · 需要在 .env.local 里设置 " + detail, "amber"
+    elif state == "未完成":
+        text = ("未完成 " + _percent_text(cancelled)).strip() + " · " + detail
+        tone = "amber"
+    elif state == "过期":
+        text, tone = f"过期 · {detail}", "amber"
+    elif advice is not None:
+        text, tone = " · ".join(part for part in (advice["text"], scan) if part), "amber"
+    else:
+        text = " · ".join(part for part in (state, scan) if part)
+        if step == 2:
+            text = scan
+        tone = "muted"
+    shown = [] if state in ("运行中", "未配置") or blocker is not None else parameters
+    return {"title": title, "text": text, "tone": tone, "bar": bar, "parameters": shown}
+
+
+def _execute(
+    step: int,
+    state: str,
+    detail: str,
+    ever_done: bool,
+    advice: dict[str, Any] | None,
+    blocker: int | None,
+    *,
+    no_project: bool,
+) -> dict[str, Any]:
+    """The execute key (UI-R15): the one action the selected step can do now."""
+    label, sub, style, action = "—", "", "plain", None
+    if no_project and step == 1:
+        label = "等待选择"
+    elif state == "运行中":
+        label, sub, action = (
+            ("停止测光", "已测的保留", "cancel")
+            if step == 1
+            else ("取消", "已完成的保留", "cancel")
+        )
+    elif blocker is not None or step == 2:
+        pass
+    elif state == "未配置":
+        label = "未配置"
+    elif state == "不需要":
+        label, sub = "不需要运行", NOT_NEEDED_WHY.get(step, "当前没有需要处理的内容")
+    elif step == 7:
+        label, sub, action = "打开导出…", "步骤 7", "run"
+        style = "orange" if state in ("可用", "过期") else "plain"
+    elif step == 3:
+        label, action = "在 LightCraft 中打开", "run"
+        sub, style = ("再次编辑", "plain") if state == "已完成" else ("", "orange")
+    elif state == "已完成" and step == 1:
+        label = "已完成"
+    elif state == "已完成":
+        label, sub, action = f"重跑步骤 {step}", "结果是最新的", "run"
+    else:
+        label = ("重跑" if ever_done else "运行") + f"步骤 {step}"
+        sub = detail if advice is None else advice["text"].removeprefix("建议 · ")
+        style, action = "orange", "run"
+    enabled = action is not None
+    tip = "执行键：做选中步骤现在能做的那一个动作\n" + (f"{label} · {sub}" if sub else label)
     return {
-        "title": f"{step} · {STEP_NAMES[step - 1]}",
-        "status": status,
-        "facts": [] if state == "未配置" else facts,
-        "controls": [] if state == "未配置" else controls,
-        "lock_tip": lock_tip,
-        "note": note,
-        "missing": missing,
-        "button": button,
+        "label": label,
+        "sub": sub,
+        "enabled": enabled,
+        "style": style,
+        "action": action,
+        "tip": tip,
     }
+
+
+def _status_line(steps: Sequence[Mapping[str, Any]]) -> str:
+    for entry in steps:
+        if entry["state"] == "运行中":
+            text = RUNNING_TEXT.get(entry["step"], "正在" + entry["name"])
+            return text if entry["progress"] is None else f"{text} · {entry['progress']}%"
+    stale = sum(1 for entry in steps if entry["state"] == "过期")
+    return "就绪" if stale == 0 else f"就绪 · {stale} 个步骤需要重跑"
 
 
 def caption(frame_count: int | None, clip_range: tuple[int, int] | None) -> str:
@@ -357,6 +506,152 @@ def caption(frame_count: int | None, clip_range: tuple[int, int] | None) -> str:
     return f"{last - first + 1} 帧 · 剪辑 {first:04d}–{last:04d}"
 
 
+@dataclass(frozen=True)
+class TableBase:
+    """What the table knows from disk, one entry per row; None is a value that does not exist.
+
+    `lum` and `corr` may be NaN (shown "·"). `marks` are the row's flags (UI-R3).
+    """
+
+    frames: list[int]
+    files: list[str]
+    times: list[datetime | None]
+    shutter: list[float | None]
+    aperture: list[float | None]
+    iso: list[float | None]
+    lum: list[float | None]
+    corr: list[float | None]
+    key: list[bool]
+    marks: list[list[str]]
+    inside: list[bool]
+
+
+def _text(value: float | None, pattern: str) -> str | None:
+    if value is None or not math.isfinite(value):
+        return None
+    return format(value, pattern)
+
+
+def _shutter(seconds: float | None) -> str | None:
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return f"1/{round(1 / seconds)}" if seconds < 0.4 else f"{seconds:g}s"
+
+
+def _empty_table() -> dict[str, Any]:
+    return {
+        "columns": [{"key": key, "name": name} for key, name in COLUMNS],
+        "rows": 0,
+        "frames": [],
+        "cells": {key: [] for key, _ in COLUMNS if key != "flags"},
+        "marks": [],
+        "inside": [],
+        "over": [],
+    }
+
+
+def build_table(
+    base: TableBase | None,
+    rendered: Mapping[int, float] | None = None,
+    scores: Sequence[float] | None = None,
+    score_frames: Sequence[int] | None = None,
+    threshold: float = 0.0,
+) -> dict[str, Any]:
+    """The `project.table` value (UI-R3). `rendered` is the preview brightness by absolute frame
+    number, `scores` the VIS-R3 scores of `score_frames` (absolute numbers, same length)."""
+    table = _empty_table()
+    if base is None or not base.frames:
+        return table
+    by_frame: dict[int, float] = {}
+    over: set[int] = set()
+    if scores is not None and score_frames is not None and len(scores) == len(score_frames):
+        by_frame = dict(zip(score_frames, scores, strict=True))
+        over = {score_frames[i] for i in flagged(scores, threshold)[1]}
+    rendered = rendered or {}
+    cells = table["cells"]
+    for i, frame in enumerate(base.frames):
+        when = base.times[i]
+        aperture = _text(base.aperture[i], "g")
+        cells["index"].append(f"{frame:04d}")
+        cells["file"].append(base.files[i])
+        cells["time"].append(None if when is None else when.strftime("%H:%M:%S"))
+        cells["shutter"].append(_shutter(base.shutter[i]))
+        cells["aperture"].append(None if aperture is None else "f/" + aperture)
+        cells["iso"].append(_text(base.iso[i], ".0f"))
+        cells["key"].append("◆" if base.key[i] else "")
+        cells["raw"].append(_text(base.lum[i], "+.2f"))
+        cells["correction"].append(_text(base.corr[i], "+.2f"))
+        cells["rendered"].append(_text(rendered.get(frame), ".2f"))
+        cells["score"].append(_text(by_frame.get(frame), ".4f"))
+    table["rows"] = len(base.frames)
+    table["frames"] = list(base.frames)
+    table["marks"] = [list(marks) for marks in base.marks]
+    table["inside"] = list(base.inside)
+    table["over"] = [i for i, frame in enumerate(base.frames) if frame in over]
+    return table
+
+
+def _ev(value: float | None) -> float | None:
+    return None if value is None or not math.isfinite(value) else round(float(value), 4)
+
+
+def _empty_scope() -> dict[str, Any]:
+    return {
+        "raw": [],
+        "target": [],
+        "rendered": [],
+        "deflick": [],
+        "color": [],
+        "time": [],
+        "target_dashed": False,
+        "rendered_dashed": False,
+        "over": [],
+        "suspect": [],
+    }
+
+
+def build_scope(
+    project: Project | None,
+    base: TableBase | None,
+    over: Sequence[int] = (),
+    rendered: Mapping[int, float] | None = None,
+    deflick: Mapping[int, float] | None = None,
+    colors: Sequence[Sequence[int] | None] | None = None,
+) -> dict[str, Any]:
+    """The `project.scope` value (UI-R4). `over` are the table's over-threshold rows, `rendered`
+    and `deflick` the brightness by absolute frame number, `colors` one average colour (or None)
+    per row."""
+    scope = _empty_scope()
+    if project is None or base is None or not base.frames:
+        return scope
+    workflow = project.workflow
+    rendered = rendered or {}
+    shown = (
+        deflick
+        if deflick and workflow.status(6) is Status.DONE and not workflow.is_stale(6)
+        else {}
+    )
+    for i, frame in enumerate(base.frames):
+        lum, corr = base.lum[i], base.corr[i]
+        both = lum is not None and corr is not None
+        color = None if colors is None or i >= len(colors) else colors[i]
+        when = base.times[i]
+        scope["raw"].append(_ev(lum))
+        scope["target"].append(_ev(lum + corr) if both else None)
+        scope["rendered"].append(_ev(rendered.get(frame)))
+        scope["deflick"].append(_ev(shown.get(frame)))
+        scope["color"].append(None if color is None else [int(c) for c in color])
+        scope["time"].append(None if when is None else when.isoformat())
+    scope["target_dashed"] = not project.level.enabled
+    scope["rendered_dashed"] = workflow.is_stale(5)
+    if workflow.status(6) is not Status.DONE:
+        scope["over"] = list(over)
+    scope["suspect"] = [
+        i for i, marks in enumerate(base.marks) if "乱帧?" in marks or "断档" in marks
+    ]
+    return scope
+
+
 def build_state(
     project: Project | None,
     lightcraft: LightCraftConfig,
@@ -364,35 +659,44 @@ def build_state(
     *,
     name: str = "",
     frame_count: int | None = None,
-    recent: Sequence[str] = (),
     notice: str | None = None,
     progress: Mapping[int, int] | None = None,
+    cancelled: Mapping[int, int | tuple[int, int] | None] | None = None,
     previews: int | None = None,
-    source: str | None = None,
     scores: Sequence[float] | None = None,
     frame_numbers: Sequence[int] | None = None,
     frame: int = 0,
     keyframe_frames: Sequence[int] | None = None,
+    table: Mapping[str, Any] | None = None,
+    scope: Mapping[str, Any] | None = None,
+    lightcraft_version: str | None = None,
+    ffmpeg: bool = False,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
-    `recent` is the recent project paths, newest first (at most 8 are kept). `notice` is the text
+    `notice` is the text
     of a refused open (UI-R11), or None. `progress` is the percent (0 to 100) of each running step;
-    a running step without an entry has `progress` None. `previews` is the number of preview files
-    on disk and `source` the preview source shown ("visual" or "deflick"), None when unknown.
+    a running step without an entry has `progress` None. `cancelled` holds the steps whose task was
+    cancelled, with the percent at that moment (step 1 may give `(done, total)`, None when unknown);
+    a step that a finished later step records as its cancelled upstream counts as cancelled too.
+    `previews` is the number of preview files on disk.
     `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
     `frame` is the timeline cursor (UI-R18, memory only) and `keyframe_frames` the frame indices
     of the keyframes, None when unknown (no markers are drawn).
     `frame_numbers` are their absolute frame numbers (the `position` column of `frames.csv`), the
     same length and order; without them (or with another length) there is no advice.
+    `table` is a `build_table` result and `scope` a `build_scope` result; without them they are
+    empty.
+    `lightcraft_version` and `ffmpeg` are what the top bar lamps show.
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
     deflicker = DeflickerSettings() if project is None else project.deflicker
-    lock_tip = LOCK_TIP if running else None
+    cancelled = {} if cancelled is None else cancelled
+    no_project = project is None
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
-        state, detail = _step_state(workflow, step, lightcraft, running)
+        state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
         advice = None
         if (
             step == 6
@@ -411,18 +715,12 @@ def build_state(
             else:
                 state = "不需要"
         percent = None if progress is None or state != "运行中" else progress.get(step)
-        card = None
-        if step <= 6:
-            facts = _facts(step, project, frame_count, previews, scores)
-            controls = _controls(step, level, deflicker, bool(running))
-            blocker = None
-            if project is not None and step >= 3:
-                from_step = 3 if step == 3 else HEADLESS_STEPS[step][0]
-                blocked = first_blocking_step(workflow, from_step)
-                blocker = None if blocked is None else _ui_step(blocked.step)
-            card = _card(
-                step, state, detail, percent, lightcraft, facts, controls, advice, lock_tip, blocker
-            )
+        stopped = cancelled.get(step) if state == "未完成" else None
+        blocked = _blocker(workflow, step, 1 in running)
+        # with a project open an 未配置 step shows what to configure rather than 还不能做
+        blocker = None if state == "未配置" and not no_project else blocked
+        small, small_amber = _small(step, state, percent, stopped, advice is not None, no_project)
+        scan = _scan_text(step, project, frame_count, previews, scores)
         steps.append(
             {
                 "step": step,
@@ -431,38 +729,85 @@ def build_state(
                 "detail": detail,
                 "progress": percent,
                 "advice": advice,
+                "suggested": advice is not None,
+                "blocked": blocked,
+                "cancelled": stopped,
+                "dim": no_project or state == "未配置" or blocker is not None,
+                "lamp": "off"
+                if no_project or blocker is not None
+                else _lamp(state, advice is not None),
+                "small": "" if no_project or blocker is not None else small,
+                "small_amber": small_amber and not no_project and blocker is None,
+                "display": _display(
+                    step,
+                    state,
+                    detail,
+                    percent,
+                    stopped,
+                    advice,
+                    blocker,
+                    scan,
+                    _parameters(step, level, deflicker),
+                    no_project=no_project,
+                ),
+                "execute": _execute(
+                    step,
+                    state,
+                    detail,
+                    _ever_done(workflow, step),
+                    advice,
+                    blocker,
+                    no_project=no_project,
+                ),
                 "tip": _tip(
-                    step, state, detail, percent, no_project=project is None, advice=advice
+                    step,
+                    state,
+                    detail,
+                    percent,
+                    no_project=no_project,
+                    advice=advice,
+                    blocker=blocker,
                 ),
             }
-            | ({} if card is None else {"card": card})
             | ({"rerun_text": _rerun_text(workflow)} if step == 7 else {})
         )
     info = None
     if project is not None:
         info = {
             "name": name,
+            "parent": str(project.footage.parent).rstrip(os.sep) + os.sep,
             "footage": str(project.footage),
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
             "caption": caption(frame_count, project.clip_range),
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
+            "table": _empty_table() if table is None else table,
+            "scope": _empty_scope() if scope is None else scope,
         }
-    pill = None
-    stale_step = {"visual": 5, "deflick": 6}.get(source or "")
-    if stale_step is not None and steps[stale_step - 1]["state"] == "过期":
-        card = steps[stale_step - 1]["card"]
-        if card["button"] is not None:
-            pill = {"step": stale_step, "text": "过期 · " + steps[stale_step - 1]["detail"]}
-    entries = [{"name": Path(path).name, "path": str(path)} for path in recent[:RECENT_LIMIT]]
     return {
         "project": info,
         "steps": steps,
-        "recent": entries,
         "notice": notice,
         "tips": copy.deepcopy(TIPS),
-        "stale_pill": pill,
+        "tools": {
+            "lightcraft": {
+                "on": lightcraft.configured,
+                "label": "LIGHTCRAFT"
+                + ("" if lightcraft_version is None else f" {lightcraft_version}"),
+                "tip": "LightCraft 可用"
+                if lightcraft.configured
+                else "LightCraft 未配置\n需要在 .env.local 里设置 " + "、".join(lightcraft.missing),
+            },
+            "ffmpeg": {
+                "on": ffmpeg,
+                "label": "FFMPEG",
+                "tip": "ffmpeg 可用"
+                if ffmpeg
+                else "找不到 ffmpeg\n请安装 ffmpeg 并加入 PATH，或把 LAPSE_FFMPEG 设为它的路径",
+            },
+        },
+        "status_line": _status_line(steps),
     }
 
 

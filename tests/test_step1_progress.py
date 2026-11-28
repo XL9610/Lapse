@@ -228,3 +228,17 @@ def test_step1_imports_no_qt():
 
     code = "import sys, lapse.step1, lapse.quick_preview; assert 'PySide6' not in sys.modules"
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_remeter_reports_each_decoded_frame_and_estimates_from_them(proj):
+    from tests.test_meter_grid_cache import GRID_FILE, old_project
+
+    _, project_dir = proj
+    frames, _ = old_project(project_dir, 12)
+    events = []
+    meter_frames(project_dir, frames, on_progress=events.append, remeter=True)
+    assert [e.done for e in events] == list(range(1, 13))
+    assert all(e.total == 12 for e in events)
+    assert all(e.remaining_s is None for e in events[:9])
+    assert all(e.remaining_s is not None for e in events[9:])
+    assert (project_dir / GRID_FILE).is_file()

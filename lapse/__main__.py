@@ -1,13 +1,17 @@
 """Entry point: `uv run lapse` or `python -m lapse`.
 
 `python -m lapse ui` opens the workbench window (`lapse.app`: a QWebEngine view of `lapse/web/`
-fed with the JSON state of `lapse.ui_state`). It takes no arguments and starts with no project; the
-project menu opens, creates and re-opens projects (`lapse.ui_session`). PySide6 is imported only
-on that path.
+fed with the JSON state of `lapse.ui_state`). It starts in standby (UI-R13); loading a folder is
+done in the folder screen (#151, #153). Until then `python -m lapse ui FOLDER` opens existing data
+for acceptance: FOLDER is a data folder with `project.json`, or a photo folder whose `.lapse`
+holds one (`lapse.ui_session.data_folder`). PySide6 is imported only on that path.
 
 `python -m lapse run FOOTAGE --project PROJECT -o OUT.mp4` runs the seven workflow steps with no
 UI (WF-R7); see `lapse.headless`. Options: `--range FIRST,LAST`, `--level 0-100`,
-`--curve {linear,smooth}`, `--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
+`--curve {linear,smooth}`, `--region X0,Y0,X1,Y1|none` (SEQ-R9 reference region, 0 to 1, snapped
+to the metering grid; omitted keeps the stored one), `--remeter` (decode again the frames that
+have no metering grid row, needed once for a project metered before the grid existed),
+`--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
 `--fps {24,25,30}`, `--crf 14-28`, `--engine {lightcraft,fallback}`. Options left out keep an
 existing project's stored values (a new project gets level 100, curve linear, 1080p, 30 fps,
 CRF 18, lightcraft); given ones override and are saved.
@@ -30,6 +34,7 @@ step not done or stale), 130 cancelled.
 
 import argparse
 import json
+import math
 import signal
 import sys
 import threading
@@ -78,6 +83,22 @@ def _level(text: str) -> int:
     return value
 
 
+def _region(text: str) -> tuple[float, float, float, float] | str:
+    if text.strip().lower() == "none":
+        return "none"
+    try:
+        x0, y0, x1, y1 = (float(part) for part in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} 不是 X0,Y0,X1,Y1 或 none") from None
+    values = (x0, y0, x1, y1)
+    # the 2 x 2 cell minimum depends on the picture orientation: checked once the grid is known
+    if not all(math.isfinite(v) and 0.0 <= v <= 1.0 for v in values):
+        raise argparse.ArgumentTypeError(f"参考区域 {values} 超出画面,坐标需要在 0 到 1 之间")
+    if x0 >= x1 or y0 >= y1:
+        raise argparse.ArgumentTypeError(f"参考区域 {values} 需要 x0 < x1 且 y0 < y1")
+    return x0, y0, x1, y1
+
+
 def _step(text: str) -> int:
     try:
         value = int(text)
@@ -118,6 +139,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
     run.add_argument("--level", type=_level, metavar="0-100")
     run.add_argument("--curve", choices=("linear", "smooth"))
+    run.add_argument("--region", type=_region, metavar="X0,Y0,X1,Y1|none")
+    run.add_argument("--remeter", action="store_true", help="decode again frames without a grid")
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
     run.add_argument("--fps", type=int, choices=FRAME_RATES)
@@ -134,7 +157,12 @@ def _parser() -> argparse.ArgumentParser:
     status = commands.add_parser("status", help="show the step states of a project (read-only)")
     status.add_argument("project", help="project folder")
     status.add_argument("--json", action="store_true", help="print one JSON object")
-    commands.add_parser("ui", help="open the workbench window")
+    ui = commands.add_parser("ui", help="open the workbench window")
+    ui.add_argument(
+        "folder",
+        nargs="?",
+        help="temporary: open this data folder (project.json) or photo folder (.lapse) at start",
+    )
     commands.add_parser("mcp", help="serve the tools status, run, cancel, scores, frame over stdio")
     return parser
 
@@ -154,6 +182,8 @@ def _status(args: argparse.Namespace) -> int:
     for step in status["steps"]:
         print(f"步骤 {step['step']}/7 {step['name']}: {step['state']}")
     print(f"剪辑范围: {'无' if clip_range is None else f'{clip_range[0]}–{clip_range[1]}'}")
+    if project.region is not None:
+        print(f"参考区域: {','.join(f'{v:.4g}' for v in project.region)}")
     print(f"关键帧: {len(keyframes)} 个 ({', '.join(keyframes)})")
     print(f"最近输出: {project.export.output or '无'}")
     return 0
@@ -212,9 +242,19 @@ def main(argv: list[str] | None = None) -> int:
         serve()
         return 0
     if args.command == "ui":
+        folder = None
+        if args.folder is not None:
+            from lapse.ui_session import data_folder
+
+            folder = data_folder(args.folder)
+            if folder is None:
+                print(
+                    f"没有找到 project.json：{args.folder}（也不在它的 .lapse 里）", file=sys.stderr
+                )
+                return 2
         from lapse.app import run_ui
 
-        return run_ui()
+        return run_ui(folder)
     if args.command != "run":
         parser.print_help()
         return 0
@@ -225,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         clip_range=args.clip_range,
         level=args.level,
         curve=args.curve,
+        region=args.region,
+        remeter=args.remeter,
         deflicker=args.deflicker,
         resolution=args.resolution,
         fps=args.fps,

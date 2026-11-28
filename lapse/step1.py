@@ -51,6 +51,7 @@ def run_step1(
     on_info: Callable[[LoadedSequence], None] | None = None,
     on_progress: Callable[[MeterProgress], None] | None = None,
     on_stage: Callable[[str], None] | None = None,
+    remeter: bool = False,
 ) -> Step1Result:
     def stage(name: str) -> None:
         if on_stage:
@@ -62,7 +63,13 @@ def run_step1(
         on_info(loaded)
     stage(STAGE_METER)
     metered = meter_frames(
-        project_dir, loaded.frames, locked_wb, decoder, cancelled, on_progress=on_progress
+        project_dir,
+        loaded.frames,
+        locked_wb,
+        decoder,
+        cancelled,
+        on_progress=on_progress,
+        remeter=remeter,
     )
     if cancelled():
         return Step1Result(loaded, metered, cancelled=True)

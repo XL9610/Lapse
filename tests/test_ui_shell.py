@@ -1,4 +1,4 @@
-"""UI-AC1: the toolbar shows the state words of the pushed JSON. Run with `--gui`."""
+"""UI-AC12, UI-AC16: the control panel shows the pushed JSON state. Run with `--gui`."""
 
 import json
 import time
@@ -7,56 +7,25 @@ from pathlib import Path
 import pytest
 
 from lapse.core.project import Project
+from lapse.core.workflow import Change
 from lapse.lightcraft import LightCraftConfig
-from lapse.ui_state import LOCK_TIP, STATES, build_state
+from lapse.ui_state import build_state
 
 pytestmark = pytest.mark.gui
 
-READ_STEPS = (
-    "JSON.stringify(Array.from(document.querySelectorAll('[data-step]'))"
-    ".map(e => [Number(e.dataset.step), e.dataset.state,"
-    " (e.querySelector('.tag') || {textContent: ''}).textContent]))"
-)
-
-READ_DOTS = (
-    "JSON.stringify(Array.from(document.querySelectorAll('.step')).map(e => {"
-    " const d = e.querySelector('.dot'); const c = getComputedStyle(d);"
-    " return {step: Number(e.dataset.step), state: e.dataset.state,"
-    " selected: e.dataset.selected, text: d.textContent.trim(),"
-    " label: (e.querySelector('.tag') || {textContent: ''}).textContent,"
-    " bg: c.backgroundColor, image: c.backgroundImage, shadow: c.boxShadow, color: c.color,"
-    " inner: d.querySelector('.disc') !== null}; }))"
-)
+CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+TOOLS = {"lightcraft_version": "0.21.1", "ffmpeg": True}
 
 
-def sample(words: tuple[str, ...]) -> dict:
-    steps = [
-        {
-            "step": n,
-            "name": f"步骤{n}",
-            "state": word,
-            "detail": "X" if n in (3, 4) else "",
-            "progress": 35 if word == "运行中" else None,
-            "advice": None,
-            "tip": f"步骤{n}做什么\n{word}",
-        }
-        for n, word in enumerate(words, start=1)
-    ]
-    tips = {"controls": {"close_notice": "关闭提示"}}
-    return {"project": None, "steps": steps, "recent": [], "notice": None, "tips": tips}
+def project(*done: int) -> Project:
+    p = Project(footage=Path("footage"), clip_range=(17, 1061))
+    for step in done:
+        p.workflow.complete(step)
+    return p
 
 
-def with_project(state: dict) -> dict:
-    info = {
-        "name": "p",
-        "footage": "f",
-        "frame_count": 9,
-        "clip_range": None,
-        "caption": "9 帧",
-        "frame": 0,
-        "keyframe_frames": [],
-    }
-    return {**state, "project": info}
+def state_of(p: Project | None, *args, **kwargs) -> dict:
+    return build_state(p, CONFIGURED, *args, name="p", frame_count=1062, **TOOLS, **kwargs)
 
 
 def wait(app, seconds: float) -> None:
@@ -74,829 +43,1041 @@ def evaluate(app, window, script: str):
     return got[0] if got else None
 
 
-def read(app, window, expected: int) -> list:
-    got: list = []
+def open_window(state: dict, size: tuple[int, int] = (1600, 1000)):
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.setMinimumSize(0, 0)
+    window.resize(*size)
+    window.state_changed.emit(state)
+    window.show()
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        window.view.page().runJavaScript(READ_STEPS, lambda value: got.append(value))
-        end = time.monotonic() + 0.3
-        while time.monotonic() < end:
-            app.processEvents()
-        if got and got[-1]:
-            steps = json.loads(got[-1])
-            if len(steps) == 7 and steps[0][1] == STATES[expected]:
-                return steps
-        got.clear()
-    raise AssertionError("page did not show the pushed state")
+        if evaluate(app, window, "document.querySelectorAll('[data-step]').length") == 7:
+            break
+        wait(app, 0.2)
+    else:
+        raise AssertionError("page did not show the pushed state")
+    wait(app, 0.3)
+    return app, window
 
 
-def test_toolbar_shows_pushed_states():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    first = (*STATES, "可用")
-    second = ("过期", "不需要", "未配置", "运行中", "已完成", "可用", "过期")
-    window.state_changed.emit(with_project(sample(first)))
-    window.show()
-    shown = read(app, window, 0)
-    assert [(n, state) for n, state, _ in shown] == list(enumerate(first, start=1))
-    for _, state, label in shown[:6]:
-        assert (label == "") == (state in ("可用", "已完成"))
-    window.state_changed.emit(with_project(sample(second)))
-    shown = read(app, window, 3)
-    assert [(n, state) for n, state, _ in shown] == list(enumerate(second, start=1))
-    window.close()
-    assert Path(window.view.url().toLocalFile()).name == "index.html"
-
-
-def test_no_project_hides_steps_and_menu_is_outside_glass():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    window.state_changed.emit(sample(("可用",) * 7))
-    window.show()
-    wait(app, 1.5)
-    steps = json.loads(
-        evaluate(
-            app,
-            window,
-            "JSON.stringify(Array.from(document.querySelectorAll('[data-step]'))"
-            ".map(e => [Number(e.dataset.step), e.disabled]))",
-        )
-    )
-    assert steps == [[7, True]]
-    shells = evaluate(
-        app,
-        window,
-        "['.side', '.band'].filter(c => document.querySelector(c) !== null).length",
-    )
-    assert shells == 0
-    centre = evaluate(
-        app,
-        window,
-        "(() => { const r = document.querySelector('.none').getBoundingClientRect();"
-        " return Math.abs((r.left + r.right) / 2 - window.innerWidth / 2) < 1; })()",
-    )
-    assert centre is True
-    window.state_changed.emit(with_project(sample(("可用",) * 7)))
-    wait(app, 0.5)
-    shells = evaluate(
-        app,
-        window,
-        "['.side', '.band'].filter(c => document.querySelector(c) !== null).length",
-    )
-    assert shells == 2
-    evaluate(app, window, "document.querySelector('.name').click()")
-    wait(app, 0.5)
-    inside = evaluate(
-        app,
-        window,
-        "(() => { const m = document.querySelector('[role=menu]');"
-        " return m !== null && m.parentElement.closest('.glass') === null; })()",
-    )
-    assert inside is True
-    window.close()
-
-
-def test_no_project_scene_fills_the_window_and_is_absent_with_a_project():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    state = sample(("可用",) * 7)
-    window.state_changed.emit(state)
-    window.show()
-    wait(app, 1.5)
-    read_scene = (
-        "(() => { const e = document.querySelector('[data-scene]'); if (!e) return null;"
-        " const r = e.getBoundingClientRect(); const c = getComputedStyle(e);"
-        " return JSON.stringify({w: r.width, h: r.height, iw: window.innerWidth,"
-        " ih: window.innerHeight, image: c.backgroundImage, text: e.textContent.trim(),"
-        " bad: e.querySelectorAll('img, table, canvas').length,"
-        " hidden: e.getAttribute('aria-hidden'), events: c.pointerEvents,"
-        " none: document.querySelector('.none').textContent}); })()"
-    )
-    scene = json.loads(evaluate(app, window, read_scene))
-    assert scene["w"] == scene["iw"] and scene["h"] == scene["ih"]
-    assert scene["image"].startswith("linear-gradient(")
-    assert scene["text"] == "" and scene["bad"] == 0
-    assert scene["hidden"] == "true" and scene["events"] == "none"
-    assert scene["none"].startswith("没有打开的项目")
-    window.state_changed.emit(with_project(state))
-    wait(app, 0.5)
-    assert not evaluate(app, window, read_scene)
+def push(app, window, state: dict) -> None:
     window.state_changed.emit(state)
     wait(app, 0.5)
-    assert evaluate(app, window, read_scene)
+
+
+def js_json(app, window, script: str):
+    return json.loads(evaluate(app, window, f"JSON.stringify({script})"))
+
+
+KEYS = (
+    "Array.from(document.querySelectorAll('[data-step]')).map(e => {"
+    " const lamp = getComputedStyle(e.querySelector('.lamp'));"
+    " const small = e.querySelector('.small');"
+    " return {step: Number(e.dataset.step), state: e.dataset.state, blocked: e.dataset.blocked,"
+    " pressed: e.getAttribute('aria-pressed'), lamp: lamp.backgroundColor,"
+    " small: small === null ? '' : small.textContent,"
+    " smallColor: small === null ? '' : getComputedStyle(small).color,"
+    " name: getComputedStyle(e.querySelector('.name')).color,"
+    " nameText: e.querySelector('.name').textContent}; })"
+)
+ORANGE = (
+    "Array.from(document.querySelectorAll('button')).filter(e => e.classList.contains('go')"
+    " && e.getBoundingClientRect().width > 0).length"
+)
+
+
+def key_state(app, window) -> list[dict]:
+    return js_json(app, window, KEYS)
+
+
+def test_nine_process_keys_differ_and_the_selected_one_is_pressed():
+    p = project(1, 3, 4, 5)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # 4 and 5 stale
+    p.workflow.mark_not_needed(6)
+    app, window = open_window(state_of(p, {2}, progress={2: 35}, cancelled={7: 12}))
+    shown = {k["step"]: k for k in key_state(app, window)}
+    nine = [shown[2], shown[1], shown[4], shown[7], shown[6]]  # 运行中 已完成 过期 未完成 不需要
+    assert [k["state"] for k in nine] == ["运行中", "已完成", "过期", "未完成", "不需要"]
+    unconfigured = LightCraftConfig(None, None, ("VAR_A", "VAR_B"))
+    push(app, window, build_state(project(1), unconfigured, **TOOLS))
+    nine.append({k["step"]: k for k in key_state(app, window)}[3])  # 未配置
+    assert nine[-1]["state"] == "未配置"
+    push(app, window, state_of(project(1)))
+    shown = {k["step"]: k for k in key_state(app, window)}
+    assert shown[5]["blocked"] == "4"
+    nine += [shown[5], shown[2]]  # 还不能做, 可用
+    scores = {"scores": [0.01, 0.09], "frame_numbers": [0, 1]}
+    push(app, window, state_of(project(1, 3, 4, 5), **scores))
+    advice = {k["step"]: k for k in key_state(app, window)}[6]
+    assert advice["small"] == "建议"
+    nine.append(advice)
+    marks = {(k["lamp"], k["small"], k["smallColor"], k["name"]) for k in nine}
+    assert len(nine) == 9 and len(marks) == 9
     window.close()
 
 
-def test_notice_is_centred_in_the_top_layer_and_clears_the_shells():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    state = with_project(sample(("可用",) * 7))
-    state["notice"] = "该项目正被 命令行 使用（进程 4242）"
-    window.state_changed.emit(state)
-    window.show()
-    wait(app, 1.5)
-    result = json.loads(
-        evaluate(
-            app,
-            window,
-            "(() => { const n = document.querySelector('.notice');"
-            " const r = n.getBoundingClientRect();"
-            " const d = document.querySelector('.side').getBoundingClientRect();"
-            " const mid = (d.right + 12 + window.innerWidth) / 2;"
-            " return JSON.stringify({layer: n.closest('.layer') !== null,"
-            " glass: n.parentElement.closest('.glass') === null,"
-            " centred: Math.abs((r.left + r.right) / 2 - mid) < 1,"
-            " clear: r.top >= 152,"
-            " apart: r.left >= d.right || r.right <= d.left || r.top >= d.bottom"
-            " || r.bottom <= d.top}); })()",
-        )
-    )
-    assert result == {
-        "layer": True,
-        "glass": True,
-        "centred": True,
-        "clear": True,
-        "apart": True,
-    }
-    window.close()
-
-
-def dots(app, window) -> list[dict]:
-    return json.loads(evaluate(app, window, READ_DOTS))
-
-
-def test_six_dots_differ_and_labels_follow_the_state():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    words = ("可用", "运行中", "已完成", "过期", "不需要", "未配置", "可用")
-    window.state_changed.emit(with_project(sample(words)))
-    window.show()
-    read(app, window, 0)
-    wait(app, 0.5)
-    found = {d["state"]: d for d in dots(app, window)}
-    # step 1 is selected: read the other five now, step 1 (可用) after selecting step 2
-    evaluate(app, window, "document.querySelector('[data-step=\"2\"]').click()")
-    wait(app, 0.5)
-    available = [d for d in dots(app, window) if d["step"] == 1][0]
-    assert available["selected"] != "true" and available["state"] == "可用"
-    keys = [
-        (d["bg"], d["image"], d["shadow"], d["text"], d["inner"], d["color"])
-        for d in (
-            available,
-            found["运行中"],
-            found["已完成"],
-            found["过期"],
-            found["不需要"],
-            found["未配置"],
-        )
-    ]
-    assert len(set(keys)) == 6
-    assert "conic-gradient" in found["运行中"]["image"]
-    assert found["运行中"]["inner"] and found["运行中"]["text"] == "2"
-    assert found["运行中"]["label"] == "35%"
-    assert found["已完成"]["text"] == "\u2713" and found["已完成"]["label"] == ""
-    assert found["过期"]["label"].startswith("过期 · ")
-    assert found["未配置"]["label"].startswith("未配置 · ")
-    assert found["不需要"]["label"] == "不需要"
-    assert "linear-gradient" in found["未配置"]["image"]
-    assert "linear-gradient" not in found["不需要"]["image"]
-    selected = [d for d in dots(app, window) if d["step"] == 2][0]
-    assert selected["selected"] == "true"
-    window.close()
-
-
-def test_clicking_a_step_only_selects_it_and_running_keeps_its_ring():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
+def test_selected_key_is_pressed_without_changing_lamp_or_small_line_and_runs_nothing():
+    p = project(1, 3, 4)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    app, window = open_window(state_of(p))
     calls: list = []
-    for name in ("new_project", "open_project", "open_path", "dismiss_notice"):
+    for name in ("run_step", "cancel_step"):
         setattr(window, name, lambda *a, n=name: calls.append(n))
-    words = ("可用", "运行中", "已完成", "过期", "不需要", "未配置", "可用")
-    window.state_changed.emit(with_project(sample(words)))
-    window.show()
-    read(app, window, 0)
-    wait(app, 0.5)
-    amber = [d for d in dots(app, window) if d["step"] == 4][0]["bg"]
+    before = key_state(app, window)
+    assert [k["pressed"] for k in before] == ["true"] + ["false"] * 6
     evaluate(app, window, "document.querySelector('[data-step=\"4\"]').click()")
-    wait(app, 0.5)
-    chosen = [d["step"] for d in dots(app, window) if d["selected"] == "true"]
-    assert chosen == [4]
-    stale = [d for d in dots(app, window) if d["step"] == 4][0]
-    assert stale["bg"] != amber and stale["label"].startswith("过期 · ")
-    evaluate(app, window, "document.querySelector('[data-step=\"2\"]').click()")
-    wait(app, 0.5)
-    running = [d for d in dots(app, window) if d["step"] == 2][0]
-    assert running["selected"] == "true"
-    assert "conic-gradient" in running["image"] and running["text"] == "2" and running["inner"]
+    wait(app, 0.4)
+    after = key_state(app, window)
+    assert [k["pressed"] for k in after] == ["false"] * 3 + ["true"] + ["false"] * 3
+    for old, new in zip(before, after, strict=True):
+        assert (old["lamp"], old["small"], old["name"]) == (new["lamp"], new["small"], new["name"])
+    title = evaluate(app, window, "document.querySelector('.strip .title').textContent")
+    assert title == "4 读回并过渡"
     wait(app, 0.3)
     assert calls == []
+    window.close()
+
+
+def test_execute_key_calls_the_matching_bridge_method():
+    p = project(1, 3, 4)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    app, window = open_window(state_of(p))
+    calls: list = []
+    window.run_step = lambda step: calls.append(("run", step))
+    window.cancel_step = lambda step: calls.append(("cancel", step))
+    click = "document.querySelector('[data-step=\"%d\"]').click()"
+    execute = "document.querySelector('[data-execute]').click()"
+    evaluate(app, window, click % 4)
+    wait(app, 0.3)
+    assert evaluate(app, window, "document.querySelector('.execute .label').textContent") == (
+        "重跑步骤 4"
+    )
+    evaluate(app, window, execute)
+    wait(app, 0.4)
+    push(app, window, state_of(p, {4}, progress={4: 20}))
+    assert evaluate(app, window, "document.querySelector('.execute .label').textContent") == "取消"
+    evaluate(app, window, execute)
+    wait(app, 0.4)
+    evaluate(app, window, click % 2)
+    wait(app, 0.3)
+    evaluate(app, window, execute)  # step 2 has nothing to run
+    wait(app, 0.4)
+    assert calls == [("run", 4), ("cancel", 4)]
+    assert js_json(app, window, ORANGE) <= 1
+    window.close()
+
+
+def test_no_project_draws_every_section_dark_and_without_data():
+    app, window = open_window(build_state(None, CONFIGURED, **TOOLS))
+    calls: list = []
+    window.run_step = lambda step: calls.append(step)
+    sections = js_json(
+        app,
+        window,
+        "Array.from(document.querySelectorAll('[data-section]')).map(e =>"
+        " [e.dataset.section, e.querySelector('.lbl').textContent])",
+    )
+    assert [s[0] for s in sections] == [
+        "folders",
+        "log",
+        "monitor",
+        "program",
+        "frame",
+        "transport",
+        "scope",
+    ]
+    assert [s[1] for s in sections] == [
+        "FOLDERS 文件夹",
+        "LOG 每帧记录",
+        "MONITOR 监视器",
+        "PROGRAM 流程",
+        "FRAME 当前帧",
+        "TRANSPORT 播放",
+        "SCOPE 亮度曲线",
+    ]
+    text = evaluate(app, window, "document.body.innerText")
+    for expected in (
+        "没有选择文件夹",
+        "没有数据",
+        "STANDBY",
+        "在左边选一个文件夹",
+        "右边带数字的文件夹里有照片，点一下就载入",
+        "等待选择",
+        "没有载入序列",
+        "在文件夹屏里点一个带数字的文件夹",
+        "就绪",
+    ):
+        assert expected in text, expected
+    for banned in ("未实现", "新建项目", "打开项目", "选择照片文件夹"):
+        assert banned not in text, banned
+    assert evaluate(app, window, "document.querySelector('[data-clock]').textContent") == "00:00:00"
+    # UI-R13: "播放区和画面来源的键都不可按": 8 transport keys (previous, play, next, 3 rates,
+    # add and remove key) and the 3 source keys
+    disabled = js_json(
+        app,
+        window,
+        "Array.from(document.querySelectorAll('[data-transport], [data-source]')).map(e =>"
+        " [e.dataset.transport || e.dataset.source, e.getAttribute('aria-disabled')])",
+    )
+    # the source keys sit in the monitor label row, before the transport in the page
+    assert sorted(d[0] for d in disabled) == sorted(
+        [
+            "previous",
+            "play",
+            "next",
+            "fps-24",
+            "fps-25",
+            "fps-30",
+            "add_key",
+            "remove_key",
+            "browse",
+            "visual",
+            "deflick",
+        ]
+    )
+    assert {d[1] for d in disabled} == {"true"}
+    keys = key_state(app, window)
+    assert keys[0]["pressed"] == "true"
+    dim = js_json(
+        app,
+        window,
+        "Array.from(document.querySelectorAll('[data-step]')).map(e => e.dataset.dim)",
+    )
+    assert dim == ["true"] * 7
+    assert js_json(app, window, ORANGE) == 0  # standby has no orange key
+    assert (
+        evaluate(
+            app, window, "document.querySelector('[data-execute]').getAttribute('aria-disabled')"
+        )
+        == "true"
+    )
+    evaluate(app, window, "document.querySelector('[data-execute]').click()")
+    wait(app, 0.5)
+    assert calls == []
+    window.close()
+
+
+def test_at_most_one_orange_key_per_screen_in_every_state():
+    app, window = open_window(build_state(None, CONFIGURED, **TOOLS))
+    p = project(1, 3, 4)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    states = [
+        build_state(None, CONFIGURED, **TOOLS),
+        state_of(project(1)),
+        state_of(p),
+        state_of(p, {4}, progress={4: 3}),
+        state_of(project(1, 3, 4, 5, 6)),
+        state_of(project(1), cancelled={4: 5}),
+    ]
+    for state in states:
+        push(app, window, state)
+        for step in range(1, 8):
+            evaluate(app, window, f"document.querySelector('[data-step=\"{step}\"]').click()")
+            wait(app, 0.1)
+            assert js_json(app, window, ORANGE) <= 1, (step, state["status_line"])
+    window.close()
+
+
+LAYOUT = (
+    "(() => { const panel = document.querySelector('[data-panel]');"
+    " const scale = Number(panel.dataset.scale);"
+    " const r = (e) => { const b = e.getBoundingClientRect();"
+    "  return {x: b.left / scale, y: b.top / scale, w: b.width / scale, h: b.height / scale}; };"
+    " const sections = {};"
+    " document.querySelectorAll('[data-section]')"
+    ".forEach(e => { sections[e.dataset.section] = r(e); });"
+    " return {scale, sections, top: r(document.querySelector('.topbar')),"
+    "  footer: r(document.querySelector('.footer')), panel: r(panel),"
+    "  scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth,"
+    "  vscroll: document.querySelector('.viewport').scrollHeight"
+    "   > document.querySelector('.viewport').clientHeight + 1,"
+    "  hscroll: document.querySelector('.viewport').scrollWidth"
+    "   > document.querySelector('.viewport').clientWidth + 1}; })()"
+)
+
+
+def layout(app, window) -> dict:
+    return js_json(app, window, LAYOUT)
+
+
+def overlaps(a: dict, b: dict) -> bool:
+    return (
+        a["x"] < b["x"] + b["w"] - 0.5
+        and b["x"] < a["x"] + a["w"] - 0.5
+        and a["y"] < b["y"] + b["h"] - 0.5
+        and b["y"] < a["y"] + a["h"] - 0.5
+    )
+
+
+def viewport_or_skip(app, window, size: tuple[int, int], *, always: bool) -> tuple[int, int]:
+    """The page's real size. A size the screen cannot hold (2560x1440 logical on a 2560x1440 screen
+    at 150% scaling is 1707x960) skips the test; the 1440 and 1600 sizes must always be honoured."""
+    got = (evaluate(app, window, "window.innerWidth"), evaluate(app, window, "window.innerHeight"))
+    if got != size:
+        if always:
+            raise AssertionError(f"asked for {size}, the page got {got}")
+        window.close()
+        pytest.skip(f"the screen cannot hold a {size[0]}x{size[1]} window (got {got[0]}x{got[1]})")
+    return got
+
+
+@pytest.mark.parametrize(
+    ("size", "scale"), [((1440, 900), 0.9), ((1600, 1000), 1), ((2560, 1440), 1)]
+)
+def test_layout_scale_and_fixed_sizes(size, scale):
+    app, window = open_window(state_of(project(1)), size)
+    size = viewport_or_skip(app, window, size, always=size != (2560, 1440))
+    got = layout(app, window)
+    assert got["scale"] == pytest.approx(scale)
+    sections = got["sections"]
+    assert sections["log"]["w"] == pytest.approx(664, abs=1)
+    assert sections["program"]["w"] == pytest.approx(664, abs=1)
+    assert sections["frame"]["w"] == pytest.approx(300, abs=1)
+    assert sections["folders"]["w"] == pytest.approx(230, abs=1)
+    assert got["top"]["h"] == pytest.approx(40, abs=1)
+    assert sections["program"]["h"] == pytest.approx(162, abs=1)
+    assert sections["scope"]["h"] == pytest.approx(198, abs=1)
+    assert got["footer"]["h"] == pytest.approx(44, abs=1)
+    panel_width = size[0] / scale
+    assert sections["monitor"]["w"] == pytest.approx(
+        panel_width - 24 * 2 - 230 - 24 - 664 - 24, abs=1
+    )
+    assert sections["transport"]["w"] == pytest.approx(
+        panel_width - 24 * 2 - 230 - 24 - 664 - 24 - 300 - 24, abs=1
+    )
+    assert sections["log"]["h"] == pytest.approx(size[1] / scale - 520, abs=2)
+    # the folder screen is the log row plus the program row (UI-R16)
+    assert sections["folders"]["y"] == pytest.approx(sections["log"]["y"], abs=1)
+    assert sections["folders"]["h"] == pytest.approx(
+        sections["log"]["h"] + 26 + sections["program"]["h"], abs=1
+    )
+    assert not got["vscroll"] and not got["hscroll"]
+    boxes = list(sections.values()) + [got["top"], got["footer"]]
+    for i, a in enumerate(boxes):
+        assert a["x"] >= -0.5 and a["x"] + a["w"] <= panel_width + 0.5
+        for b in boxes[i + 1 :]:
+            assert not overlaps(a, b)
+    window.close()
+
+
+def test_monitor_and_log_rows_grow_with_the_window():
+    app, window = open_window(state_of(project(1)), (1600, 1000))
+    small = layout(app, window)["sections"]
+    window.resize(2560, 1440)
+    wait(app, 0.6)
+    viewport_or_skip(app, window, (2560, 1440), always=False)
+    large = layout(app, window)["sections"]
+    assert large["monitor"]["w"] > small["monitor"]["w"] + 900
+    assert large["log"]["h"] > small["log"]["h"] + 400
+    assert large["folders"]["h"] > small["folders"]["h"] + 400
+    assert large["log"]["w"] == pytest.approx(small["log"]["w"], abs=1)
+    assert large["folders"]["w"] == pytest.approx(small["folders"]["w"], abs=1)
+    window.close()
+
+
+def test_a_window_below_1280_px_keeps_scale_point_eight_and_scrolls():
+    app, window = open_window(state_of(project(1)), (1200, 900))
+    got = layout(app, window)
+    assert got["scale"] == pytest.approx(0.8)
+    assert got["hscroll"]
+    window.close()
+
+
+def test_parameters_and_adjust_keys_send_the_states_values():
+    p = project(1, 4, 5)
+    app, window = open_window(state_of(p))
+    calls: list = []
+    window.set_level_enabled = lambda v: calls.append(("level_enabled", v))
+    window.set_level_strength = lambda v: calls.append(("level_strength", v))
+    window.set_deflicker_threshold = lambda v: calls.append(("threshold", v))
+    window.set_deflicker_radius = lambda v: calls.append(("radius", v))
+    window.set_deflicker_strength = lambda v: calls.append(("strength", v))
+    click = "document.querySelector('%s').click()"
+    evaluate(app, window, click % '[data-step="4"]')
+    wait(app, 0.3)
+    fields = js_json(
+        app,
+        window,
+        "Array.from(document.querySelectorAll('.fld'))"
+        ".map(e => [e.textContent, e.getAttribute('aria-pressed')])",
+    )
+    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"]]
+    evaluate(app, window, click % '[data-adjust="minus"]')
+    evaluate(app, window, click % '[data-param="level_strength"]')
+    evaluate(app, window, click % '[data-adjust="minus"]')
+    evaluate(app, window, click % '[data-adjust="plus"]')  # at 100 the plus key sends nothing
+    evaluate(app, window, click % '[data-step="6"]')
+    wait(app, 0.3)
+    evaluate(app, window, click % '[data-param="radius"]')
+    evaluate(app, window, click % '[data-adjust="plus"]')
+    evaluate(app, window, click % '[data-param="threshold"]')
+    evaluate(app, window, click % '[data-adjust="minus"]')
+    wait(app, 0.6)
+    assert calls == [
+        ("level_enabled", False),
+        ("level_strength", 95),
+        ("radius", 8),
+        ("threshold", 0.035),
+    ]
+    assert evaluate(app, window, "document.querySelectorAll('input[type=range]').length") == 0
+    push(app, window, state_of(p, {6}, progress={6: 10}))
+    assert evaluate(app, window, "document.querySelectorAll('.fld, .adjust').length") == 0
+    assert evaluate(app, window, "document.querySelector('[data-bar]') !== null")
     window.close()
 
 
 HOVER = (
-    "(() => { const e = document.querySelector('[data-step=\"%d\"]');"
+    "(() => { const e = document.querySelector('%s');"
     " e.dispatchEvent(new PointerEvent('pointerover', {bubbles: true})); })()"
 )
 LEAVE = (
-    "(() => { const e = document.querySelector('[data-step=\"%d\"]');"
+    "(() => { const e = document.querySelector('%s');"
     " e.dispatchEvent(new PointerEvent('pointerout', {bubbles: true, relatedTarget: null})); })()"
 )
 READ_TIP = (
     "(() => { const t = document.querySelector('.tip'); if (t === null) return 'null';"
-    " return JSON.stringify({text: t.textContent, parent: t.parentElement.className,"
-    " grand: t.parentElement.parentElement.tagName, glass: t.closest('.bar, .stage, .side, .band')"
-    " !== null, events: getComputedStyle(t).pointerEvents}); })()"
+    " return JSON.stringify({text: t.textContent, inLayer: t.parentElement.className === 'layer',"
+    " inPanel: t.closest('[data-panel]') !== null}); })()"
 )
 
 
-def test_tip_shows_after_500_ms_in_the_layer_and_goes_at_once_on_leave():
-    """UI-AC13."""
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    state = with_project(sample(("可用",) * 7))
-    window.state_changed.emit(state)
-    window.show()
-    wait(app, 1.5)
-    evaluate(app, window, HOVER % 2)
+@pytest.mark.parametrize("target", ['[data-step="4"]', "[data-execute]", '[aria-label="减小"]'])
+def test_hint_shows_after_500_ms_in_the_top_layer_and_goes_on_leave(target):
+    p = project(1, 4)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    app, window = open_window(state_of(p))
+    evaluate(app, window, "document.querySelector('[data-step=\"4\"]').click()")
     wait(app, 0.3)
+    evaluate(app, window, HOVER % target)
+    wait(app, 0.25)
     assert evaluate(app, window, READ_TIP) == "null"
-    shown = "null"
-    deadline = time.monotonic() + 5
-    while shown == "null" and time.monotonic() < deadline:
-        wait(app, 0.05)
-        shown = evaluate(app, window, READ_TIP)
-    tip = json.loads(shown)
-    assert tip["text"] == state["steps"][1]["tip"]
-    assert tip["parent"] == "lg layer" and tip["grand"] == "BODY"
-    assert tip["glass"] is False and tip["events"] == "none"
-    evaluate(app, window, LEAVE % 2)
+    wait(app, 0.5)
+    shown = json.loads(evaluate(app, window, READ_TIP))
+    assert shown["inLayer"] and not shown["inPanel"] and shown["text"]
+    if target == '[data-step="4"]':
+        assert "过期 · 关键帧有改动" in shown["text"]
+    evaluate(app, window, LEAVE % target)
+    wait(app, 0.1)
     assert evaluate(app, window, READ_TIP) == "null"
-    evaluate(app, window, "document.querySelector('.name').click()")
-    wait(app, 0.5)
-    menu = evaluate(
-        app,
-        window,
-        "(() => { const m = document.querySelector('[role=menu]');"
-        " return m.parentElement.className === 'scrim'"
-        " && m.parentElement.parentElement.className === 'lg layer'"
-        " && m.parentElement.parentElement.parentElement.tagName === 'BODY'; })()",
-    )
-    assert menu is True
     window.close()
 
 
-def test_showing_tip_follows_the_targets_new_tip_after_a_state_push():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    state = with_project(sample(("可用",) * 7))
-    window.state_changed.emit(state)
-    window.show()
-    wait(app, 1.5)
-    evaluate(app, window, HOVER % 2)
-    wait(app, 0.7)
-    assert json.loads(evaluate(app, window, READ_TIP))["text"] == state["steps"][1]["tip"]
-    pushed = with_project(sample(("可用",) * 7))
-    pushed["steps"][1]["tip"] = "步骤2做什么\n已完成"
-    window.state_changed.emit(pushed)
-    wait(app, 0.3)
-    assert json.loads(evaluate(app, window, READ_TIP))["text"] == "步骤2做什么\n已完成"
-    window.close()
-
-
-def test_running_step_without_percent_says_running_and_steps_have_no_title():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    state = with_project(sample(("运行中",) + ("可用",) * 6))
-    state["steps"][0]["progress"] = None
-    window.state_changed.emit(state)
-    window.show()
-    wait(app, 1.5)
-    got = json.loads(
-        evaluate(
-            app,
-            window,
-            "JSON.stringify([document.querySelector('[data-step=\"1\"] .tag').textContent,"
-            " Array.from(document.querySelectorAll('[data-step]'))"
-            ".some(e => e.hasAttribute('title')),"
-            " getComputedStyle(document.querySelector('.tag')).textOverflow])",
-        )
-    )
-    assert got == ["运行中", False, "ellipsis"]
-    window.close()
-
-
-def card_state(words: tuple[str, ...], pill: dict | None = None) -> dict:
-    """A project state whose steps carry cards, as `lapse.ui_state` builds them."""
-    state = with_project(sample(words))
-    for step in state["steps"][:6]:
-        n, word = step["step"], step["state"]
-        button = None
-        if n != 2 and word != "未配置":
-            label = "取消" if word == "运行中" else "重跑" if word in ("过期", "已完成") else "运行"
-            action = "cancel" if word == "运行中" else "run"
-            button = {"label": label, "action": action, "style": "filled"}
-        detail = "关键帧有改动、调色有改动" if n == 4 else step["detail"]
-        step["card"] = {
-            "title": f"{n} · 步骤{n}",
-            "status": word + (f" · {detail}" if word in ("过期", "未配置") else ""),
-            "facts": [{"text": f"事实{n}", "muted": False}],
-            "controls": [],
-            "lock_tip": None,
-            "note": "需要在 .env.local 里设置：" if word == "未配置" else "",
-            "missing": ["VAR_A", "VAR_B"] if word == "未配置" else [],
-            "button": button,
-        }
-    state["stale_pill"] = pill
-    return state
-
-
-READ_CARD = (
-    "(() => { const c = document.querySelector('.card'); if (c === null) return 'null';"
-    " const r = c.getBoundingClientRect(); const bar = document.querySelector('.bar');"
-    " return JSON.stringify({text: c.textContent, right: window.innerWidth - r.right, top: r.top,"
-    " inLayer: c.closest('.layer') !== null, inBar: c.closest('.bar') !== null,"
-    " button: c.querySelector('button') !== null, zCard: getComputedStyle(c).zIndex,"
-    " zBar: getComputedStyle(bar).zIndex, title: c.querySelector('.card-title').textContent}); })()"
-)
-
-
-def read_card(app, window) -> dict | None:
-    got = evaluate(app, window, READ_CARD)
-    return json.loads(got) if got and got != "null" else None
-
-
-def test_card_follows_the_selected_step_and_its_button_calls_the_bridge():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    calls: list = []
-    window.run_step = lambda step: calls.append(("run", step))
-    window.cancel_step = lambda step: calls.append(("cancel", step))
-    words = ("已完成", "可用", "可用", "过期", "运行中", "未配置", "可用")
-    window.state_changed.emit(card_state(words))
-    window.show()
-    read(app, window, 2)
-    wait(app, 0.5)
-    shown = read_card(app, window)
-    assert shown["title"] == "1 · 步骤1" and shown["button"]
-    assert 20 <= shown["right"] <= 28 and not shown["inLayer"] and not shown["inBar"]
-    assert int(shown["zBar"]) > int(shown["zCard"])
-    click = "document.querySelector('[data-step=\"%d\"]').click()"
-    evaluate(app, window, click % 4)
-    wait(app, 0.3)
-    stale = read_card(app, window)
-    assert stale["title"] == "4 · 步骤4" and "过期 · 关键帧有改动、调色有改动" in stale["text"]
-    assert calls == []
-    evaluate(app, window, click % 2)
-    wait(app, 0.3)
-    assert not read_card(app, window)["button"]
-    evaluate(app, window, click % 6)
-    wait(app, 0.3)
-    missing = read_card(app, window)
-    assert not missing["button"] and "VAR_A" in missing["text"] and "VAR_B" in missing["text"]
-    evaluate(app, window, click % 4)
-    wait(app, 0.3)
-    evaluate(app, window, "document.querySelector('.card button').click()")
-    evaluate(app, window, click % 5)
-    wait(app, 0.3)
-    evaluate(app, window, "document.querySelector('.card button').click()")
-    wait(app, 0.5)
-    assert calls == [("run", 4), ("cancel", 5)]
-    window.close()
-
-
-def test_step_seven_and_no_project_have_no_card_and_the_pill_reruns_its_step():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    calls: list = []
-    window.run_step = lambda step: calls.append(step)
-    window.state_changed.emit(sample(("可用",) * 7))
-    window.show()
-    wait(app, 0.5)
-    assert read_card(app, window) is None
-    pill = {"step": 5, "text": "过期 · 关键帧有改动"}
-    window.state_changed.emit(
-        card_state(("可用", "可用", "可用", "可用", "过期", "可用", "可用"), pill)
-    )
-    wait(app, 0.5)
-    evaluate(app, window, "document.querySelector('.pill').click()")
-    evaluate(app, window, "document.querySelector('[data-step=\"5\"]').click()")
-    wait(app, 0.3)
-    evaluate(app, window, "document.querySelector('.card button').click()")
-    wait(app, 0.5)
-    assert calls == [5, 5]
-    window.close()
-
-
-def test_notice_paints_above_the_card():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    state = card_state(("已完成", "可用", "可用", "可用", "可用", "可用", "可用"))
-    state["notice"] = "该项目正被 命令行 使用（进程 4242）"
-    window.state_changed.emit(state)
-    window.show()
-    wait(app, 1.0)
-    got = json.loads(
-        evaluate(
-            app,
-            window,
-            "(() => { const n = document.querySelector('.notice');"
-            " const c = document.querySelector('.card');"
-            " const layer = n.closest('.layer');"
-            " return JSON.stringify({zLayer: Number(getComputedStyle(layer).zIndex),"
-            " zCard: Number(getComputedStyle(c).zIndex),"
-            " layerAfterCard: !!(c.compareDocumentPosition(layer) & 4)}); })()",
-        )
-    )
-    assert got["zLayer"] > got["zCard"] and got["layerAfterCard"]
-    window.close()
-
-
-def test_long_notice_stays_between_the_sidebar_and_the_card_and_the_button_works():
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    calls: list = []
-    window.run_step = lambda step: calls.append(step)
-    state = card_state(("已完成", "可用", "可用", "可用", "可用", "可用", "可用"))
-    state["notice"] = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
-    window.state_changed.emit(state)
-    window.show()
-    wait(app, 1.0)
-    got = json.loads(
-        evaluate(
-            app,
-            window,
-            "(() => { const box = (s) => { const r = document.querySelector(s)"
-            ".getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };"
-            " return JSON.stringify({notice: box('.notice'), card: box('.card'),"
-            " side: box('.side')}); })()",
-        )
-    )
-
-    def apart(a, b):
-        return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
-
-    assert apart(got["notice"], got["card"]) and apart(got["notice"], got["side"])
-    assert got["side"][2] <= got["notice"][0] and got["notice"][2] <= got["card"][0]
-    hit = evaluate(
-        app,
-        window,
-        "(() => { const b = document.querySelector('.card button'); const r ="
-        " b.getBoundingClientRect(); const e = document.elementFromPoint("
-        "(r.left + r.right) / 2, (r.top + r.bottom) / 2); e.click(); return b.contains(e); })()",
-    )
-    wait(app, 0.3)
-    assert hit is True and calls == [1]
-    window.close()
-
-
-CONTROLS = Path("controls-footage")
-CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
-READ_CONTROLS = (
-    "JSON.stringify(Array.from(document.querySelectorAll('.card [data-control]')).map(e => {"
-    " const i = e.querySelector('input');"
-    " return {key: e.dataset.control, text: e.textContent.trim(), tip: e.dataset.tip || null,"
-    " disabled: i.disabled, value: i.type === 'checkbox' ? i.checked : i.value, type: i.type,"
-    " accent: getComputedStyle(i).accentColor, width: i.getBoundingClientRect().width}; }))"
-)
-SELECT = "document.querySelector('[data-step=\"%d\"]').click()"
-
-
-def controls_window(running=()):
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    window.state_changed.emit(build_state(Project(footage=CONTROLS), CONFIGURED, running, name="p"))
-    window.show()
-    read(app, window, 0)
-    return app, window
-
-
-def read_controls(app, window) -> list[dict]:
-    wait(app, 0.3)
-    return json.loads(evaluate(app, window, READ_CONTROLS))
-
-
-def test_cards_of_step_four_and_six_draw_the_controls_with_the_states_values():
-    """Trace (default Project, nothing running): `build_state` gives step 4 controls
-    [level_enabled switch True, level_strength slider 100 "100%"] and step 6 [threshold 0.04
-    "0.040", radius 7 "7 帧", strength 100 "100%"], none disabled and lock_tip None. Selecting step
-    4 (index 3) shows the first two inside `.card`, step 6 the other three; a checkbox is 16 px
-    wide with accent-color rgb(236, 236, 234) (#ececea); sliders are wider than the card's
-    half, and the label text is the control's label followed by its text."""
-    app, window = controls_window()
-    evaluate(app, window, SELECT % 4)
-    shown = read_controls(app, window)
-    assert [c["key"] for c in shown] == ["level_enabled", "level_strength"]
-    assert shown[0]["type"] == "checkbox" and shown[0]["value"] is True
-    assert shown[0]["accent"] == "rgb(236, 236, 234)" and shown[0]["width"] == 16
-    assert shown[0]["text"] == "自动平滑曝光"
-    assert shown[1]["type"] == "range" and shown[1]["value"] == "100"
-    assert shown[1]["text"] == "强度100%" and shown[1]["width"] > 150
-    assert not any(c["disabled"] for c in shown)
-    evaluate(app, window, SELECT % 6)
-    shown = read_controls(app, window)
-    assert [c["key"] for c in shown] == ["threshold", "radius", "strength"]
-    assert [c["value"] for c in shown] == ["0.04", "7", "100"]
-    assert [c["text"] for c in shown] == ["阈值0.040", "窗口半径7 帧", "强度100%"]
-    evaluate(app, window, SELECT % 5)
-    assert read_controls(app, window) == []
-    window.close()
-
-
-def test_running_state_disables_the_controls_and_the_tip_is_in_the_top_layer():
-    """Trace (step 5 running; step 1 stays 可用, which `controls_window` waits for): every control
-    of steps 4 and 6 has disabled True and the card's lock_tip is LOCK_TIP, set as `data-tip` on
-    each label wrapper. Selecting step 4, both inputs are disabled and both wrappers carry
-    LOCK_TIP. Hovering the second wrapper for 500 ms shows `.tip` with LOCK_TIP, a child of
-    `.layer` (parent class "lg layer", grandparent BODY) and not inside `.card`."""
-    app, window = controls_window(running=(5,))
-    evaluate(app, window, SELECT % 4)
-    shown = read_controls(app, window)
-    assert [c["disabled"] for c in shown] == [True, True]
-    assert [c["tip"] for c in shown] == [LOCK_TIP, LOCK_TIP]
+def test_no_project_concept_in_the_top_bar_and_no_dialog_entry():
+    app, window = open_window(state_of(project(1)))
+    assert not hasattr(window, "new_project") and not hasattr(window, "open_project")
+    top = evaluate(app, window, "document.querySelector('.topbar').innerText")
+    assert "新建项目" not in top and "打开项目" not in top
+    assert evaluate(app, window, "document.querySelectorAll('.topbar button').length") == 0
     evaluate(
         app,
         window,
-        "document.querySelectorAll('.card [data-control]')[1]"
-        ".dispatchEvent(new PointerEvent('pointerover', {bubbles: true}))",
+        "document.dispatchEvent(new KeyboardEvent('keydown',"
+        " {key: 'n', ctrlKey: true, bubbles: true}))",
     )
-    wait(app, 0.8)
-    tip = json.loads(evaluate(app, window, READ_TIP))
-    assert tip["text"] == LOCK_TIP and tip["parent"] == "lg layer" and tip["grand"] == "BODY"
-    assert evaluate(app, window, "document.querySelector('.card .tip') === null") is True
+    wait(app, 0.3)
+    assert evaluate(app, window, "document.querySelector('.layer').children.length") == 0
     window.close()
 
 
-def test_slider_drag_sends_nothing_before_release_and_one_call_after():
-    """Trace (default project, step 4 selected, slider at 100): three `input` events with values
-    80, 60, 50 set the in-between value; the label text reads "强度50%" and `calls` is still
-    empty. A new state pushed mid-drag (the same default project, value 100) changes nothing: the
-    text still reads "强度50%" and `calls` is empty. A native `change` event (what the browser
-    fires on release) then sends once: the bridge slot runs `window.set_level_strength(50.0)`
-    after QTimer.singleShot(0), so `calls == [("level_strength", 50.0)]`. The mocked window method
-    does not push a state, so nothing else changes."""
-    app, window = controls_window()
-    calls: list = []
-    window.set_level_strength = lambda value: calls.append(("level_strength", value))
-    evaluate(app, window, SELECT % 4)
-    read_controls(app, window)
-    drag = (
-        "(() => { const i = document.querySelector('[data-control=level_strength] input');"
-        " const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;"
-        " for (const v of [80, 60, 50]) { set.call(i, String(v));"
-        " i.dispatchEvent(new Event('input', {bubbles: true})); } })()"
-    )
-    evaluate(app, window, drag)
-    shown = read_controls(app, window)
-    assert shown[1]["text"] == "强度50%" and calls == []
-    window.state_changed.emit(build_state(Project(footage=CONTROLS), CONFIGURED, (), name="p"))
-    shown = read_controls(app, window)
-    assert shown[1]["text"] == "强度50%" and shown[1]["value"] == "50" and calls == []
-    evaluate(
+def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
+    app, window = open_window(state_of(project(1)))
+    got = js_json(
         app,
         window,
-        "document.querySelector('[data-control=level_strength] input')"
-        ".dispatchEvent(new Event('change', {bubbles: true}))",
+        "(() => { const m = document.querySelector('[data-section=monitor]');"
+        " const mb = m.getBoundingClientRect(); const lb = m.querySelector('.lbl')"
+        ".getBoundingClientRect(); const name = m.querySelector('.lbl b').getBoundingClientRect();"
+        " const scale = Number(document.querySelector('[data-panel]').dataset.scale);"
+        " const keys = Array.from(m.querySelectorAll('[data-source]'))"
+        ".map(e => e.getBoundingClientRect());"
+        " return {n: keys.length, right: keys.every(k => k.left > name.right),"
+        " row: keys.every(k => k.bottom <= lb.bottom + 4 && k.top >= mb.top - 16),"
+        " flush: Math.abs(Math.max(...keys.map(k => k.right)) - mb.right) < 1,"
+        " sizes: keys.map(k => [Math.round(k.width / scale), Math.round(k.height / scale)]),"
+        " folders: document.querySelector('[data-folders]').children.length,"
+        " standalone: document.querySelector('[data-section=source]') === null}; })()",
     )
-    wait(app, 0.5)
-    assert calls == [("level_strength", 50.0)]
+    sizes = got.pop("sizes")
+    assert got == {
+        "n": 3,
+        "right": True,
+        "row": True,
+        "flush": True,
+        "folders": 0,
+        "standalone": True,
+    }
+    # ui/previews/02-standby.jpg: 68, 79 and 68 px wide, 21 px high
+    for (w, h), (want_w, want_h) in zip(sizes, [(68, 21), (79, 21), (68, 21)], strict=True):
+        assert abs(w - want_w) <= 3 and abs(h - want_h) <= 1, sizes
     window.close()
 
 
-SIZES = ((1440, 900), (1920, 1080), (2560, 1440))
-BOXES = (
-    "(() => { const box = (s) => { const e = document.querySelector(s); if (!e) return null;"
-    " const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };"
-    " return JSON.stringify({side: box('.side'), band: box('.band'), photo: box('.photo'),"
-    " bar: box('.bar'), notice: box('.notice'), card: box('.card')}); })()"
-)
+def test_notice_sits_in_the_monitor_and_its_key_dismisses_it():
+    state = state_of(project(1), notice="该项目正被 命令行 使用（进程 4242）")
+    app, window = open_window(state)
+    calls: list = []
+    window.dismiss_notice = lambda: calls.append("dismiss")
+    inside = evaluate(
+        app, window, "document.querySelector('[data-section=monitor] .notice') !== null"
+    )
+    assert inside
+    evaluate(app, window, "document.querySelector('.notice .close').click()")
+    wait(app, 0.4)
+    assert calls == ["dismiss"]
+    window.close()
 
 
-def sized_window(width, height, state):
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow()
-    window.resize(width, height)
-    window.state_changed.emit(state)
-    window.show()
+def test_fonts_load_from_the_stylesheet():
+    app, window = open_window(build_state(None, CONFIGURED, **TOOLS))
     wait(app, 1.0)
-    return app, window
-
-
-def boxes(app, window) -> dict:
-    return json.loads(evaluate(app, window, BOXES))
-
-
-def test_sidebar_and_timeline_keep_their_pixel_sizes_at_any_window_size():
-    """UI-AC1, UI-AC2 of #129: .side is 660 px wide, .band 300 px high, .photo the rest."""
-    for width, height in SIZES:
-        app, window = sized_window(width, height, card_state(("已完成",) * 7))
-        got = boxes(app, window)
-        view_height = evaluate(app, window, "window.innerHeight")
-        view_width = evaluate(app, window, "window.innerWidth")
-        side, band, photo = got["side"], got["band"], got["photo"]
-        assert side[2] - side[0] == 660 and side[0] == 12
-        assert band[3] - band[1] == 300 and photo[3] - photo[1] == view_height - 300
-        assert got["bar"][3] - got["bar"][1] == 88
-        assert view_width >= 1440 and view_height >= 900
-        window.close()
-
-
-def test_notice_centres_follow_the_fixed_pixel_formula_with_and_without_a_card():
-    """UI-AC3 of #129: centre W/2 + 342 beside, W/2 + 174 aside, never wider than W - 1012."""
-    for width, height in SIZES:
-        for card in (False, True):
-            state = card_state(("已完成",) * 7)
-            state["notice"] = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
-            if not card:
-                state["steps"][0].pop("card")
-            app, window = sized_window(width, height, state)
-            got = boxes(app, window)
-            view_width = evaluate(app, window, "window.innerWidth")
-            notice = got["notice"]
-            centre = (notice[0] + notice[2]) / 2
-            assert abs(centre - (view_width / 2 + (174 if card else 342))) <= 1
-            if card:
-                assert notice[2] - notice[0] <= view_width - 1012 + 1
-                assert notice[0] >= got["side"][2] + 8 - 1 and notice[2] <= got["card"][0] - 8 + 1
-            window.close()
-
-
-def timeline_window(frame_count=1062, keys=(17, 500)):
-    state = with_project(sample(("已完成",) * 7))
-    state["project"].update(frame_count=frame_count, keyframe_frames=list(keys), frame=10)
-    app, window = sized_window(1600, 1000, state)
-    calls: list = []
-    window.set_frame = lambda frame: calls.append(frame)
-    return app, window, calls
-
-
-FIRE = (
-    "(() => { const s = document.querySelector('.seek'); const r = s.getBoundingClientRect();"
-    " const fire = (type, ratio) => s.dispatchEvent(new PointerEvent(type, {bubbles: true,"
-    " pointerId: 1, clientX: r.left + r.width * ratio, clientY: r.top + 20}));"
-    " const frame = () => document.querySelector('.stage').dataset.frame;"
-    " const ph = () => document.querySelector('.grab').getBoundingClientRect().left;"
-    " const got = []; fire('pointerdown', %s); got.push([frame(), ph()]);"
-    " %s"
-    " return JSON.stringify({got, r: [r.left, r.right]}); })()"
-)
-
-
-def test_dragging_the_timeline_calls_the_backend_once_on_release():
-    """UI-AC5 to UI-AC7 of #129 with 1062 frames: 50% -> frame 531, 80% -> 849, then up."""
-    app, window, calls = timeline_window()
-    move = "fire('pointermove', 0.8); got.push([frame(), ph()]);"
-    first = json.loads(evaluate(app, window, FIRE % ("0.5", move)))
-    wait(app, 0.2)
-    assert calls == [] and [int(f) for f, _ in first["got"]] == [531, 849]
-    assert first["got"][1][1] > first["got"][0][1]
-    evaluate(app, window, FIRE % ("0.8", "fire('pointerup', 0.8);"))
-    wait(app, 0.3)
-    assert calls == [849]
-    # the released frame stays on screen until a pushed state carries it
-    assert evaluate(app, window, "document.querySelector('.stage').dataset.frame") == "849"
-    evaluate(app, window, FIRE % ("0.0", "fire('pointermove', -0.5); fire('pointerup', -0.5);"))
-    evaluate(app, window, FIRE % ("1.0", "fire('pointermove', 1.5); fire('pointerup', 1.5);"))
-    wait(app, 0.3)
-    assert calls == [849, 0, 1061]
+    assert evaluate(app, window, "document.fonts.check('900 46px Doto')") is True
+    assert evaluate(app, window, "document.fonts.check('600 12px \"IBM Plex Mono\"')") is True
+    family = evaluate(app, window, "getComputedStyle(document.querySelector('.clock')).fontFamily")
+    assert "Doto" in family
     window.close()
 
 
-def test_keyframe_markers_are_centred_on_the_playhead_position_of_their_frame():
-    """Marker centre = seek left + seek width * frame / last index, equal to the playhead centre."""
-    keys = (0, 17, 531, 1061)
-    for width, height in ((1440, 900), (2560, 1440)):
-        state = with_project(sample(("已完成",) * 7))
-        state["project"].update(frame_count=1062, keyframe_frames=list(keys), frame=0)
-        app, window = sized_window(width, height, state)
-        for k in keys:
-            state["project"]["frame"] = k
-            window.state_changed.emit(state)
-            wait(app, 0.3)
-            got = json.loads(
-                evaluate(
-                    app,
-                    window,
-                    "(() => { const c = (e) => { const r = e.getBoundingClientRect();"
-                    " return (r.left + r.right) / 2; };"
-                    " const s = document.querySelector('.seek').getBoundingClientRect();"
-                    " const m = Array.from(document.querySelectorAll('.km'))"
-                    f".find(b => b.getAttribute('aria-label').endsWith(' ' + '{k:04d}'));"
-                    " const g = document.querySelector('.grab');"
-                    " return JSON.stringify({marker: c(m), grab: c(g), left: s.left,"
-                    " width: s.width}); })()",
-                )
-            )
-            expected = got["left"] + got["width"] * k / 1061
-            assert abs(got["marker"] - expected) <= 1
-            assert abs(got["marker"] - got["grab"]) <= 1
-        window.close()
+# The log rows (UI-R3, UI-R17, UI-AC8, UI-AC14).
+def log_state(frame: int, count: int = 2000):
+    from datetime import datetime
 
+    from lapse.ui_state import TableBase, build_table
 
-def test_a_click_without_moving_calls_the_backend_only_when_the_frame_differs():
-    app, window, calls = timeline_window(frame_count=11)
-    evaluate(app, window, FIRE % ("1.0", "fire('pointerup', 1.0);"))
-    wait(app, 0.3)
-    assert calls == []
-    evaluate(app, window, FIRE % ("0.0", "fire('pointerup', 0.0);"))
-    wait(app, 0.3)
-    assert calls == [0]
-    window.close()
-
-
-def test_keyframe_markers_are_24_px_buttons_that_set_their_frame_and_cannot_drag():
-    app, window, calls = timeline_window()
-    sizes = json.loads(
-        evaluate(
-            app,
-            window,
-            "JSON.stringify(Array.from(document.querySelectorAll('.km')).map(b => {"
-            " const r = b.getBoundingClientRect(); return [r.width, r.height]; }))",
-        )
+    base = TableBase(
+        list(range(count)),
+        [f"DSC{i:05d}" for i in range(count)],
+        [datetime(2026, 1, 1, 10, 0, 0) if i % 7 else None for i in range(count)],
+        [0.01] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [-0.5 if i % 5 else None for i in range(count)],
+        [0.1] * count,
+        [i % 50 == 0 for i in range(count)],
+        [["断档"] if i == 3 else [] for i in range(count)],
+        [i >= 2 for i in range(count)],
     )
-    assert sizes == [[24, 24], [24, 24]]
-    evaluate(app, window, "document.querySelectorAll('.km')[1].click()")
-    wait(app, 0.3)
-    assert calls == [500]
-    before = evaluate(app, window, "document.querySelector('.stage').dataset.frame")
+    table = build_table(base, None, [0.01] * count, list(range(count)), 0.005)
+    return build_state(
+        project(1),
+        CONFIGURED,
+        name="p",
+        frame_count=count,
+        frame=frame,
+        table=table,
+        **TOOLS,
+    )
+
+
+LOG = "document.querySelector('.log .rows')"
+
+
+def log_info(app, window):
+    return js_json(
+        app,
+        window,
+        f"(() => {{ const r = {LOG}; return {{ follow: r.dataset.follow, "
+        "rendered: Number(r.dataset.rowsRendered), top: r.scrollTop, height: r.clientHeight, "
+        "frames: Array.from(r.querySelectorAll('.lrow')).map(e => Number(e.dataset.frame)), "
+        "back: (document.querySelector('[data-back]') || {}).textContent || null, "
+        "paused: (document.querySelector('[data-follow-label]') || {}).textContent || null, "
+        "pointer: (document.querySelector('[data-pointer]') || {}).textContent || null }; })()",
+    )
+
+
+def scroll_like_a_user(app, window, top: str):
     evaluate(
         app,
         window,
-        "(() => { const b = document.querySelector('.km'); const r = b.getBoundingClientRect();"
-        " for (const t of ['pointerdown', 'pointermove', 'pointerup']) b.dispatchEvent("
-        "new PointerEvent(t, {bubbles: true, pointerId: 1, clientX: r.left + 200,"
-        " clientY: r.top}));"
+        f"(() => {{ const r = {LOG}; r.dispatchEvent(new WheelEvent('wheel', {{deltaY: 200}})); "
+        f"r.scrollTop = {top}; }})()",
+    )
+    wait(app, 0.4)
+
+
+def test_log_renders_only_the_rows_near_the_view_and_shows_the_matching_frames():
+    app, window = open_window(log_state(0), (1600, 1000))
+    info = log_info(app, window)
+    assert 0 < info["rendered"] <= 100 and info["follow"] == "on"
+    for top in ("0", f"{LOG}.scrollHeight / 2", f"{LOG}.scrollHeight"):
+        evaluate(app, window, f"{LOG}.scrollTop = {top}")
+        wait(app, 0.4)
+        info = log_info(app, window)
+        assert info["rendered"] <= 100
+        assert info["frames"][0] <= round(info["top"] / 22) <= info["frames"][-1]
+    assert log_info(app, window)["frames"][-1] == 1999
+    window.close()
+
+
+def test_log_follows_the_frame_and_a_scroll_pauses_without_changing_it():
+    app, window = open_window(log_state(5), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    push(app, window, log_state(1500))
+    info = log_info(app, window)
+    assert info["follow"] == "on" and 1500 in info["frames"]
+    scroll_like_a_user(app, window, "100")
+    info = log_info(app, window)
+    assert info["follow"] == "paused" and info["paused"] == "跟随已暂停"
+    assert "回到当前帧" in info["back"] and "1500" in info["back"]
+    assert "▼ 当前帧 1500 在下方" == info["pointer"] and calls == []
+    scroll_like_a_user(app, window, f"{LOG}.scrollHeight")
+    assert log_info(app, window)["pointer"] is None or "在上方" in log_info(app, window)["pointer"]
+    scroll_like_a_user(app, window, "100")
+    evaluate(app, window, "document.querySelector('[data-back]').click()")
+    wait(app, 0.4)
+    info = log_info(app, window)
+    assert info["follow"] == "on" and 1500 in info["frames"] and info["pointer"] is None
+    scroll_like_a_user(app, window, "100")
+    evaluate(app, window, "document.querySelector('[data-pointer]').click()")
+    wait(app, 0.4)
+    info = log_info(app, window)
+    assert info["follow"] == "on" and 1500 in info["frames"]
+    scroll_like_a_user(app, window, "100")
+    push(app, window, log_state(1600))
+    info = log_info(app, window)
+    assert info["follow"] == "on" and 1600 in info["frames"]
+    scroll_like_a_user(app, window, f"{LOG}.scrollHeight")
+    assert "▲ 当前帧 1600 在上方" == log_info(app, window)["pointer"]
+    window.close()
+
+
+def test_log_rows_click_to_set_the_frame_and_show_missing_flags_and_amber():
+    app, window = open_window(log_state(3), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    evaluate(app, window, "document.querySelector('.lrow[data-frame=\"4\"]').click()")
+    wait(app, 0.3)
+    assert calls == [4]
+    got = js_json(
+        app,
+        window,
+        "(() => { const c = (n, sel) => getComputedStyle(document.querySelector("
+        '`.lrow[data-frame="${n}"] ${sel}`)); const row = document.querySelector('
+        "'.lrow[data-current=true]');"
+        " return { current: getComputedStyle(row).backgroundColor,"
+        " currentText: getComputedStyle(row).color,"
+        " flag: c(3, '[data-col=flags]').color, over: c(4, '[data-col=score]').color,"
+        " nil: document.querySelector('.lrow[data-frame=\"7\"] [data-col=time]').textContent,"
+        " weight: c(4, '[data-col=score]').fontWeight,"
+        " dim: getComputedStyle(document.querySelector('.lrow[data-frame=\"1\"]')).color,"
+        " key0: document.querySelector('.lrow[data-frame=\"0\"] [data-col=key]').textContent };"
         " })()",
     )
-    wait(app, 0.3)
-    assert evaluate(app, window, "document.querySelector('.stage').dataset.frame") == before
-    assert calls == [500]
+    assert got["current"] == "rgb(201, 247, 214)" and got["currentText"] == "rgb(10, 13, 11)"
+    assert got["flag"] == "rgb(10, 13, 11)"  # row 3 is the current row: dark flag
+    assert got["over"] == "rgb(255, 184, 77)" and got["weight"] in ("600", "bold")
+    assert got["nil"] == "·" and got["key0"] == "◆"
+    assert got["dim"] == "rgb(85, 112, 95)"  # row 1 is outside the clip range
+    push(app, window, log_state(10))
+    flag = evaluate(
+        app,
+        window,
+        "getComputedStyle(document.querySelector("
+        "'.lrow[data-frame=\"3\"] [data-col=flags]')).color",
+    )
+    assert flag == "rgb(255, 154, 122)"
     window.close()
 
 
-def test_a_frame_without_a_preview_shows_the_missing_text_while_dragging():
-    app, window, calls = timeline_window()
-    text = evaluate(app, window, "document.querySelector('.photo').textContent.trim()")
-    assert text == "未生成"
-    got = json.loads(evaluate(app, window, FIRE % ("0.1", "fire('pointermove', 0.9);")))
-    assert [int(f) for f, _ in got["got"]] == [106] and calls == []
+def test_log_follow_stays_on_when_the_frame_is_near_the_end_and_row_stays_centred():
+    app, window = open_window(log_state(5), (1600, 1000))
+    for frame in (1999, 1990, 1000):
+        push(app, window, log_state(frame))
+        info = log_info(app, window)
+        assert info["follow"] == "on" and info["paused"] is None and frame in info["frames"]
+    centre = evaluate(
+        app,
+        window,
+        "(() => { const r = document.querySelector('.log .rows');"
+        " const e = r.querySelector('.lrow[data-current=true]');"
+        " return e.offsetTop + 11 - r.scrollTop - r.clientHeight / 2; })()",
+    )
+    assert abs(centre) <= 11
+    push(app, window, log_state(1001))
+    assert log_info(app, window)["follow"] == "on"
+    window.close()
+
+
+# The curve screen (UI-R4, UI-R18, UI-AC8, UI-AC15).
+SCOPE_COUNT = 200
+
+
+def scope_state(frame: int, *, step6: bool = False, count: int = SCOPE_COUNT):
+    from datetime import datetime, timedelta
+
+    from lapse.ui_state import TableBase, build_scope, build_table
+
+    p = Project(footage=Path("footage"), clip_range=(20, count - 21))
+    for step in (1, 4, 5, 6) if step6 else (1,):
+        p.workflow.complete(step)
+    start = datetime(2026, 1, 1, 10, 0, 0)
+    base = TableBase(
+        list(range(count)),
+        [f"DSC{i:05d}" for i in range(count)],
+        [start + timedelta(seconds=30 * i) for i in range(count)],
+        [0.01] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [i / 20 for i in range(count)],
+        [0.1] * count,
+        [i in (10, 100) for i in range(count)],
+        [["乱帧?"] if i in (50, 51, 52, 120) else [] for i in range(count)],
+        [20 <= i <= count - 21 for i in range(count)],
+    )
+    scores = [0.5 if i in (60, 61) else 0.01 for i in range(count)]
+    table = build_table(base, None, scores, list(range(count)), 0.2)
+    rendered = {i: i / 20 + 0.2 for i in range(0, count, 2)}
+    colors = [(i % 256, 100, 50) if i % 3 else None for i in range(count)]
+    deflick = {i: i / 20 + 0.1 for i in range(count)}
+    scope = build_scope(p, base, table["over"], rendered, deflick, colors)
+    return build_state(
+        p,
+        CONFIGURED,
+        name="p",
+        frame_count=count,
+        frame=frame,
+        keyframe_frames=[10, 100],
+        table=table,
+        scope=scope,
+        **TOOLS,
+    )
+
+
+SCOPE_INFO = (
+    "(() => { const q = (s) => document.querySelector(s); const all = (s) => Array.from("
+    "document.querySelectorAll(s)); const plot = q('[data-plot]').getBoundingClientRect();"
+    " const ph = q('[data-playhead]'); const hover = q('[data-hover]');"
+    " return { plotW: plot.width, plotL: plot.left, plotT: plot.top, plotH: plot.height,"
+    " curves: all('[data-curve]').map(e => e.dataset.curve),"
+    " keys: all('[data-keyframe]').map(e => { const r = e.getBoundingClientRect();"
+    " return { frame: Number(e.dataset.keyframe), w: r.width, h: r.height }; }),"
+    " hatch: all('[data-hatch]').map(e => ({ side: e.dataset.hatch,"
+    " w: e.getBoundingClientRect().width })),"
+    " over: all('.overline').length, stripes: all('.stripes').length,"
+    " ticks: all('.scope .tick').map(e => e.textContent),"
+    " axis: all('.scope .axis').map(e => e.textContent),"
+    " playhead: ph === null ? null :"
+    " (ph.getBoundingClientRect().left + 1 - plot.left) / plot.width,"
+    " hover: hover === null ? null : { text: hover.textContent, frame: Number(hover.dataset.frame),"
+    " curves: Array.from(hover.querySelectorAll('[data-hover-curve]'))"
+    ".map(e => e.dataset.hoverCurve),"
+    " time: hover.querySelector('[data-hover-time]').textContent },"
+    " hoverLine: q('[data-hover-line]') !== null,"
+    " follow: q('.log .rows').dataset.follow,"
+    " inView: (() => { const row = q('.lrow[data-current=true]'); if (row === null) return false;"
+    " const a = row.getBoundingClientRect(); const b = q('.log .rows').getBoundingClientRect();"
+    " return a.top >= b.top - 1 && a.bottom <= b.bottom + 1; })(),"
+    " lastTick: (() => { const t = all('.scope .tick'); if (!t.length) return null;"
+    " return { right: t[t.length - 1].getBoundingClientRect().right,"
+    " scopeRight: q('[data-scope]').getBoundingClientRect().right }; })(),"
+    " current: (q('.lrow[data-current=true]') || {dataset: {}}).dataset.frame,"
+    " legend: all('[data-legend]').map(e => ({ id: e.dataset.legend,"
+    " opacity: getComputedStyle(e).opacity })) }; })()"
+)
+
+
+def scope_info(app, window):
+    return js_json(app, window, SCOPE_INFO)
+
+
+def pointer(app, window, kind: str, x: float, y: float) -> None:
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    target = window.view.focusProxy() or window.view
+    point = QPoint(round(x), round(y))
+    if kind == "press":
+        QTest.mousePress(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+    elif kind == "release":
+        QTest.mouseRelease(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
+    elif kind == "hover":
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+
+        local = QPointF(point)
+        event = QMouseEvent(
+            QEvent.Type.MouseMove,
+            local,
+            target.mapToGlobal(local),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(target, event)
+    else:
+        QTest.mouseMove(target, point)
+    wait(app, 0.15)
+
+
+def scope_x(info: dict, row: int) -> tuple[float, float]:
+    """Window coordinates of the plot at frame ``row``, in the middle of the plot's height."""
+    return (
+        info["plotL"] + info["plotW"] * row / (SCOPE_COUNT - 1),
+        info["plotT"] + info["plotH"] / 2,
+    )
+
+
+def test_scope_draws_the_curves_diamonds_hatching_stripes_and_ticks():
+    app, window = open_window(scope_state(30, step6=True), (1600, 1000))
+    info = scope_info(app, window)
+    assert info["curves"] == ["raw", "target", "rendered", "deflick"]
+    assert [k["frame"] for k in info["keys"]] == [10, 100]
+    assert all(k["w"] >= 16 and k["h"] >= 16 for k in info["keys"])
+    hatch = {h["side"]: h["w"] / info["plotW"] for h in info["hatch"]}
+    assert hatch["left"] == pytest.approx(20 / (SCOPE_COUNT - 1), abs=0.003)
+    assert hatch["right"] == pytest.approx(20 / (SCOPE_COUNT - 1), abs=0.003)
+    assert info["stripes"] == 2  # rows 50-52 and 120
+    assert 5 <= len(info["ticks"]) <= 7 and info["ticks"][0] == "10:00"
+    assert info["axis"] == ["12 EV", "6", "0"]
+    assert info["playhead"] == pytest.approx(30 / (SCOPE_COUNT - 1), abs=0.003)
+    over = scope_state(30)["project"]["scope"]["over"]
+    assert over and info["over"] == 0
+    push(app, window, scope_state(30))
+    assert scope_info(app, window)["over"] == len(over)
+    assert scope_info(app, window)["curves"] == ["raw", "target", "rendered", "deflick"]
+    window.close()
+
+
+def test_scope_diamond_click_jumps_to_its_frame():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    evaluate(app, window, "document.querySelector('[data-keyframe=\"100\"]').click()")
+    wait(app, 0.3)
+    assert calls == [100]
+    window.close()
+
+
+def test_scope_click_calls_set_frame_once_with_the_frame_under_the_pointer():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    x, y = scope_x(info, 77)
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    wait(app, 0.3)
+    assert calls == [77]
+    window.close()
+
+
+def test_scope_drag_follows_live_and_calls_set_frame_only_on_release():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    x, y = scope_x(info, 40)
+    pointer(app, window, "press", x, y)
+    assert scope_info(app, window)["current"] == "40" and calls == []
+    for row in (60, 90, 120):
+        x, y = scope_x(info, row)
+        pointer(app, window, "move", x, y)
+        now = scope_info(app, window)
+        assert now["current"] == str(row)  # the log row follows
+        assert now["follow"] == "on"
+        assert now["playhead"] == pytest.approx(row / (SCOPE_COUNT - 1), abs=0.003)
+        assert calls == []
+    pointer(app, window, "release", x, y)
+    wait(app, 0.3)
+    assert calls == [120]
+    # the dragged frame stays until the backend state for it arrives
+    assert scope_info(app, window)["current"] == "120"
+    push(app, window, scope_state(120))
+    assert scope_info(app, window)["current"] == "120"
+    window.close()
+
+
+def test_scope_legend_hides_and_shows_a_curve_and_fades_its_item():
+    app, window = open_window(scope_state(30, step6=True), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    for legend, curve in (("raw", "raw"), ("deflick", "deflick")):
+        evaluate(app, window, f"document.querySelector('[data-legend=\"{legend}\"]').click()")
+        wait(app, 0.3)
+        info = scope_info(app, window)
+        assert curve not in info["curves"] and len(info["curves"]) == 3
+        assert {e["id"]: e["opacity"] for e in info["legend"]}[legend] == "0.4"
+        evaluate(app, window, f"document.querySelector('[data-legend=\"{legend}\"]').click()")
+        wait(app, 0.3)
+        info = scope_info(app, window)
+        assert curve in info["curves"] and len(info["curves"]) == 4
+        assert {e["id"]: e["opacity"] for e in info["legend"]}[legend] == "1"
+    evaluate(app, window, "document.querySelector('[data-legend=\"keys\"]').click()")
+    evaluate(app, window, "document.querySelector('[data-legend=\"suspect\"]').click()")
+    wait(app, 0.3)
+    info = scope_info(app, window)
+    assert info["keys"] == [] and info["stripes"] == 0 and calls == []
+    window.close()
+
+
+def test_scope_hover_shows_the_line_frame_time_and_visible_values_and_leaves():
+    app, window = open_window(scope_state(30, step6=True), (1600, 1000))
+    info = scope_info(app, window)
+    assert info["hover"] is None and info["hoverLine"] is False
+    evaluate(app, window, "document.querySelector('[data-legend=\"target\"]').click()")
+    x, y = scope_x(info, 80)
+    pointer(app, window, "hover", x - 3, y)
+    pointer(app, window, "hover", x, y)
+    now = scope_info(app, window)
+    assert now["hoverLine"] and now["hover"]["frame"] == 80
+    assert now["hover"]["time"] == "10:40:00"
+    assert now["hover"]["curves"] == ["raw", "rendered", "deflick"]  # not the hidden one
+    assert "4.00" in now["hover"]["text"]
+    pointer(app, window, "hover", 5, 5)
+    now = scope_info(app, window)
+    assert now["hover"] is None and now["hoverLine"] is False
+    window.close()
+
+
+def test_scope_with_no_folder_draws_only_the_grid_and_axis_ticks():
+    app, window = open_window(state_of(None), (1600, 1000))
+    info = scope_info(app, window)
+    assert info["axis"] == ["12 EV", "6", "0"]
+    assert info["curves"] == [] and info["keys"] == [] and info["playhead"] is None
+    assert info["stripes"] == 0 and info["over"] == 0 and info["ticks"] == []
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    x, y = info["plotL"] + info["plotW"] / 2, info["plotT"] + info["plotH"] / 2
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    evaluate(app, window, "document.querySelector('[data-legend=\"raw\"]').click()")
+    wait(app, 0.3)
+    after = scope_info(app, window)
+    assert calls == [] and after["hover"] is None
+    assert {e["id"]: e["opacity"] for e in after["legend"]}["raw"] == "1"
+    window.close()
+
+
+@pytest.mark.parametrize("frame", [100, SCOPE_COUNT - 1])
+def test_log_follow_is_on_when_the_window_opens_on_a_later_frame(frame):
+    app, window = open_window(scope_state(frame), (1600, 1000))
+    wait(app, 0.6)
+    info = scope_info(app, window)
+    assert info["follow"] == "on" and info["current"] == str(frame) and info["inView"]
+    assert evaluate(app, window, "document.querySelector('[data-back]') === null") is True
+    window.close()
+
+
+def test_scope_last_tick_stays_inside_the_screen():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    tick = scope_info(app, window)["lastTick"]
+    assert tick["right"] <= tick["scopeRight"] - 4
+    window.close()
+
+
+def test_scope_drag_ends_with_the_first_state_even_when_the_frame_is_clamped():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    window.set_frame = lambda n: None
+    x, y = scope_x(info, 120)
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    assert scope_info(app, window)["current"] == "120"
+    push(app, window, scope_state(150))
+    assert scope_info(app, window)["current"] == "150"
+    # a clamp back to the frame shown before the press ends the drag too
+    x, y = scope_x(info, 60)
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    assert scope_info(app, window)["current"] == "60"
+    push(app, window, scope_state(150))
+    assert scope_info(app, window)["current"] == "150"
+    window.close()
+
+
+def test_a_real_page_down_after_clicking_a_log_row_pauses_the_log_follow():
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = open_window(scope_state(100), (1600, 1000))
+    window.set_frame = lambda n: None
+    wait(app, 0.6)
+    assert scope_info(app, window)["follow"] == "on"
+    box = js_json(
+        app,
+        window,
+        "(() => { const r = document.querySelector('.lrow[data-frame=\"95\"]')"
+        ".getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })()",
+    )
+    pointer(app, window, "press", box["x"], box["y"])
+    pointer(app, window, "release", box["x"], box["y"])
+    wait(app, 0.4)
+    target = window.view.focusProxy() or window.view
+    QTest.keyClick(target, Qt.Key.Key_PageDown)
+    wait(app, 0.5)
+    assert scope_info(app, window)["follow"] == "paused"
+    window.close()
+
+
+def test_scope_hover_clears_when_the_table_shrinks_and_legend_resets_with_the_folder():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    x, y = scope_x(info, 150)
+    pointer(app, window, "hover", x - 3, y)
+    pointer(app, window, "hover", x, y)
+    assert scope_info(app, window)["hover"]["frame"] == 150
+    evaluate(app, window, "document.querySelector('[data-legend=\"raw\"]').click()")
+    push(app, window, scope_state(30, count=100))
+    now = scope_info(app, window)
+    assert now["hover"] is None and now["hoverLine"] is False
+    assert {e["id"]: e["opacity"] for e in now["legend"]}["raw"] == "0.4"
+    push(app, window, state_of(None))
+    assert {e["id"]: e["opacity"] for e in scope_info(app, window)["legend"]}["raw"] == "1"
+    push(app, window, scope_state(30))
+    now = scope_info(app, window)
+    assert "raw" in now["curves"] and {e["id"]: e["opacity"] for e in now["legend"]}["raw"] == "1"
+    window.close()
+
+
+def test_space_on_a_focused_diamond_jumps_and_keeps_the_log_following():
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = open_window(scope_state(30), (1600, 1000))
+    calls: list = []
+
+    def jump(n):
+        calls.append(n)
+        window.state_changed.emit(scope_state(n))
+
+    window.set_frame = jump
+
+    box = js_json(
+        app,
+        window,
+        "(() => { const r = document.querySelector('[data-keyframe=\"100\"]')"
+        ".getBoundingClientRect();"
+        " return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()",
+    )
+    pointer(app, window, "press", box["x"], box["y"])
+    pointer(app, window, "release", box["x"], box["y"])
+    wait(app, 0.4)
+    assert calls == [100]
+    evaluate(app, window, "document.querySelector('[data-keyframe=\"100\"]').focus()")
+    window.state_changed.emit(scope_state(30))
+    wait(app, 0.4)
+    assert scope_info(app, window)["current"] == "30"
+    QTest.keyClick(window.view.focusProxy() or window.view, Qt.Key.Key_Space)
+    wait(app, 0.5)
+    info = scope_info(app, window)
+    assert calls == [100, 100] and info["current"] == "100" and info["follow"] == "on"
+    window.close()
+
+
+def test_log_follow_survives_a_resize_and_a_frame_near_either_end():
+    app, window = open_window(scope_state(100), (1600, 1000))
+    wait(app, 0.5)
+    window.resize(1500, 900)
+    wait(app, 0.6)
+    assert scope_info(app, window)["follow"] == "on"
+    for frame in (0, 1, SCOPE_COUNT - 1, SCOPE_COUNT - 2, 100):
+        push(app, window, scope_state(frame))
+        info = scope_info(app, window)
+        assert info["follow"] == "on" and info["current"] == str(frame) and info["inView"]
     window.close()

@@ -1,6 +1,7 @@
 """Produce the artifact for one [人工] acceptance item (spec/00-overview.md §6 rule 3).
 
     uv run python tools/review.py <acceptance id> [--crop x,y,w,h] [--project DIR] [--frames a,b]
+        [--region x0,y0,x1,y1]
 
 e.g. VIS-AC7.
 
@@ -11,8 +12,13 @@ folder into. VIS-AC8 writes the full-clip (positions 0 to 297) 去闪前 / 去�
 `comparison/vis-ac8/comparison.mp4`.
 TR-AC13 needs `--project` (a graded project with at least three keyframes, steps 1 to 3 done) and
 writes the full-clip 直线 / 平滑 side-by-side video to `comparison/tr-ac13/` in a temp folder.
+SEQ-AC19 needs `--project` (a metered project with steps 1 to 3 done, from fuji sunset) and
+writes the full-clip 整帧 / 参考区域 side-by-side video to `comparison/seq-ac19/` in a temp folder;
+`--region x0,y0,x1,y1` is its sky box (normalised, default 0,0,1,0.5, a placeholder to override).
+Close the project in the Lapse UI first: the recipe runs steps 4 and 5 on it.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
+UI-AC11, UI-AC16, UI-AC15 and UI-R13 open the control panel and write PNGs of it into a temp folder.
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -212,6 +218,143 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
 
 
 RECIPES["TR-AC13"] = tr_ac13
+
+
+SEQ_AC19_SKY = (0.0, 0.0, 1.0, 0.5)
+SEQ_AC19_FRAMES = range(1040, 1045)
+
+
+def _seq_ac19_levels(project_dir: Path, strength: float, enabled: bool) -> str:
+    """The applied level correction (corr x strength / 100) of the project's `frames.csv`:
+    its min and max, and the value at frames 1040 to 1044."""
+    import csv
+
+    with (project_dir / "frames.csv").open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    scale = strength / 100 if enabled else 0.0
+    applied = {int(row["position"]): float(row["corr"]) * scale for row in rows}
+    if not applied:
+        return "no frames"
+    text = f"level 修正 {min(applied.values()):.3f} 到 {max(applied.values()):.3f}"
+    shown = ", ".join(
+        f"{n}: {applied[n]:.3f}" if n in applied else f"{n}: 不在范围内" for n in SEQ_AC19_FRAMES
+    )
+    return f"{text}; 帧 {shown}"
+
+
+def seq_ac19(
+    crop: CropRegion | None = None,
+    project: Path | None = None,
+    region: tuple[float, float, float, float] | None = None,
+) -> Path:
+    """Render a project with the whole frame and with a sky box as the metering region (SEQ-AC19).
+
+    Steps 4 and 5 run once per setting with level on; the compared frames are the long-edge-960
+    `preview/` frames each run rendered, copied out before the next run. The project's stored
+    region comes last and is put back at the end. Step 7 and `render/` are not touched.
+    """
+    from PIL import Image
+
+    from lapse import guard
+    from lapse import project as project_store
+    from lapse.core.workflow import Change, Status
+    from lapse.env import load_env_local
+    from lapse.export import encode_comparison
+    from lapse.headless import RunOptions, run_headless
+
+    load_env_local()
+    footage = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
+    if not footage:
+        raise SystemExit("SEQ-AC19 needs LAPSE_FOOTAGE_FUJI_SUNSET (set it in .env.local)")
+    if project is None:
+        raise SystemExit("SEQ-AC19 needs --project (a project with steps 1 to 3 done)")
+    project_dir = Path(project).resolve()
+    if not (project_dir / "project.json").is_file():
+        raise SystemExit(f"SEQ-AC19: {project_dir} has no project.json")
+    sky = region or SEQ_AC19_SKY
+    stored = project_store.open_project(project_dir).project
+    kept = (stored.region, stored.level, stored.export.output, stored.export.apply_deflicker)
+    work = Path(tempfile.mkdtemp(prefix="lapse-seq-ac19-"))
+    versions = {}
+    fps = 0
+    # the other setting first, the stored one last: on success the project's files, setting and
+    # recorded inputs agree
+    order = ["region", "whole"] if kept[0] is None else ["whole", "region"]
+    try:
+        for setting in order:
+            name = "整帧" if setting == "whole" else "参考区域"
+            # a preview frame is skipped as unchanged when its settings and stamp match; clear
+            # them so every frame compared was rendered by this run
+            for old in (project_dir / "preview").glob("*"):
+                if old.is_file():
+                    guard.delete(old)
+            run_headless(
+                RunOptions(
+                    footage=Path(footage).resolve(),
+                    project=project_dir,
+                    output=work / f"{setting}.mp4",
+                    level=None if kept[1].enabled else 100,
+                    region="none" if setting == "whole" else sky,
+                    remeter=True,
+                    deflicker="off",
+                    from_step=4,
+                    to_step=5,
+                )
+            )
+            opened = project_store.open_project(project_dir).project
+            fps = opened.export.fps
+            levels = _seq_ac19_levels(project_dir, opened.level.strength, opened.level.enabled)
+            print(f"SEQ-AC19 {name}: {levels}")
+            copies = []
+            folder = work / setting
+            guard.make_dir(folder, parents=True, exist_ok=True)
+            for frame in sorted(
+                p
+                for p in (project_dir / "preview").glob("*.jpg")
+                if not p.name.endswith(".part.jpg")
+            ):
+                guard.write_bytes(folder / frame.name, frame.read_bytes())
+                copies.append(folder / frame.name)
+            if len(copies) < 2:
+                raise SystemExit(f"SEQ-AC19: the {setting} run rendered {len(copies)} frames")
+            versions[setting] = (name, copies)
+    finally:
+        in_flight = sys.exc_info()[0]
+        try:
+            opened = project_store.open_project(project_dir).project
+            opened.region, opened.level, opened.export.output, opened.export.apply_deflicker = kept
+            # a failed or cancelled run leaves files of the other setting: the recorded inputs
+            # then show steps 4 to 6 stale
+            opened.workflow.set_input(Change.REGION, kept[0])
+            opened.workflow.set_input(Change.LEVEL, (kept[1].enabled, kept[1].strength))
+            if in_flight is not None:
+                # the previews may be of the other setting: step 5 goes back to 可用
+                opened.workflow.reset_to_available(5)
+            elif opened.workflow.steps[6].status is Status.DONE:
+                # the deflicker was fitted before these runs rebuilt the previews
+                opened.workflow.steps[6].upstream = (5,)
+            project_store.save(project_dir, opened)
+        except Exception as error:
+            # a failed restore must not hide the error from the run
+            if in_flight is None:
+                raise
+            print(f"SEQ-AC19 could not put back the project's region: {error}")
+    versions = [versions["whole"], versions["region"]]
+    if crop is None:
+        with Image.open(fp=versions[0][1][0]) as first:
+            crop = _default_crop(first.size)
+    out_dir = work / "comparison" / "seq-ac19"
+    guard.make_dir(out_dir, parents=True, exist_ok=True)
+    try:
+        files = encode_comparison(versions, fps=fps, out_dir=out_dir, crop=crop)
+    except ValueError as error:
+        raise SystemExit(f"SEQ-AC19: cannot encode the comparison: {error}") from None
+    for key, path in files.items():
+        print(f"SEQ-AC19 {key}: {path}")
+    return out_dir
+
+
+RECIPES["SEQ-AC19"] = seq_ac19
 
 
 def _vis_ac7_default_crop(size: tuple[int, int]) -> CropRegion:
@@ -545,6 +688,14 @@ def _frames(text: str) -> tuple[int, int]:
     return first, last
 
 
+def _region(text: str) -> tuple[float, float, float, float]:
+    try:
+        x0, y0, x1, y1 = (float(part) for part in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not x0,y0,x1,y1") from None
+    return x0, y0, x1, y1
+
+
 def _crop(text: str) -> CropRegion:
     try:
         x, y, w, h = (int(part) for part in text.split(","))
@@ -553,80 +704,49 @@ def _crop(text: str) -> CropRegion:
     return x, y, w, h
 
 
-def ui_ac11() -> Path:
-    """Open the shell with a sample state of all six step states and save a PNG of the window."""
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-    from lapse.lightcraft import lightcraft_config
-    from lapse.ui_state import build_state
-
-    words = ("可用", "运行中", "已完成", "过期", "不需要", "未配置", "可用")
-    state = build_state(None, lightcraft_config())
-    for step, word in zip(state["steps"], words, strict=True):
-        step["state"] = word
-        step["detail"] = "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP" if word == "未配置" else ""
-    app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = MainWindow()
-    window.state_changed.emit(state)
-    window.show()
-    out = Path(tempfile.mkdtemp(prefix="lapse-ui-ac11-")) / "shell.png"
-
-    def grab() -> None:
-        window.grab().save(str(out))
-        window.close()
-
-    window.view.loadFinished.connect(lambda ok: QTimer.singleShot(1500, grab))
-    app.exec()
-    return out
-
-
-RECIPES["UI-AC11"] = ui_ac11
-
-
-def ui_ac16() -> Path:
-    """Open the shell with a complete sample project state at 1440x900 and 2560x1440, without a
-    card, with a step card, and with a long notice beside a card, and save a PNG of each."""
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
+def _shell_states(notice: str | None = None) -> dict:
+    """Sample UI states: the standby screen and a project whose steps 4 and 5 are stale."""
     from lapse.core.project import Project
+    from lapse.core.workflow import Change
     from lapse.lightcraft import LightCraftConfig
     from lapse.ui_state import build_state
 
     config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
-    long_notice = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
-    variants = (("plain", None, False), ("card", None, True), ("notice", long_notice, True))
+    project = Project(footage=Path("sample"), clip_range=(17, 1061))
+    for step in (1, 2, 3, 4, 5):
+        project.workflow.complete(step)
+    project.workflow.set_input(Change.KEYFRAMES, ["sample.ARW"])
+    tools = {"lightcraft_version": "0.21.1", "ffmpeg": True}
+    return {
+        "work": build_state(
+            project, config, name="sample", frame_count=1062, notice=notice, frame=531, **tools
+        ),
+        "standby": build_state(None, config, notice=notice, **tools),
+    }
+
+
+def _grab_shell(prefix: str, jobs: list[tuple[str, tuple[int, int], dict]]) -> Path:
+    """Show each state in the window at its size, 1.5 s apart, and save a PNG named by label."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    out = Path(tempfile.mkdtemp(prefix="lapse-ui-ac16-"))
+    out = Path(tempfile.mkdtemp(prefix=prefix))
     window = MainWindow()
-    jobs = [(size, variant) for size in ((1440, 900), (2560, 1440)) for variant in variants]
 
     def show(index: int) -> None:
         if index == len(jobs):
             window.close()
             return
-        (width, height), (label, notice, card) = jobs[index]
+        label, (width, height), state = jobs[index]
         window.resize(width, height)
-        state = build_state(
-            Project(footage=Path("sample")),
-            config,
-            name="sample",
-            frame_count=1062,
-            notice=notice,
-            frame=531,
-            keyframe_frames=(17, 150, 300, 450, 600, 750, 900, 1061),
-        )
-        if not card:
-            for step in state["steps"]:
-                step.pop("card", None)
         window.state_changed.emit(state)
-        QTimer.singleShot(1500, lambda: save(index, f"{width}x{height}-{label}"))
+        QTimer.singleShot(1500, lambda: save(index, label))
 
-    def save(index: int, name: str) -> None:
-        window.grab().save(str(out / f"{name}.png"))
+    def save(index: int, label: str) -> None:
+        window.grab().save(str(out / f"{label}.png"))
         show(index + 1)
 
     window.show()
@@ -635,32 +755,84 @@ def ui_ac16() -> Path:
     return out
 
 
+def ui_ac11() -> Path:
+    """Open the working shell and the standby screen at 1600x1000 and save a PNG of each."""
+    states = _shell_states()
+    return _grab_shell(
+        "lapse-ui-ac11-",
+        [("work", (1600, 1000), states["work"]), ("standby", (1600, 1000), states["standby"])],
+    )
+
+
+RECIPES["UI-AC11"] = ui_ac11
+
+
+def ui_ac16() -> Path:
+    """Open the working shell at 1440x900 and 2560x1440, without a notice and with a long one,
+    and save a PNG of each."""
+    long_notice = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
+    jobs = [
+        (f"{width}x{height}-{label}", (width, height), _shell_states(notice)["work"])
+        for width, height in ((1440, 900), (2560, 1440))
+        for label, notice in (("plain", None), ("notice", long_notice))
+    ]
+    return _grab_shell("lapse-ui-ac16-", jobs)
+
+
 RECIPES["UI-AC16"] = ui_ac16
 
 
+def ui_ac15() -> Path:
+    """Open the working shell with a sample curve screen (curve part of UI-AC15) and save a PNG.
+
+    Dragging and hovering the scope is done by hand: `uv run lapse ui <project folder>`."""
+    from datetime import datetime, timedelta
+
+    from lapse.core.project import Project
+    from lapse.lightcraft import LightCraftConfig
+    from lapse.ui_state import TableBase, build_scope, build_state, build_table
+
+    count = 400
+    base = TableBase(
+        list(range(count)),
+        [f"DSC{i:05d}" for i in range(count)],
+        [datetime(2026, 1, 1, 10, 0, 0) + timedelta(seconds=15 * i) for i in range(count)],
+        [0.01] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [6 + 3 * math.sin(i / 40) + (0.4 if i % 7 == 0 else 0) for i in range(count)],
+        [0.1] * count,
+        [i in (0, 150, 399) for i in range(count)],
+        [["乱帧?"] if 220 <= i < 235 else [] for i in range(count)],
+        [20 <= i <= 379 for i in range(count)],
+    )
+    project = Project(footage=Path("sample"), clip_range=(20, 379))
+    project.workflow.complete(1)
+    rendered = {i: base.lum[i] + 0.1 for i in range(count)}
+    colors = [(60 + i % 190, 90, 120 + i % 100) for i in range(count)]
+    table = build_table(base, rendered, [0.01] * count, list(range(count)), 0.005)
+    config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+    state = build_state(
+        project,
+        config,
+        name="sample",
+        frame_count=count,
+        frame=200,
+        keyframe_frames=[0, 150, 399],
+        table=table,
+        scope=build_scope(project, base, [], rendered, None, colors),
+        lightcraft_version="0.21.1",
+        ffmpeg=True,
+    )
+    return _grab_shell("lapse-ui-ac15-", [("scope", (1600, 1000), state)])
+
+
+RECIPES["UI-AC15"] = ui_ac15
+
+
 def ui_r13() -> Path:
-    """Open the shell with no project (sunset scene background) and save a PNG of the window."""
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-    from lapse.lightcraft import lightcraft_config
-    from lapse.ui_state import build_state
-
-    state = build_state(None, lightcraft_config())
-    app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = MainWindow()
-    window.state_changed.emit(state)
-    window.show()
-    out = Path(tempfile.mkdtemp(prefix="lapse-ui-r13-")) / "scene.png"
-
-    def grab() -> None:
-        window.grab().save(str(out))
-        window.close()
-
-    window.view.loadFinished.connect(lambda ok: QTimer.singleShot(1500, grab))
-    app.exec()
-    return out
+    """Open the shell with no project (the standby screen) and save a PNG of the window."""
+    return _grab_shell("lapse-ui-r13-", [("standby", (1600, 1000), _shell_states()["standby"])])
 
 
 RECIPES["UI-R13"] = ui_r13
@@ -675,6 +847,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--crop", type=_crop)
     parser.add_argument("--project", type=Path)
     parser.add_argument("--frames", type=_frames)
+    parser.add_argument("--region", type=_region)
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -702,6 +875,11 @@ def main(argv: list[str]) -> int:
             print(f"{key} takes no --frames.")
             return 2
         kwargs["frames"] = args.frames
+    if args.region is not None:
+        if "region" not in inspect.signature(recipe).parameters:
+            print(f"{key} takes no --region.")
+            return 2
+        kwargs["region"] = args.region
     print(f"{key}: {recipe(**kwargs)}")
     return 0
 
