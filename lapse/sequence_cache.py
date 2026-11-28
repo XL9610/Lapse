@@ -8,6 +8,8 @@ decoded again. Every write goes through `lapse.guard`.
 import csv
 import io
 import math
+import threading
+import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -20,6 +22,7 @@ from lapse.core.meter import decode_frame
 from lapse.guard import replace, write_text
 
 WORKERS = 4
+MIN_DECODED_FOR_ESTIMATE = 10
 CACHE_FILE = "cache/frames.csv"
 BROWSE_DIR = "cache/browse"
 COLUMNS = (
@@ -33,6 +36,15 @@ COLUMNS = (
     "model",
     "lum_ev",
 )
+
+
+@dataclass(frozen=True)
+class MeterProgress:
+    """Frames done of ``total``; ``remaining_s`` is None until 10 frames were decoded this run."""
+
+    done: int
+    total: int
+    remaining_s: float | None
 
 
 @dataclass
@@ -82,17 +94,37 @@ def meter_frames(
     decoder=decode_frame,
     cancelled: Callable[[], bool] = lambda: False,
     progress: Callable[[int, float], None] | None = None,
+    on_progress: Callable[[MeterProgress], None] | None = None,
 ) -> MeterResult:
     """Meter and browse-render ``frames``; return ``lum`` by frame index and the skipped indices.
 
     ``cancelled`` is checked right before each decode; once true no new frame starts and frames
     in flight finish. ``progress(index, lum)`` is called from a worker thread for each frame done,
-    cached or not. The cache is rewritten at the end, also after a cancel.
+    cached or not. The cache is rewritten at the end, also after a cancel. ``on_progress`` gets
+    one `MeterProgress` per frame, serialised: cached frames first (``done`` counts up from 1),
+    then decoded ones; the estimate comes from the frames decoded in this run (SEQ-R5).
     """
     project_dir = Path(project_dir)
     cache = load_cache(project_dir)
     result = MeterResult()
     todo: list[int] = []
+    lock = threading.Lock()
+    state: dict = {"done": 0, "decoded": 0, "start": None}
+    total = len(frames)
+
+    def report(decoded: bool) -> None:
+        if not on_progress:
+            return
+        with lock:
+            state["done"] += 1
+            remaining = None
+            if decoded:
+                state["decoded"] += 1
+            if state["decoded"] >= MIN_DECODED_FOR_ESTIMATE:
+                per_frame = (time.monotonic() - state["start"]) / state["decoded"]
+                remaining = max(0.0, (total - state["done"]) * per_frame)
+            on_progress(MeterProgress(state["done"], total, remaining))
+
     for i, frame in enumerate(frames):
         cached = cache.get(frame.path.name)
         if (
@@ -103,15 +135,20 @@ def meter_frames(
             result.lum[i] = cached
             if progress:
                 progress(i, cached)
+            report(False)
         else:
             todo.append(i)
 
     def work(i: int) -> float | None:
         if cancelled():
             return None
+        with lock:
+            if state["start"] is None:
+                state["start"] = time.monotonic()
         lum = make_browse(frames[i].path, browse_path(project_dir, frames[i]), locked_wb, decoder)
         if progress:
             progress(i, lum)
+        report(True)
         return lum
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
