@@ -2,10 +2,11 @@
 
 This module and the tests are the only users of PySide6 for the UI; `lapse.__main__` imports it
 only for the `ui` command. The page is a pure function of the JSON state: `MainWindow.push` sends
-the whole state (`lapse.ui_state.state_json`) to `window.lapse.setState` and is the single path
-for state, wired to `state_changed`. A state pushed before the page has loaded is kept and sent
-when loading finishes. The web view uses an off-the-record profile, so Qt writes no cache or
-cookie file.
+the state to `window.lapse.setState` and is the single path for state, wired to `state_changed`.
+What it sends is `lapse.ui_state.state_payload`: the complete state, or a patch of only what
+changed from the state the page holds (progress ticks, played frames). A state pushed before the
+page has loaded is kept and sent in full when loading finishes. The web view uses an
+off-the-record profile, so Qt writes no cache or cookie file.
 
 The page talks back through a QWebChannel object `bridge` (`Bridge`): dismiss the notice,
 `run_step` / `cancel_step` for the execute key (UI-R15), and `set_level_enabled`,
@@ -22,7 +23,7 @@ callback to the UI thread; progress and the end of a run refresh the state throu
 (opener `ui`) and the recent list are `lapse.ui_session.Session`, which calls `guard.init` when
 a project opens and releases the lock on window close and exit. `run_ui(folder)` opens a data
 folder from the command line (temporary, until #151); without one the window starts in standby.
-After every action the whole state is pushed again; the page keeps no state of its own.
+After every action the whole state is built again; the page keeps no state of its own.
 """
 
 import json
@@ -44,7 +45,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow
 from lapse.lightcraft import lightcraft_config
 from lapse.tasks import TaskScheduler
 from lapse.ui_session import Session
-from lapse.ui_state import state_json
+from lapse.ui_state import state_payload
 
 INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 WINDOW_SIZE = (1600, 1000)
@@ -160,7 +161,8 @@ class MainWindow(QMainWindow):
         self.view = QWebEngineView(self)
         self.view.setPage(self._page)
         self.setCentralWidget(self.view)
-        self._text: str | None = None
+        self._state: dict[str, Any] | None = None
+        self._sent: dict[str, Any] | None = None
         self._loaded = False
         self._ticker = QTimer(self)
         self._ticker.setTimerType(Qt.TimerType.PreciseTimer)
@@ -170,8 +172,8 @@ class MainWindow(QMainWindow):
         self.view.load(QUrl.fromLocalFile(str(INDEX)))
 
     def push(self, state: dict[str, Any]) -> None:
-        """Send the complete state to the page; kept and sent after loading if it is not up yet."""
-        self._text = state_json(state)
+        """Send the state to the page; kept and sent after loading if it is not up yet."""
+        self._state = state
         if self._loaded:
             self._send()
 
@@ -247,11 +249,13 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _send(self) -> None:
-        self._page.runJavaScript(f"window.lapse.setState({json.dumps(self._text)})")
+        text = state_payload(self._sent, self._state)
+        self._sent = self._state
+        self._page.runJavaScript(f"window.lapse.setState({json.dumps(text)})")
 
     def _on_loaded(self, ok: bool) -> None:
-        self._loaded = ok
-        if ok and self._text is not None:
+        self._loaded, self._sent = ok, None
+        if ok and self._state is not None:
             self._send()
 
 

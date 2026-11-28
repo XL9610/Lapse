@@ -2,8 +2,10 @@
 
 `Session.open_dir` reads `project.json` for the footage folder, calls `guard.init`, takes the lock
 with opener `ui` and only then opens the project; a live holder gives the UI-R11 notice and the
-open project stays as it was. The previous project's lock is released when another one is
-opened and on `close`. `state` is the complete UI state (`lapse.ui_state.build_state`).
+open project stays as it was. A notice (`Session.notice`) is `{"title", "text"}`: a short title
+and one sentence that says what happened and what to do. The previous project's lock is released
+when another one is opened and on `close`. `state` is the complete UI state
+(`lapse.ui_state.build_state`).
 
 Running a step (UI-R15): `run_step` starts a heavy task of the injected `TaskScheduler` over a
 frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to stop. The panel's
@@ -35,15 +37,19 @@ Advice (VIS-R4): with step 5 done, the VIS-R3 scores of the clip-range frames, i
 step 4's `frames.csv` (the project's frame order, one small file, no footage scan), are computed by
 `score_fn(project_dir, files, radius)` (None when previews are missing) when a project opens, a
 task ends or the radius changes: on the scheduler's latest-only preview lane, or at once without a
-scheduler. A result for another project or radius is dropped. `state` passes `scores` on.
+scheduler. A result for another project or radius is dropped. `state` passes `scores` on. A radius
+change keeps the colours and the rendered brightness (neither depends on it) and measures only the
+scores and, while step 6 is done, the deflickered brightness again.
 
 The per-frame table (UI-R3): `read_table` reads `cache/frames.csv` and `frames.csv` into a
 `TableBase` of all cached frames (the 乱帧? and 断档 flags by `detect_gaps` over the cached
 sequence, only once step 1 is done; 补值 where the brightness or the camera exposure is missing)
-when a project opens or a task ends. The rendered brightness of each frame (`rendered_fn`, the
-preview brightness, step 5 done) is measured in the same task as the scores, once, never while a
-state is built. The built table is cached and dropped only when one of its inputs changes (scores,
-settings), so `set_frame` and a state push read no file.
+when a project opens or a task ends; its brightness is `sequence_cache.effective_lum` with the
+project's reference region (no usable metering grid: no value, never the whole-frame one). The
+rendered brightness of each frame (`rendered_fn`, the preview brightness, step 5 done) is measured
+in the same task as the scores, once, never while a state is built. The built table is cached and
+dropped only when one of its inputs changes (scores, settings), so `set_frame` and a state push
+read no file.
 
 The curve screen (UI-R4): `colors_job` reads each cached frame's browse image once (downscaled to
 one pixel, one image at a time) and `deflick_job` measures the brightness of the preview with its
@@ -57,10 +63,12 @@ finds, for the cursor's frame only, which of the three sources can show it and t
 image: 浏览图 and 视觉预览 are files shown by URL (`cache/browse/<stem>.jpg`, `preview/<stem>.jpg`),
 去闪后 is the frame's preview with its stored LUT applied, made in memory and shown as a data URL,
 never written. It is looked up once per (frame, source, task end) and kept, so a state push for the
-same frame reads no file; the frame count and the preview count are read when a project opens or a
-task ends. `play`, `pause`, `toggle_play`, `step` and `tick` drive playback by the stepping rules of
-`lapse.ui_state`; the window's timer calls `tick` every 1000 / fps ms, and a tick that finds play
-stopped, or reaches the clip's last frame, stops it. `set_frame` while playing keeps playing.
+same frame reads no file. The frame count and the preview count list their folders on every state
+push (`_count`), except while playing: then a folder is listed again only when its modification
+time changed, so the push of a tick scans no folder. `play`, `pause`, `toggle_play`, `step` and
+`tick` drive playback by the stepping rules of `lapse.ui_state`; the window's timer calls `tick`
+every 1000 / fps ms, and a tick that finds play stopped, or reaches the clip's last frame, stops
+it. `set_frame` while playing keeps playing.
 """
 
 import base64
@@ -100,7 +108,7 @@ from lapse.lightcraft import (
 from lapse.preview import preview_curve, score_previews
 from lapse.project import PROJECT_FILE, create, open_project, save
 from lapse.recent import save as save_recent
-from lapse.sequence_cache import BROWSE_DIR
+from lapse.sequence_cache import BROWSE_DIR, NeedsRemeter, effective_lum
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
     DEFAULT_FPS,
@@ -122,6 +130,14 @@ _REVISIONS = itertools.count(1)
 OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
 LIGHTCRAFT_STEPS = (3, 4, 5)
+
+
+Notice = dict[str, str]
+
+
+def _notice(title: str, text: str) -> Notice:
+    """A UI-R11 notice: a short title and one sentence that says what happened and what to do."""
+    return {"title": title, "text": text}
 
 
 def data_folder(folder: Path | str) -> Path | None:
@@ -330,12 +346,19 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
     keys = {k.name for k in resolve_keyframes(project.keyframes, names, 0, len(names) - 1)}
     first, last = project.clip_range or (order[0], order[-1])
     base = TableBase([], [], [], [], [], [], [], [], [], [], [])
+    whole = []
+    for i in order:
+        value = graded.get(i, (None, None))[0]
+        value = _float(by_index[i].get("lum_ev")) if value is None else value
+        whole.append(math.nan if value is None else value)
+    try:  # the one place a region applies (SEQ-R9); without a usable grid there is no value
+        shown = effective_lum(project_dir, metas, whole, project.region)
+    except NeedsRemeter:
+        shown = [math.nan] * len(whole)
     for n, i in enumerate(order):
         row, meta = by_index[i], metas[n]
-        # TODO: use sequence_cache.effective_lum with project.region once it is on main
-        lum, corr = graded.get(i, (None, None))
-        if lum is None:
-            lum = _float(row.get("lum_ev"))
+        corr = graded.get(i, (None, None))[1]
+        lum = shown[n]
         marks = []
         if detected:
             if i in stray:
@@ -401,7 +424,7 @@ class Session:
         self.frame_numbers: list[int] | None = None
         self._score_id = 0
         self._score_task: TaskHandle | None = None
-        self._rejection: str | None = None
+        self._rejection: Notice | None = None
         self.work = work
         self.lightcraft = lightcraft
         self.on_change: Callable[[], None] | None = None
@@ -411,12 +434,12 @@ class Session:
         self._cancel_asked = False
         self._task: TaskHandle | None = None
         self._run_id = 0
-        self._refusal: str | None = None
+        self._refusal: Notice | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
         self.project: Project | None = None
         self.project_dir: Path | None = None
-        self.notice: str | None = None
+        self.notice: Notice | None = None
         self.frame = 0
         self.source = "browse"
         self.fps = DEFAULT_FPS
@@ -437,7 +460,9 @@ class Session:
             text = (project_dir / PROJECT_FILE).read_text(encoding="utf-8")
             footage = from_dict(json.loads(text)).footage
         except (OSError, ValueError, KeyError, TypeError):
-            self.notice = f"无法打开项目 {project_dir}：没有找到有效的 {PROJECT_FILE}"
+            self.notice = _notice(
+                "没有载入", f"{project_dir} 里没有找到可用的项目数据，请换一个文件夹"
+            )
             return False
         return self._take(project_dir, footage)
 
@@ -450,7 +475,7 @@ class Session:
             project = create(project_dir, Path(footage_dir))
         except (OSError, ValueError) as error:
             self._restore_guard(self.project)
-            self.notice = f"无法新建项目：{error}"
+            self.notice = _notice("没有新建", f"无法新建项目：{error}。请检查文件夹后再试")
             return False
         return self._take(project_dir, project.footage)
 
@@ -459,8 +484,8 @@ class Session:
         if self.running is None:
             return False
         name = STEP_NAMES[self.running - 1]
-        self.notice = self._refusal = (
-            f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目"
+        self.notice = self._refusal = _notice(
+            "没有载入", f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目"
         )
         return True
 
@@ -472,18 +497,24 @@ class Session:
         except lock.ProjectLocked as error:
             self._restore_guard(previous)
             opener = OPENER_NAMES.get(error.opener, error.opener)
-            self.notice = f"该项目正被 {opener} 使用（进程 {error.pid}）"
+            self.notice = _notice(
+                "没有载入", f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再打开"
+            )
             return False
         except OSError as error:
             self._restore_guard(previous)
-            self.notice = f"无法打开项目 {project_dir}：{error}"
+            self.notice = _notice(
+                "没有载入", f"{project_dir} 不能写入：{error}。请检查文件夹的权限后再打开"
+            )
             return False
         try:
             opened = open_project(project_dir)
         except (OSError, ValueError, KeyError, TypeError) as error:
             lock.release(project_dir)
             self._restore_guard(previous)
-            self.notice = f"无法打开项目 {project_dir}：{error}"
+            self.notice = _notice(
+                "没有载入", f"{project_dir} 里的项目数据读不了：{error}。请换一个文件夹"
+            )
             return False
         self.close()
         self.project, self.project_dir = opened.project, project_dir
@@ -565,7 +596,9 @@ class Session:
         if isinstance(partial, int):
             self.percent = partial
         elif partial[0] == "failed":
-            self.notice = f"步骤 {self.running} 失败：{partial[1]}"
+            self.notice = _notice(
+                "步骤没有完成", f"步骤 {self.running} 失败：{partial[1]}。可以再运行一次"
+            )
         else:
             self._end()
             return
@@ -617,12 +650,15 @@ class Session:
         else:
             self._base = read_table(self.project_dir, self.project)
 
-    def _refresh_scores(self) -> None:
+    def _refresh_scores(self, keep: bool = False) -> None:
         """Compute the scores for the advice (VIS-R4), the rendered brightness of the table, and the
         colours and deflickered brightness of the curve screen; a result for an older request is
-        dropped."""
+        dropped. With ``keep`` (the visual de-flicker radius changed, which none of the colours or
+        the rendered brightness depend on) those two are kept and not measured again."""
+        kept_colors, kept_rendered = (self.colors, self.rendered) if keep else (None, None)
         self._score_id += 1
-        self.scores = self.frame_numbers = self.rendered = self.colors = self.deflick = None
+        self.scores = self.frame_numbers = self.deflick = None
+        self.colors, self.rendered = kept_colors, kept_rendered
         self._table = None
         project, project_dir = self.project, self.project_dir
         if project is None or project_dir is None:
@@ -641,17 +677,23 @@ class Session:
         if files is None and names is None:
             return
         workflow = project.workflow
-        deflicked = workflow.status(6) is Status.DONE and not workflow.is_stale(6)
+        # a radius change makes step 6 stale, and its curve is measured again anyway (the curve
+        # screen hides it until step 6 is run again)
+        deflicked = workflow.status(6) is Status.DONE and (keep or not workflow.is_stale(6))
         radius = project.deflicker.radius
         score_id = self._score_id
         numbers = self.frame_numbers
 
         def measure() -> tuple:
-            colors = None if files is None else self.colors_fn(project_dir, files)
+            colors = kept_colors
+            if files is not None and colors is None:
+                colors = self.colors_fn(project_dir, files)
             if names is None:
                 return None, None, colors, None
-            brightness = self.rendered_fn(project_dir, names)
-            found = {n: v for n, v in zip(numbers, brightness, strict=True) if math.isfinite(v)}
+            found = kept_rendered
+            if found is None:
+                brightness = self.rendered_fn(project_dir, names)
+                found = {n: v for n, v in zip(numbers, brightness, strict=True) if math.isfinite(v)}
             deflick = None
             if deflicked:
                 values = self.deflick_fn(project_dir, names, numbers)
@@ -673,7 +715,7 @@ class Session:
             lambda snapshot, context: measure(), None, on_commit=commit
         )
 
-    def _settle(self, ok: bool, notice: str | None = None) -> bool:
+    def _settle(self, ok: bool, notice: Notice | None = None) -> bool:
         if notice is not None:
             self.notice = self._rejection = notice
         elif ok and self.notice is not None and self.notice == self._rejection:
@@ -685,15 +727,17 @@ class Session:
     def _set(self, setting: str, allowed: str, valid: bool, apply, change, inputs) -> bool:
         """Validate, then set one value on a copy, save it and take the copy (UI-R8, UI-R9)."""
         if self.project is None or self.project_dir is None:
-            return self._settle(False, "没有打开的项目，无法改设置")
+            return self._settle(False, _notice("设置没有改", "没有打开的项目，请先打开一个文件夹"))
         if self.running is not None:
             name = STEP_NAMES[self.running - 1]
-            self.notice = self._refusal = (
-                f"步骤 {self.running} {name} 正在运行，请等它完成或取消后再改设置"
+            self.notice = self._refusal = _notice(
+                "设置没有改", f"步骤 {self.running} {name} 正在运行，请等它完成或取消后再改设置"
             )
             return self._settle(False)
         if not valid:
-            return self._settle(False, f"{setting}需要是{allowed}")
+            return self._settle(
+                False, _notice("设置没有改", f"{setting}需要是{allowed}，请重新输入")
+            )
         copied = copy.deepcopy(self.project)
         before = inputs(copied)
         if not apply(copied):
@@ -703,7 +747,10 @@ class Session:
         try:
             save(self.project_dir, copied)
         except OSError as error:
-            return self._settle(False, f"无法保存{setting}：{error}")
+            return self._settle(
+                False,
+                _notice("设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"),
+            )
         self.project = copied
         self._table = None
         return self._settle(True)
@@ -740,7 +787,7 @@ class Session:
             lambda p: (p.deflicker.radius, p.deflicker.strength),
         )
         if accepted and field == "radius":
-            self._refresh_scores()
+            self._refresh_scores(keep=True)
         return accepted
 
     def set_level_enabled(self, value: Any) -> bool:
