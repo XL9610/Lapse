@@ -540,3 +540,145 @@ def test_fonts_load_from_the_stylesheet():
     family = evaluate(app, window, "getComputedStyle(document.querySelector('.clock')).fontFamily")
     assert "Doto" in family
     window.close()
+
+
+# The log rows (UI-R3, UI-R17, UI-AC8, UI-AC14).
+def log_state(frame: int, count: int = 2000):
+    from datetime import datetime
+
+    from lapse.ui_state import TableBase, build_table
+
+    base = TableBase(
+        list(range(count)),
+        [f"DSC{i:05d}" for i in range(count)],
+        [datetime(2026, 1, 1, 10, 0, 0) if i % 7 else None for i in range(count)],
+        [0.01] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [-0.5 if i % 5 else None for i in range(count)],
+        [0.1] * count,
+        [i % 50 == 0 for i in range(count)],
+        [["断档"] if i == 3 else [] for i in range(count)],
+        [i >= 2 for i in range(count)],
+    )
+    table = build_table(base, None, [0.01] * count, list(range(count)), 0.005)
+    return build_state(
+        project(1),
+        CONFIGURED,
+        name="p",
+        frame_count=count,
+        frame=frame,
+        table=table,
+        **TOOLS,
+    )
+
+
+LOG = "document.querySelector('.log .rows')"
+
+
+def log_info(app, window):
+    return js_json(
+        app,
+        window,
+        f"(() => {{ const r = {LOG}; return {{ follow: r.dataset.follow, "
+        "rendered: Number(r.dataset.rowsRendered), top: r.scrollTop, height: r.clientHeight, "
+        "frames: Array.from(r.querySelectorAll('.lrow')).map(e => Number(e.dataset.frame)), "
+        "back: (document.querySelector('[data-back]') || {}).textContent || null, "
+        "paused: (document.querySelector('[data-follow-label]') || {}).textContent || null, "
+        "pointer: (document.querySelector('[data-pointer]') || {}).textContent || null }; })()",
+    )
+
+
+def scroll_like_a_user(app, window, top: str):
+    evaluate(
+        app,
+        window,
+        f"(() => {{ const r = {LOG}; r.dispatchEvent(new WheelEvent('wheel', {{deltaY: 200}})); "
+        f"r.scrollTop = {top}; }})()",
+    )
+    wait(app, 0.4)
+
+
+def test_log_renders_only_the_rows_near_the_view_and_shows_the_matching_frames():
+    app, window = open_window(log_state(0), (1600, 1000))
+    info = log_info(app, window)
+    assert 0 < info["rendered"] <= 100 and info["follow"] == "on"
+    for top in ("0", f"{LOG}.scrollHeight / 2", f"{LOG}.scrollHeight"):
+        evaluate(app, window, f"{LOG}.scrollTop = {top}")
+        wait(app, 0.4)
+        info = log_info(app, window)
+        assert info["rendered"] <= 100
+        assert info["frames"][0] <= round(info["top"] / 22) <= info["frames"][-1]
+    assert log_info(app, window)["frames"][-1] == 1999
+    window.close()
+
+
+def test_log_follows_the_frame_and_a_scroll_pauses_without_changing_it():
+    app, window = open_window(log_state(5), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    push(app, window, log_state(1500))
+    info = log_info(app, window)
+    assert info["follow"] == "on" and 1500 in info["frames"]
+    scroll_like_a_user(app, window, "100")
+    info = log_info(app, window)
+    assert info["follow"] == "paused" and info["paused"] == "跟随已暂停"
+    assert "回到当前帧" in info["back"] and "1500" in info["back"]
+    assert "▼ 当前帧 1500 在下方" == info["pointer"] and calls == []
+    scroll_like_a_user(app, window, f"{LOG}.scrollHeight")
+    assert log_info(app, window)["pointer"] is None or "在上方" in log_info(app, window)["pointer"]
+    scroll_like_a_user(app, window, "100")
+    evaluate(app, window, "document.querySelector('[data-back]').click()")
+    wait(app, 0.4)
+    info = log_info(app, window)
+    assert info["follow"] == "on" and 1500 in info["frames"] and info["pointer"] is None
+    scroll_like_a_user(app, window, "100")
+    evaluate(app, window, "document.querySelector('[data-pointer]').click()")
+    wait(app, 0.4)
+    info = log_info(app, window)
+    assert info["follow"] == "on" and 1500 in info["frames"]
+    scroll_like_a_user(app, window, "100")
+    push(app, window, log_state(1600))
+    info = log_info(app, window)
+    assert info["follow"] == "on" and 1600 in info["frames"]
+    scroll_like_a_user(app, window, f"{LOG}.scrollHeight")
+    assert "▲ 当前帧 1600 在上方" == log_info(app, window)["pointer"]
+    window.close()
+
+
+def test_log_rows_click_to_set_the_frame_and_show_missing_flags_and_amber():
+    app, window = open_window(log_state(3), (1600, 1000))
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    evaluate(app, window, "document.querySelector('.lrow[data-frame=\"4\"]').click()")
+    wait(app, 0.3)
+    assert calls == [4]
+    got = js_json(
+        app,
+        window,
+        "(() => { const c = (n, sel) => getComputedStyle(document.querySelector("
+        '`.lrow[data-frame="${n}"] ${sel}`)); const row = document.querySelector('
+        "'.lrow[data-current=true]');"
+        " return { current: getComputedStyle(row).backgroundColor,"
+        " currentText: getComputedStyle(row).color,"
+        " flag: c(3, '[data-col=flags]').color, over: c(4, '[data-col=score]').color,"
+        " nil: document.querySelector('.lrow[data-frame=\"7\"] [data-col=time]').textContent,"
+        " weight: c(4, '[data-col=score]').fontWeight,"
+        " dim: getComputedStyle(document.querySelector('.lrow[data-frame=\"1\"]')).color,"
+        " key0: document.querySelector('.lrow[data-frame=\"0\"] [data-col=key]').textContent };"
+        " })()",
+    )
+    assert got["current"] == "rgb(201, 247, 214)" and got["currentText"] == "rgb(10, 13, 11)"
+    assert got["flag"] == "rgb(10, 13, 11)"  # row 3 is the current row: dark flag
+    assert got["over"] == "rgb(255, 184, 77)" and got["weight"] in ("600", "bold")
+    assert got["nil"] == "·" and got["key0"] == "◆"
+    assert got["dim"] == "rgb(85, 112, 95)"  # row 1 is outside the clip range
+    push(app, window, log_state(10))
+    flag = evaluate(
+        app,
+        window,
+        "getComputedStyle(document.querySelector("
+        "'.lrow[data-frame=\"3\"] [data-col=flags]')).color",
+    )
+    assert flag == "rgb(255, 154, 122)"
+    window.close()

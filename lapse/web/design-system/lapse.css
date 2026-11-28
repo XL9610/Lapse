@@ -396,6 +396,147 @@ body {
   letter-spacing: 0.12em;
 }
 
+/* log rows (UI-R3, UI-R17): a scroller holding a spacer of rows * 22 px */
+.log .rows {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 28px;
+  bottom: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(125, 255, 176, 0.25) transparent;
+}
+
+.log .spacer {
+  position: relative;
+}
+
+.lrow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: grid;
+  grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr;
+  height: 22px;
+  box-sizing: border-box;
+  align-items: center;
+  padding: 0 14px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #b9f0c9;
+  cursor: pointer;
+  box-shadow: inset 0 -1px 0 rgba(125, 255, 176, 0.07);
+}
+
+.lrow[data-odd="true"] {
+  background: rgba(125, 255, 176, 0.035);
+}
+
+.lrow[data-outside="true"] {
+  color: #55705f;
+}
+
+.lrow[data-current="true"] {
+  background: #c9f7d6;
+  color: #0a0d0b;
+}
+
+.lrow .dim,
+.lrow .nil {
+  opacity: 0.6;
+}
+
+.lrow .r {
+  text-align: right;
+}
+
+.lrow .nil {
+  text-align: center;
+}
+
+.lrow .over {
+  color: #ffb84d;
+  font-weight: 600;
+  opacity: 1;
+}
+
+.lrow[data-outside="true"] .over {
+  color: inherit;
+  font-weight: inherit;
+  opacity: 0.6;
+}
+
+.lrow .flag {
+  padding-left: 10px;
+  color: #ff9a7a;
+}
+
+.lrow[data-current="true"] .flag {
+  color: #0a0d0b;
+}
+
+.pointer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  padding: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #0a0d0b;
+  background: #c9f7d6;
+  cursor: pointer;
+}
+
+.pointer.up {
+  top: 28px;
+}
+
+.pointer.down {
+  bottom: 0;
+}
+
+.section > .meta {
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
+.section > .followlbl {
+  position: absolute;
+  right: 0;
+  top: 4px;
+}
+
+.section > .followlbl b {
+  color: var(--label);
+}
+
+.section > .back {
+  position: absolute;
+  right: 96px;
+  top: -8px;
+  height: 30px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  z-index: 3;
+}
+
+.section > .back .num {
+  opacity: 0.6;
+}
+
 /* monitor */
 .monitor {
   flex: 1;

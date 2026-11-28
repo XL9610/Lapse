@@ -1141,3 +1141,161 @@ def test_set_frame_clamps_keeps_memory_only_and_pushes_the_state(made, tmp_path)
     assert listing(made[1]) == before
     session.close()
     assert session.frame == 0
+
+
+# The per-frame table (UI-R3, UI-R14).
+TABLE_KEYS = [
+    "index",
+    "file",
+    "time",
+    "shutter",
+    "aperture",
+    "iso",
+    "key",
+    "raw",
+    "correction",
+    "rendered",
+    "score",
+    "flags",
+]
+
+
+def write_cache(project_dir, count=30, gap_after=None, blank=None):
+    """A `cache/frames.csv` with a frame every 2 s; `gap_after` inserts a 60 s gap after that
+    frame, `blank` is an index whose ISO and brightness are missing."""
+    lines = ["index,file,capture_time,shutter_s,aperture,iso,program,model,lum_ev"]
+    seconds = 0
+    for i in range(count):
+        if gap_after is not None and i == gap_after + 1:
+            seconds += 60
+        stamp = f"2026-01-01T10:{seconds // 60:02d}:{seconds % 60:02d}.000"
+        iso, lum = ("", "") if i == blank else ("100", f"{-0.5 + i / 100}")
+        lines.append(f"{i},F{i}.ARW,{stamp},0.01,8.0,{iso},,,{lum}")
+        seconds += 2
+    (project_dir / "cache").mkdir(exist_ok=True)
+    (project_dir / "cache" / "frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def table_of(session):
+    return session.state(CONFIG)["project"]["table"]
+
+
+def test_table_is_empty_with_no_project_or_before_step_one(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    state = session.state(CONFIG)
+    assert state["project"] is None
+    assert session.open_dir(made[1])
+    table = table_of(session)
+    assert table["rows"] == 0 and table["frames"] == [] and table["marks"] == []
+    assert [c["key"] for c in table["columns"]] == TABLE_KEYS
+
+
+def test_table_cells_none_for_missing_values_and_keys_and_all_frames(made, tmp_path):
+    write_cache(made[1], blank=4)
+    (made[1] / "frames.csv").write_text(
+        "position,file,lum,corr,is_keyframe\n2,F2.ARW,-0.4,0.12,true\n", encoding="utf-8"
+    )
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    session.project.keyframes["F2.ARW"] = {}
+    session.project.clip_range = (5, 20)
+    session._reload_table()
+    table = table_of(session)
+    assert table["rows"] == 30 and table["frames"] == list(range(30))
+    cells = table["cells"]
+    assert set(cells) == set(TABLE_KEYS) - {"flags"}
+    assert cells["index"][:2] == ["0000", "0001"]
+    assert cells["file"][3] == "F3.ARW" and cells["time"][0] == "10:00:00"
+    assert cells["shutter"][0] == "1/100" and cells["aperture"][0] == "f/8"
+    assert cells["iso"][4] is None and cells["raw"][4] is None
+    assert cells["correction"][2] == "+0.12" and cells["correction"][3] is None
+    assert cells["raw"][2] == "-0.40"  # frames.csv wins over the cache
+    assert cells["raw"][3] == "-0.47"
+    assert cells["rendered"][0] is None and cells["score"][0] is None
+    assert [i for i, k in enumerate(cells["key"]) if k == "◆"] == [2]
+    assert table["inside"] == [5 <= i <= 20 for i in range(30)]
+
+
+def test_flags_appear_only_after_step_one_on_the_right_rows(made, tmp_path):
+    write_cache(made[1], count=40, gap_after=24, blank=8)
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    assert all(marks == [] for marks in table_of(session)["marks"])
+    session.project.workflow.complete(1)
+    session._reload_table()
+    marks = table_of(session)["marks"]
+    flagged = {i: m for i, m in enumerate(marks) if m}
+    assert flagged[25] == ["乱帧?", "断档"]
+    assert flagged[8] == ["补值"]
+    # the 15 frames after the gap are a short run: suspected shuffled frames
+    assert [i for i, m in flagged.items() if "乱帧?" in m] == list(range(25, 40))
+    assert 24 not in flagged
+
+
+def test_shot_brightness_is_the_frame_value_until_effective_lum_exists(made, tmp_path):
+    write_cache(made[1], count=3)
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    assert table_of(session)["cells"]["raw"] == ["-0.50", "-0.49", "-0.48"]
+    (made[1] / "frames.csv").write_text(
+        "position,file,lum,corr,is_keyframe\n1,F1.ARW,1.5,0,false\n", encoding="utf-8"
+    )
+    session._reload_table()
+    assert table_of(session)["cells"]["raw"] == ["-0.50", "+1.50", "-0.48"]
+
+
+def test_over_threshold_rows_and_rendered_brightness(made, tmp_path):
+    write_cache(made[1], count=4)
+    write_frames(made[1], [f"F{i}.ARW" for i in range(4)])
+    session = Session(
+        tmp_path / "recent.json",
+        score_fn=lambda *args: [0.01, 0.05, 0.02, 0.06],
+        rendered_fn=lambda d, files: [1.0, 1.1, float("nan"), 1.3],
+    )
+    assert session.open_dir(made[1])
+    done_project(session, (5,))
+    session.close()
+    assert session.open_dir(made[1])
+    table = table_of(session)
+    assert table["over"] == [1, 3]
+    assert table["cells"]["score"] == ["0.0100", "0.0500", "0.0200", "0.0600"]
+    assert table["cells"]["rendered"] == ["1.00", "1.10", None, "1.30"]
+
+
+def test_table_is_built_once_per_change_and_set_frame_keeps_it(made, tmp_path, monkeypatch):
+    import lapse.ui_session as module
+
+    write_cache(made[1], count=10)
+    for n in range(10):
+        (made[0] / f"F{n}.ARW").write_bytes(b"")
+    reads = []
+    real = module.read_table
+    monkeypatch.setattr(module, "read_table", lambda *a: reads.append(1) or real(*a))
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    assert len(reads) == 1
+    first = table_of(session)
+    assert table_of(session) is first
+    assert session.set_frame(6)
+    state = session.state(CONFIG)
+    assert state["project"]["frame"] == 6 and state["project"]["table"] is first
+    assert len(reads) == 1
+    session._reload_table()
+    assert len(reads) == 2 and table_of(session) is not first
+
+
+def test_table_is_read_again_after_a_task_ends(rig, monkeypatch):
+    import lapse.ui_session as module
+
+    assert table_of(rig.session)["rows"] == 0
+    reads = []
+    real = module.read_table
+    monkeypatch.setattr(module, "read_table", lambda *a: reads.append(1) or real(*a))
+    assert rig.session.run_step(1)
+    rig.started.wait(5)
+    write_cache(rig.session.project_dir, count=6)
+    assert table_of(rig.session)["rows"] == 0 and reads == []
+    rig.release.set()
+    rig.settle()
+    assert len(reads) == 1
+    assert table_of(rig.session)["rows"] == 6

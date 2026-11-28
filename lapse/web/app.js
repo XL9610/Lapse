@@ -161,9 +161,10 @@
     return layout;
   }
 
-  function Section({ id, label, name, style, children }) {
+  function Section({ id, label, name, style, aside, children }) {
     return html`<div class="section" data-section=${id} style=${style}>
       <span class="lbl">${label} <b>${name}</b></span>
+      ${aside}
       ${children}
     </div>`;
   }
@@ -199,9 +200,125 @@
     </div>`;
   }
 
+  // The log rows (UI-R3, UI-R17): a native scroller with a spacer of rows * 22 px and only the rows
+  // near the view in the DOM. It follows the current frame; a scroll the user makes (wheel,
+  // scrollbar, keys) pauses that, a scroll the code made itself (`mine`) does not.
+  const ROW_HEIGHT = 22;
+  const OVERSCAN = 6;
+
+  function Row({ table, i, current, top }) {
+    const cells = table.cells;
+    const hot = table.marks[i];
+    const cell = (key, cls) => {
+      const value = cells[key][i];
+      return value === null
+        ? html`<span class="nil" data-col=${key}>·</span>`
+        : html`<span class=${cls} data-col=${key}>${value}</span>`;
+    };
+    const over = table.over.includes(i);
+    return html`<div class="lrow" data-frame=${table.frames[i]} data-current=${current ? 'true' : 'false'}
+      data-odd=${i % 2 ? 'true' : 'false'} data-outside=${table.inside[i] ? 'false' : 'true'}
+      style=${{ top: top + 'px' }} onClick=${() => call('set_frame', table.frames[i])}>
+      ${cell('index')}${cell('file', 'dim')}${cell('time')}${cell('shutter')}${cell('aperture', 'dim')}
+      ${cell('iso')}${cell('key')}${cell('raw', 'r')}${cell('correction', 'r dim')}${cell('rendered', 'r')}
+      <span class=${over ? 'r over' : cells.score[i] === null ? 'nil r' : 'r dim'} data-col="score"
+        data-over=${over ? 'true' : 'false'}>${cells.score[i] === null ? '·' : cells.score[i]}</span>
+      <span class="flag" data-col="flags">${hot.join(' ')}</span>
+    </div>`;
+  }
+
   function Log({ state }) {
     const tips = state.tips.columns;
-    return html`<${Section} id="log" label="LOG" name="每帧记录" style=${{ gridColumn: 3, gridRow: 2 }}>
+    const project = state.project;
+    const table = project === null ? null : project.table;
+    const rows = table === null ? 0 : table.rows;
+    const frame = project === null ? 0 : project.frame;
+    const scroller = React.useRef(null);
+    const mine = React.useRef(null);
+    const seen = React.useRef(null);
+    const [following, setFollowing] = React.useState(true);
+    const [view, setView] = React.useState({ top: 0, height: 0 });
+    const row = rows === 0 ? -1 : table.frames.indexOf(frame);
+    const put = (top) => {
+      const element = scroller.current;
+      if (element === null) {
+        return;
+      }
+      if (Math.abs(element.scrollTop - top) >= 1) {
+        mine.current = Math.round(top);
+        element.scrollTop = top;
+      }
+      setView({ top: element.scrollTop, height: element.clientHeight });
+    };
+    // bring the current row into view, near the middle when it was outside
+    const reveal = () => {
+      const element = scroller.current;
+      if (element === null || row < 0) {
+        return;
+      }
+      const top = row * ROW_HEIGHT;
+      if (top < element.scrollTop || top + ROW_HEIGHT > element.scrollTop + element.clientHeight) {
+        put(Math.max(0, top - (element.clientHeight - ROW_HEIGHT) / 2));
+      } else {
+        put(element.scrollTop);
+      }
+    };
+    const resume = () => {
+      setFollowing(true);
+      reveal();
+    };
+    React.useLayoutEffect(() => {
+      const element = scroller.current;
+      if (element === null) {
+        return undefined;
+      }
+      setView({ top: element.scrollTop, height: element.clientHeight });
+      const observer = new ResizeObserver(() => setView({ top: element.scrollTop, height: element.clientHeight }));
+      observer.observe(element);
+      return () => observer.disconnect();
+    }, [project === null]);
+    React.useLayoutEffect(() => {
+      if (seen.current !== frame) {
+        seen.current = frame;
+        setFollowing(true);
+        reveal();
+      } else if (following) {
+        reveal();
+      }
+    }, [frame, rows, view.height]);
+    const onScroll = (e) => {
+      const top = e.currentTarget.scrollTop;
+      if (mine.current !== null && Math.abs(top - mine.current) < 1) {
+        mine.current = null;
+      } else {
+        setFollowing(false);
+      }
+      setView({ top, height: e.currentTarget.clientHeight });
+    };
+    const first = Math.max(0, Math.floor(view.top / ROW_HEIGHT) - OVERSCAN);
+    const last = Math.min(rows, Math.ceil((view.top + view.height) / ROW_HEIGHT) + OVERSCAN);
+    const shown = [];
+    for (let i = first; i < last; i++) {
+      shown.push(html`<${Row} key=${table.frames[i]} table=${table} i=${i} current=${i === row}
+        top=${i * ROW_HEIGHT} />`);
+    }
+    const above = !following && row >= 0 && row * ROW_HEIGHT + ROW_HEIGHT <= view.top;
+    const below = !following && row >= 0 && row * ROW_HEIGHT >= view.top + view.height;
+    const label = String(frame).padStart(4, '0');
+    const meta =
+      rows === 0
+        ? ''
+        : table.cells.key.filter((k) => k === '◆').length + ' 个关键帧';
+    const aside = !following && rows > 0
+      ? html`<span class="lbl followlbl" data-follow-label=""><b>跟随已暂停</b></span>
+          <button class="key back" data-back="" onClick=${resume}>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10V2.5M2.8 5.5 6 2.3l3.2 3.2"></path></svg>
+            回到当前帧 <span class="mono num">${label}</span>
+          </button>`
+      : html`<span class="lbl meta" data-meta="">${meta}</span>`;
+    return html`<${Section} id="log" label="LOG" name="每帧记录" aside=${aside}
+      style=${{ gridColumn: 3, gridRow: 2 }}>
       <div class="scr log">
         <div class="row head">
           ${COLUMNS.map(
@@ -211,7 +328,17 @@
         ${[216, 360, 582].map(
           (left) => html`<div class="vline" aria-hidden="true" style=${{ left: left + 'px' }} key=${left}></div>`
         )}
-        ${state.project === null ? html`<div class="nodata">— 没有数据 —</div>` : null}
+        ${rows === 0 ? html`<div class="nodata">— 没有数据 —</div>` : null}
+        <div class="rows" ref=${scroller} onScroll=${onScroll} data-follow=${following ? 'on' : 'paused'}
+          data-rows-rendered=${shown.length} data-rows=${rows}>
+          <div class="spacer" style=${{ height: rows * ROW_HEIGHT + 'px' }}>${shown}</div>
+        </div>
+        ${above
+          ? html`<button class="pointer up" data-pointer="above" onClick=${resume}>▲ 当前帧 ${label} 在上方</button>`
+          : null}
+        ${below
+          ? html`<button class="pointer down" data-pointer="below" onClick=${resume}>▼ 当前帧 ${label} 在下方</button>`
+          : null}
       </div>
     <//>`;
   }

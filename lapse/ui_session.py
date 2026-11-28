@@ -36,6 +36,14 @@ step 4's `frames.csv` (the project's frame order, one small file, no footage sca
 `score_fn(project_dir, files, radius)` (None when previews are missing) when a project opens, a
 task ends or the radius changes: on the scheduler's latest-only preview lane, or at once without a
 scheduler. A result for another project or radius is dropped. `state` passes `scores` on.
+
+The per-frame table (UI-R3): `read_table` reads `cache/frames.csv` and `frames.csv` into a
+`TableBase` of all cached frames (the 乱帧? and 断档 flags by `detect_gaps` over the cached
+sequence, only once step 1 is done; 补值 where the brightness or the camera exposure is missing)
+when a project opens or a task ends. The rendered brightness of each frame (`rendered_fn`, the
+preview brightness, step 5 done) is measured in the same task as the scores, once, never while a
+state is built. The built table is cached and dropped only when one of its inputs changes (scores,
+settings), so `set_frame` and a state push read no file.
 """
 
 import copy
@@ -44,13 +52,15 @@ import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from lapse import guard, lock, recent
-from lapse.core.frames import list_arw, load_folder, read_tags
+from lapse.core.frames import FrameMeta, camera_exposure, list_arw, load_folder, read_tags
 from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project, from_dict
+from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.workflow import Change, Status
 from lapse.export import FfmpegNotFoundError, find_ffmpeg
@@ -62,11 +72,11 @@ from lapse.lightcraft import (
     edit_in_lightcraft,
     lightcraft_config,
 )
-from lapse.preview import score_previews
+from lapse.preview import preview_curve, score_previews
 from lapse.project import PROJECT_FILE, create, open_project, save
 from lapse.recent import save as save_recent
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
-from lapse.ui_state import HEADLESS_STEPS, STEP_NAMES, build_state
+from lapse.ui_state import HEADLESS_STEPS, STEP_NAMES, TableBase, build_state, build_table
 
 OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
@@ -158,6 +168,104 @@ def frames_rows(project_dir: Path) -> tuple[list[str], list[int]] | None:
         return None
 
 
+def rendered_job(project_dir: Path, files: list[str]) -> list[float]:
+    """The preview brightness of each of ``files`` (NaN for a missing or undecodable preview)."""
+    frames = [FrameResult(i, name, 0.0, 0.0, {}, False) for i, name in enumerate(files)]
+    return [float(v) for v in preview_curve(project_dir, frames)]
+
+
+def _csv_rows(path: Path) -> list[dict[str, str]] | None:
+    try:
+        with path.open(encoding="utf-8", newline="") as f:
+            return list(csv.DictReader(f))
+    except (OSError, ValueError):
+        return None
+
+
+def _float(text: str | None) -> float | None:
+    try:
+        return float(text) if text not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def _when(text: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(text) if text else None
+    except ValueError:
+        return None
+
+
+def read_table(project_dir: Path, project: Project) -> TableBase | None:
+    """All frames of `cache/frames.csv` as table rows; None before step 1 wrote it."""
+    cache = _csv_rows(project_dir / "cache" / "frames.csv")
+    if not cache:
+        return None
+    try:
+        by_index = {int(row["index"]): row for row in cache}
+    except (KeyError, ValueError):
+        return None
+    order = sorted(by_index)
+    metas = [
+        FrameMeta(
+            Path(by_index[i]["file"]),
+            _when(by_index[i].get("capture_time")),
+            _float(by_index[i].get("shutter_s")),
+            _float(by_index[i].get("aperture")),
+            _float(by_index[i].get("iso")),
+            None,
+            None,
+            False,
+            math.nan,
+        )
+        for i in order
+    ]
+    exposure = camera_exposure(metas)
+    stray: set[int] = set()
+    after_gap: set[int] = set()
+    # SEQ-R7 detection has finished with step 1; before that there are no flags
+    detected = project.workflow.status(1) is Status.DONE
+    if detected and order == list(range(len(order))) and all(m.capture_time for m in metas):
+        report = detect_gaps([FrameExposure(m.capture_time, 0.0, 0.0, 0.0) for m in metas])
+        stray, after_gap = set(report.stray), {i + 1 for i in report.gaps}
+    graded: dict[int, tuple[float | None, float | None]] = {}
+    for row in _csv_rows(project_dir / "frames.csv") or []:
+        try:
+            graded[int(row["position"])] = (_float(row.get("lum")), _float(row.get("corr")))
+        except (KeyError, ValueError):
+            continue
+    names = [by_index[i]["file"] for i in order]
+    keys = {k.name for k in resolve_keyframes(project.keyframes, names, 0, len(names) - 1)}
+    first, last = project.clip_range or (order[0], order[-1])
+    base = TableBase([], [], [], [], [], [], [], [], [], [], [])
+    for n, i in enumerate(order):
+        row, meta = by_index[i], metas[n]
+        # TODO: use sequence_cache.effective_lum with project.region once it is on main
+        lum, corr = graded.get(i, (None, None))
+        if lum is None:
+            lum = _float(row.get("lum_ev"))
+        marks = []
+        if detected:
+            if i in stray:
+                marks.append("乱帧?")
+            if i in after_gap:
+                marks.append("断档")
+            if lum is None or not math.isfinite(lum) or not math.isfinite(exposure[n]):
+                marks.append("补值")
+        base.frames.append(i)
+        base.files.append(row["file"])
+        base.times.append(meta.capture_time)
+        base.shutter.append(meta.shutter_s)
+        base.aperture.append(meta.aperture)
+        base.iso.append(meta.iso)
+        base.lum.append(lum)
+        base.corr.append(corr)
+        base.key.append(row["file"] in keys)
+        base.marks.append(marks)
+        base.inside.append(first <= i <= last)
+    return base
+
+
 def _ffmpeg_found() -> bool:
     try:
         find_ffmpeg()
@@ -182,10 +290,15 @@ class Session:
         work: Callable[[StepJob, TaskContext], Any] = run_job,
         lightcraft: Callable[[], LightCraftConfig] = lightcraft_config,
         score_fn: Callable[[Path, list[str], int], list[float] | None] = score_job,
+        rendered_fn: Callable[[Path, list[str]], list[float]] = rendered_job,
     ) -> None:
         self.scheduler = scheduler
         self.score_fn = score_fn
+        self.rendered_fn = rendered_fn
         self.scores: list[float] | None = None
+        self.rendered: dict[int, float] | None = None
+        self._base: TableBase | None = None
+        self._table: dict[str, Any] | None = None
         self.frame_numbers: list[int] | None = None
         self._score_id = 0
         self._score_task: TaskHandle | None = None
@@ -272,6 +385,7 @@ class Session:
         self.recent = recent.push(self.recent, project_dir)
         save_recent(self.recent_file, self.recent)
         self.notice = None
+        self._reload_table()
         self._refresh_scores()
         return True
 
@@ -361,6 +475,7 @@ class Session:
         self.running = self._task = self.percent = None
         self._run_id += 1
         self._reread()
+        self._reload_table()
         self._refresh_scores()
         if self.on_change is not None:
             self.on_change()
@@ -379,16 +494,27 @@ class Session:
         self.cancelled = {}
         self._run_id += 1
         self._score_id += 1
-        self.scores = self.frame_numbers = None
+        self.scores = self.frame_numbers = self.rendered = None
+        self._base = self._table = None
         if self.project_dir is not None:
             lock.release(self.project_dir)
         self.project = self.project_dir = None
         self.frame = 0
 
+    def _reload_table(self) -> None:
+        """Read the table rows again; the one place a state's table reads files."""
+        self._table = None
+        if self.project is None or self.project_dir is None:
+            self._base = None
+        else:
+            self._base = read_table(self.project_dir, self.project)
+
     def _refresh_scores(self) -> None:
-        """Compute the scores for the advice (VIS-R4); a result for an older request is dropped."""
+        """Compute the scores for the advice (VIS-R4) and the rendered brightness of the table;
+        a result for an older request is dropped."""
         self._score_id += 1
-        self.scores = self.frame_numbers = None
+        self.scores = self.frame_numbers = self.rendered = None
+        self._table = None
         project, project_dir = self.project, self.project_dir
         if project is None or project_dir is None or project.workflow.status(5) is not Status.DONE:
             return
@@ -403,20 +529,26 @@ class Session:
             return
         radius = project.deflicker.radius
         score_id = self._score_id
+        numbers = self.frame_numbers
+
+        def measure() -> tuple[list[float] | None, dict[int, float]]:
+            brightness = self.rendered_fn(project_dir, names)
+            found = {n: v for n, v in zip(numbers, brightness, strict=True) if math.isfinite(v)}
+            return self.score_fn(project_dir, names, radius), found
+
         if self.scheduler is None:
-            self.scores = self.score_fn(project_dir, names, radius)
+            self.scores, self.rendered = measure()
             return
 
-        def commit(scores: list[float] | None) -> None:
+        def commit(result: tuple[list[float] | None, dict[int, float]]) -> None:
             if score_id == self._score_id:
-                self.scores = scores
+                self.scores, self.rendered = result
+                self._table = None
                 if self.on_change is not None:
                     self.on_change()
 
         self._score_task = self.scheduler.submit_preview(
-            lambda snapshot, context: self.score_fn(project_dir, names, radius),
-            None,
-            on_commit=commit,
+            lambda snapshot, context: measure(), None, on_commit=commit
         )
 
     def _settle(self, ok: bool, notice: str | None = None) -> bool:
@@ -451,6 +583,7 @@ class Session:
         except OSError as error:
             return self._settle(False, f"无法保存{setting}：{error}")
         self.project = copied
+        self._table = None
         return self._settle(True)
 
     def _set_level(self, setting: str, allowed: str, valid: bool, field: str, value) -> bool:
@@ -554,6 +687,16 @@ class Session:
             scores=self.scores,
             frame_numbers=self.frame_numbers,
             frame=self.frame,
+            table=self._table_state(),
             lightcraft_version=EXPECTED_VERSION if lightcraft.configured else None,
             ffmpeg=_ffmpeg_found(),
         )
+
+    def _table_state(self) -> dict[str, Any]:
+        """The cached table; built again only after `_table` was dropped by an input change."""
+        if self._table is None:
+            threshold = 0.0 if self.project is None else self.project.deflicker.threshold
+            self._table = build_table(
+                self._base, self.rendered, self.scores, self.frame_numbers, threshold
+            )
+        return self._table
