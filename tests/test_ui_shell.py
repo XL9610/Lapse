@@ -499,10 +499,14 @@ def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
         " row: keys.every(k => k.bottom <= lb.bottom + 4 && k.top >= mb.top - 16),"
         " flush: Math.abs(Math.max(...keys.map(k => k.right)) - mb.right) < 1,"
         " sizes: keys.map(k => [Math.round(k.width / scale), Math.round(k.height / scale)]),"
+        " lefts: keys.map(k => Math.round(k.left / scale)),"
         " folders: document.querySelector('[data-folders]').children.length,"
         " standalone: document.querySelector('[data-section=source]') === null}; })()",
     )
     sizes = got.pop("sizes")
+    # #129's `left == 696` described its old layout; here the keys sit flush right in the monitor
+    # label row: 1576 - (68 + 79 + 68 + 2 * 8) = 1345 at scale 1 (ui/previews/02-standby.jpg)
+    assert got.pop("lefts")[0] == 1345
     assert got == {
         "n": 3,
         "right": True,
