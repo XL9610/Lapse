@@ -524,7 +524,9 @@ def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
 
 
 def test_notice_sits_in_the_monitor_and_its_key_dismisses_it():
-    state = state_of(project(1), notice="该项目正被 命令行 使用（进程 4242）")
+    state = state_of(
+        project(1), notice={"title": "没有载入", "text": "这个文件夹正被 命令行 使用（进程 4242）"}
+    )
     app, window = open_window(state)
     calls: list = []
     window.dismiss_notice = lambda: calls.append("dismiss")
@@ -1555,7 +1557,9 @@ def center_of(app, window, selector: str) -> tuple[float, float]:
 
 
 def move_to(app, window, selector: str) -> None:
-    pointer(app, window, "move", *center_of(app, window, selector))
+    x, y = center_of(app, window, selector)
+    pointer(app, window, "hover", x - 3, y)
+    pointer(app, window, "hover", x, y)
 
 
 def click_on(app, window, selector: str) -> None:
@@ -1671,7 +1675,7 @@ def tip_after(app, window, selector: str):
 
 
 def leave(app, window) -> None:
-    pointer(app, window, "move", 3, 3)
+    pointer(app, window, "hover", 3, 3)
     wait(app, 0.1)
 
 
