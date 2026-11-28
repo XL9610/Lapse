@@ -1,5 +1,10 @@
 {
   "concurrency": 2,
+  "lanes": {
+    "backend": "lane:backend",
+    "ui": "lane:ui"
+  },
+  "lane_concurrency": 1,
   "max_rounds": 3,
   "base_branch": "main",
   "merge_method": "merge",
