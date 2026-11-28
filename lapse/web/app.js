@@ -239,28 +239,22 @@
     const [following, setFollowing] = React.useState(true);
     const [view, setView] = React.useState({ top: 0, height: 0 });
     const row = rows === 0 ? -1 : table.frames.indexOf(frame);
+    // the browser caps scrollTop, so what it kept (not what was asked) is what `mine` expects
     const put = (top) => {
       const element = scroller.current;
       if (element === null) {
         return;
       }
-      if (Math.abs(element.scrollTop - top) >= 1) {
-        mine.current = Math.round(top);
-        element.scrollTop = top;
-      }
+      const before = element.scrollTop;
+      element.scrollTop = Math.min(Math.max(top, 0), element.scrollHeight - element.clientHeight);
+      mine.current = element.scrollTop !== before ? element.scrollTop : null;
       setView({ top: element.scrollTop, height: element.clientHeight });
     };
-    // bring the current row into view, near the middle when it was outside
+    // keep the current row as near the middle as the list allows (UI-R17)
     const reveal = () => {
       const element = scroller.current;
-      if (element === null || row < 0) {
-        return;
-      }
-      const top = row * ROW_HEIGHT;
-      if (top < element.scrollTop || top + ROW_HEIGHT > element.scrollTop + element.clientHeight) {
-        put(Math.max(0, top - (element.clientHeight - ROW_HEIGHT) / 2));
-      } else {
-        put(element.scrollTop);
+      if (element !== null && row >= 0) {
+        put(row * ROW_HEIGHT - (element.clientHeight - ROW_HEIGHT) / 2);
       }
     };
     const resume = () => {

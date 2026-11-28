@@ -682,3 +682,22 @@ def test_log_rows_click_to_set_the_frame_and_show_missing_flags_and_amber():
     )
     assert flag == "rgb(255, 154, 122)"
     window.close()
+
+
+def test_log_follow_stays_on_when_the_frame_is_near_the_end_and_row_stays_centred():
+    app, window = open_window(log_state(5), (1600, 1000))
+    for frame in (1999, 1990, 1000):
+        push(app, window, log_state(frame))
+        info = log_info(app, window)
+        assert info["follow"] == "on" and info["paused"] is None and frame in info["frames"]
+    centre = evaluate(
+        app,
+        window,
+        "(() => { const r = document.querySelector('.log .rows');"
+        " const e = r.querySelector('.lrow[data-current=true]');"
+        " return e.offsetTop + 11 - r.scrollTop - r.clientHeight / 2; })()",
+    )
+    assert abs(centre) <= 11
+    push(app, window, log_state(1001))
+    assert log_info(app, window)["follow"] == "on"
+    window.close()
