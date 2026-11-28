@@ -234,7 +234,7 @@ def first_blocking_step(
 ) -> NotReady | None:
     """The `NotReady` for the first step before `from_step` that is stale or not done, else None.
 
-    The one prerequisite check of `run --from` (`check_ready`) and of the UI's step cards.
+    The one prerequisite check of `run --from` (`check_ready`).
     """
     for step in range(1, from_step):
         if step == 6 and deflicker == "off":
