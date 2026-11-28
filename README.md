@@ -1,8 +1,55 @@
-# Lapse
+<div align="center">
 
-A timelapse workbench for [LightCraft](https://github.com/storytold/lightcraft), in the way LRTimelapse works with Lightroom: grade keyframes in LightCraft, and Lapse handles metering, keyframe transitions, exposure smoothing, visual deflicker and the video.
+# L A P S E
 
-Status: skeleton only. Requirements are in [`spec/`](spec/00-overview.md).
+**A timelapse workbench for [LightCraft](https://github.com/storytold/lightcraft).**<br>
+Grade a few keyframes. Lapse does the other thousand frames.
+
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776ab)
+![PySide6](https://img.shields.io/badge/ui-PySide6%20%2B%20QtWebEngine-41cd52)
+![Sony ARW](https://img.shields.io/badge/raw-Sony%20ARW-f58220)
+![Status](https://img.shields.io/badge/status-work%20in%20progress-f5a623)
+
+<img src="ui/previews/01-work.jpg" alt="The Lapse workbench: folders, per-frame log, monitor, seven program keys and the brightness scope" width="100%">
+
+<sub>Design render of the workbench. The app is being built to match it.</sub>
+
+</div>
+
+## What it does
+
+Lapse works with LightCraft the way LRTimelapse works with Lightroom. You grade a handful of keyframes in LightCraft; Lapse meters every frame, carries the grade from keyframe to keyframe, smooths the exposure, removes the flicker that is left after rendering, and writes the video.
+
+- **The folder is the project.** Click a folder of ARW files and metering starts. Lapse keeps its data in a hidden `.lapse` sub-folder and never touches your photos or XMP files.
+- **One fixed program, seven keys.** Every step can be re-run at any time; when something upstream changes, the steps below are marked stale and say why.
+- **Everything on one panel.** A per-frame log, a monitor with three sources, and a scope with the brightness curves before and after each step.
+- **Runs without a window too.** The same seven steps are one command, or five tools on an MCP server.
+
+## The program
+
+| # | Step | What happens |
+|---|---|---|
+| 1 | Open folder | Read EXIF, meter every frame, build browse images, find stray frames and gaps, suggest a clip range |
+| 2 | Keyframes | Suggested keyframes; add or remove your own |
+| 3 | LightCraft edit | The keyframes open in LightCraft; grade them there |
+| 4 | Read back and transition | Read the grades, interpolate frame by frame, add exposure smoothing |
+| 5 | Visual preview | Render the whole sequence small with LightCraft and measure the result |
+| 6 | Visual deflicker | Optional: correct brightness jumps that survive rendering |
+| 7 | Render and export | Render in the background and encode the video with ffmpeg |
+
+```
+ARW folder ─▶ 1 meter ─▶ 2 keyframes ─▶ 3 grade in LightCraft ─▶ 4 transition ─▶ 5 preview ─▶ 6 deflicker ─▶ 7 MP4
+```
+
+## Status
+
+Work in progress. The command line and the MCP server run all seven steps today. The workbench window is being built screen by screen: the panel and the per-frame log are in; the scope, the monitor, the folder screen and the export dialog are next. Requirements are in [`spec/`](spec/00-overview.md), the design in [`ui/`](ui/README.md).
+
+## Workbench
+
+```
+uv run lapse ui
+```
 
 ## Headless run
 
