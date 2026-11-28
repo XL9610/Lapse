@@ -1763,7 +1763,7 @@ def test_the_top_bar_lamp_tip_names_its_state_in_amber_when_missing():
 
 
 def test_a_long_folder_name_is_cut_at_its_left_and_keeps_its_right_end():
-    name = "前缀" + "长" * 100 + "-20260101-结尾0042"
+    name = "前缀" + "长" * 102 + "-20260101-结尾0042"
     assert len(name) >= 120
     p = Project(footage=Path("/photos/2026") / name, clip_range=(0, 9))
     app, window = open_window(build_state(p, CONFIGURED, name=name, frame_count=10, **TOOLS))
