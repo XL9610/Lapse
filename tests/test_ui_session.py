@@ -507,7 +507,7 @@ def test_closing_during_a_rerun_resets_the_step_and_reopening_shows_it(rig):
     session.close()
     assert session.open_dir(project_dir)
     state = session.state(CONFIG)
-    assert state["steps"][4]["state"] == "可用"
+    assert state["steps"][4]["state"] == "未完成"
     assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE
 
 

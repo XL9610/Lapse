@@ -30,8 +30,9 @@ one-sentence status line (UI-R23).
 Process keys (UI-R2): each step carries `state` (the seven words 可用, 运行中, 已完成, 过期, 未完成,
 不需要, 未配置), `lamp` ("green", "amber", "white" or "off"), `small` (the key's small line) and
 `small_amber`. A running step comes first, then 未配置, then 未完成 (a step in `cancelled`, the
-percent when it was cancelled, or `(done, total)` for step 1, whose workflow status is not done:
-a done step 3 stays 已完成), then the workflow words. `suggested` is the amber 建议 of a 可用 step 6
+percent when it was cancelled or `(done, total)` for step 1, or a step that completed before
+(`workflow.runs`), which survives reopening; only while its status is not done, so a done step 3
+stays 已完成), then the workflow words. `suggested` is the amber 建议 of a 可用 step 6
 (VIS-R4). `blocked` is the number N of the first earlier step that never completed (还不能做:
 step 2 to 4 need step 1, step 5 steps 1 and 4, step 6 step 5 (so 1 and 4 too), step 7 step 1;
 only whether a step ever completed counts, never whether it is stale; while step 1 runs steps
@@ -166,7 +167,9 @@ def _step_state(
         return "运行中", ""
     if step in LIGHTCRAFT_STEPS and not lightcraft.configured:
         return "未配置", "、".join(lightcraft.missing)
-    if step in cancelled and workflow.status(step) is Status.NOT_DONE:
+    if workflow.status(step) is Status.NOT_DONE and (
+        step in cancelled or workflow.runs.get(step, 0) > 0
+    ):
         return "未完成", "上次没有跑完"
     if workflow.is_stale(step):
         reasons = [STALE_REASONS[cause] for cause in workflow.stale_causes(step)]
@@ -404,7 +407,11 @@ def _execute(
     """The execute key (UI-R15): the one action the selected step can do now."""
     label, sub, style, action = "—", "", "plain", None
     if no_project and step == 1:
-        label, sub, style, action = "选择文件夹", "开始读取", "orange", "new_project"
+        label, sub, action = (
+            "选择文件夹",
+            "开始读取",
+            "new_project",
+        )  # the monitor key is the orange one
     elif state == "运行中":
         label, sub, action = "取消", "已完成的保留", "cancel"
     elif blocker is not None or step == 2:
@@ -495,9 +502,7 @@ def build_state(
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
     deflicker = DeflickerSettings() if project is None else project.deflicker
-    # a step whose cancelled re-run marked finished later steps (WF-R3) stays 未完成 after reopening
-    marked = {s: None for record in workflow.steps.values() for s in record.upstream}
-    cancelled = marked | ({} if cancelled is None else dict(cancelled))
+    cancelled = {} if cancelled is None else cancelled
     no_project = project is None
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):

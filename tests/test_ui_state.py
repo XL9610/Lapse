@@ -760,7 +760,7 @@ def test_execute_key_table_rows():
     assert step(blocked, 5)["display"]["text"] == "需要先完成步骤 4 读回并过渡"
     # standby
     standby = build_state(None, CONFIGURED)
-    assert execute(standby, 1) == ("选择文件夹", "开始读取", True, "orange", "new_project")
+    assert execute(standby, 1) == ("选择文件夹", "开始读取", True, "plain", "new_project")
     assert step(standby, 1)["display"]["text"] == "选一个装有 ARW 的文件夹。照片只读，不会被改动"
     assert execute(standby, 2) == ("—", "", False, "plain", None)
 
@@ -859,3 +859,12 @@ def test_front_end_has_no_sliders_cards_or_glass():
     css = (WEB / "design-system" / "lapse.css").read_text(encoding="utf-8")
     assert 'type="range"' not in js and "stale_pill" not in js and ".card" not in css
     assert "backdrop-filter" not in css and "blur(" not in css
+
+
+def test_a_step_that_completed_before_and_is_not_done_now_is_unfinished_after_reopening():
+    p = opened(1, 3, 4, 5)
+    p.workflow.reset_to_available(5)  # a re-run cut short by closing the window
+    state = build_state(p, CONFIGURED)
+    assert (step(state, 5)["state"], step(state, 5)["small"]) == ("未完成", "未完成")
+    assert execute(state, 5)[0] == "重跑步骤 5"
+    assert step(build_state(opened(1), CONFIGURED), 5)["state"] == "可用"

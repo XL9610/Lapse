@@ -226,7 +226,7 @@ def test_no_project_draws_every_section_dark_and_without_data():
     assert len(disabled) == 9 and set(disabled) == {"true"}
     keys = key_state(app, window)
     assert keys[0]["pressed"] == "true"
-    assert js_json(app, window, ORANGE) == 2  # the standby key and the execute key
+    assert js_json(app, window, ORANGE) == 1  # only the monitor key is orange
     evaluate(app, window, "document.querySelector('[data-action=\"standby-new\"]').click()")
     evaluate(app, window, "document.querySelector('[data-execute]').click()")
     wait(app, 0.5)
@@ -239,6 +239,7 @@ def test_at_most_one_orange_key_per_screen_in_every_state():
     p = project(1, 3, 4)
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     states = [
+        build_state(None, CONFIGURED, **TOOLS),
         state_of(project(1)),
         state_of(p),
         state_of(p, {4}, progress={4: 3}),
