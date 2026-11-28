@@ -1,5 +1,6 @@
-// The workbench shell (UI-R1, UI-R1a): one React state value, the whole JSON state from Python.
-// Python calls window.lapse.setState(<JSON text>) after every change; nothing is computed here.
+// The control panel (UI-R1, UI-R1a): one React state value, the whole JSON state from Python.
+// Python calls window.lapse.setState(<JSON text>) after every change; nothing is computed here
+// except the panel scale (UI-R16) and which parameter the - / + keys change (UI-R1).
 (function () {
   const html = htm.bind(React.createElement);
   let apply = null;
@@ -12,16 +13,62 @@
     }
   };
 
-  // Menus and the notice live in a layer on <body>, a sibling of #root: never inside a glass
-  // container, so no backdrop-filter layer can cover them (UI-R12).
+  // The project menu and the hover hint live in a layer on <body>, a sibling of #root, outside the
+  // scaled panel, so no screen or key covers them (UI-R12).
   const layer = document.createElement('div');
-  layer.className = 'lg layer';
+  layer.className = 'layer';
   document.body.appendChild(layer);
 
+  const SETTERS = {
+    level_enabled: 'set_level_enabled',
+    level_strength: 'set_level_strength',
+    threshold: 'set_deflicker_threshold',
+    radius: 'set_deflicker_radius',
+    strength: 'set_deflicker_strength',
+  };
+
+  const COLUMNS = [
+    ['index', '序号', ''],
+    ['file', '文件名', ''],
+    ['time', '时间', ''],
+    ['shutter', '快门', ''],
+    ['aperture', '光圈', ''],
+    ['iso', 'ISO', ''],
+    ['key', '◆', ''],
+    ['raw', '亮度', 'r'],
+    ['correction', '修正', 'r'],
+    ['rendered', '渲染后', 'r'],
+    ['score', '去闪', 'r'],
+    ['flags', '标记', 'flag'],
+  ];
+
+  // id, text, the swatch class and its colour (the design's curve colours on the light panel)
+  const LEGEND = [
+    ['raw', '拍摄亮度', 'line', { borderTopColor: '#7f9d8a', borderTopWidth: '1px' }],
+    ['target', '平滑目标', 'line', { borderTopColor: '#22221f', borderTopWidth: '3px' }],
+    ['rendered', '渲染后', 'line', { borderTopColor: '#2f9e6a' }],
+    ['deflick', '去闪后', 'dots', { borderTopColor: '#4a9bd4' }],
+    ['keys', '关键帧', 'diamond', null],
+    ['suspect', '乱帧', 'bar', null],
+  ];
+
+  const SOURCES = [
+    ['browse', '浏览图'],
+    ['visual', '视觉预览'],
+    ['deflick', '去闪后'],
+  ];
+
+  const HINTS = [
+    ['1', '加关键帧'],
+    ['0', '移除'],
+    ['SPACE', '播放'],
+    ['← →', '逐帧'],
+  ];
+
   function Chevron() {
-    return html`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
-      stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M3 4.5 6 7.5 9 4.5"></path>
+    return html`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#b9f0c9"
+      stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3 7.5 6 4.5 9 7.5"></path>
     </svg>`;
   }
 
@@ -33,33 +80,36 @@
     };
     return ReactDOM.createPortal(
       html`<div class="scrim" onMouseDown=${onClose}>
-        <div class="glass menu" role="menu" aria-label="项目"
+        <div class="plate" role="menu" aria-label="项目"
           style=${{ left: rect.left + 'px', top: rect.bottom + 8 + 'px' }}
           onMouseDown=${(e) => e.stopPropagation()}>
-          <button class="mi" role="menuitem" onClick=${pick(() => call('new_project'))}>
-            <span class="grow">新建项目…</span><kbd class="kc">Ctrl</kbd><kbd class="kc">N</kbd>
-          </button>
-          <button class="mi" role="menuitem" onClick=${pick(() => call('open_project'))}>
-            <span class="grow">打开项目…</span><kbd class="kc">Ctrl</kbd><kbd class="kc">O</kbd>
-          </button>
-          <div class="sep"></div>
-          <div class="mh">最近项目</div>
-          ${recent.length === 0
-            ? html`<div class="empty">还没有最近项目</div>`
-            : recent.map(
-                (entry) => html`<button class="mi" role="menuitem" key=${entry.path}
-                  title=${entry.path} onClick=${pick(() => call('open_recent', entry.path))}>
-                  <span class="grow ellipsis">${entry.name}</span>
-                </button>`
-              )}
+          <div class="pair">
+            <button class="key mi" role="menuitem" onClick=${pick(() => call('new_project'))}>
+              <span class="grow">新建项目…</span><span class="kbd">Ctrl N</span>
+            </button>
+            <button class="key mi" role="menuitem" onClick=${pick(() => call('open_project'))}>
+              <span class="grow">打开项目…</span><span class="kbd">Ctrl O</span>
+            </button>
+          </div>
+          <span class="lbl">RECENT <b>最近项目</b></span>
+          <div class="recent">
+            ${recent.length === 0
+              ? html`<div class="emptyline">还没有最近项目</div>`
+              : recent.map(
+                  (entry) => html`<button class="entry" role="menuitem" key=${entry.path}
+                    title=${entry.path} onClick=${pick(() => call('open_recent', entry.path))}>
+                    <span class="ellipsis">${entry.name}</span>
+                  </button>`
+                )}
+          </div>
         </div>
       </div>`,
       layer
     );
   }
 
-  // One glass card in the layer, 500 ms after the pointer enters an element with data-tip
-  // (UI-R12). Later tickets add a target by setting the attribute only.
+  // One dark label in the layer, 500 ms after the pointer enters an element with data-tip
+  // (UI-R12).
   function Tip({ text, rect }) {
     const node = React.useRef(null);
     React.useLayoutEffect(() => {
@@ -117,7 +167,7 @@
         window.removeEventListener('blur', hide);
       };
     }, []);
-    // The state removed the target (drop the card) or re-labelled it (the card follows its text).
+    // The state removed the target (drop the label) or re-worded it (the label follows its text).
     React.useEffect(() => {
       if (target.current === null) {
         return;
@@ -133,24 +183,287 @@
     return tip;
   }
 
-  function Notice({ text, beside, aside, tip }) {
-    return ReactDOM.createPortal(
-      html`<div class=${aside ? "glass notice aside" : beside ? "glass notice beside" : "glass notice"} role="alert">
-        <span class="text">${text}</span>
-        <button class="close" aria-label="关闭" data-tip=${tip} onClick=${() => call('dismiss_notice')}>
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
-            stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-            <path d="M3 3 9 9M9 3 3 9"></path>
-          </svg>
-        </button>
-      </div>`,
-      layer
-    );
+  // UI-R16: the panel is drawn 1600 px wide at scale min(1, width / 1600), not below 0.8; a
+  // narrower window scrolls. Wider and taller windows give the extra room to the screens.
+  function readLayout() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const scale = Math.max(0.8, Math.min(1, vw / 1600));
+    const width = Math.max(vw / scale, 1600);
+    const height = Math.max(vh / scale, 860);
+    return { vw, vh, scale, width, height };
   }
 
-  function Header({ project, recent }) {
+  function useLayout() {
+    const [layout, setLayout] = React.useState(readLayout);
+    React.useEffect(() => {
+      const onResize = () => setLayout(readLayout());
+      window.addEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onResize);
+    }, []);
+    return layout;
+  }
+
+  function Section({ id, label, name, style, children }) {
+    return html`<div class="section" data-section=${id} style=${style}>
+      <span class="lbl">${label} <b>${name}</b></span>
+      ${children}
+    </div>`;
+  }
+
+  function Lamp({ color }) {
+    return html`<span class="lamp" data-lamp=${color}></span>`;
+  }
+
+  function TopBar({ state, open, setOpen, anchor }) {
+    const project = state.project;
+    const tools = state.tools;
+    return html`<div class="topbar">
+      <span class="brand">LAPSE</span>
+      ${project === null
+        ? html`<div class="scr namescreen" data-empty="true" data-name="">
+            <span class="name">没有项目</span>
+          </div>`
+        : html`<button class="scr namescreen" data-empty="false" data-name="" ref=${anchor}
+            aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}>
+            <span class="name">${project.name}</span>
+            <span class="meta mono">${project.caption}</span>
+            <${Chevron} />
+          </button>`}
+      <button class="key" data-action="new" onClick=${() => call('new_project')}>新建项目</button>
+      <button class="key" data-action="open" onClick=${() => call('open_project')}>打开项目</button>
+      <span class="grow"></span>
+      ${['lightcraft', 'ffmpeg'].map(
+        (id) => html`<span class="lbl tool" data-tool=${id} data-on=${tools[id].on ? 'true' : 'false'}
+          data-tip=${tools[id].tip} key=${id}>
+          <${Lamp} color=${tools[id].on ? 'green' : 'off'} />${tools[id].label}
+        </span>`
+      )}
+    </div>`;
+  }
+
+  function Log({ state }) {
+    const tips = state.tips.columns;
+    return html`<${Section} id="log" label="LOG" name="每帧记录" style=${{ gridColumn: 1, gridRow: 2 }}>
+      <div class="scr log">
+        <div class="row head">
+          ${COLUMNS.map(
+            ([key, text, cls]) => html`<span class=${cls} data-tip=${tips[key]} key=${key}>${text}</span>`
+          )}
+        </div>
+        ${state.project === null ? html`<div class="nodata">— 没有数据 —</div>` : null}
+      </div>
+    <//>`;
+  }
+
+  function Monitor({ state }) {
+    const standby = state.project === null;
+    return html`<${Section} id="monitor" label="MONITOR" name="监视器"
+      style=${{ gridColumn: '3 / -1', gridRow: 2 }}>
+      <div class="monitor">
+        <div class="glass-screen">
+          ${standby
+            ? html`<div class="gridlines"></div>
+                <div class="standby">
+                  <span class="tag">STANDBY</span>
+                  <span class="title">从一组照片开始</span>
+                  <span class="hint">选一个装有 ARW 的文件夹，照片会显示在这块屏幕里</span>
+                  <button class="key go" data-action="standby-new"
+                    onClick=${() => call('new_project')}>选择照片文件夹…</button>
+                </div>`
+            : null}
+          ${state.notice === null
+            ? null
+            : html`<div class="notice" role="alert">
+                <${Lamp} color="amber" />
+                <span class="text">${state.notice}</span>
+                <button class="key close" aria-label="关闭" data-tip=${state.tips.controls.close_notice}
+                  onClick=${() => call('dismiss_notice')}>关闭</button>
+              </div>`}
+          <div class="sheen"></div>
+        </div>
+      </div>
+    <//>`;
+  }
+
+  function ProcessKey({ step, selected, onSelect }) {
+    const dim = step.blocked !== null || step.state === '未配置';
+    return html`<button class=${selected ? 'key step on' : 'key step'} data-step=${step.step}
+      data-state=${step.state} data-blocked=${step.blocked === null ? '' : step.blocked}
+      data-suggested=${step.suggested ? 'true' : 'false'} data-dim=${dim ? 'true' : 'false'}
+      aria-pressed=${selected} data-tip=${step.tip} onClick=${() => onSelect(step.step)}>
+      <${Lamp} color=${step.lamp} />
+      <span class="num">${step.step}</span>
+      <span class="text">
+        <span class="name">${step.name}</span>
+        ${step.small === ''
+          ? null
+          : html`<span class="small" data-amber=${step.small_amber ? 'true' : 'false'}>${step.small}</span>`}
+      </span>
+    </button>`;
+  }
+
+  function Program({ state, selected, setSelected, param, setParam }) {
+    const step = state.steps.find((s) => s.step === selected);
+    const display = step.display;
+    const execute = step.execute;
+    const parameters = display.parameters;
+    const index = Math.min(param, Math.max(parameters.length - 1, 0));
+    const adjust = (direction) => {
+      const p = parameters[index];
+      const target = direction < 0 ? p.minus : p.plus;
+      if (target !== p.value) {
+        call(SETTERS[p.key], target);
+      }
+    };
+    const run = () => {
+      if (!execute.enabled) {
+        return;
+      }
+      if (execute.action === 'cancel') {
+        call('cancel_step', step.step);
+      } else if (execute.action === 'new_project') {
+        call('new_project');
+      } else {
+        call('run_step', step.step);
+      }
+    };
+    const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
+    return html`<${Section} id="program" label="PROGRAM" name="流程" style=${{ gridColumn: 1, gridRow: 4 }}>
+      <div class="keys">
+        ${state.steps.map(
+          (s) => html`<${ProcessKey} key=${s.step} step=${s} selected=${s.step === selected}
+            onSelect=${(n) => {
+              setSelected(n);
+              setParam(0);
+            }} />`
+        )}
+        <button class=${executeClass} data-execute="" data-style=${execute.style}
+          aria-disabled=${execute.enabled ? 'false' : 'true'} data-action=${execute.action === null ? '' : execute.action}
+          data-tip=${execute.tip} onClick=${run}>
+          <span class="label">${execute.label}</span>
+          ${execute.sub === '' ? null : html`<span class="sub">${execute.sub}</span>`}
+        </button>
+      </div>
+      <div class="stripline">
+        <div class="scr strip" data-display=${step.step}>
+          <span class="title">${display.title}</span>
+          <span class="text" data-tone=${display.tone}>${display.text}</span>
+          ${display.bar === null
+            ? html`<span class="grow"></span>`
+            : html`<span class="bar" data-bar=""><span
+                  style=${{ width: (display.bar.percent === null ? 0 : display.bar.percent) + '%' }}></span></span>
+                <span class="figure">${display.bar.text}</span>`}
+          ${parameters.map(
+            (p, i) => html`<button class="fld" key=${p.key} data-param=${p.key}
+              aria-pressed=${i === index} onClick=${() => setParam(i)}>${p.label} ${p.text}</button>`
+          )}
+        </div>
+        ${parameters.length === 0
+          ? null
+          : html`<button class="key adjust" aria-label="减小" data-adjust="minus"
+              data-tip=${state.tips.controls.decrease} onClick=${() => adjust(-1)}>−</button>
+            <button class="key adjust" aria-label="增大" data-adjust="plus"
+              data-tip=${state.tips.controls.increase} onClick=${() => adjust(1)}>+</button>`}
+      </div>
+    <//>`;
+  }
+
+  function FrameReadout() {
+    return html`<${Section} id="frame" label="FRAME" name="当前帧" style=${{ gridColumn: 3, gridRow: 4 }}>
+      <div class="scr frame">
+        <span class="clock" data-clock="">00<span class="colon">:</span>00<span class="colon">:</span>00</span>
+        <div class="readout">
+          <span class="k">帧</span><span class="v">----</span>
+          <span class="k">曝光</span><span class="v">--</span>
+        </div>
+      </div>
+    <//>`;
+  }
+
+  function Transport({ state }) {
+    const tips = state.tips.transport;
+    const key = (id, tip, cls, content) => html`<button class=${'key off ' + cls} data-transport=${id}
+      aria-disabled="true" data-tip=${tip}>${content}</button>`;
+    const arrow = (path) => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
+      aria-hidden="true"><path d=${path}></path></svg>`;
+    return html`<${Section} id="transport" label="TRANSPORT" name="播放" style=${{ gridColumn: 5, gridRow: 4 }}>
+      <div class="transport">
+        ${key('previous', tips.previous, '', arrow('M10 3.5 5.5 8 10 12.5'))}
+        ${key('play', tips.play, 'wide', html`<svg width="14" height="14" viewBox="0 0 16 16"
+          fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>播放`)}
+        ${key('next', tips.next, '', arrow('M6 3.5 10.5 8 6 12.5'))}
+        ${[24, 25, 30].map((n) => key('fps-' + n, tips.speed, 'fps', n))}
+        <span class="lbl">fps</span>
+        ${key('add_key', tips.add_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
+          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>加关键帧`)}
+        ${key('remove_key', tips.remove_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
+          aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor"
+          stroke-width="1"></path></svg>移除`)}
+      </div>
+    <//>`;
+  }
+
+  function Source({ state }) {
+    return html`<${Section} id="source" label="SOURCE" name="画面来源" style=${{ gridColumn: 7, gridRow: 4 }}>
+      <div class="sources">
+        ${SOURCES.map(
+          ([id, text]) => html`<button class="key off source" key=${id} data-source=${id}
+            aria-disabled="true" data-tip=${state.tips.sources[id]}>
+            <${Lamp} color="off" /><span class="grow">${text}</span>
+          </button>`
+        )}
+      </div>
+    <//>`;
+  }
+
+  function Scope({ state }) {
+    const tips = state.tips.legend;
+    return html`<${Section} id="scope" label="SCOPE" name="亮度曲线" style=${{ gridColumn: '1 / -1', gridRow: 6 }}>
+      <div class="legend">
+        ${LEGEND.map(
+          ([id, text, cls, style]) => html`<span class="lbl" key=${id} data-legend=${id} data-tip=${tips[id]}>
+            <i class=${cls} style=${style}></i><b>${text}</b>
+          </span>`
+        )}
+      </div>
+      <div class="scr scope">
+        <span class="axis" style=${{ top: '8px' }}>12 EV</span>
+        <span class="axis" style=${{ top: '62px' }}>6</span>
+        <span class="axis" style=${{ top: '116px' }}>0</span>
+        <div class="plot"></div>
+        <div class="ribbon"></div>
+      </div>
+    <//>`;
+  }
+
+  function Footer({ state }) {
+    return html`<div class="footer">
+      <span class="lbl" data-status=""><b>${state.status_line}</b></span>
+      <span class="grow"></span>
+      ${HINTS.map(([key, text]) => html`<span class="lbl" key=${key}>${key} <b>${text}</b></span>`)}
+    </div>`;
+  }
+
+  function App() {
+    const [current, setCurrent] = React.useState(null);
+    const [selected, setSelected] = React.useState(1);
+    const [param, setParam] = React.useState(0);
     const [open, setOpen] = React.useState(false);
     const anchor = React.useRef(null);
+    const layout = useLayout();
+    const tip = useTips();
+    React.useEffect(() => {
+      apply = (next) => ReactDOM.flushSync(() => setCurrent(next));
+      if (pending !== null) {
+        apply(pending);
+        pending = null;
+      }
+      return () => {
+        apply = null;
+      };
+    }, []);
     React.useEffect(() => {
       if (!open) {
         return undefined;
@@ -163,326 +476,49 @@
       document.addEventListener('keydown', onKey);
       return () => document.removeEventListener('keydown', onKey);
     }, [open]);
-    if (project === null) {
-      return html`<div class="head head-actions">
-        <button class="pb" data-action="open" title="打开一个项目文件夹（Ctrl+O）"
-          onClick=${() => call('open_project')}>打开项目…</button>
-        <button class="sb" data-action="new" title="从素材文件夹新建项目（Ctrl+N）"
-          onClick=${() => call('new_project')}>新建项目…</button>
-      </div>`;
-    }
-    return html`<div class="head">
-      <button class="name" ref=${anchor} aria-haspopup="menu" aria-expanded=${open}
-        onClick=${() => setOpen(!open)}>
-        <span class="title">${project.name} <${Chevron} /></span>
-        <span class="info">${project.caption}</span>
-      </button>
-      ${open
-        ? html`<${Menu} anchor=${anchor.current} recent=${recent} onClose=${() => setOpen(false)} />`
-        : null}
-    </div>`;
-  }
-
-  function Step({ step, disabled, selected, onSelect }) {
-    const title = step.name + ' · ' + step.state + (step.detail ? ' · ' + step.detail : '');
-    const common = {
-      'data-step': step.step,
-      'data-state': step.state,
-      'data-tip': step.tip,
-      'aria-label': title,
-    };
-    if (step.step === 7) {
-      return html`<button class="export" disabled=${disabled} ...${common}>${step.name}</button>`;
-    }
-    const state = step.state;
-    const label =
-      state === '运行中'
-        ? step.progress === null ? '运行中' : step.progress + '%'
-        : state === '过期' || state === '未配置'
-          ? state + ' · ' + step.detail
-          : state === '不需要' ? state : step.advice !== null ? step.advice.text : '';
-    const dot =
-      state === '运行中'
-        ? html`<span class="dot" style=${{ '--p': (step.progress || 0) * 3.6 + 'deg' }}>
-            <span class="disc">${step.step}</span></span>`
-        : html`<span class="dot">${state === '已完成' ? '\u2713' : step.step}</span>`;
-    return html`<button class="step" data-selected=${selected ? 'true' : 'false'}
-      aria-pressed=${selected} onClick=${() => onSelect(step.step)} ...${common}>
-      ${dot}
-      <span class="lbl">${step.name}</span>
-      ${label === '' ? null : html`<span class=${step.advice !== null ? 'tag advice' : 'tag'}>${label}</span>`}
-    </button>`;
-  }
-
-  // A card control (UI-R8, UI-R9). A slider keeps its in-between value here while it is dragged
-  // (the transient-state allowance of UI-R1, as the timeline in UI-R18) and calls Python once on
-  // the native change event (release, or each keyboard step); a state pushed meanwhile leaves the
-  // dragged value alone, and once sent the shown value is the state's again, so a refused value
-  // snaps back.
-  const SETTERS = {
-    level_enabled: 'set_level_enabled',
-    level_strength: 'set_level_strength',
-    threshold: 'set_deflicker_threshold',
-    radius: 'set_deflicker_radius',
-    strength: 'set_deflicker_strength',
-  };
-
-  function Control({ control, tip }) {
-    const [drag, setDrag] = React.useState(null);
-    const input = React.useRef(null);
-    const latest = React.useRef(null);
-    const send = (value) => {
-      setDrag(null);
-      call(SETTERS[control.key], value);
-    };
-    latest.current = send;
-    React.useEffect(() => {
-      const element = input.current;
-      const onChange = (e) => latest.current(Number(e.target.value));
-      if (element === null) {
-        return undefined;
-      }
-      element.addEventListener('change', onChange);
-      return () => element.removeEventListener('change', onChange);
-    }, []);
-    if (control.kind === 'switch') {
-      return html`<label class="ctl ctl-switch" data-control=${control.key} data-tip=${tip}
-        data-disabled=${control.disabled ? 'true' : 'false'}>
-        ${control.label}
-        <input type="checkbox" checked=${control.value} disabled=${control.disabled}
-          onChange=${(e) => send(e.target.checked)} />
-      </label>`;
-    }
-    const shown = drag === null ? control.value : drag;
-    const text =
-      drag === null ? control.text
-        : control.key === 'radius' ? drag + ' 帧'
-          : control.key === 'threshold' ? drag.toFixed(3) : drag + '%';
-    return html`<label class="ctl ctl-slider" data-control=${control.key} data-tip=${tip}
-      data-disabled=${control.disabled ? 'true' : 'false'}>
-      <span class="ctl-line">${control.label}
-        <span class="ctl-value">${text}</span></span>
-      <input type="range" ref=${input} min=${control.min} max=${control.max} step=${control.step}
-        value=${shown} disabled=${control.disabled}
-        onInput=${(e) => setDrag(Number(e.target.value))} />
-    </label>`;
-  }
-
-  // The selected step's card (UI-R15): everything comes from step.card, the button only asks Python.
-  function Card({ step, serial }) {
-    const card = step.card;
-    const button = card.button;
-    return html`<div class="glass card" data-card=${step.step}>
-      <div class="card-head">
-        <span class="card-title">${card.title}</span>
-        <span class="card-chip" data-state=${step.state}
-          data-advice=${step.advice !== null ? 'true' : 'false'}>${card.status}</span>
-      </div>
-      ${card.facts.length === 0
-        ? null
-        : html`<div class="card-facts">
-            ${card.facts.map(
-              (fact, i) => html`<span class=${fact.muted ? 'wrap muted' : 'wrap'} key=${i}>${fact.text}</span>`
-            )}
-          </div>`}
-      ${card.controls.map(
-        (control) => html`<${Control} key=${control.key} control=${control} tip=${card.lock_tip} />`
-      )}
-      ${card.note === '' ? null : html`<span class="wrap muted note">${card.note}</span>`}
-      ${card.missing.length === 0
-        ? null
-        : html`<div class="card-facts">
-            ${card.missing.map((name) => html`<span class="wrap var" key=${name}>${name}</span>`)}
-          </div>`}
-      ${button === null
-        ? null
-        : html`<button class=${button.style === 'outline' ? 'sb card-button' : 'pb card-button'}
-            data-action=${button.action}
-            onClick=${() => call(button.action === 'cancel' ? 'cancel_step' : 'run_step', step.step)}>
-            ${button.label}
-          </button>`}
-    </div>`;
-  }
-
-  function StalePill({ pill }) {
-    return html`<button class="pill" data-step=${pill.step} data-tip="点击重跑，和卡片里的「重跑」一样"
-      onClick=${() => call('run_step', pill.step)}>
-      ${pill.text}
-      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
-        stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M2.5 6a3.5 3.5 0 0 1 6-2.5M9.5 6a3.5 3.5 0 0 1-6 2.5"></path>
-        <path d="M8.5 1.5v2h-2M3.5 10.5v-2h2"></path>
-      </svg>
-    </button>`;
-  }
-
-  // The timeline (UI-R18): the frame being dragged is transient state here; the backend is called
-  // once, on release, and only when the frame differs from the state's. Never waits on images.
-  function Timeline({ project, frame, onDrag, onHold }) {
-    const surface = React.useRef(null);
-    const drag = React.useRef(null);
-    const [hover, setHover] = React.useState(null);
-    const last = project.frame_count === null ? 0 : Math.max(project.frame_count - 1, 0);
-    const at = (e) => {
-      const box = surface.current.getBoundingClientRect();
-      const ratio = box.width > 0 ? (e.clientX - box.left) / box.width : 0;
-      return Math.round(Math.min(Math.max(ratio, 0), 1) * last);
-    };
-    const left = (n) => (last === 0 ? 0 : (n / last) * 100) + '%';
-    const down = (e) => {
-      if (last === 0 || e.button > 0) {
-        return;
-      }
-      try {
-        surface.current.setPointerCapture(e.pointerId);
-      } catch (error) {
-        // a pointer the engine does not track (a synthetic event) cannot be captured
-      }
-      drag.current = at(e);
-      ReactDOM.flushSync(() => onDrag(drag.current));
-    };
-    const move = (e) => {
-      setHover(at(e));
-      if (drag.current !== null) {
-        drag.current = at(e);
-        ReactDOM.flushSync(() => onDrag(drag.current));
-      }
-    };
-    const end = (e) => {
-      if (drag.current === null) {
-        return;
-      }
-      const final = e.type === 'pointercancel' ? project.frame : drag.current;
-      drag.current = null;
-      if (final === project.frame) {
-        ReactDOM.flushSync(() => onDrag(null));
-        return;
-      }
-      // the released frame stays on screen until the state that carries it is pushed
-      onHold();
-      call('set_frame', final);
-    };
-    return html`<div class="strip">
-      <div class="keys">
-        ${project.keyframe_frames.map(
-          (k) => html`<button class="km" key=${k} style=${{ left: left(k) }}
-            aria-label=${'关键帧 ' + String(k).padStart(4, '0')} onClick=${() => call('set_frame', k)}>
-            <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
-              <path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path>
-            </svg>
-          </button>`
-        )}
-      </div>
-      <div class="curve"></div>
-      <div class="ribbon"></div>
-      <div class="ticks"></div>
-      <button class="seek" ref=${surface} data-dragging=${drag.current !== null}
-        aria-label="在时间线上定位帧（按住可拖动）" onPointerDown=${down} onPointerMove=${move}
-        onPointerUp=${end} onPointerCancel=${end} onPointerLeave=${() => setHover(null)}>
-        ${hover === null ? null : html`<span class="ghost" style=${{ left: left(hover) }}></span>`}
-        <span class="grab" style=${{ left: left(frame) }}><span class="ph"></span></span>
-      </button>
-    </div>`;
-  }
-
-  function App({ state }) {
-    const [current, setCurrent] = React.useState(state);
-    const [selected, setSelected] = React.useState(1);
-    const [serial, setSerial] = React.useState(0);
-    const [dragFrame, setDragFrame] = React.useState(null);
-    const held = React.useRef(null);
-    const tip = useTips();
-    React.useEffect(() => {
-      apply = (next) =>
-        ReactDOM.flushSync(() => {
-          const hold = held.current;
-          if (
-            hold !== null &&
-            (next.project === null || next.project.name !== hold.name || next.project.frame !== hold.from)
-          ) {
-            held.current = null;
-            setDragFrame(null);
-          }
-          setCurrent(next);
-          setSerial((n) => n + 1);
-        });
-      if (pending !== null) {
-        apply(pending);
-        pending = null;
-      }
-      return () => {
-        apply = null;
-      };
-    }, []);
     if (current === null) {
       return null;
     }
     const noProject = current.project === null;
-    if (noProject && selected !== 1) {
+    if (noProject && (selected !== 1 || open)) {
       setSelected(1);
+      setOpen(false);
     }
-    const shown = noProject ? undefined : current.steps.find((step) => step.step === selected);
-    const steps = noProject ? current.steps.filter((step) => step.step === 7) : current.steps;
-    const frame = noProject ? 0 : dragFrame === null ? current.project.frame : dragFrame;
-    return html`<div class="stage lg" data-frame=${frame}>
-      ${noProject
-        ? html`<div class="scene" data-scene="" aria-hidden="true">
-            <div class="sc-bloom"></div>
-            <div class="sc-sun"></div>
-            <div class="sc-far"></div>
-            <div class="sc-mountain"></div>
-            <div class="sc-haze"></div>
-            <div class="sc-ridge"></div>
-            <div class="sc-sea"></div>
-            <div class="sc-glint"></div>
-            <svg class="sc-grain">
-              <filter id="scene-grain"><feTurbulence type="fractalNoise" baseFrequency="0.9"
-                numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix
-                values="0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0.6 0"></feColorMatrix></filter>
-              <rect width="100%" height="100%" filter="url(#scene-grain)"></rect>
-            </svg>
-            <div class="sc-vignette"></div>
-          </div>`
-        : null}
-      <div class="photo">
-        ${noProject ? null : html`<div class="nopreview">未生成</div>`}
-      </div>
-      ${noProject
-        ? html`<div class="none">
-            <div class="none-title">没有打开的项目</div>
-            <div class="none-hint">打开或新建一个项目开始 · <kbd class="kc">Ctrl</kbd>
-              <kbd class="kc">O</kbd> 打开 · <kbd class="kc">Ctrl</kbd> <kbd class="kc">N</kbd> 新建</div>
-          </div>`
-        : null}
-      <div class="bar glass">
-        <${Header} project=${current.project} recent=${current.recent} />
-        <span class="rule"></span>
-        <div class="steps">
-          ${steps.map(
-            (step) => html`<${Step} key=${step.step} step=${step} disabled=${noProject}
-              selected=${step.step === selected} onSelect=${setSelected} />`
-          )}
+    const scaledHeight = layout.height * layout.scale;
+    const viewport = {
+      width: '100%',
+      height: '100%',
+      overflowX: layout.vw < 1280 ? 'auto' : 'hidden',
+      overflowY: scaledHeight - layout.vh > 1 ? 'auto' : 'hidden',
+    };
+    return html`<div class="viewport rp" style=${viewport}>
+      <div style=${{ position: 'relative', width: layout.width * layout.scale + 'px', height: scaledHeight + 'px' }}>
+        <div class="panel" data-panel="" data-scale=${layout.scale}
+          style=${{ width: layout.width + 'px', height: layout.height + 'px', transform: 'scale(' + layout.scale + ')' }}>
+          <svg class="noise" aria-hidden="true">
+            <filter id="pn"><feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="2"
+              stitchTiles="stitch"></feTurbulence><feColorMatrix
+              values="0 0 0 0 0.45  0 0 0 0 0.45  0 0 0 0 0.45  0 0 0 0.5 0"></feColorMatrix></filter>
+            <rect width="100%" height="100%" filter="url(#pn)"></rect>
+          </svg>
+          <${TopBar} state=${current} open=${open} setOpen=${setOpen} anchor=${anchor} />
+          <${Log} state=${current} />
+          <${Monitor} state=${current} />
+          <div class="groove" style=${{ gridRow: 3 }}></div>
+          <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param}
+            setParam=${setParam} />
+          <${FrameReadout} />
+          <${Transport} state=${current} />
+          <${Source} state=${current} />
+          <div class="groove" style=${{ gridRow: 5 }}></div>
+          <${Scope} state=${current} />
+          <${Footer} state=${current} />
         </div>
       </div>
-      ${current.notice === null ? null : html`<${Notice} text=${current.notice} beside=${!noProject}
-        aside=${shown !== undefined && !!shown.card}
-        tip=${current.tips.controls.close_notice} />`}
+      ${open && !noProject
+        ? html`<${Menu} anchor=${anchor.current} recent=${current.recent} onClose=${() => setOpen(false)} />`
+        : null}
       ${tip === null ? null : html`<${Tip} text=${tip.text} rect=${tip.rect} />`}
-      ${noProject
-        ? null
-        : html`<div class="side glass"></div>
-        ${current.stale_pill ? html`<${StalePill} pill=${current.stale_pill} />` : null}
-        ${shown === undefined || !shown.card ? null : html`<${Card} step=${shown} serial=${serial} />`}
-        <div class="band">
-          <div class="clockrow"><span class="frameno">${String(frame).padStart(4, '0')}</span></div>
-          <${Timeline} project=${current.project} frame=${frame} onDrag=${(n) => {
-          held.current = null;
-          setDragFrame(n);
-        }} onHold=${() => {
-          held.current = { name: current.project.name, from: current.project.frame };
-        }} />
-          <div class="tasks"></div>
-        </div>`}
     </div>`;
   }
 
@@ -510,5 +546,5 @@
     },
   };
 
-  ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} state=${null} />`);
+  ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
 })();
