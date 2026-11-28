@@ -2,6 +2,7 @@
 
 import copy
 import json
+import math
 import os
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
-from lapse.ui_session import OPENER_NAMES, Session, data_folder
+from lapse.ui_session import OPENER_NAMES, Session, colors_job, data_folder, deflick_job
 from lapse.ui_state import build_state
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -1299,3 +1300,198 @@ def test_table_is_read_again_after_a_task_ends(rig, monkeypatch):
     rig.settle()
     assert len(reads) == 1
     assert table_of(rig.session)["rows"] == 6
+
+
+# The curve screen value (UI-R4, UI-AC8, UI-AC15).
+def scope_of(session):
+    return session.state(CONFIG)["project"]["scope"]
+
+
+def write_browse(project_dir, name, color):
+    from PIL import Image
+
+    folder = project_dir / "cache" / "browse"
+    folder.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (8, 6), color).save(folder / f"{name}.jpg", quality=100)
+
+
+def scope_session(made, tmp_path, steps=(), **kwargs):
+    """A session over a 4-frame cache whose step 4 `frames.csv` has lum and corr."""
+    write_cache(made[1], count=4)
+    (made[1] / "frames.csv").write_text(
+        "position,file,lum,corr,is_keyframe\n"
+        + "".join(f"{i},F{i}.ARW,{i * 0.5},{0.25},false\n" for i in range(4)),
+        encoding="utf-8",
+    )
+    session = Session(
+        tmp_path / "recent.json",
+        score_fn=lambda *args: [0.01, 0.05, 0.02, 0.06],
+        rendered_fn=lambda d, files: [1.0, 1.1, float("nan"), 1.3],
+        **kwargs,
+    )
+    assert session.open_dir(made[1])
+    if steps:
+        done_project(session, steps)
+        session.close()
+        assert session.open_dir(made[1])
+    return session
+
+
+def test_scope_is_empty_before_step_one_and_without_a_project(made, tmp_path):
+    session = Session(tmp_path / "recent.json")
+    assert session.state(CONFIG)["project"] is None
+    assert session.open_dir(made[1])
+    scope = scope_of(session)
+    assert scope["raw"] == [] and scope["color"] == [] and scope["over"] == []
+
+
+def test_scope_has_one_entry_per_row_with_target_colour_and_time(made, tmp_path):
+    write_browse(made[1], "F1", (200, 100, 50))
+    session = scope_session(made, tmp_path)
+    scope = scope_of(session)
+    assert len(scope["raw"]) == len(scope["time"]) == len(scope["color"]) == 4
+    assert scope["raw"] == [0.0, 0.5, 1.0, 1.5]
+    assert scope["target"] == [0.25, 0.75, 1.25, 1.75]
+    assert scope["rendered"] == [None] * 4 and scope["deflick"] == [None] * 4
+    assert scope["color"][0] is None and scope["color"][2] is None
+    assert all(abs(a - b) <= 2 for a, b in zip(scope["color"][1], (200, 100, 50), strict=True))
+    assert scope["time"][0] == "2026-01-01T10:00:00"
+    assert scope["target_dashed"] is False and scope["rendered_dashed"] is False
+
+
+def test_scope_rendered_deflick_over_and_dashes_follow_the_steps(made, tmp_path):
+    session = scope_session(
+        made, tmp_path, (4, 5), deflick_fn=lambda d, files, positions: [2.0] * 4
+    )
+    scope = scope_of(session)
+    assert scope["rendered"] == [1.0, 1.1, None, 1.3]
+    assert scope["deflick"] == [None] * 4  # step 6 has not run
+    assert scope["over"] == [1, 3]
+    assert session.set_level_enabled(False)
+    assert scope_of(session)["target_dashed"] is True
+    session.project.workflow.set_input(Change.KEYFRAMES, ["a"])
+    session._table = None
+    assert scope_of(session)["rendered_dashed"] is True
+    session.close()
+    done = scope_session(
+        made,
+        tmp_path,
+        (4, 5, 6),
+        deflick_fn=lambda d, files, positions: [2.0, 2.1, math_nan(), 2.3],
+    )
+    scope = scope_of(done)
+    assert scope["deflick"] == [2.0, 2.1, None, 2.3]
+    assert scope["over"] == []
+    done.project.workflow.set_input(Change.DEFLICKER_PARAMS, (0.08, 3, 50.0))
+    done._table = None
+    assert scope_of(done)["deflick"] == [None] * 4  # step 6 is stale
+
+
+def math_nan():
+    return float("nan")
+
+
+def test_scope_suspect_rows_are_the_flagged_ones(made, tmp_path):
+    write_cache(made[1], count=40, gap_after=24)
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    session.project.workflow.complete(1)
+    session._reload_table()
+    table = table_of(session)
+    expected = [i for i, m in enumerate(table["marks"]) if "乱帧?" in m or "断档" in m]
+    assert expected and scope_of(session)["suspect"] == expected
+
+
+def test_scope_row_matches_the_table_row_of_the_cursor(made, tmp_path):
+    session = scope_session(made, tmp_path)
+    for n in range(4):
+        (made[0] / f"F{n}.ARW").write_bytes(b"")
+    assert session.set_frame(2)
+    state = session.state(CONFIG)["project"]
+    row = state["table"]["frames"].index(state["frame"])
+    assert state["frame"] == 2 and row == 2
+    assert state["scope"]["raw"][row] == 1.0
+
+
+def test_keyframe_frames_come_from_the_table(made, tmp_path):
+    session = scope_session(made, tmp_path)
+    session.project.keyframes["F2.ARW"] = {}
+    session._reload_table()
+    assert session.state(CONFIG)["project"]["keyframe_frames"] == [2]
+
+
+def test_colours_and_deflicked_values_are_measured_once_in_the_task(made, tmp_path, monkeypatch):
+    import lapse.ui_session as module
+
+    calls = []
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    write_cache(made[1], count=2)
+    write_frames(made[1], ["F0.ARW", "F1.ARW"])
+    session = Session(
+        tmp_path / "recent.json",
+        scheduler,
+        score_fn=lambda *a: [0.01, 0.01],
+        rendered_fn=lambda d, files: [1.0, 1.0],
+        colors_fn=lambda d, files: calls.append("colors") or [(1, 2, 3), None],
+        deflick_fn=lambda d, files, positions: calls.append("deflick") or [2.0, 2.0],
+    )
+    try:
+        assert session.open_dir(made[1])
+        done_project(session, (4, 5, 6))
+        session.close()
+        dispatcher.drain()
+        calls.clear()
+        assert session.open_dir(made[1])
+        assert scope_of(session)["color"] == [None, None]  # the task has not finished
+        deadline = time.monotonic() + 5
+        while session.colors is None and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        scope = scope_of(session)
+        assert scope["color"] == [[1, 2, 3], None] and scope["deflick"] == [2.0, 2.0]
+        assert calls == ["colors", "deflick"]
+        monkeypatch.setattr(module, "read_table", lambda *a: pytest.fail("read again"))
+        first = scope_of(session)
+        assert scope_of(session) is first and session.set_frame(1)
+        assert scope_of(session) is first and calls == ["colors", "deflick"]
+    finally:
+        session.close()
+        scheduler.shutdown()
+
+
+def test_building_a_state_twice_reads_no_file(made, tmp_path):
+    import lapse.ui_session as module
+
+    session = scope_session(made, tmp_path)
+    session.state(CONFIG)
+
+    def fail(*args):
+        raise AssertionError("a file was read")
+
+    session.colors_fn = session.deflick_fn = session.rendered_fn = fail
+    session.score_fn = fail
+    first = session.state(CONFIG)
+    second = session.state(CONFIG)
+    assert first == second and module.colors_job is not fail
+
+
+def test_colors_job_and_deflick_job_read_the_cached_images(tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    from lapse.deflicker import save_lut
+
+    write_browse(tmp_path, "A", (10, 20, 30))
+    assert colors_job(tmp_path, ["A.ARW", "B.ARW"])[1] is None
+    assert colors_job(tmp_path, ["A.ARW"])[0] == pytest.approx((10, 20, 30), abs=2)
+    preview = tmp_path / "preview"
+    preview.mkdir()
+    Image.new("RGB", (8, 6), (100, 100, 100)).save(preview / "A.jpg", quality=100)
+    guard.init([tmp_path / "footage"])
+    identity = np.tile(np.arange(256, dtype=np.float32), (3, 1))
+    save_lut(tmp_path / "deflicker", 0, identity)
+    save_lut(tmp_path / "deflicker", 1, np.clip(identity + 40, 0, 255))
+    plain, lifted = deflick_job(tmp_path, ["A.ARW", "A.ARW", "C.ARW"], [0, 1, 2])[:2]
+    assert lifted > plain
+    assert math.isnan(deflick_job(tmp_path, ["C.ARW"], [0])[0])

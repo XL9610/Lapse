@@ -52,6 +52,7 @@ def test_complete_state_for_several_situations():
     assert build_state(None, CONFIGURED)["project"] is None
     info = build_state(opened, CONFIGURED, name="p", frame_count=100)["project"]
     assert info.pop("table")["rows"] == 0
+    assert info.pop("scope")["raw"] == []
     assert info == {
         "name": "p",
         "parent": "." + os.sep,

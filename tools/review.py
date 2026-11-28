@@ -13,7 +13,7 @@ TR-AC13 needs `--project` (a graded project with at least three keyframes, steps
 writes the full-clip 直线 / 平滑 side-by-side video to `comparison/tr-ac13/` in a temp folder.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
-UI-AC11, UI-AC16 and UI-R13 open the control panel and write PNGs of it into a temp folder.
+UI-AC11, UI-AC16, UI-AC15 and UI-R13 open the control panel and write PNGs of it into a temp folder.
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -630,6 +630,54 @@ def ui_ac16() -> Path:
 
 
 RECIPES["UI-AC16"] = ui_ac16
+
+
+def ui_ac15() -> Path:
+    """Open the working shell with a sample curve screen (curve part of UI-AC15) and save a PNG.
+
+    Dragging and hovering the scope is done by hand: `uv run lapse ui <project folder>`."""
+    from datetime import datetime, timedelta
+
+    from lapse.core.project import Project
+    from lapse.lightcraft import LightCraftConfig
+    from lapse.ui_state import TableBase, build_scope, build_state, build_table
+
+    count = 400
+    base = TableBase(
+        list(range(count)),
+        [f"DSC{i:05d}" for i in range(count)],
+        [datetime(2026, 1, 1, 10, 0, 0) + timedelta(seconds=15 * i) for i in range(count)],
+        [0.01] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [6 + 3 * math.sin(i / 40) + (0.4 if i % 7 == 0 else 0) for i in range(count)],
+        [0.1] * count,
+        [i in (0, 150, 399) for i in range(count)],
+        [["乱帧?"] if 220 <= i < 235 else [] for i in range(count)],
+        [20 <= i <= 379 for i in range(count)],
+    )
+    project = Project(footage=Path("sample"), clip_range=(20, 379))
+    project.workflow.complete(1)
+    rendered = {i: base.lum[i] + 0.1 for i in range(count)}
+    colors = [(60 + i % 190, 90, 120 + i % 100) for i in range(count)]
+    table = build_table(base, rendered, [0.01] * count, list(range(count)), 0.005)
+    config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+    state = build_state(
+        project,
+        config,
+        name="sample",
+        frame_count=count,
+        frame=200,
+        keyframe_frames=[0, 150, 399],
+        table=table,
+        scope=build_scope(project, base, [], rendered, None, colors),
+        lightcraft_version="0.21.1",
+        ffmpeg=True,
+    )
+    return _grab_shell("lapse-ui-ac15-", [("scope", (1600, 1000), state)])
+
+
+RECIPES["UI-AC15"] = ui_ac15
 
 
 def ui_r13() -> Path:

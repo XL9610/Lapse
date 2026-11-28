@@ -202,7 +202,8 @@
 
   // The log rows (UI-R3, UI-R17): a native scroller with a spacer of rows * 22 px and only the rows
   // near the view in the DOM. It follows the current frame; a scroll the user makes (wheel,
-  // scrollbar, keys) pauses that, a scroll the code made itself (`mine`) does not.
+  // scrollbar, keys) pauses that, a scroll the code made itself does not: only a scroll right
+  // after user input counts, however the layout settles.
   const ROW_HEIGHT = 22;
   const OVERSCAN = 6;
 
@@ -234,20 +235,55 @@
     const rows = table === null ? 0 : table.rows;
     const frame = project === null ? 0 : project.frame;
     const scroller = React.useRef(null);
-    const mine = React.useRef(null);
+    const touched = React.useRef(false);
+    const untouch = React.useRef(null);
     const seen = React.useRef(null);
     const [following, setFollowing] = React.useState(true);
     const [view, setView] = React.useState({ top: 0, height: 0 });
     const row = rows === 0 ? -1 : table.frames.indexOf(frame);
-    // the browser caps scrollTop, so what it kept (not what was asked) is what `mine` expects
+    // user input marks the scrolls that follow as the user's: wheel, keys and touch for a moment,
+    // a press (the scrollbar) until it is released
+    const touch = (hold) => {
+      touched.current = true;
+      clearTimeout(untouch.current);
+      if (!hold) {
+        untouch.current = setTimeout(() => {
+          touched.current = false;
+        }, 150);
+      }
+    };
+    const press = (e) => {
+      if (e.target !== e.currentTarget) {
+        return; // a row, not the scrollbar
+      }
+      touch(true);
+      const done = () => {
+        window.removeEventListener('pointerup', done);
+        window.removeEventListener('pointercancel', done);
+        touch(false);
+      };
+      window.addEventListener('pointerup', done);
+      window.addEventListener('pointercancel', done);
+    };
+    // scroll keys go to the scroller the user last clicked without focusing it, so listen on the window
+    React.useEffect(() => {
+      const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+      const onKey = (e) => {
+        // typed on a control (Space presses a focused button) a key does not scroll the log
+        const control = e.target.closest ? e.target.closest('button, input, select, textarea, [contenteditable]') : null;
+        if (control === null && !e.ctrlKey && !e.altKey && !e.metaKey && keys.includes(e.key)) {
+          touch(false);
+        }
+      };
+      window.addEventListener('keydown', onKey, true);
+      return () => window.removeEventListener('keydown', onKey, true);
+    }, []);
     const put = (top) => {
       const element = scroller.current;
       if (element === null) {
         return;
       }
-      const before = element.scrollTop;
       element.scrollTop = Math.min(Math.max(top, 0), element.scrollHeight - element.clientHeight);
-      mine.current = element.scrollTop !== before ? element.scrollTop : null;
       setView({ top: element.scrollTop, height: element.clientHeight });
     };
     // keep the current row as near the middle as the list allows (UI-R17)
@@ -258,6 +294,8 @@
       }
     };
     const resume = () => {
+      touched.current = false;
+      clearTimeout(untouch.current);
       setFollowing(true);
       reveal();
     };
@@ -282,9 +320,7 @@
     }, [frame, rows, view.height]);
     const onScroll = (e) => {
       const top = e.currentTarget.scrollTop;
-      if (mine.current !== null && Math.abs(top - mine.current) < 1) {
-        mine.current = null;
-      } else {
+      if (touched.current) {
         setFollowing(false);
       }
       setView({ top, height: e.currentTarget.clientHeight });
@@ -323,7 +359,9 @@
           (left) => html`<div class="vline" aria-hidden="true" style=${{ left: left + 'px' }} key=${left}></div>`
         )}
         ${rows === 0 ? html`<div class="nodata">— 没有数据 —</div>` : null}
-        <div class="rows" ref=${scroller} onScroll=${onScroll} data-follow=${following ? 'on' : 'paused'}
+        <div class="rows" ref=${scroller} onScroll=${onScroll} onWheelCapture=${() => touch(false)}
+          onTouchStartCapture=${() => touch(false)}
+          onPointerDownCapture=${press} data-follow=${following ? 'on' : 'paused'}
           data-rows-rendered=${shown.length} data-rows=${rows}>
           <div class="spacer" style=${{ height: rows * ROW_HEIGHT + 'px' }}>${shown}</div>
         </div>
@@ -468,12 +506,13 @@
     <//>`;
   }
 
-  function FrameReadout() {
+  function FrameReadout({ state }) {
+    const project = state.project;
     return html`<${Section} id="frame" label="FRAME" name="当前帧" style=${{ gridColumn: 5, gridRow: 4 }}>
       <div class="scr frame">
         <span class="clock" data-clock="">00<span class="colon">:</span>00<span class="colon">:</span>00</span>
         <div class="readout">
-          <span class="k">帧</span><span class="v">----</span>
+          <span class="k">帧</span><span class="v">${project === null ? '----' : String(project.frame).padStart(4, '0')}</span>
           <span class="k">曝光</span><span class="v">--</span>
         </div>
       </div>
@@ -504,22 +543,235 @@
     <//>`;
   }
 
-  function Scope({ state }) {
+  // The curves of the scope (UI-R4): colour, stroke width and dash of each, as in the design. The
+  // paths are drawn in a 1000 x 100 box, so the data range is mapped to y here and nothing else.
+  const CURVES = [
+    ['raw', '拍摄亮度', '#7f9d8a', 1, null],
+    ['target', '平滑目标', '#e6ffee', 1.5, 'target_dashed'],
+    ['rendered', '渲染后', '#35d07f', 2, 'rendered_dashed'],
+    ['deflick', '去闪后', '#6bb9ee', 1.5, null],
+  ];
+  const NO_COLOR = '#131915';
+
+  function curvePath(values, lo, hi) {
+    const n = values.length;
+    let d = '';
+    let pen = false;
+    values.forEach((v, i) => {
+      if (v === null) {
+        pen = false;
+        return;
+      }
+      const x = n === 1 ? 500 : (i / (n - 1)) * 1000;
+      d += (pen ? 'L' : 'M') + x.toFixed(2) + ' ' + (100 - ((v - lo) / (hi - lo)) * 100).toFixed(2) + ' ';
+      pen = true;
+    });
+    return d;
+  }
+
+  // The data decide the EV range: 0 to 12 as designed, wider only where the data go outside it.
+  function evRange(scope) {
+    let lo = 0;
+    let hi = 12;
+    CURVES.forEach(([id]) =>
+      scope[id].forEach((v) => {
+        if (v !== null) {
+          lo = Math.min(lo, Math.floor(v));
+          hi = Math.max(hi, Math.ceil(v));
+        }
+      })
+    );
+    return [lo, hi];
+  }
+
+  const evText = (x) => String(Math.round(x * 10) / 10);
+  const clockText = (iso) => Number(iso.slice(11, 13)) + ':' + iso.slice(14, 16);
+
+  // consecutive rows as [first, last] runs
+  function runs(rows) {
+    const out = [];
+    rows.forEach((row) => {
+      const last = out[out.length - 1];
+      if (last !== undefined && last[1] === row - 1) {
+        last[1] = row;
+      } else {
+        out.push([row, row]);
+      }
+    });
+    return out;
+  }
+
+  // `drag` is the frame under the pointer while the scope is being dragged (front-end transient
+  // state, UI-R1); `set_frame` is called once, on release (UI-R18).
+  function Scope({ state, setDrag }) {
     const tips = state.tips.legend;
+    const project = state.project;
+    const scope = project === null ? null : project.scope;
+    const frames = project === null ? [] : project.table.frames;
+    const n = scope === null ? 0 : scope.raw.length;
+    // the hidden items belong to the open folder: another folder (or none) starts all shown
+    const folder = project === null ? '' : project.footage;
+    const [hiding, setHiding] = React.useState({ folder, items: {} });
+    if (hiding.folder !== folder) {
+      setHiding({ folder, items: {} });
+    }
+    const hidden = hiding.folder === folder ? hiding.items : {};
+    const [hover, setHover] = React.useState(null);
+    const dragging = React.useRef(false);
+    const lastFrame = React.useRef(null);
+    const [lo, hi] = React.useMemo(() => (n === 0 ? [0, 12] : evRange(scope)), [scope]);
+    const paths = React.useMemo(
+      () => (n === 0 ? {} : Object.fromEntries(CURVES.map(([id]) => [id, curvePath(scope[id], lo, hi)]))),
+      [scope, lo, hi]
+    );
+    const ribbon = React.useMemo(() => {
+      if (n === 0 || scope.color.every((c) => c === null)) {
+        return NO_COLOR;
+      }
+      const stops = scope.color.map((c, i) => {
+        const at = n === 1 ? 0 : (i / (n - 1)) * 100;
+        return (c === null ? NO_COLOR : 'rgb(' + c.join(',') + ')') + ' ' + at.toFixed(3) + '%';
+      });
+      return 'linear-gradient(90deg, ' + stops.join(', ') + ')';
+    }, [scope]);
+    const at = (row) => (n <= 1 ? 0 : (row / (n - 1)) * 100);
+    const row = n === 0 ? -1 : frames.indexOf(project.frame);
+    const rowAt = (e) => {
+      const box = e.currentTarget.getBoundingClientRect();
+      const fraction = Math.min(Math.max((e.clientX - box.left) / box.width, 0), 1);
+      return Math.round(fraction * (n - 1));
+    };
+    const toggle = (id) => {
+      if (project !== null) {
+        setHiding({ folder, items: { ...hidden, [id]: !hidden[id] } });
+      }
+    };
+    const press = (e) => {
+      if (n === 0 || e.button !== 0) {
+        return;
+      }
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragging.current = true;
+      lastFrame.current = frames[rowAt(e)];
+      setHover(null);
+      setDrag({ frame: lastFrame.current, released: false });
+    };
+    const move = (e) => {
+      if (n === 0) {
+        return;
+      }
+      const next = rowAt(e);
+      if (!dragging.current) {
+        setHover(next);
+      } else if (frames[next] !== lastFrame.current) {
+        lastFrame.current = frames[next];
+        setDrag({ frame: lastFrame.current, released: false });
+      }
+    };
+    const release = (e) => {
+      if (!dragging.current) {
+        return;
+      }
+      dragging.current = false;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      setDrag({ frame: lastFrame.current, released: true });
+      call('set_frame', lastFrame.current);
+    };
+    const clip = project === null ? null : project.clip_range;
+    const first = clip === null || n === 0 ? -1 : frames.findIndex((f) => f >= clip[0]);
+    const lastFromEnd = clip === null || n === 0 ? -1 : [...frames].reverse().findIndex((f) => f <= clip[1]);
+    const last = lastFromEnd < 0 ? -1 : n - 1 - lastFromEnd;
+    const ticks = [];
+    if (n > 0) {
+      for (let k = 0; k <= 6; k++) {
+        const i = Math.round(((n - 1) * k) / 6);
+        if (scope.time[i] !== null) {
+          ticks.push([i, clockText(scope.time[i])]);
+        }
+      }
+    }
+    const shown = (id) => !hidden[id];
+    const visibleCurves = n === 0 ? [] : CURVES.filter(([id]) => shown(id));
+    // the table may have shrunk or gone since the pointer last moved
+    const hovered = hover !== null && hover < n ? hover : null;
+    const hoverLeft = hovered === null ? 0 : at(hovered);
     return html`<${Section} id="scope" label="SCOPE" name="亮度曲线" style=${{ gridColumn: '1 / -1', gridRow: 6 }}>
       <div class="legend">
         ${LEGEND.map(
-          ([id, text, cls, style]) => html`<span class="lbl" key=${id} data-legend=${id} data-tip=${tips[id]}>
+          ([id, text, cls, style]) => html`<button class="lbl" key=${id} data-legend=${id} data-tip=${tips[id]}
+            data-hidden=${hidden[id] ? 'true' : 'false'} aria-pressed=${!hidden[id]}
+            style=${{ opacity: hidden[id] ? 0.4 : 1 }} onClick=${() => toggle(id)}>
             <i class=${cls} style=${style}></i><b>${text}</b>
-          </span>`
+          </button>`
         )}
       </div>
-      <div class="scr scope">
-        <span class="axis" style=${{ top: '8px' }}>12 EV</span>
-        <span class="axis" style=${{ top: '62px' }}>6</span>
-        <span class="axis" style=${{ top: '116px' }}>0</span>
-        <div class="plot"></div>
-        <div class="ribbon"></div>
+      <div class="scr scope" data-scope="" data-empty=${n === 0 ? 'true' : 'false'}>
+        <span class="axis" data-axis="top" style=${{ top: '8px' }}>${hi} EV</span>
+        <span class="axis" data-axis="mid" style=${{ top: '62px' }}>${evText((hi + lo) / 2)}</span>
+        <span class="axis" data-axis="bottom" style=${{ top: '116px' }}>${evText(lo)}</span>
+        <div class="plot" data-plot="">
+          ${first > 0
+            ? html`<div class="hatch" data-hatch="left" style=${{ left: 0, width: at(first) + '%' }}></div>`
+            : null}
+          ${last >= 0 && last < n - 1
+            ? html`<div class="hatch" data-hatch="right" style=${{ left: at(last) + '%', right: 0 }}></div>`
+            : null}
+          ${n === 0
+            ? null
+            : html`<svg class="curves" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img"
+                aria-label="亮度曲线">
+                ${visibleCurves.map(
+                  ([id, , color, width, dashed]) => html`<path key=${id} data-curve=${id} d=${paths[id]} fill="none"
+                    stroke=${color} stroke-width=${width} vector-effect="non-scaling-stroke"
+                    stroke-dasharray=${id === 'deflick' ? '1 3' : dashed !== null && scope[dashed] ? '5 4' : null}></path>`
+                )}
+              </svg>`}
+          ${n > 0 && shown('keys')
+            ? project.keyframe_frames.map((frame) => {
+                const at_ = frames.indexOf(frame);
+                return at_ < 0
+                  ? null
+                  : html`<button class="keymark" key=${frame} data-keyframe=${frame} style=${{ left: at(at_) + '%' }}
+                      aria-label=${'关键帧 ' + String(frame).padStart(4, '0')}
+                      onClick=${() => call('set_frame', frame)}><span></span></button>`;
+              })
+            : null}
+          ${n > 0
+            ? scope.over.map((i) => html`<span class="overline" key=${i} data-over=${i}
+                style=${{ left: at(i) + '%' }}></span>`)
+            : null}
+          ${hovered !== null
+            ? html`<span class="hoverline" data-hover-line="" style=${{ left: hoverLeft + '%' }}></span>
+                <div class=${hoverLeft > 50 ? 'hovertip flip' : 'hovertip'} data-hover="" data-frame=${frames[hovered]}
+                  style=${{ left: hoverLeft + '%' }}>
+                  <span class="hf">${String(frames[hovered]).padStart(4, '0')}</span>
+                  <span class="ht" data-hover-time="">${scope.time[hovered] === null ? '' : scope.time[hovered].slice(11, 19)}</span>
+                  ${visibleCurves.map(
+                    ([id, name, color]) => html`<span class="hv" key=${id} data-hover-curve=${id}>
+                      <i style=${{ background: color }}></i>${name}
+                      <b>${scope[id][hovered] === null ? '·' : scope[id][hovered].toFixed(2)}</b></span>`
+                  )}
+                </div>`
+            : null}
+          ${row >= 0
+            ? html`<span class="playhead" data-playhead="" style=${{ left: at(row) + '%' }}></span>`
+            : null}
+        </div>
+        <div class="ribbon" data-ribbon="" style=${{ background: ribbon }}>
+          ${n > 0 && shown('suspect')
+            ? runs(scope.suspect).map(
+                ([a, b]) => html`<div class="stripes" key=${a} data-suspect=${a}
+                  style=${{ left: at(Math.max(a - 0.5, 0)) + '%', width: ((b - a + 1) / Math.max(n - 1, 1)) * 100 + '%' }}></div>`
+              )
+            : null}
+        </div>
+        ${ticks.map(
+          ([i, text]) => html`<span class=${i === n - 1 ? 'tick end' : 'tick'} key=${i} style=${{ left: 'calc(44px + (100% - 58px) * ' + (n <= 1 ? 0 : i / (n - 1)) + ')' }}>${text}</span>`
+        )}
+        <div class="seek" data-seek="" onPointerDown=${press} onPointerMove=${move} onPointerUp=${release}
+          onPointerCancel=${release} onPointerLeave=${() => setHover(null)}></div>
       </div>
     <//>`;
   }
@@ -536,10 +788,17 @@
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(1);
     const [param, setParam] = React.useState(0);
+    // The frame under the pointer while the scope is dragged, until the state for it arrives.
+    const [drag, setDrag] = React.useState(null);
     const layout = useLayout();
     const tip = useTips();
     React.useEffect(() => {
-      apply = (next) => ReactDOM.flushSync(() => setCurrent(next));
+      apply = (next) =>
+        ReactDOM.flushSync(() => {
+          // a released drag ends with the first state after it, whatever frame that holds
+          setDrag((d) => (d === null || d.released ? null : d));
+          setCurrent(next);
+        });
       if (pending !== null) {
         apply(pending);
         pending = null;
@@ -552,6 +811,8 @@
       return null;
     }
     const noProject = current.project === null;
+    const view =
+      drag === null || noProject ? current : { ...current, project: { ...current.project, frame: drag.frame } };
     if (noProject && selected !== 1) {
       setSelected(1);
     }
@@ -574,15 +835,15 @@
           </svg>
           <${TopBar} state=${current} />
           <${Folders} />
-          <${Log} state=${current} />
+          <${Log} state=${view} />
           <${Monitor} state=${current} />
           <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>
           <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param}
             setParam=${setParam} />
-          <${FrameReadout} />
+          <${FrameReadout} state=${view} />
           <${Transport} state=${current} />
           <div class="groove" style=${{ gridRow: 5 }}></div>
-          <${Scope} state=${current} />
+          <${Scope} state=${view} setDrag=${setDrag} />
           <${Footer} state=${current} />
         </div>
       </div>
