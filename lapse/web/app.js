@@ -208,6 +208,9 @@
             ([key, text, cls]) => html`<span class=${cls} data-tip=${tips[key]} key=${key}>${text}</span>`
           )}
         </div>
+        ${[216, 360, 582].map(
+          (left) => html`<div class="vline" aria-hidden="true" style=${{ left: left + 'px' }} key=${left}></div>`
+        )}
         ${state.project === null ? html`<div class="nodata">— 没有数据 —</div>` : null}
       </div>
     <//>`;
@@ -229,6 +232,7 @@
         ([id, text]) => html`<button class="key off source" key=${id} data-source=${id}
           aria-disabled="true" data-tip=${state.tips.sources[id]}>
           <${Lamp} color="off" /><span class="sname">${text}</span>
+          <span class="ssub mono"></span>
         </button>`
       )}
     </div>`;
