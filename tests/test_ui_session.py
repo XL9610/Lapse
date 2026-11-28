@@ -35,7 +35,7 @@ def made(tmp_path):
     """A footage folder and a saved project; the guard is left initialised for it."""
     footage = tmp_path / "footage"
     footage.mkdir()
-    project_dir = tmp_path / "proj"
+    project_dir = footage / ".lapse"  # PRJ-R1: the UI opens only a photo folder's .lapse
     guard.init([footage])
     create(project_dir, footage)
     guard.reset()
@@ -45,11 +45,14 @@ def made(tmp_path):
 def test_data_folder_finds_project_json_in_the_folder_or_its_dot_lapse(made, tmp_path):
     footage, project_dir = made
     assert data_folder(project_dir) == project_dir
-    assert data_folder(footage) is None
-    dot_lapse = footage / ".lapse"
-    dot_lapse.mkdir()
-    (dot_lapse / "project.json").write_text((project_dir / "project.json").read_text("utf-8"))
-    assert data_folder(footage) == dot_lapse
+    assert data_folder(footage) == project_dir  # `made` keeps the data in the footage's .lapse
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    assert data_folder(bare) is None
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "project.json").write_text((project_dir / "project.json").read_text("utf-8"))
+    assert data_folder(external) == external
     assert data_folder(tmp_path / "missing") is None
 
 
@@ -64,14 +67,26 @@ def listing(folder):
     return {p.name: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
+def without_lock(files):
+    return {name: data for name, data in files.items() if name != lock.LOCK_FILE}
+
+
 def sleeper():
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
 
 
 def test_push_moves_to_front_and_truncates():
-    assert recent.push(["a", "b", "c"], "b") == ["b", "a", "c"]
-    full = [f"p{n}" for n in range(8)]
-    assert recent.push(full, "new") == ["new", *full[:7]]
+    def entry(path):  # PRJ-R10: an entry is a photo folder with its count and load time
+        return {"path": path, "count": 1, "loaded": "2026-01-01T00:00:00+00:00"}
+
+    when = "2026-01-01T00:00:00+00:00"
+    assert recent.push([entry("a"), entry("b"), entry("c")], "b", 1, when) == [
+        entry("b"),
+        entry("a"),
+        entry("c"),
+    ]
+    full = [entry(f"p{n}") for n in range(8)]
+    assert recent.push(full, "new", 1, when) == [entry("new"), *full[:7]]
 
 
 def test_load_and_save(tmp_path):
@@ -83,8 +98,12 @@ def test_load_and_save(tmp_path):
     file.write_text('{"a": 1}', encoding="utf-8")
     assert recent.load(file) == []
     guard.init([tmp_path / "footage"])
-    recent.save(file, ["x", "y"])
-    assert recent.load(file) == ["x", "y"]
+    entries = [
+        {"path": "x", "count": 3, "loaded": "2026-01-01T00:00:00+00:00"},
+        {"path": "y", "count": 4, "loaded": "2026-01-02T00:00:00+00:00"},
+    ]
+    recent.save(file, entries)
+    assert recent.load(file) == entries
 
 
 def test_opener_names_are_the_ui_wording():
@@ -92,7 +111,7 @@ def test_opener_names_are_the_ui_wording():
     assert set(OPENER_NAMES) == set(lock.OPENERS)
 
 
-def test_refused_open_gives_the_notice_and_writes_nothing(made, tmp_path):
+def test_locked_folder_loads_and_the_first_write_is_refused_with_the_notice(made, tmp_path):
     _, project_dir = made
     for opener in lock.OPENERS:
         other = sleeper()
@@ -102,12 +121,13 @@ def test_refused_open_gives_the_notice_and_writes_nothing(made, tmp_path):
             )
             before = listing(project_dir)
             session = Session(tmp_path / "recent.json")
-            assert not session.open_dir(project_dir)
+            assert session.open_dir(project_dir)  # PRJ-R7: loading takes no lock
+            assert not session.set_level_strength(50)
             state = session.state(CONFIG)
-            assert state["project"] is None
             assert state["notice"] == f"该项目正被 {OPENER_NAMES[opener]} 使用（进程 {other.pid}）"
             assert listing(project_dir) == before
-            assert not (tmp_path / "recent.json").exists()
+            session.close()
+            assert (project_dir / lock.LOCK_FILE).exists()  # the other process's lock stays
         finally:
             other.kill()
             other.wait()
@@ -123,6 +143,8 @@ def test_stale_lock_is_cleared_and_release_removes_it(made, tmp_path):
     guard.reset()
     session = Session(tmp_path / "recent.json")
     assert session.open_dir(project_dir)
+    assert lock.check(project_dir) is None  # PRJ-R7: no lock at load
+    assert session.set_level_strength(50)
     data = json.loads((project_dir / lock.LOCK_FILE).read_text(encoding="utf-8"))
     assert data == {"pid": os.getpid(), "opener": "ui"}
     state = session.state(CONFIG)
@@ -137,7 +159,7 @@ def test_recent_file_is_outside_footage_and_starts_with_the_project(made, tmp_pa
     file = tmp_path / "home" / "recent.json"
     session = Session(file)
     assert session.open_dir(project_dir)
-    assert recent.load(file) == [str(project_dir)]
+    assert [e["path"] for e in recent.load(file)] == [str(footage)]  # PRJ-R10: the photo folder
     assert footage.resolve() not in file.resolve().parents
     session.close()
 
@@ -151,25 +173,33 @@ def test_recent_file_inside_footage_is_refused(made):
     session.close()
 
 
-def test_switching_releases_the_previous_lock_and_a_refusal_keeps_it(made, tmp_path):
+def test_switching_releases_the_previous_lock_and_a_locked_folder_still_loads(made, tmp_path):
     footage, first = made
-    second = tmp_path / "proj2"
-    guard.init([footage])
-    create(second, footage)
+    footage2 = tmp_path / "footage2"
+    footage2.mkdir()
+    second = footage2 / ".lapse"
+    guard.init([footage2])
+    create(second, footage2)
     guard.reset()
     session = Session(tmp_path / "recent.json")
     assert session.open_dir(first)
+    assert session.set_level_strength(50)
+    assert (first / lock.LOCK_FILE).exists()
     assert session.create(footage, tmp_path / "proj3")
     assert not (first / lock.LOCK_FILE).exists()
     assert session.open_dir(second)
+    assert not (second / lock.LOCK_FILE).exists()
+    assert session.set_level_strength(50)
+    assert (second / lock.LOCK_FILE).exists()
     other = sleeper()
     try:
         (first / lock.LOCK_FILE).write_text(
             json.dumps({"pid": other.pid, "opener": "mcp"}), encoding="utf-8"
         )
-        assert not session.open_dir(first)
-        assert session.project_dir == second
-        assert (second / lock.LOCK_FILE).exists()
+        assert session.open_dir(first)  # PRJ-R7: a held folder still loads
+        assert session.project_dir == first
+        assert not (second / lock.LOCK_FILE).exists()
+        assert lock.check(first) == (other.pid, "mcp")
     finally:
         other.kill()
         other.wait()
@@ -315,7 +345,7 @@ def test_cancel_returns_to_available_and_keeps_finished_output(rig):
     ]
     assert state["steps"][3]["cancelled"] == 40 and state["steps"][3]["small"] == "未完成 40%"
     assert state["steps"][3]["execute"]["label"] == "运行步骤 4"
-    assert listing(session.project_dir) == before
+    assert without_lock(listing(session.project_dir)) == before  # PRJ-R7: the run took the lock
     rig.release.set()
     assert session.run_step(4)
     rig.settle()
@@ -803,7 +833,7 @@ def test_controls_lock_while_a_step_runs_and_an_edit_after_it_survives(rig):
         (session.set_deflicker_strength, 50),
     ]:
         assert setter(value) is False
-    assert listing(session.project_dir) == before
+    assert without_lock(listing(session.project_dir)) == before  # PRJ-R7: the run took the lock
     assert "步骤 5" in session.notice
     state = session.state(CONFIG)
     assert all(state["steps"][n]["display"]["parameters"] == [] for n in (3, 5))
@@ -1638,8 +1668,8 @@ def test_choices_and_play_state_reset_when_the_folder_closes_or_another_opens(ma
     footage = made[0].parent / "other"
     footage.mkdir()
     guard.init([footage])
-    create(made[1].parent / "proj2", footage)
-    assert session.open_dir(made[1].parent / "proj2")
+    create(footage / ".lapse", footage)
+    assert session.open_dir(footage / ".lapse")
     assert (session.source, session.fps, session.playing, session.frame) == ("browse", 25, False, 0)
     assert session.state(CONFIG)["project"]["play"]["playing"] is False
     session.close()

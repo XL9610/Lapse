@@ -9,14 +9,16 @@ and the server waits for it, so no program and no lock file is left.
 
 Only protocol messages reach stdout (`run_headless` is given `emit`, never `out`); the `mcp`
 library also points fd 1 at stderr while it serves. This module is imported only by `lapse mcp`.
-Refusals are tool errors whose text starts with the CLI's code (`bad_args`, `not_run`,
-`stale_step`, `locked`, `busy`, `not_found`). The tool reads never call `open_project`, which would
-re-initialise the guard for another footage folder in the middle of a run.
+`project` is optional for `run` (default: the `.lapse` inside `footage`; a folder inside the
+footage other than its `.lapse` is refused as `bad_args`); the other tools take a project folder
+or a photo folder whose `.lapse` is the project. Refusals are tool errors whose text starts with
+the CLI's code (`bad_args`, `not_run`, `stale_step`, `locked`, `busy`, `not_found`). The tool
+reads never call `open_project`, which would re-initialise the guard for another footage folder
+in the middle of a run.
 """
 
 import asyncio
 import csv
-import json
 import signal
 import sys
 import threading
@@ -37,7 +39,7 @@ from lapse import guard
 from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINES, FRAME_RATES
 from lapse.core.frames import read_tags
 from lapse.core.meter import decode_frame
-from lapse.core.project import Project, from_dict
+from lapse.core.project import Project
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut
 from lapse.core.workflow import Status
@@ -52,12 +54,14 @@ from lapse.headless import (
     StepFailed,
     check_options,
     check_ready,
+    find_project,
     project_status,
+    resolve_project,
     run_headless,
 )
 from lapse.lock import ProjectLocked, acquire, release
 from lapse.preview import score_previews, score_with_stored_luts
-from lapse.project import PROJECT_FILE
+from lapse.project import default_dir, read_project
 
 MAX_SIDE = 960
 STAGES = ("preview", "deflickered", "final")
@@ -110,13 +114,20 @@ def _error(code: str, message: str) -> ToolError:
 
 
 def _resolve(project: str) -> Path:
-    return Path(project).resolve()
+    """The project folder of a `project` argument: a project folder, or a photo folder whose
+    `.lapse` is the project (the folder `run` used by default)."""
+    folder = Path(project).resolve()
+    found = find_project(folder)
+    if found is not None:
+        return found
+    data = default_dir(folder)
+    return data if data.is_dir() else folder
 
 
 def _read_project(folder: Path) -> Project:
     """Read `project.json` without `open_project`, which re-initialises the guard."""
     try:
-        return from_dict(json.loads((folder / PROJECT_FILE).read_text(encoding="utf-8")))
+        return read_project(folder)
     except FileNotFoundError:
         raise _error("not_found", f"项目 {folder} 不存在") from None
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -281,9 +292,9 @@ def build_server(
     @server.tool()
     async def run(
         footage: str,
-        project: str,
         output: str,
         ctx: Context,
+        project: str | None = None,
         from_step: int = 1,
         to_step: int = 7,
         range: list[int] | None = None,
@@ -296,8 +307,12 @@ def build_server(
     ) -> dict[str, Any]:
         """Start steps `from_step` to `to_step` (the CLI's --from and --to) in the background and
         return at once; poll `status`. Options are those of `lapse run`; `range` is [FIRST, LAST].
+        Without `project` the data goes to the `.lapse` folder inside `footage`.
         """
-        folder = _resolve(project)
+        try:
+            folder = resolve_project(Path(footage), project)
+        except BadArgs as refusal:
+            raise _error(refusal.code, str(refusal)) from None
         with state.lock:
             if state.active is not None:
                 active = state.active

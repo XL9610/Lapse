@@ -121,10 +121,14 @@ def _region(value: Any) -> tuple[float, float, float, float] | None:
     return None if value is None else tuple(float(v) for v in value)
 
 
-def to_dict(project: Project) -> dict:
-    """``project`` as a JSON-serialisable dict with a top-level ``schema_version``."""
+def to_dict(project: Project, *, with_footage: bool = True) -> dict:
+    """``project`` as a JSON-serialisable dict with a top-level ``schema_version``.
+
+    With ``with_footage`` false the ``footage`` key is left out (project data in the photo
+    folder's ``.lapse``, PRJ-R1: no absolute path of the photo folder is stored).
+    """
     workflow = project.workflow
-    return {
+    data = {
         "schema_version": SCHEMA_VERSION,
         "footage": str(project.footage),
         "clip_range": _encode(project.clip_range),
@@ -145,10 +149,17 @@ def to_dict(project: Project) -> dict:
             "exported": {str(step): token for step, token in workflow.exported.items()},
         },
     }
+    if not with_footage:
+        del data["footage"]
+    return data
 
 
-def from_dict(data: dict) -> Project:
-    """The Project stored in ``data``; refuses a schema newer than ``SCHEMA_VERSION``."""
+def from_dict(data: dict, footage: Path | None = None) -> Project:
+    """The Project stored in ``data``; refuses a schema newer than ``SCHEMA_VERSION``.
+
+    The footage folder is ``data["footage"]`` when present, else ``footage``; with neither the
+    data is refused with `ValueError`.
+    """
     version = data.get("schema_version")
     if type(version) is not int or version < 1:
         raise ValueError(f"project.json has an invalid schema_version: {version!r}")
@@ -157,9 +168,11 @@ def from_dict(data: dict) -> Project:
             f"project.json has schema version {version}, but this Lapse reads up to version "
             f"{SCHEMA_VERSION}; a newer Lapse is needed to open it"
         )
+    if "footage" not in data and footage is None:
+        raise ValueError("project.json has no footage folder and none was given")
     workflow = data["workflow"]
     return Project(
-        footage=Path(data["footage"]),
+        footage=Path(data["footage"]) if "footage" in data else Path(footage),
         clip_range=_decode(data["clip_range"]),
         keyframes=_decode(data["keyframes"]),
         level=LevelSettings(**_decode(data["level"])),

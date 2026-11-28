@@ -1,9 +1,15 @@
 """The UI's open project, its lock and the recent list (UI-R11, UI-R13, PRJ-R7), with no Qt.
 
-`Session.open_dir` reads `project.json` for the footage folder, calls `guard.init`, takes the lock
-with opener `ui` and only then opens the project; a live holder gives the UI-R11 notice and the
-open project stays as it was. The previous project's lock is released when another one is
-opened and on `close`. `state` is the complete UI state (`lapse.ui_state.build_state`).
+`Session.open_dir` reads `project.json` for the footage folder, calls `guard.init` and opens the
+project; it takes no lock (PRJ-R7), so a folder another process holds still loads. Only a data
+folder that is the photo folder's first-level `.lapse` is opened (an external project folder is
+refused with a notice: it is used with `--project`). The lock with opener `ui` is taken once, by
+`_ensure_lock`, immediately before the session's first write into the project folder (the first
+accepted setting, the first step run; later writers call it too); a live holder gives the UI-R11
+notice and nothing is written. The lock is released when another project is opened and on
+`close`. The recent list (PRJ-R10) records the photo folder with its ARW count and the load time
+(`note_loaded` also records a folder that was only previewed and creates no `.lapse`). `state` is
+the complete UI state (`lapse.ui_state.build_state`).
 
 Running a step (UI-R15): `run_step` starts a heavy task of the injected `TaskScheduler` over a
 frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to stop. The panel's
@@ -67,12 +73,11 @@ import base64
 import copy
 import csv
 import itertools
-import json
 import math
 from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -82,7 +87,7 @@ from PIL import Image
 from lapse import guard, lock, recent
 from lapse.core.frames import FrameMeta, camera_exposure, list_arw, load_folder, read_tags
 from lapse.core.keyframes import resolve_keyframes
-from lapse.core.project import Project, from_dict
+from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, mean_log_brightness
@@ -98,7 +103,7 @@ from lapse.lightcraft import (
     lightcraft_config,
 )
 from lapse.preview import preview_curve, score_previews
-from lapse.project import PROJECT_FILE, create, open_project, save
+from lapse.project import PROJECT_FILE, create, is_default_dir, open_project, read_project, save
 from lapse.recent import save as save_recent
 from lapse.sequence_cache import BROWSE_DIR
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
@@ -416,6 +421,7 @@ class Session:
         self.recent = recent.load(self.recent_file)
         self.project: Project | None = None
         self.project_dir: Path | None = None
+        self._locked = False
         self.notice: str | None = None
         self.frame = 0
         self.source = "browse"
@@ -426,23 +432,31 @@ class Session:
         self._shown: tuple[tuple, MonitorInput] | None = None
 
     def open_dir(self, project_dir: Path | str) -> bool:
-        """Lock and open ``project_dir``; on failure set the notice and change nothing else."""
+        """Open the `.lapse` data folder ``project_dir`` (no lock); on failure set the notice and
+        change nothing else."""
         project_dir = Path(project_dir)
         if self._busy():
             return False
         if self.project_dir is not None and project_dir.resolve() == self.project_dir.resolve():
             self.notice = None
             return True
+        if not project_dir.is_dir():
+            self.notice = f"无法打开项目 {project_dir}：文件夹不存在"
+            return False
         try:
-            text = (project_dir / PROJECT_FILE).read_text(encoding="utf-8")
-            footage = from_dict(json.loads(text)).footage
+            footage = read_project(project_dir).footage
         except (OSError, ValueError, KeyError, TypeError):
             self.notice = f"无法打开项目 {project_dir}：没有找到有效的 {PROJECT_FILE}"
+            return False
+        if not is_default_dir(project_dir, footage):
+            self.notice = (
+                f"项目 {project_dir} 不在素材文件夹的 .lapse 里，界面不能打开，只能用 --project"
+            )
             return False
         return self._take(project_dir, footage)
 
     def create(self, footage_dir: Path | str, project_dir: Path | str) -> bool:
-        """Create a project and open it, with the same lock rule as `open_dir`."""
+        """Create a project and open it; it is saved, so the lock is taken at once."""
         project_dir = Path(project_dir)
         if self._busy():
             return False
@@ -452,7 +466,12 @@ class Session:
             self._restore_guard(self.project)
             self.notice = f"无法新建项目：{error}"
             return False
-        return self._take(project_dir, project.footage)
+        if not self._take(project_dir, project.footage):
+            return False
+        refused = self._lock_notice()
+        if refused is not None:
+            self.notice = refused
+        return True
 
     def _busy(self) -> bool:
         """Refuse another project while a step runs, with the notice naming the step."""
@@ -468,31 +487,62 @@ class Session:
         previous = self.project
         init([footage])
         try:
-            lock.acquire(project_dir, "ui")
-        except lock.ProjectLocked as error:
-            self._restore_guard(previous)
-            opener = OPENER_NAMES.get(error.opener, error.opener)
-            self.notice = f"该项目正被 {opener} 使用（进程 {error.pid}）"
-            return False
-        except OSError as error:
-            self._restore_guard(previous)
-            self.notice = f"无法打开项目 {project_dir}：{error}"
-            return False
-        try:
             opened = open_project(project_dir)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            lock.release(project_dir)
             self._restore_guard(previous)
             self.notice = f"无法打开项目 {project_dir}：{error}"
             return False
         self.close()
         self.project, self.project_dir = opened.project, project_dir
-        self.recent = recent.push(self.recent, project_dir)
-        save_recent(self.recent_file, self.recent)
+        self.note_loaded(opened.project.footage, self._arw_count(opened.project.footage))
         self.notice = None
         self._reload_table()
         self._refresh_scores()
         return True
+
+    @staticmethod
+    def _arw_count(footage: Path) -> int:
+        try:
+            return len(list_arw(footage))
+        except OSError:
+            return 0
+
+    def note_loaded(self, footage: Path | str, count: int) -> None:
+        """Record the photo folder ``footage`` first in the recent list (PRJ-R10).
+
+        Writes only the recent file, never into the folder, so a folder that was only previewed
+        gets no `.lapse`.
+        """
+        guarded = [Path(footage), *([self.project.footage] if self.project is not None else [])]
+        init(guarded)
+        loaded = datetime.now(UTC).isoformat(timespec="seconds")
+        self.recent = recent.push(self.recent, footage, count, loaded)
+        save_recent(self.recent_file, self.recent)
+
+    def _lock_notice(self) -> str | None:
+        """Take the project lock once (opener `ui`) before the first write into the project.
+
+        Returns None when it is held by this session, else the refusal notice (a live holder, or
+        the folder could not be written); nothing has been written then.
+        """
+        if self._locked:
+            return None
+        assert self.project_dir is not None
+        try:
+            lock.acquire(self.project_dir, "ui")
+        except lock.ProjectLocked as error:
+            return lock.refusal_message(error.pid, OPENER_NAMES.get(error.opener, error.opener))
+        except OSError as error:
+            return f"无法锁定项目 {self.project_dir}：{error}"
+        self._locked = True
+        return None
+
+    def _ensure_lock(self) -> bool:
+        """`_lock_notice` that also sets the notice; True when the session may write."""
+        refused = self._lock_notice()
+        if refused is not None:
+            self.notice = refused
+        return refused is None
 
     @staticmethod
     def _restore_guard(previous: Project | None) -> None:
@@ -510,6 +560,8 @@ class Session:
             or step not in RUNNABLE_STEPS
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
         ):
+            return False
+        if not self._ensure_lock():
             return False
         job = StepJob(
             step, project.footage, project_dir, project.clip_range, tuple(project.keyframes)
@@ -602,8 +654,9 @@ class Session:
         self.scores = self.frame_numbers = self.rendered = None
         self.colors = self.deflick = None
         self._base = self._table = self._scope = None
-        if self.project_dir is not None:
+        if self.project_dir is not None and self._locked:
             lock.release(self.project_dir)
+        self._locked = False
         self.project = self.project_dir = None
         self.frame = 0
         self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
@@ -700,6 +753,9 @@ class Session:
             return self._settle(True)
         copied.workflow.adopt_unrecorded(change, before)
         copied.workflow.set_input(change, inputs(copied))
+        refused = self._lock_notice()
+        if refused is not None:
+            return self._settle(False, refused)
         try:
             save(self.project_dir, copied)
         except OSError as error:

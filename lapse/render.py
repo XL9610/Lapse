@@ -159,8 +159,8 @@ def render_frames(
         _check_complete(frame.params, frame.file)
     project_dir = Path(project_dir).absolute()
     settings_dir, render_dir = project_dir / "settings", project_dir / folder
-    make_dir(settings_dir, exist_ok=True)
-    make_dir(render_dir, exist_ok=True)
+    make_dir(settings_dir, parents=True, exist_ok=True)
+    make_dir(render_dir, parents=True, exist_ok=True)
     stamp_text = f"size={size} quality={quality}"
     failed = threading.Event()
 

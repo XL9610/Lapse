@@ -245,7 +245,7 @@ def test_bad_arguments_exit_2_with_no_work(bad, tmp_path, capsys, rig):
 
 def test_missing_option_exits_2(tmp_path, rig):
     with pytest.raises(SystemExit) as stop:
-        entry.main(["run", str(rig.footage), "-o", "x.mp4"])
+        entry.main(["run", str(rig.footage), "--project", str(tmp_path / "proj")])  # no -o
     assert stop.value.code == 2
 
 

@@ -29,7 +29,7 @@ import numpy as np
 from lapse.browse import make_browse_grid
 from lapse.core.frames import FrameMeta
 from lapse.core.meter import GRID_LONG, GRID_SHORT, align_region, decode_frame, region_lum
-from lapse.guard import delete, replace, save_npy, write_text
+from lapse.guard import delete, make_dir, make_project_dir, replace, save_npy, write_text
 
 WORKERS = 4
 MIN_DECODED_FOR_ESTIMATE = 10
@@ -90,6 +90,12 @@ def load_cache(project_dir: Path) -> dict[str, float]:
 
 def _cell(value) -> str:
     return "" if value is None else str(value)
+
+
+def _make_cache_dir(project_dir: Path) -> None:
+    """Make the project folder (hidden when it is a photo folder's `.lapse`) and `cache/`."""
+    make_project_dir(project_dir)
+    make_dir(Path(project_dir) / CACHE_FILE.rpartition("/")[0], exist_ok=True)
 
 
 def _write_cache(project_dir: Path, frames: Sequence[FrameMeta], lum: dict[int, float]) -> None:
@@ -305,6 +311,8 @@ def meter_frames(
         return lum, grid
 
     decoded: dict[int, np.ndarray | None] = {}
+    if todo:
+        _make_cache_dir(project_dir)
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         for i, done in zip(todo, pool.map(work, todo), strict=True):
             if done is None:
@@ -331,6 +339,7 @@ def meter_frames(
     target = project_dir / GRID_FILE
     if not unchanged and target.exists():
         delete(target)  # never leave rows that no longer match frames.csv
+    _make_cache_dir(project_dir)
     _write_cache(project_dir, frames, result.lum)
     if complete:
         if not unchanged:

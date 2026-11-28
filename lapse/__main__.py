@@ -6,8 +6,10 @@ done in the folder screen (#151, #153). Until then `python -m lapse ui FOLDER` o
 for acceptance: FOLDER is a data folder with `project.json`, or a photo folder whose `.lapse`
 holds one (`lapse.ui_session.data_folder`). PySide6 is imported only on that path.
 
-`python -m lapse run FOOTAGE --project PROJECT -o OUT.mp4` runs the seven workflow steps with no
-UI (WF-R7); see `lapse.headless`. Options: `--range FIRST,LAST`, `--level 0-100`,
+`python -m lapse run FOOTAGE [--project PROJECT] -o OUT.mp4` runs the seven workflow steps with no
+UI (WF-R7); see `lapse.headless`. Without `--project` the project is `FOOTAGE/.lapse` (PRJ-R1),
+made by the first write; a `--project` inside FOOTAGE other than its `.lapse` is refused (exit 2,
+code `bad_args`) before anything is written. Options: `--range FIRST,LAST`, `--level 0-100`,
 `--curve {linear,smooth}`, `--region X0,Y0,X1,Y1|none` (SEQ-R9 reference region, 0 to 1, snapped
 to the metering grid; omitted keeps the stored one), `--remeter` (decode again the frames that
 have no metering grid row, needed once for a project metered before the grid existed),
@@ -21,7 +23,8 @@ CRF 18, lightcraft); given ones override and are saved.
 nothing, when a step before N is not done or is stale. `run --json` prints one JSON object per
 stdout line instead of the text lines: `start` and `done` per step, an `error` line on failure or
 refusal (code `step_failed`, `not_run`, `stale_step`, `locked`, `bad_args` or `cancelled`) and a
-final `summary` on success. `python -m lapse status PROJECT [--json]` lists the seven step
+final `summary` on success. `python -m lapse status PATH [--json]` (PATH is a project folder, or
+a photo folder whose `.lapse` is read) lists the seven step
 states, the clip range, the keyframes and the latest output; it only reads, takes no lock and
 ignores one. `run` holds the project lock `lapse.lock` (opener `cli`, PRJ-R7) while it runs.
 Ctrl+C cancels: the running program is stopped, rendered frames stay, no MP4 is left and the
@@ -54,11 +57,13 @@ from lapse.headless import (
     StepFailed,
     check_options,
     check_ready,
+    find_project,
     project_status,
+    resolve_project,
     run_headless,
 )
 from lapse.lock import ProjectLocked, lock
-from lapse.project import open_project
+from lapse.project import read_project
 
 CANCELLED = 130
 
@@ -134,7 +139,10 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
     run = commands.add_parser("run", help="run all seven steps without a UI")
     run.add_argument("footage", help="folder of ARW files")
-    run.add_argument("--project", required=True, help="project folder (created if missing)")
+    run.add_argument(
+        "--project",
+        help="project folder outside FOOTAGE (default: FOOTAGE/.lapse, created if missing)",
+    )
     run.add_argument("-o", dest="output", required=True, help="output MP4")
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
     run.add_argument("--level", type=_level, metavar="0-100")
@@ -155,7 +163,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--to", dest="to_step", type=_step, default=7, metavar="1-7")
     run.add_argument("--json", action="store_true", help="one JSON object per stdout line")
     status = commands.add_parser("status", help="show the step states of a project (read-only)")
-    status.add_argument("project", help="project folder")
+    status.add_argument("project", help="project folder, or a photo folder with a .lapse")
     status.add_argument("--json", action="store_true", help="print one JSON object")
     ui = commands.add_parser("ui", help="open the workbench window")
     ui.add_argument(
@@ -168,9 +176,13 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _status(args: argparse.Namespace) -> int:
-    folder = Path(args.project).resolve()
+    found = find_project(args.project)
+    if found is None:
+        print(f"没有找到 project.json：{args.project}（也不在它的 .lapse 里）", file=sys.stderr)
+        return 2
+    folder = found
     try:
-        project = open_project(folder).project
+        project = read_project(folder)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"无法读取项目 {folder}: {error}", file=sys.stderr)
         return 2
@@ -189,13 +201,17 @@ def _status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refuse(args: argparse.Namespace, step: int | None, code: str, message: str, exit_code: int):
+    if args.json:
+        _error_event(step, code, message)
+    else:
+        print(message, file=sys.stderr)
+    return exit_code
+
+
 def _run(args: argparse.Namespace, options: RunOptions) -> int:
     def refuse(step: int | None, code: str, message: str, exit_code: int) -> int:
-        if args.json:
-            _error_event(step, code, message)
-        else:
-            print(message, file=sys.stderr)
-        return exit_code
+        return _refuse(args, step, code, message, exit_code)
 
     try:
         check_options(options)
@@ -258,9 +274,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command != "run":
         parser.print_help()
         return 0
+    footage = Path(args.footage).resolve()
+    try:
+        project = resolve_project(footage, args.project)
+    except BadArgs as bad:
+        return _refuse(args, bad.step, bad.code, str(bad), 2)
     options = RunOptions(
-        footage=Path(args.footage).resolve(),
-        project=Path(args.project).resolve(),
+        footage=footage,
+        project=project,
         output=Path(args.output).resolve(),
         clip_range=args.clip_range,
         level=args.level,

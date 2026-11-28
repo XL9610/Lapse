@@ -210,16 +210,13 @@ def test_create_builds_layout_without_touching_footage(footage, project_dir):
     before = _listing(footage)
     p = create(project_dir, footage)
     assert (project_dir / PROJECT_FILE).is_file()
-    for folder in FOLDERS:
-        assert (project_dir / folder).is_dir()
-        assert all(x.is_dir() for x in (project_dir / folder).iterdir())
+    for folder in FOLDERS:  # PRJ-R1: sub-folders appear when something is written in them
+        assert not (project_dir / folder).exists()
     data = json.loads((project_dir / PROJECT_FILE).read_text(encoding="utf-8"))
     assert data["schema_version"] == 1
     assert p.footage == footage.resolve()
     assert p.footage.is_absolute()
-    assert sorted(x.name for x in project_dir.iterdir()) == sorted(
-        [PROJECT_FILE, *(f for f in FOLDERS if "/" not in f)]
-    )
+    assert sorted(x.name for x in project_dir.iterdir()) == [PROJECT_FILE]
     assert _listing(footage) == before
 
 

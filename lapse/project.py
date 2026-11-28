@@ -3,6 +3,13 @@
 The model and its JSON codec live in `lapse.core.project`. Every write goes through
 `lapse.guard` (PRJ-R5); `create`, `open_project` and `relocate_footage` call `guard.init` with
 the footage folder before anything is written.
+
+The project data defaults to `<footage>/.lapse` (`default_dir`). The folder and its sub-folders
+are made only when something is first written into them: `create` writes `project.json` and
+nothing else, and opening a folder with no `.lapse` writes nothing. A project folder that is
+the footage's own `.lapse` stores no `footage` key and no absolute path of the photo folder
+(`project.json` then survives renaming or moving the photo folder; `open_project` takes the
+footage as the folder's parent); any other project folder records the footage path.
 """
 
 import copy
@@ -12,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lapse import guard
 from lapse.core.project import Project, from_dict, to_dict
-from lapse.guard import init, make_dir, replace, run, write_text
+from lapse.guard import init, make_dir, make_project_dir, replace, run, write_text
 from lapse.lightcraft import (
     LightCraftFormatError,
     LightCraftNotConfigured,
@@ -26,7 +34,8 @@ from lapse.lightcraft import (
 
 PROJECT_FILE = "project.json"
 BASE_FILE = "base.json"
-FOLDERS = (
+DATA_DIR = ".lapse"
+FOLDERS = (  # the PRJ-R2 sub-folders, each made when something is first written in it
     "lightcraft-library",
     "cache",
     "cache/browse",
@@ -46,17 +55,28 @@ class OpenedProject:
     footage_missing: bool
 
 
+def default_dir(footage: Path) -> Path:
+    """The default project folder of a photo folder: its first-level `.lapse` (PRJ-R1)."""
+    return Path(footage) / DATA_DIR
+
+
+def _fold(path: Path) -> tuple[str, ...]:
+    return tuple(part.casefold() for part in path.parts) if guard.WINDOWS else path.parts
+
+
+def is_default_dir(project_dir: Path, footage: Path) -> bool:
+    """Whether ``project_dir`` is exactly ``footage``'s first-level `.lapse` (resolved paths)."""
+    return _fold(Path(project_dir).resolve()) == _fold(default_dir(Path(footage).resolve()))
+
+
 def create(project_dir: Path, footage_dir: Path) -> Project:
-    """Lay out a new project folder that references ``footage_dir`` and save a default project."""
+    """Save a default project for ``footage_dir`` in ``project_dir``, which is made if missing."""
     project_dir, footage_dir = Path(project_dir), Path(footage_dir)
     if not footage_dir.is_dir():
         raise FileNotFoundError(f"footage folder {footage_dir} does not exist")
     if (project_dir / PROJECT_FILE).exists():
         raise FileExistsError(f"{project_dir / PROJECT_FILE} already exists")
     init([footage_dir])
-    make_dir(project_dir, parents=True, exist_ok=True)
-    for folder in FOLDERS:
-        make_dir(project_dir / folder, exist_ok=True)
     project = Project(footage=footage_dir.resolve())
     save(project_dir, project)
     return project
@@ -65,15 +85,41 @@ def create(project_dir: Path, footage_dir: Path) -> Project:
 def save(project_dir: Path, project: Project) -> None:
     """Write project.json through a temp file and an atomic replace (PRJ-R3)."""
     project_dir = Path(project_dir)
-    text = json.dumps(to_dict(project), ensure_ascii=False, indent=2)
+    make_project_dir(project_dir)
+    data = to_dict(project, with_footage=not is_default_dir(project_dir, project.footage))
+    text = json.dumps(data, ensure_ascii=False, indent=2)
     temp = write_text(project_dir / _TEMP_FILE, text, encoding="utf-8")
     replace(temp, project_dir / PROJECT_FILE)
 
 
+def is_inside(project_dir: Path, footage: Path) -> bool:
+    """Whether ``project_dir`` is ``footage`` itself or lies inside it (resolved paths)."""
+    folder, root = _fold(Path(project_dir).resolve()), _fold(Path(footage).resolve())
+    return folder[: len(root)] == root
+
+
+def read_project(project_dir: Path) -> Project:
+    """Read project.json without touching the guard.
+
+    Without a `footage` key the footage folder is the parent of ``project_dir``, which must be
+    named `.lapse`; any other folder without the key is a `ValueError`.
+    """
+    project_dir = Path(project_dir)
+    data = json.loads((project_dir / PROJECT_FILE).read_text(encoding="utf-8"))
+    footage = None
+    if "footage" not in data:
+        resolved = project_dir.resolve()
+        if _fold(Path(resolved.name)) != _fold(Path(DATA_DIR)):
+            raise ValueError(
+                f"项目文件夹 {project_dir} 的 project.json 没有素材文件夹,且它不是 .lapse"
+            )
+        footage = resolved.parent
+    return from_dict(data, footage)
+
+
 def open_project(project_dir: Path) -> OpenedProject:
     """Read project.json; a missing footage folder is reported, not refused (PRJ-R4)."""
-    text = (Path(project_dir) / PROJECT_FILE).read_text(encoding="utf-8")
-    project = from_dict(json.loads(text))
+    project = read_project(project_dir)
     init([project.footage])
     return OpenedProject(project, footage_missing=not project.footage.is_dir())
 
@@ -112,6 +158,7 @@ def ensure_base(
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
     library = project_dir / "lightcraft-library"
+    make_dir(library, parents=True, exist_ok=True)
     set_autowrite_off(library, project_dir, runner=runner)
     imported = import_frames(library, [first_frame], project_dir, runner=runner).imported
     if not imported:
