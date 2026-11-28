@@ -8,7 +8,7 @@
 |---|---|---|---|
 | 1 | 打开文件夹 | 读 EXIF，测光，生成浏览图，检测乱帧和断档，建议剪辑范围 | 10-sequence |
 | 2 | 关键帧 | 给出建议的关键帧，用户手动增删 | 11-keyframes |
-| 3 | 在 LightCraft 中编辑 | 把关键帧帧在 LightCraft 中打开，用户在里面调色 | 12-lightcraft |
+| 3 | LightCraft 编辑 | 把关键帧帧在 LightCraft 中打开，用户在里面调色 | 12-lightcraft |
 | 4 | 读回并过渡 | 读取关键帧调色，逐帧插值，叠加 level 曝光平滑，写出每帧参数 | 12-lightcraft、13-transition |
 | 5 | 视觉预览 | 用 LightCraft 以低分辨率渲染全序列，测量渲染后的亮度 | 14-visual |
 | 6 | 视觉去闪 | 可选。检测到渲染后跳变时提示；执行按亮度段修正 | 14-visual |
