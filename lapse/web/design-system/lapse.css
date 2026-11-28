@@ -1131,6 +1131,10 @@ body {
   pointer-events: none;
 }
 
+.scope .tick.end {
+  transform: translateX(calc(-100% + 8px));
+}
+
 .scope .seek {
   position: absolute;
   left: 44px;

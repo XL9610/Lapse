@@ -202,7 +202,8 @@
 
   // The log rows (UI-R3, UI-R17): a native scroller with a spacer of rows * 22 px and only the rows
   // near the view in the DOM. It follows the current frame; a scroll the user makes (wheel,
-  // scrollbar, keys) pauses that, a scroll the code made itself (`mine`) does not.
+  // scrollbar, keys) pauses that, a scroll the code made itself does not: only a scroll right
+  // after user input counts, however the layout settles.
   const ROW_HEIGHT = 22;
   const OVERSCAN = 6;
 
@@ -234,20 +235,42 @@
     const rows = table === null ? 0 : table.rows;
     const frame = project === null ? 0 : project.frame;
     const scroller = React.useRef(null);
-    const mine = React.useRef(null);
+    const touched = React.useRef(false);
+    const untouch = React.useRef(null);
     const seen = React.useRef(null);
     const [following, setFollowing] = React.useState(true);
     const [view, setView] = React.useState({ top: 0, height: 0 });
     const row = rows === 0 ? -1 : table.frames.indexOf(frame);
-    // the browser caps scrollTop, so what it kept (not what was asked) is what `mine` expects
+    // user input marks the scrolls that follow as the user's: wheel, keys and touch for a moment,
+    // a press (the scrollbar) until it is released
+    const touch = (hold) => {
+      touched.current = true;
+      clearTimeout(untouch.current);
+      if (!hold) {
+        untouch.current = setTimeout(() => {
+          touched.current = false;
+        }, 400);
+      }
+    };
+    const press = (e) => {
+      if (e.target !== e.currentTarget) {
+        return; // a row, not the scrollbar
+      }
+      touch(true);
+      const done = () => {
+        window.removeEventListener('pointerup', done);
+        window.removeEventListener('pointercancel', done);
+        touch(false);
+      };
+      window.addEventListener('pointerup', done);
+      window.addEventListener('pointercancel', done);
+    };
     const put = (top) => {
       const element = scroller.current;
       if (element === null) {
         return;
       }
-      const before = element.scrollTop;
       element.scrollTop = Math.min(Math.max(top, 0), element.scrollHeight - element.clientHeight);
-      mine.current = element.scrollTop !== before ? element.scrollTop : null;
       setView({ top: element.scrollTop, height: element.clientHeight });
     };
     // keep the current row as near the middle as the list allows (UI-R17)
@@ -282,9 +305,7 @@
     }, [frame, rows, view.height]);
     const onScroll = (e) => {
       const top = e.currentTarget.scrollTop;
-      if (mine.current !== null && Math.abs(top - mine.current) < 1) {
-        mine.current = null;
-      } else {
+      if (touched.current) {
         setFollowing(false);
       }
       setView({ top, height: e.currentTarget.clientHeight });
@@ -323,7 +344,9 @@
           (left) => html`<div class="vline" aria-hidden="true" style=${{ left: left + 'px' }} key=${left}></div>`
         )}
         ${rows === 0 ? html`<div class="nodata">— 没有数据 —</div>` : null}
-        <div class="rows" ref=${scroller} onScroll=${onScroll} data-follow=${following ? 'on' : 'paused'}
+        <div class="rows" ref=${scroller} onScroll=${onScroll} onWheelCapture=${() => touch(false)}
+          onKeyDownCapture=${() => touch(false)} onTouchStartCapture=${() => touch(false)}
+          onPointerDownCapture=${press} data-follow=${following ? 'on' : 'paused'}
           data-rows-rendered=${shown.length} data-rows=${rows}>
           <div class="spacer" style=${{ height: rows * ROW_HEIGHT + 'px' }}>${shown}</div>
         </div>
@@ -571,7 +594,10 @@
     const scope = project === null ? null : project.scope;
     const frames = project === null ? [] : project.table.frames;
     const n = scope === null ? 0 : scope.raw.length;
-    const [hidden, setHidden] = React.useState({});
+    // the hidden items belong to the open folder: another folder (or none) starts all shown
+    const folder = project === null ? '' : project.footage;
+    const [hiding, setHiding] = React.useState({ folder, items: {} });
+    const hidden = hiding.folder === folder ? hiding.items : {};
     const [hover, setHover] = React.useState(null);
     const dragging = React.useRef(false);
     const lastFrame = React.useRef(null);
@@ -599,7 +625,7 @@
     };
     const toggle = (id) => {
       if (project !== null) {
-        setHidden((h) => ({ ...h, [id]: !h[id] }));
+        setHiding({ folder, items: { ...hidden, [id]: !hidden[id] } });
       }
     };
     const press = (e) => {
@@ -650,7 +676,9 @@
     }
     const shown = (id) => !hidden[id];
     const visibleCurves = n === 0 ? [] : CURVES.filter(([id]) => shown(id));
-    const hoverLeft = hover === null ? 0 : at(hover);
+    // the table may have shrunk or gone since the pointer last moved
+    const hovered = hover !== null && hover < n ? hover : null;
+    const hoverLeft = hovered === null ? 0 : at(hovered);
     return html`<${Section} id="scope" label="SCOPE" name="亮度曲线" style=${{ gridColumn: '1 / -1', gridRow: 6 }}>
       <div class="legend">
         ${LEGEND.map(
@@ -696,16 +724,16 @@
             ? scope.over.map((i) => html`<span class="overline" key=${i} data-over=${i}
                 style=${{ left: at(i) + '%' }}></span>`)
             : null}
-          ${hover !== null
+          ${hovered !== null
             ? html`<span class="hoverline" data-hover-line="" style=${{ left: hoverLeft + '%' }}></span>
-                <div class=${hoverLeft > 50 ? 'hovertip flip' : 'hovertip'} data-hover="" data-frame=${frames[hover]}
+                <div class=${hoverLeft > 50 ? 'hovertip flip' : 'hovertip'} data-hover="" data-frame=${frames[hovered]}
                   style=${{ left: hoverLeft + '%' }}>
-                  <span class="hf">${String(frames[hover]).padStart(4, '0')}</span>
-                  <span class="ht" data-hover-time="">${scope.time[hover] === null ? '' : scope.time[hover].slice(11, 19)}</span>
+                  <span class="hf">${String(frames[hovered]).padStart(4, '0')}</span>
+                  <span class="ht" data-hover-time="">${scope.time[hovered] === null ? '' : scope.time[hovered].slice(11, 19)}</span>
                   ${visibleCurves.map(
                     ([id, name, color]) => html`<span class="hv" key=${id} data-hover-curve=${id}>
                       <i style=${{ background: color }}></i>${name}
-                      <b>${scope[id][hover] === null ? '·' : scope[id][hover].toFixed(2)}</b></span>`
+                      <b>${scope[id][hovered] === null ? '·' : scope[id][hovered].toFixed(2)}</b></span>`
                   )}
                 </div>`
             : null}
@@ -722,7 +750,7 @@
             : null}
         </div>
         ${ticks.map(
-          ([i, text]) => html`<span class="tick" key=${i} style=${{ left: 'calc(44px + (100% - 58px) * ' + (n <= 1 ? 0 : i / (n - 1)) + ')' }}>${text}</span>`
+          ([i, text]) => html`<span class=${i === n - 1 ? 'tick end' : 'tick'} key=${i} style=${{ left: 'calc(44px + (100% - 58px) * ' + (n <= 1 ? 0 : i / (n - 1)) + ')' }}>${text}</span>`
         )}
         <div class="seek" data-seek="" onPointerDown=${press} onPointerMove=${move} onPointerUp=${release}
           onPointerCancel=${release} onPointerLeave=${() => setHover(null)}></div>
@@ -744,13 +772,20 @@
     const [param, setParam] = React.useState(0);
     // The frame under the pointer while the scope is dragged, until the state for it arrives.
     const [drag, setDrag] = React.useState(null);
+    const latest = React.useRef(null);
     const layout = useLayout();
     const tip = useTips();
     React.useEffect(() => {
       apply = (next) =>
         ReactDOM.flushSync(() => {
+          latest.current = next;
+          // a released drag ends with the first state that moved the frame, whatever frame it holds
+          setDrag((d) =>
+            d === null || !d.released || next.project === null || next.project.frame !== d.from || next.project.frame === d.frame
+              ? null
+              : d
+          );
           setCurrent(next);
-          setDrag((d) => (d === null || !d.released || next.project === null || next.project.frame === d.frame ? null : d));
         });
       if (pending !== null) {
         apply(pending);
@@ -796,7 +831,8 @@
           <${FrameReadout} state=${view} />
           <${Transport} state=${current} />
           <div class="groove" style=${{ gridRow: 5 }}></div>
-          <${Scope} state=${view} setDrag=${setDrag} />
+          <${Scope} state=${view}
+            setDrag=${(d) => setDrag(d.released ? { ...d, from: latest.current.project.frame } : d)} />
           <${Footer} state=${current} />
         </div>
       </div>

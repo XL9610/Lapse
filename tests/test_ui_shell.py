@@ -769,6 +769,12 @@ SCOPE_INFO = (
     " time: hover.querySelector('[data-hover-time]').textContent },"
     " hoverLine: q('[data-hover-line]') !== null,"
     " follow: q('.log .rows').dataset.follow,"
+    " inView: (() => { const row = q('.lrow[data-current=true]'); if (row === null) return false;"
+    " const a = row.getBoundingClientRect(); const b = q('.log .rows').getBoundingClientRect();"
+    " return a.top >= b.top - 1 && a.bottom <= b.bottom + 1; })(),"
+    " lastTick: (() => { const t = all('.scope .tick'); if (!t.length) return null;"
+    " return { right: t[t.length - 1].getBoundingClientRect().right,"
+    " scopeRight: q('[data-scope]').getBoundingClientRect().right }; })(),"
     " current: (q('.lrow[data-current=true]') || {dataset: {}}).dataset.frame,"
     " legend: all('[data-legend]').map(e => ({ id: e.dataset.legend,"
     " opacity: getComputedStyle(e).opacity })) }; })()"
@@ -945,4 +951,54 @@ def test_scope_with_no_folder_draws_only_the_grid_and_axis_ticks():
     after = scope_info(app, window)
     assert calls == [] and after["hover"] is None
     assert {e["id"]: e["opacity"] for e in after["legend"]}["raw"] == "1"
+    window.close()
+
+
+@pytest.mark.parametrize("frame", [100, SCOPE_COUNT - 1])
+def test_log_follow_is_on_when_the_window_opens_on_a_later_frame(frame):
+    app, window = open_window(scope_state(frame), (1600, 1000))
+    wait(app, 0.6)
+    info = scope_info(app, window)
+    assert info["follow"] == "on" and info["current"] == str(frame) and info["inView"]
+    assert evaluate(app, window, "document.querySelector('[data-back]') === null") is True
+    window.close()
+
+
+def test_scope_last_tick_stays_inside_the_screen():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    tick = scope_info(app, window)["lastTick"]
+    assert tick["right"] <= tick["scopeRight"] - 4
+    window.close()
+
+
+def test_scope_drag_ends_with_the_first_state_even_when_the_frame_is_clamped():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    window.set_frame = lambda n: None
+    x, y = scope_x(info, 120)
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    assert scope_info(app, window)["current"] == "120"
+    push(app, window, scope_state(150))
+    assert scope_info(app, window)["current"] == "150"
+    window.close()
+
+
+def test_scope_hover_clears_when_the_table_shrinks_and_legend_resets_with_the_folder():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    x, y = scope_x(info, 150)
+    pointer(app, window, "hover", x - 3, y)
+    pointer(app, window, "hover", x, y)
+    assert scope_info(app, window)["hover"]["frame"] == 150
+    evaluate(app, window, "document.querySelector('[data-legend=\"raw\"]').click()")
+    push(app, window, scope_state(30, count=100))
+    now = scope_info(app, window)
+    assert now["hover"] is None and now["hoverLine"] is False
+    assert {e["id"]: e["opacity"] for e in now["legend"]}["raw"] == "0.4"
+    push(app, window, state_of(None))
+    assert {e["id"]: e["opacity"] for e in scope_info(app, window)["legend"]}["raw"] == "1"
+    push(app, window, scope_state(30))
+    now = scope_info(app, window)
+    assert "raw" in now["curves"] and {e["id"]: e["opacity"] for e in now["legend"]}["raw"] == "1"
     window.close()
