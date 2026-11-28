@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.workflow import Change, Status
 from lapse.lightcraft import LightCraftConfig
@@ -53,6 +55,10 @@ def test_complete_state_for_several_situations():
     info = build_state(opened, CONFIGURED, name="p", frame_count=100)["project"]
     assert info.pop("table")["rows"] == 0
     assert info.pop("scope")["raw"] == []
+    assert [x["id"] for x in info.pop("sources")] == ["browse", "visual", "deflick"]
+    assert {"monitor", "readout", "play", "rev"} <= info.keys()
+    for part in ("monitor", "readout", "play", "rev"):
+        info.pop(part)
     assert info == {
         "name": "p",
         "parent": "." + os.sep,
@@ -874,3 +880,199 @@ def test_a_step_that_completed_before_and_is_not_done_now_is_unfinished_after_re
     assert (step(state, 5)["state"], step(state, 5)["small"]) == ("未完成", "未完成")
     assert execute(state, 5)[0] == "重跑步骤 5"
     assert step(build_state(opened(1), CONFIGURED), 5)["state"] == "可用"
+
+
+# The monitor, the sources, the readout and the stepping rules (UI-R5, UI-R22, UI-AC8).
+def monitor_table(count: int = 6, first: int = 0):
+    from datetime import datetime
+
+    from lapse.ui_state import TableBase, build_table
+
+    frames = list(range(first, first + count))
+    base = TableBase(
+        frames,
+        [f"DSC{i:04d}.ARW" for i in frames],
+        [datetime(2026, 1, 1, 17, 2, 5 + i) if i != first + 3 else None for i in range(count)],
+        [0.004] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [None] * count,
+        [0.1] * count,
+        [False] * count,
+        [[] for _ in frames],
+        [True] * count,
+    )
+    return build_table(base)
+
+
+def shown(monitor, p=None, frame=2, **kwargs):
+    from lapse.ui_state import MonitorInput
+
+    p = p if p is not None else project(clip_range=(1, 4))
+    state = build_state(
+        p,
+        CONFIGURED,
+        name="p",
+        frame_count=6,
+        frame=frame,
+        table=monitor_table(),
+        monitor=MonitorInput(**monitor),
+        **kwargs,
+    )
+    return state["project"]
+
+
+NONE_BUT_BROWSE = {"browse": True, "visual": False, "deflick": False}
+
+
+def test_each_source_without_its_image_is_unmade_with_a_reason_and_no_other_image():
+    from lapse.ui_state import SOURCE_IDS
+
+    reasons = {}
+    for source in SOURCE_IDS:
+        info = shown({"source": source, "available": dict.fromkeys(SOURCE_IDS, False)})
+        monitor = info["monitor"]
+        assert monitor["image"] is None and monitor["missing"] == "未生成"
+        assert monitor["stale"] is False and monitor["output"] is None and monitor["crop"] is None
+        assert [s["state"] for s in info["sources"]] == ["未生成"] * 3
+        reasons[source] = monitor["reason"]
+    assert reasons["browse"].startswith("浏览图") and "步骤 1" in reasons["browse"]
+    assert reasons["visual"].startswith("视觉预览") and "步骤 5" in reasons["visual"]
+    assert reasons["deflick"] == "视觉去闪还没有执行。"
+    # only the chosen source's image is ever given
+    info = shown(
+        {"source": "visual", "available": NONE_BUT_BROWSE, "image": None},
+        done_through(4, 5),
+    )
+    assert info["monitor"]["image"] is None
+    assert [s["state"] for s in info["sources"]] == ["正常", "未生成", "未生成"]
+    assert [s["current"] for s in info["sources"]] == [False, True, False]
+
+
+def test_a_stale_step_marks_its_source_and_the_monitor_only_with_an_image():
+    p = done_through(4, 5, 6)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # 4, 5, 6 stale
+    everything = {"browse": True, "visual": True, "deflick": True}
+    for source, states in (
+        ("browse", ["正常", "过期", "过期"]),
+        ("visual", ["正常", "过期", "过期"]),
+        ("deflick", ["正常", "过期", "过期"]),
+    ):
+        info = shown(
+            {"source": source, "available": everything, "image": "file:///a.jpg", "size": (30, 20)},
+            p,
+        )
+        assert [s["state"] for s in info["sources"]] == states
+        assert info["monitor"]["stale"] is (source != "browse")
+    p6 = done_through(4, 5, 6)
+    p6.workflow.set_input(Change.DEFLICKER_PARAMS, (0.08, 3, 50.0))  # only step 6 is stale
+    info = shown({"source": "deflick", "available": everything, "image": "x", "size": (3, 2)}, p6)
+    assert [s["state"] for s in info["sources"]] == ["正常", "正常", "过期"]
+    assert info["monitor"]["stale"] is True
+    gone = shown({"source": "visual", "available": {**everything, "visual": False}}, p)
+    assert gone["monitor"]["stale"] is False and gone["sources"][1]["state"] == "未生成"
+
+
+def test_the_deflicker_reason_counts_the_frames_over_the_threshold_only_with_advice():
+    p = done_through(4, 5)
+    scores = {"scores": [0.01, 0.2, 0.01, 0.3, 0.4], "frame_numbers": [1, 2, 3, 4, 5]}
+    got = shown({"source": "deflick", "available": NONE_BUT_BROWSE}, p, **scores)
+    assert got["monitor"]["reason"] == "视觉去闪还没有执行。3 帧超过阈值，建议执行步骤 6。"
+    quiet = {"scores": [0.001] * 5, "frame_numbers": [1, 2, 3, 4, 5]}
+    got = shown({"source": "deflick", "available": NONE_BUT_BROWSE}, p, **quiet)
+    assert got["monitor"]["reason"] == "视觉去闪还没有执行。"
+    assert shown({"source": "deflick", "available": NONE_BUT_BROWSE}, p)["monitor"]["reason"] == (
+        "视觉去闪还没有执行。"
+    )
+    done = shown({"source": "deflick", "available": NONE_BUT_BROWSE}, done_through(4, 5, 6))
+    assert "视觉去闪还没有执行" not in done["monitor"]["reason"]
+
+
+def test_readout_and_monitor_text_come_from_the_table_cells():
+    info = shown({"available": NONE_BUT_BROWSE, "image": "u", "size": (3, 2)}, frame=2)
+    assert info["readout"] == {
+        "clock": "17:02:07",
+        "frame": "帧 0002 / 0004",
+        "frame_value": "0002 / 0004",
+        "exposure": "曝光 1/250 · f/8 · ISO 100",
+        "exposure_value": "1/250 · f/8 · ISO 100",
+    }
+    monitor = info["monitor"]
+    assert monitor["source"] == "浏览图" and monitor["frame"] == "帧 0002"
+    assert (monitor["shutter"], monitor["aperture"], monitor["iso"]) == ("1/250", "f/8", "100")
+    assert monitor["exposure"] == "1/250 · f/8 · ISO 100"
+    assert shown({}, frame=3)["readout"]["clock"] is None  # that frame has no time
+    no_clip = build_state(
+        project(), CONFIGURED, frame=1, frame_count=6, table=monitor_table(first=10)
+    )["project"]
+    assert no_clip["readout"]["frame"] == "帧 0001 / 0015"  # not in the table: no values
+    assert no_clip["readout"]["exposure"] == "曝光 --" and no_clip["readout"]["clock"] is None
+    assert build_state(None, CONFIGURED)["project"] is None
+
+
+def test_output_range_for_landscape_portrait_and_matching_photos():
+    from lapse.ui_state import output_range
+
+    label, crop = output_range((3000, 2000))
+    assert label == "16:9 输出" and crop["x0"] == 0 and crop["x1"] == 1
+    assert crop["y0"] == pytest.approx((1 - (1.5 / (16 / 9))) / 2, abs=1e-4)
+    assert crop["y1"] == pytest.approx(1 - crop["y0"], abs=1e-4)
+    label, crop = output_range((2000, 3000))
+    assert label == "9:16 输出" and crop["y0"] == 0 and crop["y1"] == 1
+    assert crop["x0"] == pytest.approx((1 - (9 / 16) / (2 / 3)) / 2, abs=1e-4)
+    label, crop = output_range((4000, 1500))  # wider than 16:9: the sides go
+    assert label == "16:9 输出" and crop["y0"] == 0 and crop["x0"] > 0
+    assert output_range((1920, 1080)) is None and output_range((1080, 1920)) is None
+    assert output_range(None) is None and output_range((0, 0)) is None
+    info = shown({"image": "u", "size": (3000, 2000)})
+    assert info["monitor"]["output"] == "16:9 输出" and info["monitor"]["crop"]["y0"] > 0
+    assert info["monitor"]["aspect"] == 1.5
+    assert shown({"image": "u", "size": (1920, 1080)})["monitor"]["crop"] is None
+    assert shown({})["monitor"]["output"] is None
+
+
+def test_play_steps_one_frame_per_tick_over_the_clip_range_at_each_rate():
+    from lapse.ui_state import FPS_CHOICES, play_start, play_step
+
+    frames = list(range(100, 140))
+    clip = (105, 130)
+    assert FPS_CHOICES == (24, 25, 30)  # the window ticks every 1000 / fps ms
+    frame = play_start(105, clip, frames)
+    visited = [frame]
+    while True:
+        frame, stopped = play_step(frame, clip, frames)
+        visited.append(frame)
+        if stopped:
+            break
+    assert visited == list(range(105, 131))
+    assert play_step(130, clip, frames) == (130, True)
+    assert play_start(130, clip, frames) == 105  # at the last clip frame: from the first
+    assert play_start(131, clip, frames) == 105
+    assert play_start(102, clip, frames) == 102  # before the clip: from the cursor
+    assert play_step(102, clip, frames)[0] == 103
+    assert play_start(120, None, frames) == 120
+    assert play_start(139, None, frames) == 100 and play_start(5, None, []) is None
+
+
+def test_play_visits_every_cached_frame_with_gaps_in_the_numbers():
+    from lapse.ui_state import play_start, play_step
+
+    frames = [3, 4, 9, 10, 20]
+    frame, seen = play_start(3, (3, 20), frames), [3]
+    while True:
+        frame, stopped = play_step(frame, (3, 20), frames)
+        seen.append(frame)
+        if stopped:
+            break
+    assert seen == frames
+
+
+def test_previous_and_next_clamp_at_the_ends_of_the_cached_frames():
+    from lapse.ui_state import step_frame
+
+    frames = [3, 4, 9, 10, 20]
+    assert [step_frame(f, 1, frames) for f in (3, 4, 10, 20)] == [4, 9, 20, 20]
+    assert [step_frame(f, -1, frames) for f in (3, 4, 10, 20)] == [3, 3, 9, 10]
+    assert step_frame(6, 1, frames) == 9 and step_frame(6, -1, frames) == 4
+    assert step_frame(0, -1, frames) == 3 and step_frame(99, 1, frames) == 20
+    assert step_frame(5, 1, []) == 6

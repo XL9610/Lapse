@@ -50,14 +50,28 @@ one pixel, one image at a time) and `deflick_job` measures the brightness of the
 stored LUT applied (step 6 done and not stale). Both run in the same task as the rendered
 brightness (`colors_fn`, `deflick_fn`), are kept in `Session` and dropped with it, and
 `build_scope` arranges them into `project.scope` once per input change; no footage or RAW decode.
+
+The monitor (UI-R5, UI-R22): `source` (the chosen picture source, `set_source`), `fps` (`set_fps`)
+and `playing` are memory-only like the frame cursor and reset with the folder. `monitor_input`
+finds, for the cursor's frame only, which of the three sources can show it and the chosen one's
+image: 浏览图 and 视觉预览 are files shown by URL (`cache/browse/<stem>.jpg`, `preview/<stem>.jpg`),
+去闪后 is the frame's preview with its stored LUT applied, made in memory and shown as a data URL,
+never written. It is looked up once per (frame, source, task end) and kept, so a state push for the
+same frame reads no file; the frame count and the preview count are read when a project opens or a
+task ends. `play`, `pause`, `toggle_play`, `step` and `tick` drive playback by the stepping rules of
+`lapse.ui_state`; the window's timer calls `tick` every 1000 / fps ms, and a tick that finds play
+stopped, or reaches the clip's last frame, stops it. `set_frame` while playing keeps playing.
 """
 
+import base64
 import copy
 import csv
+import itertools
 import json
 import math
+from bisect import bisect_left
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -73,7 +87,7 @@ from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, mean_log_brightness
 from lapse.core.workflow import Change, Status
-from lapse.deflicker import load_lut
+from lapse.deflicker import load_lut, lut_path
 from lapse.export import FfmpegNotFoundError, find_ffmpeg
 from lapse.guard import init
 from lapse.headless import RunCancelledError, RunOptions, check_options, check_ready, run_headless
@@ -89,14 +103,22 @@ from lapse.recent import save as save_recent
 from lapse.sequence_cache import BROWSE_DIR
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
+    DEFAULT_FPS,
+    FPS_CHOICES,
     HEADLESS_STEPS,
+    SOURCE_IDS,
     STEP_NAMES,
+    MonitorInput,
     TableBase,
     build_scope,
     build_state,
     build_table,
+    play_start,
+    play_step,
+    step_frame,
 )
 
+_REVISIONS = itertools.count(1)
 OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
 LIGHTCRAFT_STEPS = (3, 4, 5)
@@ -220,6 +242,28 @@ def deflick_job(project_dir: Path, files: list[str], positions: list[int]) -> li
         except (OSError, ValueError):
             values.append(math.nan)
     return values
+
+
+def _previews(folder: Path) -> list[Path]:
+    return list(folder.glob("*.jpg"))
+
+
+def _file_image(path: Path) -> tuple[str, tuple[int, int]]:
+    """A picture file's URL (the modification time keeps a re-made file from showing stale) and
+    its pixel size."""
+    with Image.open(fp=path) as image:
+        size = image.size
+    return f"{path.as_uri()}?v={path.stat().st_mtime_ns}", size
+
+
+def _deflicked(preview: Path, folder: Path, frame: int) -> tuple[str, tuple[int, int]]:
+    """The preview with its stored LUT applied (as `deflick_job` does), made in memory only."""
+    with Image.open(fp=preview) as image:
+        rgb = np.asarray(image.convert("RGB"), np.uint8)
+    result = Image.fromarray(apply_lut(rgb, load_lut(folder, frame)))
+    # the encoder's own output is a whole JPEG stream; no file or stream is written
+    text = base64.b64encode(result.tobytes("jpeg", "RGB", 92)).decode("ascii")
+    return "data:image/jpeg;base64," + text, result.size
 
 
 def _csv_rows(path: Path) -> list[dict[str, str]] | None:
@@ -374,6 +418,12 @@ class Session:
         self.project_dir: Path | None = None
         self.notice: str | None = None
         self.frame = 0
+        self.source = "browse"
+        self.fps = DEFAULT_FPS
+        self.playing = False
+        self._rev = 0
+        self._counts: dict[Path, tuple[int, int]] = {}
+        self._shown: tuple[tuple, MonitorInput] | None = None
 
     def open_dir(self, project_dir: Path | str) -> bool:
         """Lock and open ``project_dir``; on failure set the notice and change nothing else."""
@@ -556,10 +606,12 @@ class Session:
             lock.release(self.project_dir)
         self.project = self.project_dir = None
         self.frame = 0
+        self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
+        self._counts, self._shown = {}, None
 
     def _reload_table(self) -> None:
         """Read the table rows again; the one place a state's table reads files."""
-        self._table = None
+        self._table = self._shown = None
         if self.project is None or self.project_dir is None:
             self._base = None
         else:
@@ -719,10 +771,23 @@ class Session:
     def dismiss(self) -> None:
         self.notice = None
 
+    def _count(self, folder: Path, files: Callable[[Path], list[Path]]) -> int | None:
+        """The files of ``folder``. While playing, the folder is listed again only when its
+        modification time changed, so the state push of a tick scans no folder."""
+        try:
+            stamp = folder.stat().st_mtime_ns
+        except OSError:
+            self._counts.pop(folder, None)
+            return None
+        known = self._counts.get(folder)
+        if known is None or known[0] != stamp or not self.playing:
+            known = self._counts[folder] = (stamp, len(files(folder)))
+        return known[1]
+
     def _frame_count(self) -> int | None:
-        if self.project is not None and self.project.footage.is_dir():
-            return len(list_arw(self.project.footage))
-        return None
+        if self.project is None:
+            return None
+        return self._count(self.project.footage, list_arw)
 
     def set_frame(self, frame: int) -> bool:
         """UI-R18: the timeline cursor, clamped to 0 .. frame_count - 1; kept in memory only."""
@@ -735,11 +800,123 @@ class Session:
             self.on_change()
         return True
 
+    def set_source(self, source: Any) -> bool:
+        """UI-R5: choose the picture source; an unknown id or a non-string changes nothing."""
+        if self.project is None or not isinstance(source, str) or source not in SOURCE_IDS:
+            return False
+        self.source = source
+        if self.on_change is not None:
+            self.on_change()
+        return True
+
+    def set_fps(self, fps: Any) -> bool:
+        """UI-R22: the preview rate, 24, 25 or 30; anything else changes nothing."""
+        valid = isinstance(fps, int) and not isinstance(fps, bool) and fps in FPS_CHOICES
+        if self.project is None or not valid:
+            return False
+        self.fps = fps
+        if self.on_change is not None:
+            self.on_change()
+        return True
+
+    def _frames(self) -> list[int]:
+        return [] if self._base is None else self._base.frames
+
+    def _clip(self) -> tuple[int, int] | None:
+        return None if self.project is None else self.project.clip_range
+
+    def play(self) -> bool:
+        """Start playing from the cursor, or from the clip's first frame at the clip's end."""
+        start = play_start(self.frame, self._clip(), self._frames())
+        if self.project is None or start is None:
+            return False
+        self.frame, self.playing = start, True
+        if self.on_change is not None:
+            self.on_change()
+        return True
+
+    def pause(self) -> None:
+        if self.playing:
+            self.playing = False
+            if self.on_change is not None:
+                self.on_change()
+
+    def toggle_play(self) -> bool:
+        if self.playing:
+            self.pause()
+            return True
+        return self.play()
+
+    def step(self, delta: Any) -> bool:
+        """The previous (-1) or next (+1) cached frame; playing goes on from there."""
+        if delta not in (-1, 1) or isinstance(delta, bool):
+            return False
+        return self.set_frame(step_frame(self.frame, delta, self._frames()))
+
+    def tick(self) -> bool:
+        """One playback tick: the cursor moves to the next frame, play stops at the clip's last.
+        Returns whether it is still playing."""
+        if not self.playing:
+            return False
+        if self.project is None:
+            self.playing = False
+            return False
+        self.frame, stopped = play_step(self.frame, self._clip(), self._frames())
+        self.playing = not stopped
+        if self.on_change is not None:
+            self.on_change()
+        return self.playing
+
+    def monitor_input(self) -> MonitorInput:
+        """The sources and the chosen image for the cursor's frame, found once and kept."""
+        workflow = None if self.project is None else self.project.workflow
+        key = (
+            self.frame,
+            self.source,
+            None if workflow is None else (workflow.status(5), workflow.status(6)),
+        )
+        if self._shown is None or self._shown[0] != key:
+            self._shown = (key, self._find_image())
+        return replace(self._shown[1], playing=self.playing, fps=self.fps)
+
+    def _find_image(self) -> MonitorInput:
+        none = MonitorInput(self.source, {}, None, None)
+        base, project, project_dir = self._base, self.project, self.project_dir
+        if base is None or project is None or project_dir is None:
+            return none
+        at = bisect_left(base.frames, self.frame)
+        if at >= len(base.frames) or base.frames[at] != self.frame:
+            return none
+        stem = Path(base.files[at]).stem
+        workflow = project.workflow
+        files = {
+            "browse": project_dir / BROWSE_DIR / f"{stem}.jpg",
+            "visual": project_dir / "preview" / f"{stem}.jpg",
+        }
+        lut = lut_path(project_dir / "deflicker", self.frame)
+        available = {
+            "browse": files["browse"].is_file(),
+            "visual": workflow.status(5) is Status.DONE and files["visual"].is_file(),
+            "deflick": workflow.status(6) is Status.DONE
+            and files["visual"].is_file()
+            and lut.is_file(),
+        }
+        image, size = None, None
+        if available.get(self.source):
+            try:
+                if self.source == "deflick":
+                    image, size = _deflicked(files["visual"], project_dir / "deflicker", self.frame)
+                else:
+                    image, size = _file_image(files[self.source])
+            except (OSError, ValueError):
+                available[self.source] = False
+        return MonitorInput(self.source, available, image, size)
+
     def state(self, lightcraft: LightCraftConfig) -> dict:
         frame_count = self._frame_count()
         previews = None
         if self.project_dir is not None:
-            previews = len(list((self.project_dir / "preview").glob("*.jpg")))
+            previews = self._count(self.project_dir / "preview", _previews) or 0
         running = () if self.running is None else (self.running,)
         progress = (
             {} if self.running is None or self.percent is None else {self.running: self.percent}
@@ -763,12 +940,15 @@ class Session:
             scope=self._scope_state(table),
             lightcraft_version=EXPECTED_VERSION if lightcraft.configured else None,
             ffmpeg=_ffmpeg_found(),
+            monitor=self.monitor_input(),
+            rev=self._rev,
         )
 
     def _table_state(self) -> dict[str, Any]:
         """The cached table; built again only after `_table` was dropped by an input change."""
         if self._table is None:
             self._scope = None
+            self._rev = next(_REVISIONS)
             threshold = 0.0 if self.project is None else self.project.deflicker.threshold
             self._table = build_table(
                 self._base, self.rendered, self.scores, self.frame_numbers, threshold

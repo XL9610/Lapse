@@ -559,6 +559,110 @@ body {
   box-shadow: inset 0 0 0 1px #000000;
 }
 
+.glass-screen {
+  container-type: size;
+}
+
+/* the photo, whole and never stretched: a box of the photo's own ratio (--a) as large as fits */
+.photo {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100cqw, calc(100cqh * var(--a)));
+  height: min(100cqh, calc(100cqw / var(--a)));
+}
+
+.photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.photo .crop {
+  position: absolute;
+  background: rgba(255, 184, 77, 0.75);
+}
+
+.photo .crop.h {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+.photo .crop.v {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.photo .croplbl {
+  position: absolute;
+  font-size: 10px;
+  color: #ffb84d;
+  letter-spacing: 0.06em;
+}
+
+.glass-screen .mon {
+  position: absolute;
+  left: 10px;
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.04em;
+}
+
+.glass-screen .mon.tl {
+  top: 10px;
+  display: flex;
+  gap: 6px;
+}
+
+.glass-screen .mon.bl {
+  bottom: 10px;
+  color: #b9f0c9;
+}
+
+.glass-screen .badge {
+  padding: 3px 7px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #d8ffe4;
+}
+
+.glass-screen .badge.warn {
+  color: #ffb84d;
+}
+
+.nosignal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.nosignal .tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.4em;
+  color: var(--data-dim);
+}
+
+.nosignal .title {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--data-bright);
+}
+
+.nosignal .hint {
+  max-width: 360px;
+  font-size: 13px;
+  color: var(--data-mid);
+}
+
 .glass-screen .gridlines {
   position: absolute;
   inset: 0;
@@ -831,6 +935,10 @@ body {
   gap: 6px;
 }
 
+.clock[data-live="true"] {
+  color: #c9f7d6;
+}
+
 .clock .colon {
   font-family: var(--mono);
   font-size: 30px;
@@ -909,6 +1017,12 @@ body {
 .source .ssub {
   font-size: 9px;
   opacity: 0.55;
+}
+
+.source .ssub[data-amber="true"] {
+  color: #b25600;
+  font-weight: 600;
+  opacity: 1;
 }
 
 .source .lamp {

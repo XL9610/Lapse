@@ -18,7 +18,8 @@ writes the full-clip 整帧 / 参考区域 side-by-side video to `comparison/seq
 Close the project in the Lapse UI first: the recipe runs steps 4 and 5 on it.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
-UI-AC11, UI-AC16, UI-AC15 and UI-R13 open the control panel and write PNGs of it into a temp folder.
+UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
+temp folder.
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -782,15 +783,41 @@ def ui_ac16() -> Path:
 RECIPES["UI-AC16"] = ui_ac16
 
 
-def ui_ac15() -> Path:
-    """Open the working shell with a sample curve screen (curve part of UI-AC15) and save a PNG.
+def _sample_photo(folder: Path, name: str, size: tuple[int, int], shade: int) -> Path:
+    """A sample picture (a gradient of a given brightness) for the monitor."""
+    from PIL import Image
 
-    Dragging and hovering the scope is done by hand: `uv run lapse ui <project folder>`."""
+    width, height = size
+    image = Image.new("RGB", size)
+    image.putdata(
+        [
+            (min(255, shade + 60 * x // width), shade // 2 + 80 * y // height, 90)
+            for y in range(height)
+            for x in range(width)
+        ]
+    )
+    path = folder / f"{name}.jpg"
+    image.save(str(path), quality=92)
+    return path
+
+
+def _sample_state(
+    frame: int,
+    *,
+    image: Path | None,
+    size: tuple[int, int] | None = None,
+    source: str = "browse",
+    available: dict[str, bool] | None = None,
+    playing: bool = False,
+    stale: bool = False,
+) -> dict:
+    """The working shell over 400 sample frames, with the monitor showing `image`."""
     from datetime import datetime, timedelta
 
     from lapse.core.project import Project
+    from lapse.core.workflow import Change
     from lapse.lightcraft import LightCraftConfig
-    from lapse.ui_state import TableBase, build_scope, build_state, build_table
+    from lapse.ui_state import MonitorInput, TableBase, build_scope, build_state, build_table
 
     count = 400
     base = TableBase(
@@ -807,27 +834,68 @@ def ui_ac15() -> Path:
         [20 <= i <= 379 for i in range(count)],
     )
     project = Project(footage=Path("sample"), clip_range=(20, 379))
-    project.workflow.complete(1)
+    for step in (1, 4, 5):
+        project.workflow.complete(step)
+    if stale:
+        project.workflow.set_input(Change.KEYFRAMES, ["sample.ARW"])
     rendered = {i: base.lum[i] + 0.1 for i in range(count)}
     colors = [(60 + i % 190, 90, 120 + i % 100) for i in range(count)]
     table = build_table(base, rendered, [0.01] * count, list(range(count)), 0.005)
     config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
-    state = build_state(
+    shown = {"browse": True, "visual": True, "deflick": False} if available is None else available
+    monitor = MonitorInput(
+        source, shown, None if image is None else image.as_uri(), size, playing=playing
+    )
+    return build_state(
         project,
         config,
         name="sample",
         frame_count=count,
-        frame=200,
+        frame=frame,
         keyframe_frames=[0, 150, 399],
         table=table,
         scope=build_scope(project, base, [], rendered, None, colors),
         lightcraft_version="0.21.1",
         ffmpeg=True,
+        monitor=monitor,
     )
+
+
+def ui_ac15() -> Path:
+    """Open the working shell with a sample curve screen and a monitor showing a sample photo, its
+    source keys and the frame readout (UI-AC15), and save a PNG.
+
+    Dragging and hovering the scope is done by hand: `uv run lapse ui <project folder>`."""
+    folder = Path(tempfile.mkdtemp(prefix="lapse-ui-ac15-photos-"))
+    size = (1500, 1000)
+    photo = _sample_photo(folder, "sample", size, 120)
+    state = _sample_state(200, image=photo, size=size)
     return _grab_shell("lapse-ui-ac15-", [("scope", (1600, 1000), state)])
 
 
 RECIPES["UI-AC15"] = ui_ac15
+
+
+def ui_ac2() -> Path:
+    """Show the shell at three cursor frames, a landscape and a portrait photo and a stale source,
+    and save a PNG of each. Monitor, log row, curve playhead, frame readout and status line must
+    all show the same frame in every PNG (UI-AC2). Playing and stepping by hand:
+    `uv run lapse ui <project folder>`, then Space and the arrow keys."""
+    folder = Path(tempfile.mkdtemp(prefix="lapse-ui-ac2-photos-"))
+    landscape, portrait = (1500, 1000), (1000, 1500)
+    jobs = []
+    for frame, size, source, stale in (
+        (40, landscape, "browse", False),
+        (200, portrait, "visual", False),
+        (360, landscape, "visual", True),
+    ):
+        photo = _sample_photo(folder, f"frame-{frame}", size, 40 + frame // 2)
+        state = _sample_state(frame, image=photo, size=size, source=source, stale=stale)
+        jobs.append((f"frame-{frame}-{source}", (1600, 1000), state))
+    return _grab_shell("lapse-ui-ac2-", jobs)
+
+
+RECIPES["UI-AC2"] = ui_ac2
 
 
 def ui_r13() -> Path:

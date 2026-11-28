@@ -1,10 +1,12 @@
 // The control panel (UI-R1, UI-R1a): one React state value, the whole JSON state from Python.
 // Python calls window.lapse.setState(<JSON text>) after every change; nothing is computed here
-// except the panel scale (UI-R16) and which parameter the - / + keys change (UI-R1).
+// except the panel scale (UI-R16), which parameter the - / + keys change (UI-R1) and the dragged
+// frame of the scope (UI-R18).
 (function () {
   const html = htm.bind(React.createElement);
   let apply = null;
   let pending = null;
+  let shown = null;
 
   let bridge = null;
   const call = (name, ...args) => {
@@ -267,7 +269,8 @@
     };
     // scroll keys go to the scroller the user last clicked without focusing it, so listen on the window
     React.useEffect(() => {
-      const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+      // Space and ArrowLeft/Right belong to the transport (App), not to the log
+      const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
       const onKey = (e) => {
         // typed on a control (Space presses a focused button) a key does not scroll the log
         const control = e.target.closest ? e.target.closest('button, input, select, textarea, [contenteditable]') : null;
@@ -384,26 +387,60 @@
     <//>`;
   }
 
-  // The three source keys sit at the right of the monitor's label row (UI-R5); not wired yet.
+  // The three source keys sit at the right of the monitor's label row (UI-R5): the chosen one is
+  // pressed with a green lamp, the small text is the source's state when it is not 正常.
   function Sources({ state }) {
+    const project = state.project;
     return html`<div class="sources" role="radiogroup" aria-label="画面来源">
-      ${SOURCES.map(
-        ([id, text]) => html`<button class="key off source" key=${id} data-source=${id}
-          aria-disabled="true" data-tip=${state.tips.sources[id]}>
-          <${Lamp} color="off" /><span class="sname">${text}</span>
-          <span class="ssub mono"></span>
-        </button>`
-      )}
+      ${SOURCES.map(([id, text], i) => {
+        const source = project === null ? null : project.sources[i];
+        const current = source !== null && source.current;
+        const sub = source === null || source.state === '正常' ? '' : source.state;
+        return html`<button class=${'key source' + (current ? ' on' : '') + (source === null ? ' off' : '')}
+          key=${id} data-source=${id} role="radio" aria-checked=${current ? 'true' : 'false'}
+          aria-disabled=${source === null ? 'true' : 'false'} data-state=${source === null ? '' : source.state}
+          data-tip=${state.tips.sources[id]} onClick=${() => source !== null && call('set_source', id)}>
+          <${Lamp} color=${current ? 'green' : 'off'} /><span class="sname">${text}</span>
+          <span class="ssub mono" data-amber=${sub === '过期' ? 'true' : 'false'}>${sub}</span>
+        </button>`;
+      })}
     </div>`;
   }
 
+  // The photo whole inside the black screen, its box has the photo's own ratio (UI-R5); the output
+  // range is two amber lines over it and its label (EXP-R4).
+  function Photo({ monitor }) {
+    const crop = monitor.crop;
+    const sides = crop !== null && crop.x0 > 0;
+    const pct = (v) => v * 100 + '%';
+    return html`<div class="photo" data-photo="" style=${{ '--a': monitor.aspect }}>
+        <img src=${monitor.image} alt="当前帧" data-image="" />
+        ${crop === null
+          ? null
+          : sides
+            ? html`<div class="crop v" data-crop="x0" style=${{ left: pct(crop.x0) }}></div>
+                <div class="crop v" data-crop="x1" style=${{ left: pct(crop.x1) }}></div>
+                <span class="croplbl mono" data-output="" style=${{ right: 'calc(' + pct(1 - crop.x1) + ' + 8px)', top: '6px' }}>${monitor.output}</span>`
+            : html`<div class="crop h" data-crop="y0" style=${{ top: pct(crop.y0) }}></div>
+                <div class="crop h" data-crop="y1" style=${{ top: pct(crop.y1) }}></div>
+                <span class="croplbl mono" data-output="" style=${{ right: '8px', top: 'calc(' + pct(crop.y0) + ' + 6px)' }}>${monitor.output}</span>`}
+      </div>
+      <div class="mon tl mono" data-overlay="tl">
+        <span class="badge" data-tag="">${monitor.source} · ${monitor.frame}</span>
+        ${monitor.stale ? html`<span class="badge warn" data-stale="">过期 · 需要重跑</span>` : null}
+      </div>
+      <div class="mon bl mono badge" data-overlay="bl">${monitor.exposure}</div>`;
+  }
+
   function Monitor({ state }) {
-    const standby = state.project === null;
+    const project = state.project;
+    const standby = project === null;
+    const monitor = standby ? null : project.monitor;
     return html`<${Section} id="monitor" label="MONITOR" name="监视器"
       style=${{ gridColumn: '5 / -1', gridRow: 2 }}>
       <${Sources} state=${state} />
       <div class="monitor">
-        <div class="glass-screen">
+        <div class="glass-screen" data-screen="">
           ${standby
             ? html`<div class="gridlines"></div>
                 <div class="standby">
@@ -411,7 +448,13 @@
                   <span class="title">在左边选一个文件夹</span>
                   <span class="hint">右边带数字的文件夹里有照片，点一下就载入</span>
                 </div>`
-            : null}
+            : monitor.image === null
+              ? html`<div class="nosignal" data-missing="">
+                  <span class="tag">NO SIGNAL</span>
+                  <span class="title">${monitor.missing}</span>
+                  <span class="hint" data-reason="">${monitor.reason}</span>
+                </div>`
+              : html`<${Photo} monitor=${monitor} />`}
           ${state.notice === null
             ? null
             : html`<div class="notice" role="alert">
@@ -508,37 +551,55 @@
 
   function FrameReadout({ state }) {
     const project = state.project;
+    const readout = project === null ? null : project.readout;
+    const clock = readout !== null && readout.clock !== null ? readout.clock : '00:00:00';
+    const [hh, mm, ss] = clock.split(':');
     return html`<${Section} id="frame" label="FRAME" name="当前帧" style=${{ gridColumn: 5, gridRow: 4 }}>
       <div class="scr frame">
-        <span class="clock" data-clock="">00<span class="colon">:</span>00<span class="colon">:</span>00</span>
+        <span class="clock" data-clock="" data-live=${readout !== null && readout.clock !== null ? 'true' : 'false'}>${hh}<span class="colon">:</span>${mm}<span class="colon">:</span>${ss}</span>
         <div class="readout">
-          <span class="k">帧</span><span class="v">${project === null ? '----' : String(project.frame).padStart(4, '0')}</span>
-          <span class="k">曝光</span><span class="v">--</span>
+          <span class="k">帧</span><span class="v" data-readout="frame">${readout === null ? '----' : readout.frame_value}</span>
+          <span class="k">曝光</span><span class="v" data-readout="exposure">${readout === null ? '--' : readout.exposure_value}</span>
         </div>
       </div>
     <//>`;
   }
 
+  // With a folder open previous, next, play and the rates work; the two keyframe keys stay
+  // disabled (their ticket is separate).
   function Transport({ state }) {
     const tips = state.tips.transport;
-    const key = (id, tip, cls, content) => html`<button class=${'key off ' + cls} data-transport=${id}
-      aria-disabled="true" data-tip=${tip}>${content}</button>`;
+    const project = state.project;
+    const play = project === null ? null : project.play;
+    const open = project !== null;
+    const key = (id, tip, cls, content, enabled, pressed, onClick) => html`<button
+      class=${'key ' + (enabled ? '' : 'off ') + cls + (pressed ? ' on' : '')} data-transport=${id}
+      aria-disabled=${enabled ? 'false' : 'true'} aria-pressed=${pressed ? 'true' : 'false'} data-tip=${tip}
+      onClick=${() => enabled && onClick()}>${content}</button>`;
     const arrow = (path) => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none"
       stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
       aria-hidden="true"><path d=${path}></path></svg>`;
+    const playing = open && play.playing;
     return html`<${Section} id="transport" label="TRANSPORT" name="播放" style=${{ gridColumn: 7, gridRow: 4 }}>
       <div class="transport">
-        ${key('previous', tips.previous, '', arrow('M10 3.5 5.5 8 10 12.5'))}
-        ${key('play', tips.play, 'wide', html`<svg width="14" height="14" viewBox="0 0 16 16"
-          fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>播放`)}
-        ${key('next', tips.next, '', arrow('M6 3.5 10.5 8 6 12.5'))}
-        ${[24, 25, 30].map((n) => key('fps-' + n, tips.speed, 'fps', n))}
+        ${key('previous', tips.previous, '', arrow('M10 3.5 5.5 8 10 12.5'), open, false, () => call('step_frame', -1))}
+        ${key('play', tips.play, 'wide', playing
+          ? html`<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect
+              x="3.5" y="3" width="3" height="10" rx="0.6"></rect><rect x="9.5" y="3" width="3" height="10"
+              rx="0.6"></rect></svg>暂停`
+          : html`<svg width="14" height="14" viewBox="0 0 16 16"
+              fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>播放`,
+          open, playing, () => call('toggle_play'))}
+        ${key('next', tips.next, '', arrow('M6 3.5 10.5 8 6 12.5'), open, false, () => call('step_frame', 1))}
+        ${[24, 25, 30].map((n) =>
+          key('fps-' + n, tips.speed, 'fps', n, open, open && play.fps === n, () => call('set_fps', n))
+        )}
         <span class="lbl">fps</span>
         ${key('add_key', tips.add_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
-          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>加关键帧`)}
+          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>加关键帧`, false, false, null)}
         ${key('remove_key', tips.remove_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
           aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor"
-          stroke-width="1"></path></svg>移除`)}
+          stroke-width="1"></path></svg>移除`, false, false, null)}
       </div>
     <//>`;
   }
@@ -792,6 +853,34 @@
     const [drag, setDrag] = React.useState(null);
     const layout = useLayout();
     const tip = useTips();
+    const latest = React.useRef(null);
+    latest.current = current;
+    // Space plays or pauses, ArrowLeft/Right step one frame; not in a text control, not with
+    // Ctrl/Alt/Meta, and Space on a button presses that button. A held Space toggles only once.
+    React.useEffect(() => {
+      const onKey = (e) => {
+        const target = e.target;
+        const typing = target.closest ? target.closest('input, textarea, select, [contenteditable]') : null;
+        const shown = latest.current;
+        if (shown === null || shown.project === null || typing !== null || e.ctrlKey || e.altKey || e.metaKey) {
+          return;
+        }
+        if (e.key === ' ') {
+          if (target.closest && target.closest('button') !== null) {
+            return;
+          }
+          e.preventDefault();
+          if (!e.repeat) {
+            call('toggle_play');
+          }
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          call('step_frame', e.key === 'ArrowLeft' ? -1 : 1);
+        }
+      };
+      window.addEventListener('keydown', onKey, true);
+      return () => window.removeEventListener('keydown', onKey, true);
+    }, []);
     React.useEffect(() => {
       apply = (next) =>
         ReactDOM.flushSync(() => {
@@ -860,6 +949,15 @@
   window.lapse = {
     setState(text) {
       const next = typeof text === 'string' ? JSON.parse(text) : text;
+      // the table and the scope are the same objects while their revision is (the cursor moves
+      // without them changing), so the curves are not drawn again for every frame of a playback
+      const old = shown;
+      if (old !== null && old.project !== null && next.project !== null && next.project.rev !== 0
+          && old.project.rev === next.project.rev) {
+        next.project.table = old.project.table;
+        next.project.scope = old.project.scope;
+      }
+      shown = next;
       if (apply === null) {
         pending = next;
       } else {
