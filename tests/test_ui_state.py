@@ -1,12 +1,14 @@
 """UI-AC9: the Qt-free UI state and the front-end files (UI-R1, UI-R1a, UI-R2, UI-R7)."""
 
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from lapse.core.project import Project
+from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.workflow import Change, Status
 from lapse.lightcraft import LightCraftConfig
 from lapse.lock import refusal_message
@@ -51,6 +53,7 @@ def test_complete_state_for_several_situations():
     info = build_state(opened, CONFIGURED, name="p", frame_count=100)["project"]
     assert info == {
         "name": "p",
+        "parent": "." + os.sep,
         "footage": "footage",
         "frame_count": 100,
         "clip_range": [3, 90],
@@ -80,14 +83,6 @@ def test_no_project_states():
         "可用",
         "可用",
     ]
-
-
-def test_recent_is_capped_at_eight_newest_first():
-    paths = [f"/p/project{n}" for n in range(12)]
-    entries = build_state(None, CONFIGURED, recent=paths)["recent"]
-    assert [e["path"] for e in entries] == paths[:8]
-    assert [e["name"] for e in entries] == [f"project{n}" for n in range(8)]
-    assert build_state(None, CONFIGURED)["recent"] == []
 
 
 def test_notice_is_the_refusal_message_or_none():
@@ -247,8 +242,11 @@ def test_no_network_references_and_no_banned_words():
     paths = list(own_files())
     assert {p.name for p in paths} >= {"index.html", "app.js", "lapse.css"}
     for path in paths:
+        if path.suffix not in (".html", ".js", ".css"):
+            continue
         text = path.read_text(encoding="utf-8")
-        assert not re.search(r"https?://", text), path
+        if path.suffix in (".html", ".js", ".css"):
+            assert not re.search(r"https?://|[\"'(=]\s*//", text), path
         assert not any(word in text for word in BANNED), path
     for path in (WEB / "vendor").glob("*.js"):
         assert not any(word in path.read_text(encoding="utf-8") for word in BANNED), path
@@ -269,6 +267,7 @@ def test_every_step_has_a_two_line_tip_with_its_state_word():
     p = project()
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     p.workflow.complete(4)
+    p.workflow.complete(5)
     p.workflow.set_input(Change.KEYFRAMES, ["b"])
     p.workflow.complete(1)
     p.workflow.mark_not_needed(6)
@@ -281,22 +280,23 @@ def test_every_step_has_a_two_line_tip_with_its_state_word():
         for step in state["steps"]:
             lines = step["tip"].split("\n")
             assert len(lines) == 2 and all(lines)
-            if state["project"] is None and step["step"] == 7:
-                assert lines[1] == "不可用：先打开一个项目"
+            if step["blocked"] is not None or state["project"] is None:
+                assert "还不能做" in lines[1]
                 continue
             assert step["state"] in lines[1] or (step["state"] == "可用" and "可以运行" in lines[1])
             seen.add(step["state"])
-    assert seen == set(STATES)
+    assert seen == set(STATES) - {"未完成"}
 
 
 def test_tip_second_line_has_detail_percent_and_missing_variables():
     p = project()
+    p.workflow.complete(1)
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     p.workflow.complete(4)
     p.workflow.set_input(Change.KEYFRAMES, ["b"])
     steps = build_state(p, CONFIGURED)["steps"]
     assert steps[3]["tip"].split("\n")[1] == "过期 · 关键帧有改动"
-    steps = build_state(None, UNCONFIGURED)["steps"]
+    steps = build_state(p, UNCONFIGURED)["steps"]
     for step in steps[2:5]:
         second = step["tip"].split("\n")[1]
         assert "LAPSE_LIGHTCRAFT_CLI" in second and "LAPSE_LIGHTCRAFT_APP" in second
@@ -324,131 +324,15 @@ def test_fixed_tips_are_complete_and_free_of_banned_words():
     assert state_json(build_state(None, CONFIGURED)) == state_json(build_state(None, CONFIGURED))
 
 
-def test_front_end_has_no_native_title_on_steps():
-    js = (WEB / "app.js").read_text(encoding="utf-8")
-    assert "title=${title}" not in js
-    step = js.split("function Step")[1].split("function App")[0]
-    assert not re.search(r"^\s*title\s*[,:]", step, re.MULTILINE)
-    assert js.count("createElement('div')") == 1
-
-
 def test_step_seven_tip_uses_the_design_wording_and_says_why_it_is_unavailable():
-    assert build_state(project(), CONFIGURED)["steps"][6]["tip"] == (
+    opened = project()
+    opened.workflow.complete(1)
+    assert build_state(opened, CONFIGURED)["steps"][6]["tip"] == (
         "第 7 步：渲染导出。打开导出对话框\n可以运行"
     )
     assert build_state(None, CONFIGURED)["steps"][6]["tip"] == (
-        "第 7 步：渲染导出。打开导出对话框\n不可用：先打开一个项目"
+        "第 7 步：渲染导出。打开导出对话框\n还不能做：需要先完成步骤 1 打开文件夹"
     )
-
-
-def card(state, step):
-    return state["steps"][step - 1].get("card")
-
-
-def with_state(word: str) -> dict:
-    """A state whose steps 1, 3, 4, 5, 6 are all in `word` (2 and 7 follow their own rules)."""
-    p = project()
-    config = CONFIGURED
-    running: set[int] = set()
-    if word == "运行中":
-        running = {1, 3, 4, 5, 6}
-    elif word == "未配置":
-        config = UNCONFIGURED
-    elif word in ("已完成", "过期"):
-        for step in range(1, 7):
-            p.workflow.complete(step)
-        if word == "过期":
-            p.workflow.set_input(Change.KEYFRAMES, ["a"])
-    elif word == "不需要":
-        for step in range(1, 7):
-            p.workflow.mark_not_needed(step)
-    return build_state(p, config, running, name="p", frame_count=10)
-
-
-def test_card_button_follows_the_step_state():
-    labels = {"可用": "运行", "运行中": "取消", "已完成": "重跑", "过期": "重跑", "不需要": "运行"}
-    for word, label in labels.items():
-        state = with_state(word)
-        for step in (1, 3, 4, 5, 6):
-            if (word == "可用" and step != 1) or (word == "过期" and step in (5, 6)):
-                continue  # blocked by an earlier step, see the blocker tests
-            got = card(state, step)["button"]
-            if step == 3 and word != "运行中":
-                assert got["label"] == "在 LightCraft 中打开" and got["action"] == "run"
-            else:
-                assert got["label"] == label
-            assert got["action"] == ("cancel" if word == "运行中" else "run")
-            outline = word in ("不需要", "运行中")
-            assert got["style"] == ("outline" if outline else "filled")
-
-
-def test_unconfigured_cards_list_the_variables_and_have_no_button():
-    state = with_state("未配置")
-    for step in (3, 4, 5):
-        got = card(state, step)
-        assert got["button"] is None
-        assert got["missing"] == ["LAPSE_LIGHTCRAFT_CLI", "LAPSE_LIGHTCRAFT_APP"]
-        assert got["status"] == "未配置 · LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP"
-    assert card(state, 1)["missing"] == [] and card(state, 1)["button"] is not None
-    assert card(state, 6)["missing"] == []
-
-
-def test_step_two_has_no_button_and_step_seven_no_card():
-    for word in STATES:
-        state = with_state(word)
-        assert card(state, 2)["button"] is None
-        assert card(state, 2)["missing"] == []
-        assert "card" not in state["steps"][6]
-
-
-def test_stale_card_shows_every_reason_and_no_banned_word():
-    p = project()
-    for step in range(1, 7):
-        p.workflow.complete(step)
-    p.workflow.set_input(Change.KEYFRAMES, ["a"])
-    p.workflow.set_input(Change.LEVEL, (True, 50.0))
-    state = build_state(p, CONFIGURED)
-    assert card(state, 4)["status"] == "过期 · 关键帧有改动、亮度平滑设置有改动"
-    text = json.dumps([s.get("card") for s in state["steps"]], ensure_ascii=False)
-    for word in STATES:
-        text += json.dumps(with_state(word), ensure_ascii=False)
-    assert not any(word in text for word in BANNED)
-
-
-def test_card_facts_come_from_the_project():
-    p = project(keyframes={"a": {}, "b": {}})
-    state = build_state(p, CONFIGURED, frame_count=1062, previews=0)
-    texts = lambda step: [f["text"] for f in card(state, step)["facts"]]  # noqa: E731
-    assert texts(1) == ["素材文件夹", "footage", "footage", "1062 张 ARW"]
-    assert texts(2)[0] == "2 个关键帧"
-    assert "2 个关键帧" in texts(3)[0]
-    assert texts(5) == ["还没有预览"]
-    assert texts(4) == texts(6) == []
-    state = build_state(p, CONFIGURED, previews=40)
-    assert [f["text"] for f in card(state, 5)["facts"]] == ["已有 40 张预览"]
-
-
-def test_running_card_shows_progress_and_state_json_is_stable():
-    state = build_state(project(), CONFIGURED, {5}, progress={5: 30})
-    assert card(state, 5)["status"] == "运行中 30%"
-    assert state_json(state) == state_json(
-        build_state(project(), CONFIGURED, {5}, progress={5: 30})
-    )
-
-
-def test_stale_pill_follows_the_source_and_the_step():
-    p = project()
-    for step in range(1, 7):
-        p.workflow.complete(step)
-    assert build_state(p, CONFIGURED, source="visual")["stale_pill"] is None
-    p.workflow.set_input(Change.DEFLICKER_PARAMS, (0.05, 7, 100.0))
-    pill = build_state(p, CONFIGURED, source="deflick")["stale_pill"]
-    assert pill == {"step": 6, "text": "过期 · 去闪参数有改动"}
-    assert build_state(p, CONFIGURED)["stale_pill"] is None
-    p.workflow.set_input(Change.KEYFRAMES, ["a"])
-    # steps 5 and 6 are stale behind a stale step 4: no button, so no pill that would fail
-    for source in ("visual", "deflick"):
-        assert build_state(p, CONFIGURED, source=source)["stale_pill"] is None
 
 
 SCORES = [0.01, 0.05, 0.02, 0.06]
@@ -468,10 +352,10 @@ def test_advice_lists_the_absolute_frames_over_the_threshold():
     assert step["state"] == "可用" and step["detail"] == ""
     assert step["advice"] == {"text": "建议 · 2 帧超过阈值", "frames": [11, 13]}
     assert step["tip"].splitlines()[1] == "建议做视觉去闪：2 帧超过阈值"
-    assert card(state, 6)["status"] == "建议 · 2 帧超过阈值"
-    assert card(state, 6)["note"] == "建议做视觉去闪"
-    assert card(state, 6)["button"] == {"label": "运行", "action": "run", "style": "filled"}
-    assert [f["text"] for f in card(state, 6)["facts"]] == ["最高分 0.0600"]
+    assert step["suggested"] and step["lamp"] == "amber" and step["small"] == "建议"
+    assert step["display"]["text"] == "建议 · 2 帧超过阈值 · 最高分 0.0600"
+    assert step["execute"]["label"] == "运行步骤 6" and step["execute"]["style"] == "orange"
+    assert step["execute"]["sub"] == "2 帧超过阈值"
     assert all(s["advice"] is None for s in state["steps"][:5])
     state_json(state)
 
@@ -487,7 +371,7 @@ def test_threshold_at_or_above_a_score_clears_the_advice():
         p.deflicker.threshold = threshold
         state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
         assert state["steps"][5]["state"] == "不需要" and state["steps"][5]["advice"] is None
-        assert card(state, 6)["note"] == ""
+        assert not state["steps"][5]["suggested"]
     p = with_previews()
     p.workflow.mark_not_needed(6)
     state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
@@ -508,158 +392,11 @@ def test_no_advice_without_scores_or_without_step_five_or_after_a_run():
     assert all(s["state"] in STATES for s in build_state(with_previews(), CONFIGURED)["steps"])
 
 
-def test_controls_for_steps_four_and_six():
-    state = build_state(project(), CONFIGURED)
-    assert [len(card(state, n)["controls"]) for n in range(1, 7)] == [0, 0, 0, 2, 0, 3]
-    four, six = card(state, 4)["controls"], card(state, 6)["controls"]
-    assert [(c["key"], c["kind"], c["label"], c["value"], c["text"]) for c in four] == [
-        ("level_enabled", "switch", "自动平滑曝光", True, ""),
-        ("level_strength", "slider", "强度", 100.0, "100%"),
-    ]
-    assert [
-        (c["key"], c["label"], c["value"], c["min"], c["max"], c["step"], c["text"]) for c in six
-    ] == [
-        ("threshold", "阈值", 0.04, 0.005, 0.2, 0.001, "0.040"),
-        ("radius", "窗口半径", 7, 1, 15, 1, "7 帧"),
-        ("strength", "强度", 100.0, 0, 100, 5, "100%"),
-    ]
-    assert not any(c["disabled"] for n in (4, 6) for c in card(state, n)["controls"])
-    assert card(state, 4)["lock_tip"] is None
-    assert state_json(state) == state_json(build_state(project(), CONFIGURED))
-
-
-def test_running_locks_every_control_with_the_tip():
-    state = build_state(project(), CONFIGURED, {5})
-    assert all(c["disabled"] for n in (4, 6) for c in card(state, n)["controls"])
-    assert card(state, 4)["lock_tip"] == card(state, 6)["lock_tip"] != None  # noqa: E711
-
-
-def test_unconfigured_card_shows_no_controls():
-    assert card(build_state(project(), UNCONFIGURED), 4)["controls"] == []
-
-
 def done_through(*steps: int, project_: Project | None = None) -> Project:
     p = project_ or project()
     for step in steps:
         p.workflow.complete(step)
     return p
-
-
-def test_cards_before_step_one_is_done_name_step_one():
-    state = build_state(project(), CONFIGURED)
-    for step in (3, 4, 5, 6):
-        got = card(state, step)
-        assert got["button"] is None and got["missing"] == []
-        assert got["note"] == "需要先完成步骤 1 打开文件夹"
-    assert card(state, 1)["button"]["label"] == "运行"
-    assert card(state, 2)["button"] is None and card(state, 2)["note"] == ""
-    assert build_state(None, CONFIGURED)["steps"][2]["card"]["button"] is not None
-
-
-def test_step_five_needs_step_four_done_and_not_stale():
-    p = done_through(1, 2, 3, 4)
-    state = build_state(p, CONFIGURED)
-    assert card(state, 5)["button"]["label"] == "运行" and card(state, 5)["note"] == ""
-    assert card(state, 6)["note"] == "需要先完成步骤 5 视觉预览"
-    p.workflow.set_input(Change.KEYFRAMES, ["a"])
-    note = "需要先完成步骤 4 读回并过渡"
-    assert card(build_state(p, CONFIGURED), 5)["button"] is None
-    assert card(build_state(p, CONFIGURED), 5)["note"] == note
-    # the toolbar keeps the step's own state
-    assert build_state(p, CONFIGURED)["steps"][3]["state"] == "过期"
-    q = done_through(1, 2, 3)
-    assert card(build_state(q, CONFIGURED), 5)["note"] == note
-    assert card(build_state(q, CONFIGURED), 5)["button"] is None
-
-
-def test_blocker_matches_check_ready(tmp_path):
-    import itertools
-
-    from lapse import guard
-    from lapse.headless import RunOptions, check_ready, first_blocking_step
-    from lapse.project import save
-
-    guard.init([tmp_path / "footage"])
-    for done in itertools.chain.from_iterable(
-        itertools.combinations(range(1, 6), n) for n in range(6)
-    ):
-        for stale in (False, True):
-            p = done_through(*done)
-            if stale:
-                p.workflow.set_input(Change.KEYFRAMES, ["a"])
-            save(tmp_path, p)
-            state = build_state(p, CONFIGURED)
-            for step in (3, 4, 5, 6):
-                from_step = 3 if step == 3 else {4: 3, 5: 5, 6: 6}[step]
-                options = RunOptions(
-                    footage=tmp_path / "footage",
-                    project=tmp_path,
-                    output=tmp_path / "o.mp4",
-                    from_step=from_step,
-                    to_step=from_step,
-                )
-                try:
-                    check_ready(options)
-                    expected = None
-                except Exception as error:  # NotReady
-                    expected = error.step
-                blocked = first_blocking_step(p.workflow, from_step)
-                assert (None if blocked is None else blocked.step) == expected
-                note = card(state, step)["note"]
-                assert (expected is None) == (card(state, step)["button"] is not None)
-                if expected is not None:
-                    ui_step = {2: 1, 3: 4}.get(expected, expected)
-                    assert note.startswith(f"需要先完成步骤 {ui_step} ")
-    guard.reset()
-
-
-def test_blocker_names_the_ui_step_whose_button_clears_it():
-    state = build_state(done_through(1, 2), CONFIGURED)
-    assert card(state, 3)["button"]["label"] == "在 LightCraft 中打开"
-    assert card(state, 4)["button"]["label"] == "运行"
-    for step in (5, 6):
-        assert card(state, step)["button"] is None
-        assert card(state, step)["note"] == "需要先完成步骤 4 读回并过渡"
-    state = build_state(done_through(1), CONFIGURED)
-    for step in (3, 4):
-        assert card(state, step)["button"] is None
-        assert card(state, step)["note"] == "需要先完成步骤 1 打开文件夹"
-
-
-def test_stale_step_five_behind_a_fresh_step_four_keeps_its_button_and_pill():
-    p = done_through(1, 2, 3, 4, 5, 6)
-    p.workflow.set_input(Change.KEYFRAMES, ["a"])
-    p.workflow.complete(3)
-    p.workflow.complete(4)
-    state = build_state(p, CONFIGURED, source="visual")
-    assert state["steps"][3]["state"] != "过期"
-    assert state["steps"][4]["state"] == "过期"
-    assert card(state, 5)["button"]["label"] == "重跑"
-    assert state["stale_pill"]["step"] == 5 and state["stale_pill"]["text"].startswith("过期")
-
-
-def test_deflicker_change_leaves_step_six_stale_with_a_rerun_button():
-    p = done_through(1, 2, 3, 4, 5, 6)
-    p.workflow.set_input(Change.DEFLICKER_PARAMS, (0.05, 7, 100.0))
-    state = build_state(p, CONFIGURED)
-    assert state["steps"][5]["state"] == "过期"
-    assert card(state, 6)["button"] == {"label": "重跑", "action": "run", "style": "filled"}
-
-
-def test_unconfigured_note_wins_over_the_blocked_note():
-    got = card(build_state(project(), UNCONFIGURED), 4)
-    assert got["note"] == "需要在 .env.local 里设置：" and got["button"] is None
-    assert got["missing"]
-    running = card(build_state(project(), CONFIGURED, {5}), 5)
-    assert running["button"]["label"] == "取消"
-
-
-def test_stale_pill_is_none_when_the_stale_step_is_blocked():
-    p = done_through(1, 2, 3, 4, 5, 6)
-    p.workflow.set_input(Change.DEFLICKER_PARAMS, (0.05, 7, 100.0))
-    assert build_state(p, CONFIGURED, source="deflick")["stale_pill"]["step"] == 6
-    p.workflow.set_input(Change.KEYFRAMES, ["a"])
-    assert build_state(p, CONFIGURED, source="deflick")["stale_pill"] is None
 
 
 def test_advice_frames_are_the_given_frame_numbers():
@@ -756,18 +493,382 @@ def test_step_7_rerun_text_names_steps_and_the_button_stays_enabled():
     assert step7(p)["rerun_text"] == "重跑读回并过渡、视觉预览、视觉去闪，然后导出"
 
 
-def test_cancelled_upstream_shows_on_the_downstream_cards():
-    p = exported(deflicker=True)
-    p.workflow.reset_to_available(5)
-    steps = build_state(p, CONFIGURED)["steps"]
-    assert steps[4]["state"] == "可用"
-    for step in (steps[5], steps[6]):
-        assert (step["state"], step["detail"]) == ("过期", "视觉预览没有跑完")
-
-
 def test_project_carries_the_frame_cursor_and_the_keyframe_marker_list():
     info = build_state(project(), CONFIGURED, frame_count=1062)["project"]
     assert info["frame"] == 0 and info["keyframe_frames"] == []
     state = build_state(project(), CONFIGURED, frame_count=1062, frame=7, keyframe_frames=(1, 900))
     assert state["project"]["frame"] == 7 and state["project"]["keyframe_frames"] == [1, 900]
     assert json.loads(state_json(state))["project"]["frame"] == 7
+
+
+def step(state, n) -> dict:
+    return state["steps"][n - 1]
+
+
+def opened(*done: int, **fields) -> Project:
+    p = project(**fields)
+    for n in done:
+        p.workflow.complete(n)
+    return p
+
+
+def test_each_of_the_seven_states_with_lamp_and_small_line():
+    p = opened(1, 3, 4, 5)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # 4 and 5 stale
+    p.workflow.mark_not_needed(6)
+    state = build_state(p, CONFIGURED, {2}, progress={2: 35}, cancelled={7: 12})
+    assert states(state) == ["已完成", "运行中", "已完成", "过期", "过期", "不需要", "未完成"]
+    seen = {n: (step(state, n)["lamp"], step(state, n)["small"]) for n in range(1, 8)}
+    assert seen == {
+        1: ("green", "已完成"),
+        2: ("white", "运行中 35%"),
+        3: ("green", "已完成"),
+        4: ("amber", "过期"),
+        5: ("amber", "过期"),
+        6: ("off", "不需要"),
+        7: ("amber", "未完成 12%"),
+    }
+    assert step(state, 4)["small_amber"] and not step(state, 1)["small_amber"]
+    assert step(state, 7)["cancelled"] == 12
+    unconfigured = build_state(opened(1), UNCONFIGURED)
+    assert [step(unconfigured, n)["state"] for n in (3, 4, 5)] == ["未配置"] * 3
+    assert step(unconfigured, 3)["small"] == "未配置" and step(unconfigured, 3)["lamp"] == "off"
+    available = build_state(opened(1), CONFIGURED)
+    assert (step(available, 2)["lamp"], step(available, 2)["small"]) == ("off", "可用")
+    assert step(build_state(opened(1), CONFIGURED, {2}), 2)["small"] == "运行中"
+
+
+def test_unconfigured_steps_name_the_missing_variables():
+    state = build_state(opened(1), UNCONFIGURED)
+    for n in (3, 4, 5):
+        text = step(state, n)["display"]["text"]
+        assert "LAPSE_LIGHTCRAFT_CLI" in text and "LAPSE_LIGHTCRAFT_APP" in text
+        execute = step(state, n)["execute"]
+        assert (execute["label"], execute["enabled"]) == ("未配置", False)
+
+
+def test_cancelled_step_is_unfinished_with_its_progress_except_a_done_step_3():
+    p = opened(1)
+    state = build_state(p, CONFIGURED, cancelled={4: 35, 1: (87, 285)})
+    assert (step(state, 4)["state"], step(state, 4)["small"]) == ("未完成", "未完成 35%")
+    assert step(state, 4)["display"]["text"].startswith("未完成 35%")
+    assert step(state, 4)["lamp"] == "amber" and step(state, 4)["small_amber"]
+    # step 1 is done here, so its cancelled mark is ignored; with step 1 undone it reads 87 / 285
+    assert step(state, 1)["state"] == "已完成"
+    fresh = build_state(project(), CONFIGURED, cancelled={1: (87, 285)})
+    assert step(fresh, 1)["small"] == "未完成 87 / 285"
+    done3 = opened(1, 3)
+    assert step(build_state(done3, CONFIGURED, cancelled={3: 50}), 3)["state"] == "已完成"
+    assert step(build_state(opened(1), CONFIGURED, cancelled={3: 50}), 3)["state"] == "未完成"
+
+
+def test_a_cancelled_rerun_of_a_done_step_marks_later_steps_stale():
+    p = opened(1, 3, 4, 5, 6)
+    p.workflow.reset_to_available(4)
+    state = build_state(p, CONFIGURED, cancelled={4: 40})
+    assert step(state, 4)["state"] == "未完成"
+    assert [step(state, n)["state"] for n in (5, 6)] == ["过期", "过期"]
+    assert step(state, 5)["detail"] == "读回并过渡没有跑完"
+
+
+def test_redoing_an_earlier_step_makes_downstream_steps_stale():
+    for change, stale in (
+        (Change.KEYFRAMES, (4, 5, 6)),
+        (Change.LEVEL, (4, 5, 6)),
+        (Change.DEFLICKER_PARAMS, (6,)),
+    ):
+        p = opened(1, 3, 4, 5, 6)
+        p.workflow.set_input(change, "a")
+        p.workflow.complete(4)
+        p.workflow.complete(5)
+        p.workflow.complete(6)
+        p.workflow.set_input(change, "b")
+        got = {n for n in range(1, 8) if step(build_state(p, CONFIGURED), n)["state"] == "过期"}
+        assert got == set(stale)
+
+
+def test_blocked_flag_follows_whether_a_step_ever_completed():
+    no_project = build_state(None, CONFIGURED)
+    assert step(no_project, 1)["blocked"] is None
+    for n in range(1, 8):
+        assert step(no_project, n)["dim"] is True
+        assert (step(no_project, n)["lamp"], step(no_project, n)["small"]) == ("off", "")
+    for n in range(2, 8):
+        assert step(no_project, n)["blocked"] == 1
+    running = build_state(opened(1, 4, 5), CONFIGURED, {1})
+    assert [step(running, n)["blocked"] for n in range(2, 8)] == [1] * 6
+    only_one = build_state(opened(1), CONFIGURED)
+    assert [step(only_one, n)["blocked"] for n in range(2, 8)] == [None, None, None, 4, 4, None]
+    step_four = build_state(opened(1, 4), CONFIGURED)
+    assert (step(step_four, 5)["blocked"], step(step_four, 6)["blocked"]) == (None, 5)
+    assert step(build_state(opened(1, 4, 5), CONFIGURED), 6)["blocked"] is None
+
+
+def test_a_stale_upstream_step_does_not_block():
+    p = opened(1, 3, 4, 5)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    state = build_state(p, CONFIGURED)
+    assert (step(state, 4)["state"], step(state, 5)["state"]) == ("过期", "过期")
+    assert all(step(state, n)["blocked"] is None for n in range(1, 8))
+    # a step whose re-run was cancelled has completed before, so it does not block either
+    q = opened(1, 3, 4)
+    q.workflow.reset_to_available(4)
+    assert step(build_state(q, CONFIGURED), 5)["blocked"] is None
+
+
+def test_defaults_and_step_sizes_clamp_at_both_ends():
+    state = build_state(opened(1), CONFIGURED)
+    level = {p["key"]: p for p in step(state, 4)["display"]["parameters"]}
+    assert (level["level_enabled"]["value"], level["level_strength"]["value"]) == (True, 100)
+    assert level["level_enabled"]["text"] == "开" and level["level_strength"]["text"] == "100%"
+    assert level["level_enabled"]["minus"] is False and level["level_enabled"]["plus"] is False
+    assert (level["level_strength"]["minus"], level["level_strength"]["plus"]) == (95, 100)
+    deflicker = {
+        p["key"]: p
+        for p in step(build_state(opened(1, 4, 5), CONFIGURED), 6)["display"]["parameters"]
+    }
+    assert [deflicker[k]["value"] for k in ("threshold", "radius", "strength")] == [0.04, 7, 100]
+    assert [deflicker[k]["text"] for k in ("threshold", "radius", "strength")] == [
+        "0.040",
+        "7 帧",
+        "100%",
+    ]
+    assert (deflicker["threshold"]["minus"], deflicker["threshold"]["plus"]) == (0.035, 0.045)
+    assert (deflicker["radius"]["minus"], deflicker["radius"]["plus"]) == (6, 8)
+    ends = project()
+    ends.level = LevelSettings(enabled=False, strength=0)
+    ends.deflicker = DeflickerSettings(threshold=0.2, radius=1, strength=0)
+    for n in (1, 4, 5):
+        ends.workflow.complete(n)
+    state = build_state(ends, CONFIGURED)
+    four = {p["key"]: p for p in step(state, 4)["display"]["parameters"]}
+    assert four["level_enabled"]["minus"] is True
+    assert (four["level_strength"]["minus"], four["level_strength"]["plus"]) == (0, 5)
+    six = {p["key"]: p for p in step(state, 6)["display"]["parameters"]}
+    assert (six["threshold"]["minus"], six["threshold"]["plus"]) == (0.195, 0.2)
+    assert (six["radius"]["minus"], six["radius"]["plus"]) == (1, 2)
+    assert (six["strength"]["minus"], six["strength"]["plus"]) == (0, 5)
+    low = opened(1, 4, 5)
+    low.deflicker = DeflickerSettings(threshold=0.005, radius=15, strength=100)
+    six = {p["key"]: p for p in step(build_state(low, CONFIGURED), 6)["display"]["parameters"]}
+    assert (six["threshold"]["minus"], six["threshold"]["plus"]) == (0.005, 0.01)
+    assert (six["radius"]["minus"], six["radius"]["plus"]) == (14, 15)
+
+
+def test_parameters_show_only_on_steps_4_and_6_and_not_while_running_or_blocked():
+    state = build_state(opened(1, 4, 5), CONFIGURED)
+    assert [len(step(state, n)["display"]["parameters"]) for n in range(1, 8)] == [
+        0,
+        0,
+        0,
+        2,
+        0,
+        3,
+        0,
+    ]
+    running = build_state(opened(1, 4, 5), CONFIGURED, {4})
+    assert step(running, 4)["display"]["parameters"] == []
+    assert step(running, 6)["display"]["parameters"] != []
+    assert step(build_state(None, CONFIGURED), 4)["display"]["parameters"] == []
+    assert step(build_state(opened(1), UNCONFIGURED), 4)["display"]["parameters"] == []
+
+
+def execute(state, n) -> tuple:
+    e = step(state, n)["execute"]
+    return e["label"], e["sub"], e["enabled"], e["style"], e["action"]
+
+
+def test_execute_key_table_rows():
+    # runnable: 可用 / 过期 / 未完成 / 建议 -> orange "运行步骤 N" or "重跑步骤 N" with the reason
+    state = build_state(opened(1), CONFIGURED)
+    assert execute(state, 4) == ("运行步骤 4", "", True, "orange", "run")
+    p = opened(1, 3, 4, 5)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    state = build_state(p, CONFIGURED)
+    assert execute(state, 4) == ("重跑步骤 4", "关键帧有改动", True, "orange", "run")
+    state = build_state(opened(1), CONFIGURED, cancelled={4: 10})
+    assert execute(state, 4) == ("运行步骤 4", "上次没有跑完", True, "orange", "run")
+    q = opened(1, 3, 4)
+    q.workflow.reset_to_available(4)
+    assert execute(build_state(q, CONFIGURED, cancelled={4: 10}), 4)[0] == "重跑步骤 4"
+    # running
+    assert execute(build_state(opened(1), CONFIGURED, {4}), 4) == (
+        "取消",
+        "已完成的保留",
+        True,
+        "plain",
+        "cancel",
+    )
+    assert execute(build_state(opened(), CONFIGURED, {1}), 1) == (
+        "停止测光",
+        "已测的保留",
+        True,
+        "plain",
+        "cancel",
+    )
+    # 4-6 done and fresh
+    assert execute(build_state(opened(1, 3, 4), CONFIGURED), 4) == (
+        "重跑步骤 4",
+        "结果是最新的",
+        True,
+        "plain",
+        "run",
+    )
+    # step 1 done: placeholder until UI-R20
+    assert execute(build_state(opened(1), CONFIGURED), 1) == ("已完成", "", False, "plain", None)
+    # step 2: nothing to run
+    assert execute(build_state(opened(1), CONFIGURED), 2) == ("—", "", False, "plain", None)
+    # step 3
+    assert execute(build_state(opened(1), CONFIGURED), 3) == (
+        "在 LightCraft 中打开",
+        "",
+        True,
+        "orange",
+        "run",
+    )
+    assert execute(build_state(opened(1, 3), CONFIGURED), 3) == (
+        "在 LightCraft 中打开",
+        "再次编辑",
+        True,
+        "plain",
+        "run",
+    )
+    # step 7
+    assert execute(build_state(opened(1), CONFIGURED), 7) == (
+        "打开导出…",
+        "步骤 7",
+        True,
+        "orange",
+        "run",
+    )
+    # 不需要, 未配置, 还不能做
+    nothing = opened(1, 3, 4, 5)
+    nothing.workflow.mark_not_needed(6)
+    assert execute(build_state(nothing, CONFIGURED), 6) == (
+        "不需要运行",
+        "没有帧超过阈值",
+        False,
+        "plain",
+        None,
+    )
+    assert execute(build_state(opened(1), UNCONFIGURED), 4) == (
+        "未配置",
+        "",
+        False,
+        "plain",
+        None,
+    )
+    blocked = build_state(opened(1), CONFIGURED)
+    assert execute(blocked, 5) == ("—", "", False, "plain", None)
+    assert step(blocked, 5)["display"]["text"] == "需要先完成步骤 4 读回并过渡"
+    # standby
+    standby = build_state(None, CONFIGURED)
+    assert execute(standby, 1) == ("等待选择", "", False, "plain", None)
+    assert step(standby, 1)["display"]["title"] == "没有载入序列"
+    assert step(standby, 1)["display"]["text"] == "在文件夹屏里点一个带数字的文件夹"
+    assert execute(standby, 2) == ("—", "", False, "plain", None)
+
+
+def test_stale_step_four_after_a_keyframe_change_reads_rerun_with_the_reason():
+    p = opened(1, 3, 4)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    state = build_state(p, CONFIGURED)
+    assert execute(state, 4) == ("重跑步骤 4", "关键帧有改动", True, "orange", "run")
+    assert step(state, 4)["display"]["text"] == "过期 · 关键帧有改动"
+    assert step(state, 4)["display"]["tone"] == "amber"
+
+
+def test_running_display_has_a_bar_and_the_status_line_follows():
+    state = build_state(opened(1, 3), CONFIGURED, {4}, progress={4: 35})
+    display = step(state, 4)["display"]
+    assert display["bar"] == {"percent": 35, "text": "35%"}
+    assert display["title"] == "4 读回并过渡"
+    assert state["status_line"] == "正在读回并过渡 · 35%"
+    assert build_state(opened(1, 3), CONFIGURED, {4})["status_line"] == "正在读回并过渡"
+    assert step(build_state(opened(1), CONFIGURED), 4)["display"]["bar"] is None
+
+
+def test_status_line_is_ready_or_counts_stale_steps():
+    assert build_state(None, CONFIGURED)["status_line"] == "就绪"
+    p = opened(1, 3, 4, 5)
+    assert build_state(p, CONFIGURED)["status_line"] == "就绪"
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    assert build_state(p, CONFIGURED)["status_line"] == "就绪 · 2 个步骤需要重跑"
+
+
+def test_tool_lamps_and_their_hints():
+    state = build_state(None, UNCONFIGURED, lightcraft_version="0.21.1", ffmpeg=False)
+    assert state["tools"]["lightcraft"]["on"] is False
+    assert "LAPSE_LIGHTCRAFT_CLI" in state["tools"]["lightcraft"]["tip"]
+    assert (
+        state["tools"]["ffmpeg"]["on"] is False
+        and "LAPSE_FFMPEG" in state["tools"]["ffmpeg"]["tip"]
+    )
+    state = build_state(None, CONFIGURED, lightcraft_version="0.21.1", ffmpeg=True)
+    assert state["tools"]["lightcraft"]["label"] == "LIGHTCRAFT 0.21.1"
+    assert state["tools"]["lightcraft"]["on"] and state["tools"]["ffmpeg"]["on"]
+
+
+def test_state_json_is_valid_stable_and_free_of_banned_words_in_every_situation():
+    p = opened(1, 3, 4, 5)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])
+    cases = (
+        build_state(None, CONFIGURED),
+        build_state(None, UNCONFIGURED, notice="x"),
+        build_state(p, CONFIGURED, {5}, progress={5: 3}, name="p", frame_count=9),
+        build_state(p, UNCONFIGURED, cancelled={4: 5}),
+        build_state(
+            with_previews(clip_range=(10, 13)),
+            CONFIGURED,
+            scores=SCORES,
+            frame_numbers=[10, 11, 12, 13],
+        ),
+    )
+    for state in cases:
+        text = state_json(state)
+        assert json.loads(text) == state
+        assert not any(word in text for word in BANNED)
+        assert all(isinstance(s, str) for s in all_strings(state))
+    assert state_json(cases[2]) == state_json(
+        build_state(p, CONFIGURED, {5}, progress={5: 3}, name="p", frame_count=9)
+    )
+
+
+def test_font_files_and_licences_exist_and_the_table_matches_their_hashes():
+    fonts = WEB / "design-system" / "fonts"
+    table = (fonts / "VERSIONS.md").read_text(encoding="utf-8")
+    rows = re.findall(
+        r"^\| `([^`]+)` \| (.+?) \| (.+?) \| (https://\S+) \| `([0-9a-f]{64})` \|$", table, re.M
+    )
+    names = {row[0] for row in rows}
+    assert names >= {
+        "Doto-Black.woff2",
+        "IBMPlexMono-Regular.woff2",
+        "IBMPlexMono-Medium.woff2",
+        "IBMPlexMono-SemiBold.woff2",
+        "LICENSE-Doto.txt",
+        "LICENSE-IBMPlexMono.txt",
+    }
+    for name, family, version, source, digest in rows:
+        assert family and version and source
+        assert hashlib.sha256((fonts / name).read_bytes()).hexdigest() == digest, name
+    css = (WEB / "design-system" / "lapse.css").read_text(encoding="utf-8")
+    for url in re.findall(r'url\("([^"]+)"\)', css):
+        assert (WEB / "design-system" / url).is_file(), url
+    assert '"Doto"' in css and '"IBM Plex Mono"' in css
+
+
+def test_front_end_has_no_sliders_cards_or_glass():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "design-system" / "lapse.css").read_text(encoding="utf-8")
+    assert 'type="range"' not in js and "stale_pill" not in js and ".card" not in css
+    assert "backdrop-filter" not in css and "blur(" not in css
+
+
+def test_a_step_that_completed_before_and_is_not_done_now_is_unfinished_after_reopening():
+    p = opened(1, 3, 4, 5)
+    p.workflow.reset_to_available(5)  # a re-run cut short by closing the window
+    state = build_state(p, CONFIGURED)
+    assert (step(state, 5)["state"], step(state, 5)["small"]) == ("未完成", "未完成")
+    assert execute(state, 5)[0] == "重跑步骤 5"
+    assert step(build_state(opened(1), CONFIGURED), 5)["state"] == "可用"

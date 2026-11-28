@@ -17,7 +17,7 @@ from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
-from lapse.ui_session import OPENER_NAMES, Session
+from lapse.ui_session import OPENER_NAMES, Session, data_folder
 from lapse.ui_state import build_state
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -39,6 +39,24 @@ def made(tmp_path):
     create(project_dir, footage)
     guard.reset()
     return footage, project_dir
+
+
+def test_data_folder_finds_project_json_in_the_folder_or_its_dot_lapse(made, tmp_path):
+    footage, project_dir = made
+    assert data_folder(project_dir) == project_dir
+    assert data_folder(footage) is None
+    dot_lapse = footage / ".lapse"
+    dot_lapse.mkdir()
+    (dot_lapse / "project.json").write_text((project_dir / "project.json").read_text("utf-8"))
+    assert data_folder(footage) == dot_lapse
+    assert data_folder(tmp_path / "missing") is None
+
+
+def test_ui_command_with_a_folder_without_data_exits_2_and_opens_no_window(tmp_path, capsys):
+    from lapse import __main__ as entry
+
+    assert entry.main(["ui", str(tmp_path)]) == 2
+    assert "project.json" in capsys.readouterr().err
 
 
 def listing(folder):
@@ -107,7 +125,7 @@ def test_stale_lock_is_cleared_and_release_removes_it(made, tmp_path):
     data = json.loads((project_dir / lock.LOCK_FILE).read_text(encoding="utf-8"))
     assert data == {"pid": os.getpid(), "opener": "ui"}
     state = session.state(CONFIG)
-    assert state["project"]["name"] == "proj"
+    assert state["project"]["name"] == session.project.footage.name
     assert state["notice"] is None
     session.close()
     assert not (project_dir / lock.LOCK_FILE).exists()
@@ -149,7 +167,7 @@ def test_switching_releases_the_previous_lock_and_a_refusal_keeps_it(made, tmp_p
             json.dumps({"pid": other.pid, "opener": "mcp"}), encoding="utf-8"
         )
         assert not session.open_dir(first)
-        assert session.state(CONFIG)["project"]["name"] == "proj2"
+        assert session.project_dir == second
         assert (second / lock.LOCK_FILE).exists()
     finally:
         other.kill()
@@ -258,7 +276,7 @@ def test_run_step_marks_running_with_progress_then_finishes(rig):
     rig.drain_until(lambda: session.percent == 40)
     step = session.state(CONFIG)["steps"][4]
     assert (step["state"], step["progress"]) == ("运行中", 40)
-    assert step["card"]["button"]["action"] == "cancel"
+    assert step["execute"]["action"] == "cancel"
     assert rig.jobs[0].step == 5 and rig.jobs[0].project_dir == session.project_dir
     rig.release.set()
     rig.settle()
@@ -290,11 +308,12 @@ def test_cancel_returns_to_available_and_keeps_finished_output(rig):
         "已完成",
         "已完成",
         "可用",
-        "可用",
+        "未完成",
         "可用",
         "可用",
     ]
-    assert state["steps"][3]["card"]["button"]["label"] == "运行"
+    assert state["steps"][3]["cancelled"] == 40 and state["steps"][3]["small"] == "未完成 40%"
+    assert state["steps"][3]["execute"]["label"] == "运行步骤 4"
     assert listing(session.project_dir) == before
     rig.release.set()
     assert session.run_step(4)
@@ -444,9 +463,8 @@ def test_cancelled_rerun_of_a_completed_step_goes_back_to_available(rig):
     assert session.cancel_step(5)
     rig.settle()
     state = session.state(CONFIG)
-    assert [s["state"] for s in state["steps"][:6]] == ["已完成"] * 4 + ["可用", "可用"]
-    assert state["steps"][4]["card"]["button"]["label"] == "运行"
-    assert {"text": "已有 6 张预览", "muted": False} in state["steps"][4]["card"]["facts"]
+    assert [s["state"] for s in state["steps"][:6]] == ["已完成"] * 4 + ["未完成", "可用"]
+    assert state["steps"][4]["execute"]["label"] == "重跑步骤 5"
     assert open_project(session.project_dir).project.workflow.status(5) is Status.NOT_DONE
 
 
@@ -464,7 +482,7 @@ def test_cancelled_rerun_marks_finished_downstream_steps_and_survives_reopening(
     for state in (session.state(CONFIG), build_state(reopened, CONFIG)):
         steps = state["steps"]
         assert steps[3]["state"] == "已完成"
-        assert steps[4]["state"] == "可用"
+        assert steps[4]["state"] == "未完成"
         for step in (steps[5], steps[6]):
             assert (step["state"], step["detail"]) == ("过期", "视觉预览没有跑完")
 
@@ -507,8 +525,7 @@ def test_closing_during_a_rerun_resets_the_step_and_reopening_shows_it(rig):
     session.close()
     assert session.open_dir(project_dir)
     state = session.state(CONFIG)
-    assert state["steps"][4]["state"] == "可用"
-    assert {"text": "已有 6 张预览", "muted": False} in state["steps"][4]["card"]["facts"]
+    assert state["steps"][4]["state"] == "未完成"
     assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE
 
 
@@ -646,10 +663,11 @@ def step_states(session):
 def test_defaults_are_ui_ac7_values(made, tmp_path):
     session = Session(tmp_path / "recent.json")
     assert session.open_dir(made[1])
+    done_project(session, (1, 4, 5))
     controls = {
         c["key"]: c["value"]
         for n in (4, 6)
-        for c in session.state(CONFIG)["steps"][n - 1]["card"]["controls"]
+        for c in session.state(CONFIG)["steps"][n - 1]["display"]["parameters"]
     }
     assert controls == {
         "level_enabled": True,
@@ -715,8 +733,8 @@ def test_level_change_makes_four_five_six_stale_and_back_again(made, tmp_path):
     state = session.state(CONFIG)
     assert step_states(session)[3:6] == ["过期"] * 3
     assert all(state["steps"][n]["detail"] == "亮度平滑设置有改动" for n in (3, 4, 5))
-    assert state["steps"][3]["card"]["button"]["label"] == "重跑"
-    assert all(state["steps"][n]["card"]["button"] is None for n in (4, 5))
+    assert state["steps"][3]["execute"]["label"] == "重跑步骤 4"
+    assert state["steps"][3]["execute"]["sub"] == "亮度平滑设置有改动"
     assert open_project(session.project_dir).project.level.strength == 50.0
     assert session.set_level_strength(100)
     assert step_states(session)[3:6] == ["已完成"] * 3
@@ -787,12 +805,10 @@ def test_controls_lock_while_a_step_runs_and_an_edit_after_it_survives(rig):
     assert listing(session.project_dir) == before
     assert "步骤 5" in session.notice
     state = session.state(CONFIG)
-    assert all(c["disabled"] for n in (3, 5) for c in state["steps"][n]["card"]["controls"])
-    assert state["steps"][3]["card"]["lock_tip"]
+    assert all(state["steps"][n]["display"]["parameters"] == [] for n in (3, 5))
     rig.release.set()
     rig.settle()
     assert session.notice is None
-    assert session.state(CONFIG)["steps"][3]["card"]["lock_tip"] is None
     assert session.set_level_strength(50)
     assert open_project(session.project_dir).project.level.strength == 50.0
     assert session.project.level.strength == 50.0
@@ -902,8 +918,9 @@ def test_threshold_accepts_the_bounds_up_to_point_two(made, tmp_path):
         assert session.set_deflicker_threshold(value) is False
         assert "0.005 到 0.2 之间的数" in session.notice
     assert (session.project_dir / "project.json").read_bytes() == before
-    slider = session.state(CONFIG)["steps"][5]["card"]["controls"][0]
-    assert slider["key"] == "threshold" and slider["max"] == 0.2
+    done_project(session, (1, 4, 5))
+    first = session.state(CONFIG)["steps"][5]["display"]["parameters"][0]
+    assert first["key"] == "threshold" and first["plus"] == 0.01
 
 
 def test_advice_frames_are_the_positions_of_frames_csv(made, tmp_path):
@@ -983,7 +1000,6 @@ def test_setting_changed_back_returns_to_done(made, tmp_path, setter, changed, b
     state = again.state(CONFIG)
     assert step_states(again)[3:6] == ["已完成"] * 3
     assert all("有改动" not in (state["steps"][n]["detail"] or "") for n in (3, 4, 5))
-    assert state["stale_pill"] is None
     assert open_project(again.project_dir).project.workflow.stale_steps() == set()
 
 

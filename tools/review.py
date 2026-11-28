@@ -13,6 +13,7 @@ TR-AC13 needs `--project` (a graded project with at least three keyframes, steps
 writes the full-clip 直线 / 平滑 side-by-side video to `comparison/tr-ac13/` in a temp folder.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
+UI-AC11, UI-AC16 and UI-R13 open the control panel and write PNGs of it into a temp folder.
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -553,80 +554,49 @@ def _crop(text: str) -> CropRegion:
     return x, y, w, h
 
 
-def ui_ac11() -> Path:
-    """Open the shell with a sample state of all six step states and save a PNG of the window."""
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-    from lapse.lightcraft import lightcraft_config
-    from lapse.ui_state import build_state
-
-    words = ("可用", "运行中", "已完成", "过期", "不需要", "未配置", "可用")
-    state = build_state(None, lightcraft_config())
-    for step, word in zip(state["steps"], words, strict=True):
-        step["state"] = word
-        step["detail"] = "LAPSE_LIGHTCRAFT_CLI、LAPSE_LIGHTCRAFT_APP" if word == "未配置" else ""
-    app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = MainWindow()
-    window.state_changed.emit(state)
-    window.show()
-    out = Path(tempfile.mkdtemp(prefix="lapse-ui-ac11-")) / "shell.png"
-
-    def grab() -> None:
-        window.grab().save(str(out))
-        window.close()
-
-    window.view.loadFinished.connect(lambda ok: QTimer.singleShot(1500, grab))
-    app.exec()
-    return out
-
-
-RECIPES["UI-AC11"] = ui_ac11
-
-
-def ui_ac16() -> Path:
-    """Open the shell with a complete sample project state at 1440x900 and 2560x1440, without a
-    card, with a step card, and with a long notice beside a card, and save a PNG of each."""
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
+def _shell_states(notice: str | None = None) -> dict:
+    """Sample UI states: the standby screen and a project whose steps 4 and 5 are stale."""
     from lapse.core.project import Project
+    from lapse.core.workflow import Change
     from lapse.lightcraft import LightCraftConfig
     from lapse.ui_state import build_state
 
     config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
-    long_notice = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
-    variants = (("plain", None, False), ("card", None, True), ("notice", long_notice, True))
+    project = Project(footage=Path("sample"), clip_range=(17, 1061))
+    for step in (1, 2, 3, 4, 5):
+        project.workflow.complete(step)
+    project.workflow.set_input(Change.KEYFRAMES, ["sample.ARW"])
+    tools = {"lightcraft_version": "0.21.1", "ffmpeg": True}
+    return {
+        "work": build_state(
+            project, config, name="sample", frame_count=1062, notice=notice, frame=531, **tools
+        ),
+        "standby": build_state(None, config, notice=notice, **tools),
+    }
+
+
+def _grab_shell(prefix: str, jobs: list[tuple[str, tuple[int, int], dict]]) -> Path:
+    """Show each state in the window at its size, 1.5 s apart, and save a PNG named by label."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    out = Path(tempfile.mkdtemp(prefix="lapse-ui-ac16-"))
+    out = Path(tempfile.mkdtemp(prefix=prefix))
     window = MainWindow()
-    jobs = [(size, variant) for size in ((1440, 900), (2560, 1440)) for variant in variants]
 
     def show(index: int) -> None:
         if index == len(jobs):
             window.close()
             return
-        (width, height), (label, notice, card) = jobs[index]
+        label, (width, height), state = jobs[index]
         window.resize(width, height)
-        state = build_state(
-            Project(footage=Path("sample")),
-            config,
-            name="sample",
-            frame_count=1062,
-            notice=notice,
-            frame=531,
-            keyframe_frames=(17, 150, 300, 450, 600, 750, 900, 1061),
-        )
-        if not card:
-            for step in state["steps"]:
-                step.pop("card", None)
         window.state_changed.emit(state)
-        QTimer.singleShot(1500, lambda: save(index, f"{width}x{height}-{label}"))
+        QTimer.singleShot(1500, lambda: save(index, label))
 
-    def save(index: int, name: str) -> None:
-        window.grab().save(str(out / f"{name}.png"))
+    def save(index: int, label: str) -> None:
+        window.grab().save(str(out / f"{label}.png"))
         show(index + 1)
 
     window.show()
@@ -635,32 +605,36 @@ def ui_ac16() -> Path:
     return out
 
 
+def ui_ac11() -> Path:
+    """Open the working shell and the standby screen at 1600x1000 and save a PNG of each."""
+    states = _shell_states()
+    return _grab_shell(
+        "lapse-ui-ac11-",
+        [("work", (1600, 1000), states["work"]), ("standby", (1600, 1000), states["standby"])],
+    )
+
+
+RECIPES["UI-AC11"] = ui_ac11
+
+
+def ui_ac16() -> Path:
+    """Open the working shell at 1440x900 and 2560x1440, without a notice and with a long one,
+    and save a PNG of each."""
+    long_notice = "步骤 3 失败：" + "读回的关键帧调色和项目里的记录对不上，" * 12
+    jobs = [
+        (f"{width}x{height}-{label}", (width, height), _shell_states(notice)["work"])
+        for width, height in ((1440, 900), (2560, 1440))
+        for label, notice in (("plain", None), ("notice", long_notice))
+    ]
+    return _grab_shell("lapse-ui-ac16-", jobs)
+
+
 RECIPES["UI-AC16"] = ui_ac16
 
 
 def ui_r13() -> Path:
-    """Open the shell with no project (sunset scene background) and save a PNG of the window."""
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
-
-    from lapse.app import MainWindow
-    from lapse.lightcraft import lightcraft_config
-    from lapse.ui_state import build_state
-
-    state = build_state(None, lightcraft_config())
-    app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = MainWindow()
-    window.state_changed.emit(state)
-    window.show()
-    out = Path(tempfile.mkdtemp(prefix="lapse-ui-r13-")) / "scene.png"
-
-    def grab() -> None:
-        window.grab().save(str(out))
-        window.close()
-
-    window.view.loadFinished.connect(lambda ok: QTimer.singleShot(1500, grab))
-    app.exec()
-    return out
+    """Open the shell with no project (the standby screen) and save a PNG of the window."""
+    return _grab_shell("lapse-ui-r13-", [("standby", (1600, 1000), _shell_states()["standby"])])
 
 
 RECIPES["UI-R13"] = ui_r13
