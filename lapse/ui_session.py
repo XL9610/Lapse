@@ -66,7 +66,6 @@ stopped, or reaches the clip's last frame, stops it. `set_frame` while playing k
 import base64
 import copy
 import csv
-import io
 import itertools
 import json
 import math
@@ -262,9 +261,8 @@ def _deflicked(preview: Path, folder: Path, frame: int) -> tuple[str, tuple[int,
     with Image.open(fp=preview) as image:
         rgb = np.asarray(image.convert("RGB"), np.uint8)
     result = Image.fromarray(apply_lut(rgb, load_lut(folder, frame)))
-    buffer = io.BytesIO()
-    result.save(buffer, format="JPEG", quality=92)
-    text = base64.b64encode(buffer.getvalue()).decode("ascii")
+    # the encoder's own output is a whole JPEG stream; no file or stream is written
+    text = base64.b64encode(result.tobytes("jpeg", "RGB", 92)).decode("ascii")
     return "data:image/jpeg;base64," + text, result.size
 
 
