@@ -971,3 +971,65 @@ def test_stage_from_6_then_from_7_deflicker_on_exports_corrected_frames(rig, tmp
     full = tmp_path / "full"
     assert go(rig, tmp_path, "--deflicker", "on", project=full) == 0
     assert (tmp_path / "out" / "x.mp4").read_bytes() == staged
+
+
+def _curve_keyframes(rig, tmp_path):
+    """Three in-range keyframes (positions 4, 15, 33) of a project made by a first run."""
+    assert go(rig, tmp_path, "--level", "0") == 0
+    project = load_project(tmp_path)
+    project.keyframes = {}
+    keys = []
+    for index, exposure, temp in ((4, 0.0, 3000.0), (15, 1.0, 4000.0), (33, 1.0, 6000.0)):
+        params = copy.deepcopy(BASE)
+        params["light"]["exposure"] = exposure
+        params["wb"]["temp"] = temp
+        project.keyframes[f"DSC{index:04d}.ARW"] = params
+        keys.append((index, params))
+    headless.save(tmp_path / "proj", project)
+    return keys
+
+
+def _settings(tmp_path, index):
+    path = tmp_path / "proj" / "settings" / f"DSC{index:04d}.json"
+    return json.loads(path.read_text("utf-8"))
+
+
+def test_curve_option_writes_smooth_frames_and_is_kept(rig, tmp_path):
+    from lapse.core.transition import interpolate
+
+    keys = _curve_keyframes(rig, tmp_path)
+    assert load_project(tmp_path).curve == "linear"
+    assert go(rig, tmp_path, "--level", "0", "--curve", "smooth") == 0
+    assert load_project(tmp_path).curve == "smooth"
+    smooth = {i: _settings(tmp_path, i) for i in range(4, 34)}
+    for i, params in smooth.items():
+        want = interpolate(keys, i, "smooth")
+        assert params["light"]["exposure"] == pytest.approx(want["light"]["exposure"])
+        assert params["wb"]["temp"] == pytest.approx(want["wb"]["temp"])
+    assert any(
+        smooth[i]["wb"]["temp"] != pytest.approx(interpolate(keys, i)["wb"]["temp"])
+        for i in range(5, 33)
+    )
+    assert go(rig, tmp_path, "--level", "0") == 0
+    assert load_project(tmp_path).curve == "smooth"
+    assert {i: _settings(tmp_path, i) for i in range(4, 34)} == smooth
+    assert go(rig, tmp_path, "--level", "0", "--curve", "linear") == 0
+    assert load_project(tmp_path).curve == "linear"
+    assert _settings(tmp_path, 10)["wb"]["temp"] == pytest.approx(
+        interpolate(keys, 10)["wb"]["temp"]
+    )
+
+
+def test_curve_option_is_refused_outside_step_4(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--curve", "smooth", "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and event["step"] == 4 and "--curve" in event["message"]
+
+
+def test_curve_option_rejects_unknown_value(rig, tmp_path, capsys):
+    with pytest.raises(SystemExit) as stop:
+        go(rig, tmp_path, "--curve", "foo")
+    assert stop.value.code == 2
+    assert "--curve" in capsys.readouterr().err

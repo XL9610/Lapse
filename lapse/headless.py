@@ -9,9 +9,10 @@ never changed in place, because a re-run would apply the LUT twice. The stored e
 landscape preset; the MP4 is portrait (width and height swapped) when the first rendered frame is
 taller than wide (EXP-R4), and the LUT frames keep the rendered frames' pixel size.
 
-On an existing project the stored clip range, level and export settings are kept; only the options
-given on the command line change them, and they are saved back. A new project gets the `Project`
-defaults (level 100, 1080p, 30 fps, CRF 18, lightcraft). `__main__` prints every line as UTF-8.
+On an existing project the stored clip range, level, curve and export settings are kept; only the
+options given on the command line change them, and they are saved back. A new project gets the
+`Project` defaults (level 100, curve linear, 1080p, 30 fps, CRF 18,
+lightcraft). `__main__` prints every line as UTF-8.
 
 Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
 steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
@@ -66,7 +67,8 @@ SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
 class RunOptions:
     """The parsed arguments of `run`; the three paths are already absolute.
 
-    `None` in `clip_range`, `level`, `resolution`, `fps`, `crf` or `engine` keeps the stored value;
+    `None` in `clip_range`, `level`, `curve`, `resolution`, `fps`, `crf` or `engine` keeps the
+    stored value;
     `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
     """
 
@@ -75,6 +77,7 @@ class RunOptions:
     output: Path
     clip_range: tuple[int, int] | None = None
     level: int | None = None
+    curve: str | None = None
     deflicker: str | None = None
     resolution: str | None = None
     fps: int | None = None
@@ -153,6 +156,7 @@ def check_options(options: RunOptions) -> None:
     belongs = (
         ("--range", options.clip_range, 1),
         ("--level", options.level, 4),
+        ("--curve", options.curve, 4),
         ("--resolution", options.resolution, 7),
         ("--fps", options.fps, 7),
         ("--crf", options.crf, 7),
@@ -419,6 +423,10 @@ class _Run:
         if o.level is not None:
             project.level = LevelSettings(enabled=o.level > 0, strength=float(o.level))
         project.workflow.set_input(Change.LEVEL, (project.level.enabled, project.level.strength))
+        project.workflow.adopt_unrecorded(Change.CURVE, project.curve)
+        if o.curve is not None:
+            project.curve = o.curve
+        project.workflow.set_input(Change.CURVE, project.curve)
         self.frames = build_frames(
             self.folder, project, self.names, self.lum, self.exposure, runner=self.runner
         )

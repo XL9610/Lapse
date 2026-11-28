@@ -7,9 +7,10 @@ on that path.
 
 `python -m lapse run FOOTAGE --project PROJECT -o OUT.mp4` runs the seven workflow steps with no
 UI (WF-R7); see `lapse.headless`. Options: `--range FIRST,LAST`, `--level 0-100`,
-`--deflicker {auto,on,off}`, `--resolution {1080p,4k}`, `--fps {24,25,30}`, `--crf 14-28`,
-`--engine {lightcraft,fallback}`. Options left out keep an existing project's stored values (a new
-project gets level 100, 1080p, 30 fps, CRF 18, lightcraft); given ones override and are saved.
+`--curve {linear,smooth}`, `--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
+`--fps {24,25,30}`, `--crf 14-28`, `--engine {lightcraft,fallback}`. Options left out keep an
+existing project's stored values (a new project gets level 100, curve linear, 1080p, 30 fps,
+CRF 18, lightcraft); given ones override and are saved.
 `main` forces stdout and stderr to UTF-8 whatever the locale.
 
 `run --from N --to M` executes only steps N to M (1 to 7, default 1 and 7) and refuses, writing
@@ -116,6 +117,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("-o", dest="output", required=True, help="output MP4")
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
     run.add_argument("--level", type=_level, metavar="0-100")
+    run.add_argument("--curve", choices=("linear", "smooth"))
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
     run.add_argument("--fps", type=int, choices=FRAME_RATES)
@@ -222,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         output=Path(args.output).resolve(),
         clip_range=args.clip_range,
         level=args.level,
+        curve=args.curve,
         deflicker=args.deflicker,
         resolution=args.resolution,
         fps=args.fps,

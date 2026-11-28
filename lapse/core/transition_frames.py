@@ -37,12 +37,13 @@ def transition_frames(
     *,
     level_enabled: bool = True,
     level_strength: float = 100.0,
+    curve: str = "linear",
 ) -> list[FrameResult]:
     """Frames ``first..last``: interpolated params plus the level correction (TR-R2, TR-R4).
 
     ``level`` sees the clip-range frames only; ``lum`` and ``exposure`` cover the whole sequence.
     """
-    params = frame_params(keyframes, names, first, last, base)
+    params = frame_params(keyframes, names, first, last, base, curve)
     lum_range = np.asarray(lum, dtype=float)[first : last + 1]
     exposure_range = np.asarray(exposure, dtype=float)[first : last + 1]
     corr = level(lum_range, exposure_range).corr
