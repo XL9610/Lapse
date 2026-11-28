@@ -18,7 +18,7 @@ a{color:#22221f}a:hover{color:#000000}
 .rp .wrap{white-space:normal}
 .rp .mono{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 .rp .lbl{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;line-height:12px;letter-spacing:0.14em;color:#7b7a72;text-transform:uppercase;display:flex;align-items:center;gap:8px}
-.rp .lbl b{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;font-weight:500;letter-spacing:0.06em;color:#4a4943;font-size:11px}
+.rp .lbl b{text-transform:none;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;font-weight:500;letter-spacing:0.06em;color:#4a4943;font-size:11px}
 .rp .scr{background:#0a0d0b;border-radius:8px;box-shadow:inset 0 2px 8px rgba(0,0,0,0.95),inset 0 0 0 1px #000000,0 1px 0 rgba(255,255,255,0.9),0 -1px 0 rgba(0,0,0,0.14);position:relative;overflow:hidden}
 .rp .scr::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(125deg,rgba(255,255,255,0.055) 0%,rgba(255,255,255,0) 24%)}
 .rp .key{position:relative;border:none;border-radius:6px;background:linear-gradient(180deg,#f8f7f3 0%,#eae9e4 100%);box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.05),0 2px 0 #b5b4ad,0 3px 0 #a3a29b,0 5px 7px -2px rgba(0,0,0,0.32);cursor:pointer;color:#22221f;transition:transform 80ms ease-out,box-shadow 80ms ease-out,filter 120ms ease-out}
@@ -42,22 +42,34 @@ a{color:#22221f}a:hover{color:#000000}
   <!-- ===== header ===== -->
   <div style="position: absolute; left: 24px; right: 24px; top: 16px; height: 40px; display: flex; align-items: center; gap: 16px">
     <span style="font-size: 17px; font-weight: 700; letter-spacing: 0.24em; width: 96px">LAPSE</span>
-    <div class="scr" style="height: 34px; width: 544px; border-radius: 6px; display: flex; align-items: center; padding: 0 14px; gap: 14px">
-      <span style="font-size: 13px; font-weight: 500; color: {{nameColor}}">{{name}}</span>
+    <div class="scr" style="height: 34px; width: 792px; border-radius: 6px; display: flex; align-items: center; padding: 0 14px; gap: 14px">
+      <span class="mono" style="font-size: 11px; color: #6f8f7a">{{pathDir}}</span>
+      <span style="font-size: 13px; font-weight: 500; color: {{nameColor}}; margin-left: -8px">{{name}}</span>
+      <span style="flex: 1"></span>
       <span class="mono" style="font-size: 11px; color: #6f8f7a; letter-spacing: 0.02em">{{nameMeta}}</span>
     </div>
-    <button class="key" style="height: 30px; padding: 0 14px; font-size: 12px; font-weight: 500">新建项目</button>
-    <button class="key" style="height: 30px; padding: 0 14px; font-size: 12px; font-weight: 500">打开项目</button>
     <span style="flex: 1"></span>
     <span class="lbl"><span style="width: 7px; height: 7px; border-radius: 50%; background: #2fc878; box-shadow: 0 0 6px #2fc878"></span>LightCraft 0.21.1</span>
     <span class="lbl"><span style="width: 7px; height: 7px; border-radius: 50%; background: #2fc878; box-shadow: 0 0 6px #2fc878"></span>ffmpeg</span>
   </div>
 
+  <!-- ===== FOLDERS: always there; one click loads the sequence ===== -->
+  <span class="lbl" style="position: absolute; left: 26px; top: 66px">FOLDERS <b>文件夹</b></span>
+  <div class="scr" style="position: absolute; left: 24px; top: 84px; width: 230px; height: 650px; box-sizing: border-box">
+    <sc-for list="{{tree}}" as="t" hint-placeholder-count="18">
+      <button onClick="{{t.pick}}" title="{{t.tip}}" style="{{t.style}}">
+        <span class="mono" style="{{t.markStyle}}">{{t.mark}}</span>
+        <span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis">{{t.label}}</span>
+        <span class="mono" style="{{t.countStyle}}">{{t.count}}</span>
+      </button>
+    </sc-for>
+  </div>
+
   <!-- ===== LOG: frame table (UI-R3) ===== -->
-  <span class="lbl" style="position: absolute; left: 26px; top: 66px">LOG <b>每帧记录</b></span>
-  <span class="lbl" style="position: absolute; right: 936px; top: 66px">{{logMeta}}</span>
-  <div class="scr" style="position: absolute; left: 24px; top: 84px; width: 664px; height: 462px">
-    <div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 28px; align-items: center; padding: 6px 14px 0; font-size: 10px; color: #5d7b67; letter-spacing: 0.04em">
+  <span class="lbl" style="position: absolute; left: 280px; top: 66px">LOG <b>每帧记录</b></span>
+  <span class="lbl" style="position: absolute; right: 660px; top: 66px">{{logMeta}}</span>
+  <div class="scr" style="position: absolute; left: 278px; top: 84px; width: 664px; height: 462px">
+    <div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 28px; align-items: center; padding: 0 14px; font-size: 10px; color: #8fb09b; letter-spacing: 0.04em; background: rgba(125,255,176,0.06); box-shadow: inset 0 -1px 0 rgba(125,255,176,0.22)">
       <span>序号</span><span>文件名</span><span>时间</span><span>快门</span><span>光圈</span><span>ISO</span><span>◆</span><span style="text-align: right">亮度</span><span style="text-align: right">修正</span><span style="text-align: right">渲染后</span><span style="text-align: right">去闪</span><span style="padding-left: 10px">标记</span>
     </div>
     <sc-for list="{{rows}}" as="r" hint-placeholder-count="19">
@@ -65,17 +77,29 @@ a{color:#22221f}a:hover{color:#000000}
         <span>{{r.idx}}</span><span style="opacity: 0.6">{{r.file}}</span><span>{{r.time}}</span><span>{{r.shutter}}</span><span style="opacity: 0.6">{{r.ap}}</span><span>{{r.iso}}</span><span>{{r.key}}</span><span style="text-align: right">{{r.lum}}</span><span style="text-align: right; opacity: 0.6">{{r.corr}}</span><span style="text-align: right">{{r.rend}}</span><span style="{{r.scoreStyle}}">{{r.score}}</span><span style="padding-left: 10px; color: {{r.flagColor}}">{{r.flag}}</span>
       </button>
     </sc-for>
+    <div aria-hidden="true" style="position: absolute; top: 0; bottom: 0; left: 216px; width: 1px; background: rgba(125,255,176,0.1); pointer-events: none"></div>
+    <div aria-hidden="true" style="position: absolute; top: 0; bottom: 0; left: 360px; width: 1px; background: rgba(125,255,176,0.1); pointer-events: none"></div>
+    <div aria-hidden="true" style="position: absolute; top: 0; bottom: 0; left: 582px; width: 1px; background: rgba(125,255,176,0.1); pointer-events: none"></div>
     <sc-if value="{{noRows}}" hint-placeholder-val="{{false}}">
       <div class="mono" style="position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: #3f5647; letter-spacing: 0.12em">— 没有数据 —</div>
     </sc-if>
   </div>
 
   <!-- ===== MONITOR: the one slot a photo goes into (UI-R5) ===== -->
-  <span class="lbl" style="position: absolute; left: 714px; top: 66px">MONITOR <b>监视器</b></span>
-  <div style="position: absolute; left: 712px; top: 84px; width: 864px; height: 462px; border-radius: 12px; background: linear-gradient(180deg, #2c2c2a, #1b1b1a); box-shadow: 0 1px 0 rgba(255,255,255,0.9), 0 -1px 0 rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.09); padding: 10px; box-sizing: border-box">
+  <span class="lbl" style="position: absolute; left: 968px; top: 66px">MONITOR <b>监视器</b></span>
+  <div role="radiogroup" aria-label="画面来源" style="position: absolute; right: 24px; top: 57px; display: flex; gap: 8px">
+    <sc-for list="{{sources}}" as="o" hint-placeholder-count="3">
+      <button class="{{o.cls}}" role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="height: 21px; padding: 0 9px; display: flex; align-items: center; gap: 6px; border-radius: 5px">
+        <span style="{{o.led}}"></span>
+        <span style="font-size: 11px; font-weight: 600">{{o.label}}</span>
+        <span class="mono" style="{{o.subStyle}}">{{o.sub}}</span>
+      </button>
+    </sc-for>
+  </div>
+  <div style="position: absolute; left: 966px; top: 84px; width: 610px; height: 462px; border-radius: 12px; background: linear-gradient(180deg, #2c2c2a, #1b1b1a); box-shadow: 0 1px 0 rgba(255,255,255,0.9), 0 -1px 0 rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.09); padding: 10px; box-sizing: border-box">
     <div style="position: relative; width: 100%; height: 100%; border-radius: 5px; overflow: hidden; background: #060807; box-shadow: inset 0 0 0 1px #000000">
       <sc-if value="{{showPhoto}}" hint-placeholder-val="{{true}}">
-        <div style="position: absolute; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); height: 100%; aspect-ratio: {{photoRatio}}">
+        <div style="{{photoBox}}">
           <img src="{{photoSrc}}" alt="当前帧" style="width: 100%; height: 100%; object-fit: cover; display: block; filter: {{photoFilter}}">
           <sc-if value="{{showCrop}}" hint-placeholder-val="{{true}}">
             <div style="position: absolute; left: 0; right: 0; top: 7.8%; height: 1px; background: rgba(255,184,77,0.75)"></div>
@@ -83,22 +107,18 @@ a{color:#22221f}a:hover{color:#000000}
             <span class="mono" style="position: absolute; right: 8px; top: calc(7.8% + 6px); font-size: 10px; color: #ffb84d; letter-spacing: 0.06em">16:9 输出</span>
           </sc-if>
         </div>
-        <div class="mono" style="position: absolute; left: 12px; top: 12px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; line-height: 14px; letter-spacing: 0.04em">
-          <span style="color: #d8ffe4">{{monTag}}</span>
-          <span style="color: #6f8f7a">{{monFrame}}</span>
-          <span style="color: #ffb84d">{{monWarn}}</span>
+        <div class="mono" style="position: absolute; left: 10px; top: 10px; display: flex; gap: 6px; font-size: 11px; line-height: 14px; letter-spacing: 0.04em">
+          <span style="padding: 3px 7px; border-radius: 3px; background: rgba(0,0,0,0.6); color: #d8ffe4">{{monTag}} · {{monFrame}}</span>
+          <sc-if value="{{hasMonWarn}}" hint-placeholder-val="{{false}}"><span style="padding: 3px 7px; border-radius: 3px; background: rgba(0,0,0,0.6); color: #ffb84d">{{monWarn}}</span></sc-if>
         </div>
-        <div class="mono" style="position: absolute; left: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; line-height: 14px; color: #6f8f7a; letter-spacing: 0.04em">
-          <span>{{monShutter}}</span><span>{{monIso}}</span>
-        </div>
+        <div class="mono" style="position: absolute; left: 10px; bottom: 10px; padding: 3px 7px; border-radius: 3px; background: rgba(0,0,0,0.6); font-size: 11px; line-height: 14px; color: #b9f0c9; letter-spacing: 0.04em">{{monShutter}} · {{monIso}}</div>
       </sc-if>
       <sc-if value="{{showStandby}}" hint-placeholder-val="{{false}}">
         <div style="position: absolute; inset: 0; background-image: linear-gradient(rgba(125,255,176,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(125,255,176,0.05) 1px, transparent 1px); background-size: 100% 25%, 12.5% 100%"></div>
-        <div style="position: absolute; left: 0; right: 0; top: 132px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center">
+        <div style="position: absolute; left: 0; right: 0; top: 168px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center">
           <span class="mono" style="font-size: 11px; letter-spacing: 0.4em; color: #5d7b67">STANDBY</span>
-          <span style="font-size: 28px; line-height: 36px; font-weight: 600; color: #d8ffe4; letter-spacing: 0.02em">从一组照片开始</span>
-          <span style="font-size: 13px; color: #8fb09b">选一个装有 ARW 的文件夹，照片会显示在这块屏幕里</span>
-          <button class="key go" style="margin-top: 16px; height: 44px; padding: 0 26px; font-size: 14px; font-weight: 600">选择照片文件夹…</button>
+          <span style="font-size: 26px; line-height: 34px; font-weight: 600; color: #d8ffe4; letter-spacing: 0.02em">在左边选一个文件夹</span>
+          <span style="font-size: 13px; color: #8fb09b">右边带数字的文件夹里有照片，点一下就载入</span>
         </div>
       </sc-if>
       <sc-if value="{{showMissing}}" hint-placeholder-val="{{false}}">
@@ -112,11 +132,11 @@ a{color:#22221f}a:hover{color:#000000}
     </div>
   </div>
 
-  <div class="groove" style="top: 560px"></div>
+  <div class="groove" style="top: 560px; left: 278px"></div>
 
   <!-- ===== PROGRAM: seven steps in two rows (UI-R2); the 8th key acts on the selected step (UI-R15) ===== -->
-  <span class="lbl" style="position: absolute; left: 26px; top: 572px">PROGRAM <b>流程</b></span>
-  <div style="position: absolute; left: 24px; top: 590px; width: 664px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px">
+  <span class="lbl" style="position: absolute; left: 280px; top: 572px">PROGRAM <b>流程</b></span>
+  <div style="position: absolute; left: 278px; top: 590px; width: 664px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px">
     <sc-for list="{{keys}}" as="k" hint-placeholder-count="7">
       <button class="{{k.cls}}" onClick="{{k.click}}" aria-pressed="{{k.cur}}" style="height: 40px; padding: 0 8px 0 11px; display: flex; align-items: center; gap: 8px; text-align: left">
         <span style="{{k.led}}"></span>
@@ -133,7 +153,7 @@ a{color:#22221f}a:hover{color:#000000}
     </button>
   </div>
   <!-- step strip: what the selected step says, and its parameters (UI-R8, UI-R9) -->
-  <div class="scr" style="position: absolute; left: 24px; top: 694px; width: {{stripW}}px; height: 40px; border-radius: 6px; display: flex; align-items: center; padding: 0 12px; gap: 6px; box-sizing: border-box">
+  <div class="scr" style="position: absolute; left: 278px; top: 694px; width: {{stripW}}px; height: 40px; border-radius: 6px; display: flex; align-items: center; padding: 0 12px; gap: 6px; box-sizing: border-box">
     <span style="font-size: 12px; font-weight: 600; color: #d8ffe4; margin-right: 6px">{{strip.title}}</span>
     <span style="font-size: 12px; color: {{strip.color}}">{{strip.text}}</span>
     <sc-if value="{{strip.hasBar}}" hint-placeholder-val="{{false}}">
@@ -152,8 +172,8 @@ a{color:#22221f}a:hover{color:#000000}
   </sc-for>
 
   <!-- ===== FRAME readout ===== -->
-  <span class="lbl" style="position: absolute; left: 714px; top: 572px">FRAME <b>当前帧</b></span>
-  <div class="scr" style="position: absolute; left: 712px; top: 590px; width: 300px; height: 144px; padding: 16px 18px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between">
+  <span class="lbl" style="position: absolute; left: 968px; top: 572px">FRAME <b>当前帧</b></span>
+  <div class="scr" style="position: absolute; left: 966px; top: 590px; width: 300px; height: 144px; padding: 16px 18px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between">
     <span style="font-family: &quot;Doto&quot;, &quot;IBM Plex Mono&quot;, ui-monospace, Menlo, monospace; font-weight: 900; font-size: 46px; line-height: 46px; letter-spacing: 0.02em; color: {{digitColor}}; display: flex; align-items: center; gap: 6px">{{hh}}<span class="mono" style="font-size: 30px; font-weight: 600; opacity: 0.65">:</span>{{mm}}<span class="mono" style="font-size: 30px; font-weight: 600; opacity: 0.65">:</span>{{ss}}</span>
     <div class="mono" style="display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 4px; font-size: 12px; line-height: 16px; letter-spacing: 0.02em">
       <span style="color: #5d7b67">帧</span><span style="color: #b9f0c9">{{frameText}}</span>
@@ -162,8 +182,8 @@ a{color:#22221f}a:hover{color:#000000}
   </div>
 
   <!-- ===== TRANSPORT ===== -->
-  <span class="lbl" style="position: absolute; left: 1038px; top: 572px">TRANSPORT <b>播放</b></span>
-  <div style="position: absolute; left: 1036px; top: 590px; width: 264px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px">
+  <span class="lbl" style="position: absolute; left: 1292px; top: 572px">TRANSPORT <b>播放</b></span>
+  <div style="position: absolute; left: 1290px; top: 590px; width: 286px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px">
     <button class="{{tk}}" onClick="{{prev}}" aria-label="上一帧" title="上一帧（←）" style="height: 40px; display: grid; place-items: center"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"></path></svg></button>
     <button class="{{playCls}}" onClick="{{togglePlay}}" aria-label="{{playLabel}}" title="播放 / 暂停（空格）" style="height: 40px; grid-column: span 2; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12px; font-weight: 600">
       <sc-if value="{{playing}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="0.6"></rect><rect x="9.5" y="3" width="3" height="10" rx="0.6"></rect></svg></sc-if>
@@ -177,18 +197,6 @@ a{color:#22221f}a:hover{color:#000000}
     <span class="lbl" style="align-self: center; padding-left: 2px">fps</span>
     <button class="{{addCls}}" onClick="{{addKey}}" title="在当前帧添加关键帧（1）" style="height: 40px; grid-column: span 2; display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 12px; font-weight: 600"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>加关键帧</button>
     <button class="{{removeCls}}" onClick="{{removeKey}}" title="移除当前帧的关键帧（0）" style="height: 40px; grid-column: span 2; display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 12px; font-weight: 600"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor" stroke-width="1"></path></svg>移除</button>
-  </div>
-
-  <!-- ===== SOURCE: what the monitor shows (UI-R5) ===== -->
-  <span class="lbl" style="position: absolute; left: 1326px; top: 572px">SOURCE <b>画面来源</b></span>
-  <div style="position: absolute; left: 1324px; top: 590px; width: 252px; display: flex; flex-direction: column; gap: 12px">
-    <sc-for list="{{sources}}" as="o" hint-placeholder-count="3">
-      <button class="{{o.cls}}" onClick="{{o.pick}}" aria-pressed="{{o.on}}" style="height: 40px; padding: 0 12px; display: flex; align-items: center; gap: 9px; text-align: left">
-        <span style="{{o.led}}"></span>
-        <span style="font-size: 12px; font-weight: 600; flex: 1">{{o.label}}</span>
-        <span class="mono" style="{{o.subStyle}}">{{o.sub}}</span>
-      </button>
-    </sc-for>
   </div>
 
   <div class="groove" style="top: 746px"></div>
@@ -252,32 +260,6 @@ a{color:#22221f}a:hover{color:#000000}
   <sc-if value="{{showScrim}}" hint-placeholder-val="{{false}}">
     <div style="position: absolute; inset: 0; background: rgba(24,24,22,0.5)"></div>
   </sc-if>
-  <sc-if value="{{isNewDialog}}" hint-placeholder-val="{{false}}">
-    <div class="plate" role="dialog" aria-label="新建项目" style="position: absolute; left: 530px; top: 214px; width: 540px; box-sizing: border-box; padding: 22px 24px 24px; display: flex; flex-direction: column; gap: 18px">
-      <span class="lbl">NEW PROJECT <b>新建项目</b></span>
-      <div style="display: flex; align-items: center; gap: 16px">
-        <div class="scr" style="width: 64px; height: 92px; border-radius: 6px; flex-shrink: 0"><img src="/_blob/efb61749a6a4ba0c9d0dfa69e085ea1c" alt="" style="width: 100%; height: 100%; object-fit: cover; display: block"></div>
-        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
-          <span style="font-size: 16px; line-height: 22px; font-weight: 600">20260126 迪士尼日出</span>
-          <span class="mono" style="font-size: 12px; color: #4a4943">285 张 ARW · 06:28 – 07:17</span>
-          <span class="mono" style="font-size: 11px; color: #7b7a72; overflow: hidden; text-overflow: ellipsis">F:\Photo Projects\20260126 迪士尼日出</span>
-        </div>
-        <button class="key" style="height: 34px; padding: 0 14px; font-size: 12px; font-weight: 500">更换…</button>
-      </div>
-      <div style="display: grid; grid-template-columns: 72px 1fr auto; row-gap: 12px; column-gap: 12px; align-items: center">
-        <span style="font-size: 12px; color: #4a4943">项目名</span>
-        <div class="scr" style="grid-column: 2 / 4; height: 36px; border-radius: 6px; display: flex; align-items: center; padding: 0 12px; font-size: 13px; color: #d8ffe4">迪士尼日出</div>
-        <span style="font-size: 12px; color: #4a4943">保存位置</span>
-        <div class="scr mono" style="height: 36px; border-radius: 6px; display: flex; align-items: center; padding: 0 12px; font-size: 12px; color: #b9f0c9">D:\Lapse 项目\迪士尼日出</div>
-        <button class="key" style="height: 34px; padding: 0 14px; font-size: 12px; font-weight: 500">更改…</button>
-      </div>
-      <span style="font-size: 12px; color: #7b7a72">照片留在原处，不会被复制或改动。位置不能和照片文件夹重叠。</span>
-      <div style="display: flex; justify-content: flex-end; gap: 12px">
-        <button class="key" style="height: 40px; padding: 0 20px; font-size: 13px; font-weight: 500">取消</button>
-        <button class="key go" style="height: 40px; padding: 0 24px; font-size: 13px; font-weight: 700">创建并开始读取</button>
-      </div>
-    </div>
-  </sc-if>
   <sc-if value="{{isExport}}" hint-placeholder-val="{{false}}">
     <div class="plate" role="dialog" aria-label="渲染导出" style="position: absolute; left: 500px; top: 150px; width: 600px; box-sizing: border-box; padding: 22px 24px 24px; display: flex; flex-direction: column; gap: 16px">
       <div style="display: flex; align-items: center; gap: 12px"><span class="lbl">EXPORT <b>渲染导出</b></span><span style="flex: 1"></span><span class="mono" style="font-size: 11px; color: #7b7a72">富士山日落 · 1,045 帧 · 0017–1061</span></div>
@@ -313,7 +295,7 @@ a{color:#22221f}a:hover{color:#000000}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"scene":{"editor":"enum","default":"work","options":["work","standby","new","import-start","import-mid","import-done","export"],"section":"画面"},"$preview":{"width":1600,"height":1000}}'>
+<script type="text/x-dc" data-dc-script data-props='{"scene":{"editor":"enum","default":"work","options":["work","standby","import-start","import-mid","import-done","export"],"section":"画面"},"$preview":{"width":1600,"height":1000}}'>
 class Component extends DCLogic {
   constructor(props) {
     super(props);
@@ -422,7 +404,7 @@ class Component extends DCLogic {
   renderVals() {
     const s = this.state;
     const scene = this.props.scene || 'work';
-    const standby = scene === 'standby' || scene === 'new';
+    const standby = scene === 'standby';
     const importing = scene === 'import-start' || scene === 'import-mid';
     const disney = importing || scene === 'import-done';
     const live = scene === 'work';
@@ -447,9 +429,9 @@ class Component extends DCLogic {
     const keys = names.map((label, k) => {
       const n = k + 1;
       let st;
-      if (standby) st = { kind: n === 1 ? 'avail' : 'dim', text: n === 1 ? '等待照片' : '' };
+      if (standby) st = { kind: 'dim', text: '' };
       else if (importing) st = n === 1 ? { kind: 'run', text: measured + ' / ' + N } : { kind: 'dim', text: '' };
-      else if (scene === 'import-done') st = n === 1 ? { kind: 'done', text: '已完成' } : n === 2 ? { kind: 'avail', text: '可用' } : { kind: 'dim', text: '' };
+      else if (scene === 'import-done') st = n === 1 ? { kind: 'done', text: '已完成' } : n === 2 || n === 7 ? { kind: 'avail', text: '可用' } : { kind: 'dim', text: '' };
       else st = this.stepStatus(n, over.length);
       const dim = st.kind === 'dim';
       return {
@@ -465,15 +447,15 @@ class Component extends DCLogic {
     let aux = [];
     const auxStyle = (x) => 'position: absolute; top: 694px; left: ' + x + 'px; width: 40px; height: 40px; font-size: 16px; font-weight: 600;';
     if (standby) {
-      strip.text = '选一个装有 ARW 的文件夹。照片只读，不会被改动'; strip.color = '#8fb09b';
-      act = { cls: 'key go', label: '选择文件夹', sub: '开始读取', click: () => {} };
+      strip.title = '没有载入序列'; strip.text = '在文件夹屏里点一个带数字的文件夹'; strip.color = '#8fb09b';
+      act = { cls: 'key off', label: '等待选择', sub: '', click: () => {} };
     } else if (importing) {
       strip.text = '测光和生成浏览图'; strip.hasBar = true; strip.pct = (measured / N * 100).toFixed(1); strip.eta = measured + ' / ' + N + ' · ' + (measured < 10 ? '正在估算' : '约 2 分钟');
-      act = { cls: 'key', label: '取消', sub: '已完成的保留', click: () => {} };
+      act = { cls: 'key', label: '停止测光', sub: '已测的保留', click: () => {} };
     } else if (scene === 'import-done') {
       strip.text = '断档 1 处 · 疑似乱帧 12 张 · 建议剪辑 0012–0284';
       act = { cls: 'key go', label: '采用建议范围', sub: '0012–0284 · 273 帧', click: () => {} };
-      aux = [{ cls: 'key', label: '保留全部', aria: '保留全部帧', click: () => {}, style: 'position: absolute; top: 694px; left: 596px; width: 92px; height: 40px; font-size: 12px; font-weight: 600;' }];
+      aux = [{ cls: 'key', label: '保留全部', aria: '保留全部帧', click: () => {}, style: 'position: absolute; top: 694px; left: 850px; width: 92px; height: 40px; font-size: 12px; font-weight: 600;' }];
     } else {
       const st = this.stepStatus(cur, over.length);
       strip.text = st.kind === 'warn' ? st.text + (st.why ? ' · ' + st.why : '') : st.text; strip.color = st.kind === 'warn' ? '#ffb84d' : '#8fb09b';
@@ -482,7 +464,7 @@ class Component extends DCLogic {
         { label: '平滑曝光', value: s.levelOn ? '开' : '关', adj: () => { this.setState({ levelOn: !s.levelOn }); this.markStale([4, 5, 6], '平滑曝光有改动'); } },
         { label: '强度', value: s.levelStrength + '%', adj: (d) => { this.setState({ levelStrength: Math.max(0, Math.min(100, s.levelStrength + d * 5)) }); this.markStale([4, 5, 6], '平滑强度有改动'); } }
       ] : cur === 6 ? [
-        { label: '阈值', value: s.threshold.toFixed(3), adj: (d) => { this.setState({ threshold: Math.max(0.005, Math.min(0.1, +(s.threshold + d * 0.005).toFixed(3))) }); this.markStale([6], '去闪参数有改动'); } },
+        { label: '阈值', value: s.threshold.toFixed(3), adj: (d) => { this.setState({ threshold: Math.max(0.005, Math.min(0.2, +(s.threshold + d * 0.005).toFixed(3))) }); this.markStale([6], '去闪参数有改动'); } },
         { label: '半径', value: s.radius + ' 帧', adj: (d) => { this.setState({ radius: Math.max(1, Math.min(15, s.radius + d)) }); this.markStale([6], '去闪参数有改动'); } },
         { label: '强度', value: s.dfStrength + '%', adj: (d) => { this.setState({ dfStrength: Math.max(0, Math.min(100, s.dfStrength + d * 5)) }); this.markStale([6], '去闪参数有改动'); } }
       ] : [];
@@ -490,12 +472,13 @@ class Component extends DCLogic {
       strip.fields = st.kind === 'run' ? [] : defs.map((d, k) => ({ label: d.label, value: d.value, pick: () => this.setState({ param: k }),
         style: 'font-size: 12px; ' + (k === pi ? 'background: #c9f7d6; color: #0a0d0b; font-weight: 600;' : 'color: #b9f0c9;') }));
       if (defs.length && st.kind !== 'run') aux = [
-        { cls: 'key', label: '−', aria: '减小', click: () => defs[pi].adj(-1), style: auxStyle(596) },
-        { cls: 'key', label: '+', aria: '增大', click: () => defs[pi].adj(1), style: auxStyle(648) }
+        { cls: 'key', label: '−', aria: '减小', click: () => defs[pi].adj(-1), style: auxStyle(850) },
+        { cls: 'key', label: '+', aria: '增大', click: () => defs[pi].adj(1), style: auxStyle(902) }
       ];
       if (cur === 7) act = { cls: 'key go', label: '打开导出…', sub: '步骤 7', click: () => {} };
       else if (st.kind === 'run') act = { cls: 'key', label: '取消', sub: '已完成的保留', click: () => this.cancelTask() };
       else if (st.kind === 'warn') act = { cls: 'key go', label: (s.everDone[cur] || (cur === 6 && s.step6Done) ? '重跑' : '运行') + '步骤 ' + cur, sub: st.why || st.text, click: () => this.runStep(cur) };
+      else if (cur === 3) act = { cls: 'key', label: '在 LightCraft 中打开', sub: s.keys.length + ' 个关键帧', click: () => {} };
       else if (st.kind === 'done' && cur >= 4) act = { cls: 'key', label: '重跑步骤 ' + cur, sub: '结果是最新的', click: () => this.runStep(cur) };
       else if (st.kind === 'none') act = { cls: 'key off', label: '不需要运行', sub: '没有帧超过阈值', click: () => {} };
       else act = { cls: 'key off', label: '已完成', sub: '', click: () => {} };
@@ -505,9 +488,10 @@ class Component extends DCLogic {
 
     const rowsN = 19;
     const start = Math.max(0, Math.min(N - rowsN, frame - 9));
-    const rowBase = 'display: grid; width: 100%; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; border: none; text-align: left; cursor: pointer; ';
+    const rowBase = 'display: grid; width: 100%; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; border: none; text-align: left; cursor: pointer; box-shadow: inset 0 -1px 0 rgba(125,255,176,0.07); ';
     const later = !disney;
-    const rows = standby ? [] : frames.slice(start, start + rowsN).map((x) => {
+    const rows = standby ? [] : frames.slice(start, start + rowsN).map((x, ri) => {
+      const zb = ri % 2 ? 'background: rgba(125,255,176,0.035);' : 'background: transparent;';
       const sel = x.i === frame, has = x.i < measured, out = x.i < IN && !importing;
       return {
         idx: pad(x.i), file: x.file, time: hms(x.sec), shutter: x.shutter, ap: 'f/8', iso: x.iso,
@@ -516,7 +500,7 @@ class Component extends DCLogic {
         score: later ? x.score.toFixed(4) : '·',
         scoreStyle: 'text-align: right; ' + (later && x.score > s.threshold && !out ? 'color: #ffb84d; font-weight: 600;' : 'opacity: 0.6;'),
         flag: importing ? '' : x.flag, flagColor: sel ? '#0a0d0b' : '#ff9a7a',
-        style: rowBase + (sel ? 'background: #c9f7d6; color: #0a0d0b;' : out ? 'background: transparent; color: #55705f;' : 'background: transparent; color: #b9f0c9;'),
+        style: rowBase + (sel ? 'background: #c9f7d6; color: #0a0d0b;' : out ? zb + ' color: #55705f;' : zb + ' color: #b9f0c9;'),
         pick: () => { if (live) this.setFrame(x.i); }
       };
     });
@@ -529,8 +513,8 @@ class Component extends DCLogic {
     const sources = ['browse', 'visual', 'deflick'].map((k) => {
       const on = !standby && (live ? s.source === k : k === 'browse');
       const state = disney ? (k === 'browse' ? (importing ? '快速预览' : '') : '未生成') : standby ? '' : srcState(k);
-      return { label: srcNames[k], on, cls: 'key' + (on ? ' on' : '') + (standby ? ' off' : ''), led: led(on ? 'g' : ''), sub: state,
-        subStyle: 'font-size: 10px; ' + (state === '过期' ? 'color: #b25600; font-weight: 600;' : 'opacity: 0.55;'), pick: () => { if (live) this.setState({ source: k }); } };
+      return { label: srcNames[k], on, cls: 'key' + (on ? ' on' : '') + (standby ? ' off' : ''), led: led(on ? 'g' : '').replace('width: 7px; height: 7px', 'width: 5px; height: 5px'), sub: state,
+        subStyle: 'font-size: 9px; ' + (state === '过期' ? 'color: #b25600; font-weight: 600;' : 'opacity: 0.55;'), pick: () => { if (live) this.setState({ source: k }); } };
     });
 
     const cvDefs = [['raw', '拍摄亮度', 'width: 14px; border-top: 1px solid #5d7b67;'], ['target', '平滑目标', 'width: 14px; border-top: 2px solid #22221f;'],
@@ -549,20 +533,44 @@ class Component extends DCLogic {
     const base = 'linear-gradient(90deg, #26302a 0%, #26302a ' + pct(IN) + '%, ' + stops[0] + ' ' + pct(IN) + '%, ' + stops.slice(1).join(', ') + ')';
     const ribbon = standby ? '#131915' : measured < N ? 'linear-gradient(90deg, transparent ' + mp + '%, #131915 ' + mp + '%), ' + base : base;
 
+    const curFolder = standby ? '' : disney ? '20260126 迪士尼日出' : '20261012 富士山日落';
+    const T = (level, label, count, opt) => Object.assign({ level, label, count: count || '' }, opt || {});
+    const treeDef = [
+      T(0, '最近', '', { head: true }),
+      T(0, '20261012 富士山日落', '1062', { saved: true }), T(0, '20260126 迪士尼日出', '285', { saved: disney ? scene === 'import-done' : true }), T(0, '20261121 晴空树日出', '302', { saved: true }),
+      T(0, '', '', { gap: true }),
+      T(0, 'F:\\Photo Projects', '', { open: true, head2: true }),
+      T(1, '2025', '', { closed: true }),
+      T(1, '2026', '', { open: true }),
+      T(2, '20260126 迪士尼日出', '285', { saved: disney ? scene === 'import-done' : true }), T(2, '20260214 横滨夜景', '640'), T(2, '20260503 富士山月落', '1180', { saved: true }),
+      T(2, '20260718 花火', '96'), T(2, '20261012 富士山日落', '1062', { saved: true }), T(2, '20261121 晴空树日出', '302', { saved: true }),
+      T(2, '导出', '', { dim: true }), T(2, '说明文档', '', { dim: true }),
+      T(1, '客户素材', '', { closed: true }), T(1, '试拍', '', { closed: true })
+    ];
+    const selAt = treeDef.map((t) => t.label).lastIndexOf(curFolder);
+    const tree = treeDef.map((t, ti) => {
+      const sel = !!curFolder && ti === selAt;
+      const base = 'display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; height: ' + (t.gap ? 10 : 26) + 'px; border: none; text-align: left; font-size: 12px; ' + (t.gap ? '' : 'box-shadow: inset 0 -1px 0 rgba(125,255,176,' + (t.head ? '0.22' : '0.07') + ');') + ' padding: 0 10px 0 ' + (10 + t.level * 12) + 'px; ';
+      const col = t.head ? 'background: rgba(125,255,176,0.06); color: #8fb09b; font-size: 10px; letter-spacing: 0.1em; cursor: default;' : sel ? 'background: #c9f7d6; color: #0a0d0b; font-weight: 600; cursor: pointer;' : t.dim ? 'background: transparent; color: #55705f; cursor: default;' : 'background: transparent; color: #b9f0c9; cursor: pointer;';
+      return { markStyle: 'width: 10px; flex-shrink: 0; font-size: 9px; text-align: center; ' + (t.saved ? (sel ? 'color: #0a0d0b;' : 'color: #35d07f;') : 'opacity: 0.7;'),
+        countStyle: t.count ? 'font-size: 10px; line-height: 14px; padding: 1px 5px; border-radius: 3px; ' + (sel ? 'background: rgba(10,13,11,0.16);' : 'background: rgba(125,255,176,0.12); color: #b9f0c9;') : '',
+        label: t.label, count: t.count, mark: t.gap || t.head ? '' : t.open ? '▾' : t.closed ? '▸' : t.saved ? '●' : '', style: base + col, pick: () => {},
+        tip: t.count ? t.count + ' 张 ARW' + (t.saved ? ' · 已有 Lapse 数据' : '') : t.dim ? '这里没有 ARW' : '' };
+    });
     const tkey = standby ? 'key off' : 'key';
     const clock = hms(f.sec);
     return {
-      name: standby ? '没有项目' : disney ? '迪士尼日出' : '富士山日落', nameColor: standby ? '#5d7b67' : '#d8ffe4',
-      nameMeta: standby ? '' : disney ? (scene === 'import-done' ? '285 帧 · 06:28–07:17 · 8 s 间隔' : '285 张 · 正在读取') : '1,045 帧 · 剪辑 0017–1061 · 17:02–18:11 · 4 s 间隔',
+      pathDir: standby ? '' : 'F:\\Photo Projects\\', name: standby ? '没有选择文件夹' : disney ? '20260126 迪士尼日出' : '20261012 富士山日落', nameColor: standby ? '#5d7b67' : '#d8ffe4',
+      nameMeta: standby ? '' : disney ? (scene === 'import-done' ? '285 帧 · 06:28–07:17 · 8 s 间隔' : '285 张 · 正在读取') : '1,045 帧 · 剪辑 0017–1061 · 17:02–18:11',
       logMeta: standby ? '' : importing ? '已测光 ' + measured + ' / ' + N : (disney ? 0 : s.keys.length) + ' 个关键帧',
       rows, noRows: standby,
       showPhoto, showStandby: standby, showMissing, missingReason,
-      photoSrc: disney ? '/_blob/efb61749a6a4ba0c9d0dfa69e085ea1c' : '/_blob/c3ddf1254d39915bdfc96f0ad0eb86b7', photoRatio: disney ? '2 / 3' : '3 / 2',
+      photoSrc: disney ? '/_blob/efb61749a6a4ba0c9d0dfa69e085ea1c' : '/_blob/c3ddf1254d39915bdfc96f0ad0eb86b7', photoBox: 'position: absolute; inset: 0; margin: auto; aspect-ratio: ' + (disney ? '2 / 3; height: 100%;' : '3 / 2; width: 100%;'), hasMonWarn: importing || (live && ((s.source === 'visual' && !!s.stale[5]) || (s.source === 'deflick' && !!s.stale[6]))),
       photoFilter: disney ? 'brightness(' + (0.5 + 0.5 * Math.min(1, u * 2.5)).toFixed(2) + ')' : 'brightness(' + (1.04 - 0.3 * u).toFixed(2) + ')' + (s.source === 'browse' ? '' : ' contrast(1.05) saturate(1.1)'),
       showCrop: !disney,
-      monTag: importing ? '快速预览' : srcNames[live ? s.source : 'browse'], monFrame: '帧 ' + pad(frame),
+      monTag: importing ? '快速预览' : srcNames[live ? s.source : 'browse'], monFrame: pad(frame),
       monWarn: importing ? '测光后换成浏览图' : (live && ((s.source === 'visual' && s.stale[5]) || (s.source === 'deflick' && s.stale[6])) ? '过期 · 需要重跑' : ''),
-      monShutter: f.shutter + ' · f/8', monIso: 'ISO ' + f.iso,
+      monShutter: f.shutter + ' · f/8', monIso: 'ISO ' + f.iso, tree,
       keys, act, strip, aux, stripW,
       hh: standby ? '00' : clock.slice(0, 2), mm: standby ? '00' : clock.slice(3, 5), ss: standby ? '00' : clock.slice(6, 8), digitColor: standby ? '#2f4437' : '#c9f7d6',
       frameText: standby ? '----' : pad(frame) + ' / ' + pad(OUT), exifText: standby ? '--' : f.shutter + ' · f/8 · ISO ' + f.iso,
@@ -581,8 +589,8 @@ class Component extends DCLogic {
       showMeasured: importing && measured > 10, measuredPct: mp, measuredText: '已测到这里',
       seek: (e) => { if (!live) return; const r = e.currentTarget.getBoundingClientRect(); this.setFrame(Math.round((e.clientX - r.left) / r.width * (N - 1))); },
       showPlayhead: !standby, phPct: pct(frame), ribbon, ticks,
-      status: standby ? '就绪' : importing ? '正在测光和生成浏览图 · ' + measured + ' / ' + N : scene === 'import-done' ? '已读取 285 张照片' : s.task ? '正在' + names[s.task.step - 1] + ' · ' + Math.round(s.task.p * 100) + '%' : (Object.keys(s.stale).length ? '就绪 · ' + Object.keys(s.stale).length + ' 个步骤需要重跑' : '就绪'),
-      showScrim: scene === 'new' || scene === 'export', isNewDialog: scene === 'new', isExport: scene === 'export'
+      status: standby ? '就绪' : scene === 'import-start' ? '正在读取 · 还没有往这个文件夹里写任何东西' : importing ? '正在测光和生成浏览图 · ' + measured + ' / ' + N : scene === 'import-done' ? '已读取 285 张照片 · 数据保存在这个文件夹的 .lapse 里' : s.task ? '正在' + names[s.task.step - 1] + ' · ' + Math.round(s.task.p * 100) + '%' : (Object.keys(s.stale).length ? '就绪 · ' + Object.keys(s.stale).length + ' 个步骤需要重跑' : '就绪'),
+      showScrim: scene === 'export', isExport: scene === 'export'
     };
   }
 }
