@@ -705,7 +705,7 @@
                   ${visibleCurves.map(
                     ([id, name, color]) => html`<span class="hv" key=${id} data-hover-curve=${id}>
                       <i style=${{ background: color }}></i>${name}
-                      ${scope[id][hover] === null ? '·' : scope[id][hover].toFixed(2)}</span>`
+                      <b>${scope[id][hover] === null ? '·' : scope[id][hover].toFixed(2)}</b></span>`
                   )}
                 </div>`
             : null}

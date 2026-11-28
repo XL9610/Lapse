@@ -768,6 +768,7 @@ SCOPE_INFO = (
     ".map(e => e.dataset.hoverCurve),"
     " time: hover.querySelector('[data-hover-time]').textContent },"
     " hoverLine: q('[data-hover-line]') !== null,"
+    " follow: q('.log .rows').dataset.follow,"
     " current: (q('.lrow[data-current=true]') || {dataset: {}}).dataset.frame,"
     " legend: all('[data-legend]').map(e => ({ id: e.dataset.legend,"
     " opacity: getComputedStyle(e).opacity })) }; })()"
@@ -873,6 +874,7 @@ def test_scope_drag_follows_live_and_calls_set_frame_only_on_release():
         pointer(app, window, "move", x, y)
         now = scope_info(app, window)
         assert now["current"] == str(row)  # the log row follows
+        assert now["follow"] == "on"
         assert now["playhead"] == pytest.approx(row / (SCOPE_COUNT - 1), abs=0.003)
         assert calls == []
     pointer(app, window, "release", x, y)
