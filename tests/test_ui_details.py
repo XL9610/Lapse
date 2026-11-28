@@ -183,15 +183,13 @@ def test_a_progress_tick_and_a_played_frame_send_a_small_patch_of_a_big_state():
     assert tick.startswith('{"patch"') and len(tick.encode()) <= 2048
     played = state_payload(big_state(frame=3), big_state(frame=4))
     assert played.startswith('{"patch"') and len(played.encode()) <= 5120
-    assert state_payload(big_state(), big_state()) is None  # nothing changed
+    same = state_payload(big_state(), big_state())  # nothing changed: an empty patch, still sent
+    assert json.loads(same) == {"patch": {"d": {}}}
 
 
 def page_state(held, sent, state):
     """What the page holds after it receives the payload for ``state`` (the page's merge rules)."""
-    text = state_payload(sent, state)
-    if text is None:
-        return held
-    got = json.loads(text)
+    got = json.loads(state_payload(sent, state))
     return apply_patch(held, got["patch"]) if "patch" in got else got
 
 
@@ -209,7 +207,7 @@ def test_partial_updates_leave_the_page_equal_to_the_full_state_at_every_step():
     for state in sequence:
         held = page_state(held, sent, state)
         text = state_payload(sent, state)
-        kinds.append("same" if text is None else "patch" if text.startswith('{"patch"') else "full")
+        kinds.append("patch" if text.startswith('{"patch"') else "full")
         sent = state
         assert held == json.loads(state_json(state))
     assert kinds.count("patch") >= 9 and kinds.count("full") >= 4

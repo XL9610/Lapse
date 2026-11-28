@@ -1220,15 +1220,14 @@ def apply_patch(state: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, An
     return _apply(state, patch)
 
 
-def state_payload(sent: dict[str, Any] | None, state: dict[str, Any]) -> str | None:
+def state_payload(sent: dict[str, Any] | None, state: dict[str, Any]) -> str:
     """The text to send the page, which holds `sent` (None: nothing yet). The complete state text
     when a project opens or closes, its folder or its table and curves (`project.rev`) change;
     otherwise `{"patch": node}` with only what differs from `sent` (a progress tick, a played
-    frame); None when nothing differs."""
+    frame); an empty patch when nothing differs, which still tells the page a state arrived (a
+    dragged frame of the scope ends with the first state after it)."""
     old, new = None if sent is None else sent["project"], state["project"]
     if old is None or new is None or old["footage"] != new["footage"] or old["rev"] != new["rev"]:
         return state_json(state)
-    node = _diff(sent, state)
-    if node is None:
-        return None
+    node = _diff(sent, state) or {"d": {}}
     return json.dumps({"patch": node}, sort_keys=True, ensure_ascii=False)

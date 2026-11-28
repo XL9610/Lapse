@@ -251,8 +251,7 @@ class MainWindow(QMainWindow):
     def _send(self) -> None:
         text = state_payload(self._sent, self._state)
         self._sent = self._state
-        if text is not None:
-            self._page.runJavaScript(f"window.lapse.setState({json.dumps(text)})")
+        self._page.runJavaScript(f"window.lapse.setState({json.dumps(text)})")
 
     def _on_loaded(self, ok: bool) -> None:
         self._loaded, self._sent = ok, None
