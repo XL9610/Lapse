@@ -1041,16 +1041,19 @@ def test_space_on_a_focused_diamond_jumps_and_keeps_the_log_following():
 
     app, window = open_window(scope_state(30), (1600, 1000))
     calls: list = []
-    window.set_frame = lambda n: (calls.append(n), push_now(window, n))[0]
 
-    def push_now(window, n):
+    def jump(n):
+        calls.append(n)
         window.state_changed.emit(scope_state(n))
+
+    window.set_frame = jump
 
     box = js_json(
         app,
         window,
         "(() => { const r = document.querySelector('[data-keyframe=\"100\"]')"
-        ".getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()",
+        ".getBoundingClientRect();"
+        " return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()",
     )
     pointer(app, window, "press", box["x"], box["y"])
     pointer(app, window, "release", box["x"], box["y"])
