@@ -216,13 +216,28 @@ def test_no_project_draws_every_section_dark_and_without_data():
     for banned in ("未实现", "新建项目", "打开项目", "选择照片文件夹"):
         assert banned not in text, banned
     assert evaluate(app, window, "document.querySelector('[data-clock]').textContent") == "00:00:00"
+    # UI-R13: "播放区和画面来源的键都不可按": 8 transport keys (previous, play, next, 3 rates,
+    # add and remove key) and the 3 source keys
     disabled = js_json(
         app,
         window,
         "Array.from(document.querySelectorAll('[data-transport], [data-source]')).map(e =>"
-        " e.getAttribute('aria-disabled'))",
+        " [e.dataset.transport || e.dataset.source, e.getAttribute('aria-disabled')])",
     )
-    assert len(disabled) == 9 and set(disabled) == {"true"}
+    assert [d[0] for d in disabled] == [
+        "previous",
+        "play",
+        "next",
+        "fps-24",
+        "fps-25",
+        "fps-30",
+        "add_key",
+        "remove_key",
+        "browse",
+        "visual",
+        "deflick",
+    ]
+    assert {d[1] for d in disabled} == {"true"}
     keys = key_state(app, window)
     assert keys[0]["pressed"] == "true"
     dim = js_json(
@@ -296,11 +311,24 @@ def overlaps(a: dict, b: dict) -> bool:
     )
 
 
+def viewport_or_skip(app, window, size: tuple[int, int], *, always: bool) -> tuple[int, int]:
+    """The page's real size. A size the screen cannot hold (2560x1440 logical on a 2560x1440 screen
+    at 150% scaling is 1707x960) skips the test; the 1440 and 1600 sizes must always be honoured."""
+    got = (evaluate(app, window, "window.innerWidth"), evaluate(app, window, "window.innerHeight"))
+    if got != size:
+        if always:
+            raise AssertionError(f"asked for {size}, the page got {got}")
+        window.close()
+        pytest.skip(f"the screen cannot hold a {size[0]}x{size[1]} window (got {got[0]}x{got[1]})")
+    return got
+
+
 @pytest.mark.parametrize(
     ("size", "scale"), [((1440, 900), 0.9), ((1600, 1000), 1), ((2560, 1440), 1)]
 )
 def test_layout_scale_and_fixed_sizes(size, scale):
     app, window = open_window(state_of(project(1)), size)
+    size = viewport_or_skip(app, window, size, always=size != (2560, 1440))
     got = layout(app, window)
     assert got["scale"] == pytest.approx(scale)
     sections = got["sections"]
@@ -339,6 +367,7 @@ def test_monitor_and_log_rows_grow_with_the_window():
     small = layout(app, window)["sections"]
     window.resize(2560, 1440)
     wait(app, 0.6)
+    viewport_or_skip(app, window, (2560, 1440), always=False)
     large = layout(app, window)["sections"]
     assert large["monitor"]["w"] > small["monitor"]["w"] + 900
     assert large["log"]["h"] > small["log"]["h"] + 400
@@ -459,14 +488,18 @@ def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
         window,
         "(() => { const m = document.querySelector('[data-section=monitor]');"
         " const mb = m.getBoundingClientRect(); const lb = m.querySelector('.lbl')"
-        ".getBoundingClientRect(); const keys = Array.from(m.querySelectorAll('[data-source]'))"
+        ".getBoundingClientRect(); const name = m.querySelector('.lbl b').getBoundingClientRect();"
+        " const scale = Number(document.querySelector('[data-panel]').dataset.scale);"
+        " const keys = Array.from(m.querySelectorAll('[data-source]'))"
         ".map(e => e.getBoundingClientRect());"
-        " return {n: keys.length, right: keys.every(k => k.left > lb.right),"
+        " return {n: keys.length, right: keys.every(k => k.left > name.right),"
         " row: keys.every(k => k.bottom <= lb.bottom + 4 && k.top >= mb.top - 16),"
         " flush: Math.abs(Math.max(...keys.map(k => k.right)) - mb.right) < 1,"
+        " sizes: keys.map(k => [Math.round(k.width / scale), Math.round(k.height / scale)]),"
         " folders: document.querySelector('[data-folders]').children.length,"
         " standalone: document.querySelector('[data-section=source]') === null}; })()",
     )
+    sizes = got.pop("sizes")
     assert got == {
         "n": 3,
         "right": True,
@@ -475,6 +508,9 @@ def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
         "folders": 0,
         "standalone": True,
     }
+    # ui/previews/02-standby.jpg: 68, 79 and 68 px wide, 21 px high
+    for (w, h), (want_w, want_h) in zip(sizes, [(68, 21), (79, 21), (68, 21)], strict=True):
+        assert abs(w - want_w) <= 3 and abs(h - want_h) <= 1, sizes
     window.close()
 
 
