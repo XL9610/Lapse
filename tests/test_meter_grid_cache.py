@@ -15,6 +15,7 @@ from lapse.project import create
 from lapse.sequence_cache import (
     CACHE_FILE,
     GRID_FILE,
+    PART_FILE,
     NeedsRemeter,
     effective_lum,
     load_cache,
@@ -327,7 +328,18 @@ def test_failed_remeter_leaves_no_grid_with_rows_for_undecoded_frames(proj):
             return super().__call__(path)
 
     meter_frames(proj, frames, decoder=Boom(), remeter=True)  # decode errors become NaN rows
-    grid_file = proj / GRID_FILE
-    if grid_file.exists():
-        rows = np.load(grid_file)
-        assert rows.shape[0] == len(cache_bytes(proj).decode().splitlines()) - 1
+    # a failed decode is a zero row, so the grid is complete and has a row for every cached frame
+    rows = np.load(proj / GRID_FILE)
+    assert rows.shape[0] == len(cache_bytes(proj).decode().splitlines()) - 1 == 6
+    assert not rows[3:].any() and rows[:3].any()
+
+
+def test_empty_grid_files_mean_needs_remeter_and_no_partial_grid(proj):
+    frames, base = old_project(proj)
+    meter_frames(proj, frames, decoder=Decoder(), remeter=True)
+    for name in (GRID_FILE, PART_FILE):
+        (proj / name).write_bytes(b"")
+    with pytest.raises(NeedsRemeter, match="需要先重新测光"):
+        set_region(proj, TOP)
+    again = meter_frames(proj, frames, decoder=Decoder())
+    assert whole(again, 6) == base and not (proj / GRID_FILE).exists()

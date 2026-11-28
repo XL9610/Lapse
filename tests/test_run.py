@@ -1275,6 +1275,46 @@ def test_region_option_checks_the_cell_count_only_after_the_orientation_is_known
     assert align_region((0.0, 0.02, 1.0, 0.07), 48, 32)[3] == 3 / 48
 
 
+def test_too_small_region_on_an_existing_project_is_refused_and_changes_nothing(
+    rig, tmp_path, capsys
+):
+    _two_tone(rig)
+    assert go(rig, tmp_path, "--to", "4") == 0
+    saved = (tmp_path / "proj" / "project.json").read_bytes()
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01") == 1
+    assert "不足 2 x 2 个格子" in capsys.readouterr().err
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01", "--json") == 1
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "不足 2 x 2 个格子" in event["message"]
+    assert (tmp_path / "proj" / "project.json").read_bytes() == saved
+    assert load_project(tmp_path).region is None
+
+
+def test_region_two_rows_high_is_accepted_on_portrait_footage_only(rig, tmp_path, capsys):
+    box = "0,0.02,1,0.07"  # 2 rows of a 48-row portrait grid, 1 row of a 32-row landscape grid
+
+    def shape(height, width):
+        def decoder(path):
+            return np.full((height, width, 3), 0.2, np.float32), [2.0, 1.0, 1.5, 1.0]
+
+        rig.decoder = decoder
+
+    shape(96, 128)
+    assert go(rig, tmp_path, "--to", "4") == 0
+    saved = (tmp_path / "proj" / "project.json").read_bytes()
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--to", "4", "--region", box) == 1
+    assert "不足 2 x 2 个格子" in capsys.readouterr().err
+    assert (tmp_path / "proj" / "project.json").read_bytes() == saved
+
+    portrait = tmp_path / "portrait"
+    portrait.mkdir()
+    shape(128, 96)
+    assert go(rig, portrait, "--to", "4", "--region", box) == 0
+    assert load_project(portrait).region == (0.0, 1 / 48, 1.0, 3 / 48)
+
+
 def test_region_option_is_refused_outside_step_4(rig, tmp_path, capsys):
     assert go(rig, tmp_path) == 0
     capsys.readouterr()

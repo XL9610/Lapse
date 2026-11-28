@@ -110,7 +110,7 @@ def _load_grid(project_dir: Path, names: list[str]) -> np.ndarray | None:
     file = Path(project_dir) / GRID_FILE
     try:
         grid = np.load(file, allow_pickle=False)
-    except (OSError, ValueError):
+    except (OSError, ValueError, EOFError):
         return None
     if grid.dtype != np.float32 or grid.ndim != 4 or grid.shape[0] != len(names):
         return None
@@ -126,7 +126,7 @@ def _load_part(project_dir: Path) -> dict[str, np.ndarray]:
         if part.dtype["grid"].base != np.float32 or part.dtype["grid"].shape[0] != 2:
             return {}
         return {str(row["name"]): row["grid"] for row in part}
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, EOFError):
         return {}
 
 
