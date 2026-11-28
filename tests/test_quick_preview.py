@@ -74,6 +74,33 @@ def test_never_decodes_raw(monkeypatch, tmp_path):
     assert read_quick_preview(arw, thumb_reader=lambda p: jpeg(300, 200)) is not None
 
 
+def test_default_reader_does_no_raw_decode(monkeypatch, tmp_path):
+    import rawpy
+
+    class Thumb:
+        format = rawpy.ThumbFormat.JPEG
+        data = jpeg(300, 200)
+
+    class FakeRaw:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def postprocess(self, *a, **k):
+            raise AssertionError("RAW decode")
+
+        def extract_thumb(self):
+            return Thumb()
+
+    monkeypatch.setattr(rawpy, "imread", lambda path: FakeRaw())
+    arw = tmp_path / "A.ARW"
+    arw.write_bytes(b"")
+    pic = read_quick_preview(arw)
+    assert pic is not None and pic.shape[:2] == (200, 300)
+
+
 def test_writes_nothing(monkeypatch, tmp_path):
     guard.reset()
     arw = tmp_path / "A.ARW"
