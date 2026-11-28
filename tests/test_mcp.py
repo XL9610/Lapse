@@ -165,13 +165,14 @@ def test_ac16_run_returns_at_once_progress_never_goes_back_mp4_equals_cli(
         notes.append(message)
 
     async def scenario():
-        async with Client(bench.params(), message_handler=handler) as client:
+        async with Client(bench.params(hold=True), message_handler=handler) as client:
             started = time.monotonic()
             accepted = await client.call_tool("run", bench.args(), meta={"progress_token": "t1"})
             assert time.monotonic() - started < 1
             assert accepted.structured_content["accepted"] is True
             samples = []
-            while True:
+
+            async def sample():
                 status = (
                     await call(client, "status", project=str(bench.project))
                 ).structured_content
@@ -179,6 +180,18 @@ def test_ac16_run_returns_at_once_progress_never_goes_back_mp4_equals_cli(
                     p = status["progress"]
                     samples.append((p["step"], -1 if p["frame"] is None else p["frame"]))
                     samples.append(p["elapsed"])
+                return status
+
+            await held(client, bench)
+
+            async def sampled():
+                await sample()
+                return bool(samples)
+
+            await wait_until(sampled)
+            bench.hold.unlink()
+            while True:
+                status = await sample()
                 if not status["running"] and status["outcome"]:
                     return status, samples
                 await asyncio.sleep(0.01)
