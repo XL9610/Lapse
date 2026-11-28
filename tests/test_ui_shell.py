@@ -1329,7 +1329,7 @@ def real_window(tmp_path, count=60, clip=None, size=(1600, 1000), photo_size=(30
         created.clip_range = clip
         save(project_dir, created)
     browse = project_dir / "cache" / "browse"
-    browse.mkdir(parents=True)
+    browse.mkdir(parents=True, exist_ok=True)
     lines = ["index,file,capture_time,shutter_s,aperture,iso,program,model,lum_ev"]
     for n in range(count):
         (footage / f"F{n}.ARW").write_bytes(b"")
