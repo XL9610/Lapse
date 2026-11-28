@@ -126,7 +126,7 @@ def test_selected_key_is_pressed_without_changing_lamp_or_small_line_and_runs_no
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     app, window = open_window(state_of(p))
     calls: list = []
-    for name in ("run_step", "cancel_step", "new_project", "open_project", "open_path"):
+    for name in ("run_step", "cancel_step"):
         setattr(window, name, lambda *a, n=name: calls.append(n))
     before = key_state(app, window)
     assert [k["pressed"] for k in before] == ["true"] + ["false"] * 6
@@ -175,7 +175,7 @@ def test_execute_key_calls_the_matching_bridge_method():
 def test_no_project_draws_every_section_dark_and_without_data():
     app, window = open_window(build_state(None, CONFIGURED, **TOOLS))
     calls: list = []
-    window.new_project = lambda: calls.append("new")
+    window.run_step = lambda step: calls.append(step)
     sections = js_json(
         app,
         window,
@@ -183,39 +183,38 @@ def test_no_project_draws_every_section_dark_and_without_data():
         " [e.dataset.section, e.querySelector('.lbl').textContent])",
     )
     assert [s[0] for s in sections] == [
+        "folders",
         "log",
         "monitor",
         "program",
         "frame",
         "transport",
-        "source",
         "scope",
     ]
     assert [s[1] for s in sections] == [
+        "FOLDERS 文件夹",
         "LOG 每帧记录",
         "MONITOR 监视器",
         "PROGRAM 流程",
         "FRAME 当前帧",
         "TRANSPORT 播放",
-        "SOURCE 画面来源",
         "SCOPE 亮度曲线",
     ]
     text = evaluate(app, window, "document.body.innerText")
     for expected in (
-        "没有项目",
+        "没有选择文件夹",
         "没有数据",
         "STANDBY",
-        "从一组照片开始",
-        "选一个装有 ARW 的文件夹，照片会显示在这块屏幕里",
-        "选择照片文件夹…",
-        "选择文件夹",
-        "开始读取",
-        "选一个装有 ARW 的文件夹。照片只读，不会被改动",
+        "在左边选一个文件夹",
+        "右边带数字的文件夹里有照片，点一下就载入",
+        "等待选择",
+        "没有载入序列",
+        "在文件夹屏里点一个带数字的文件夹",
         "就绪",
-        "等待照片",
     ):
         assert expected in text, expected
-    assert "未实现" not in text
+    for banned in ("未实现", "新建项目", "打开项目", "选择照片文件夹"):
+        assert banned not in text, banned
     assert evaluate(app, window, "document.querySelector('[data-clock]').textContent") == "00:00:00"
     disabled = js_json(
         app,
@@ -226,11 +225,22 @@ def test_no_project_draws_every_section_dark_and_without_data():
     assert len(disabled) == 9 and set(disabled) == {"true"}
     keys = key_state(app, window)
     assert keys[0]["pressed"] == "true"
-    assert js_json(app, window, ORANGE) == 1  # only the monitor key is orange
-    evaluate(app, window, "document.querySelector('[data-action=\"standby-new\"]').click()")
+    dim = js_json(
+        app,
+        window,
+        "Array.from(document.querySelectorAll('[data-step]')).map(e => e.dataset.dim)",
+    )
+    assert dim == ["true"] * 7
+    assert js_json(app, window, ORANGE) == 0  # standby has no orange key
+    assert (
+        evaluate(
+            app, window, "document.querySelector('[data-execute]').getAttribute('aria-disabled')"
+        )
+        == "true"
+    )
     evaluate(app, window, "document.querySelector('[data-execute]').click()")
     wait(app, 0.5)
-    assert calls == ["new", "new"]
+    assert calls == []
     window.close()
 
 
@@ -297,17 +307,24 @@ def test_layout_scale_and_fixed_sizes(size, scale):
     assert sections["log"]["w"] == pytest.approx(664, abs=1)
     assert sections["program"]["w"] == pytest.approx(664, abs=1)
     assert sections["frame"]["w"] == pytest.approx(300, abs=1)
-    assert sections["transport"]["w"] == pytest.approx(264, abs=1)
+    assert sections["folders"]["w"] == pytest.approx(230, abs=1)
     assert got["top"]["h"] == pytest.approx(40, abs=1)
     assert sections["program"]["h"] == pytest.approx(162, abs=1)
     assert sections["scope"]["h"] == pytest.approx(198, abs=1)
     assert got["footer"]["h"] == pytest.approx(44, abs=1)
     panel_width = size[0] / scale
-    assert sections["monitor"]["w"] == pytest.approx(panel_width - 24 * 2 - 664 - 24, abs=1)
-    assert sections["source"]["w"] == pytest.approx(
-        panel_width - 24 * 2 - 664 - 24 - 300 - 24 - 264 - 24, abs=1
+    assert sections["monitor"]["w"] == pytest.approx(
+        panel_width - 24 * 2 - 230 - 24 - 664 - 24, abs=1
+    )
+    assert sections["transport"]["w"] == pytest.approx(
+        panel_width - 24 * 2 - 230 - 24 - 664 - 24 - 300 - 24, abs=1
     )
     assert sections["log"]["h"] == pytest.approx(size[1] / scale - 520, abs=2)
+    # the folder screen is the log row plus the program row (UI-R16)
+    assert sections["folders"]["y"] == pytest.approx(sections["log"]["y"], abs=1)
+    assert sections["folders"]["h"] == pytest.approx(
+        sections["log"]["h"] + 26 + sections["program"]["h"], abs=1
+    )
     assert not got["vscroll"] and not got["hscroll"]
     boxes = list(sections.values()) + [got["top"], got["footer"]]
     for i, a in enumerate(boxes):
@@ -325,7 +342,9 @@ def test_monitor_and_log_rows_grow_with_the_window():
     large = layout(app, window)["sections"]
     assert large["monitor"]["w"] > small["monitor"]["w"] + 900
     assert large["log"]["h"] > small["log"]["h"] + 400
+    assert large["folders"]["h"] > small["folders"]["h"] + 400
     assert large["log"]["w"] == pytest.approx(small["log"]["w"], abs=1)
+    assert large["folders"]["w"] == pytest.approx(small["folders"]["w"], abs=1)
     window.close()
 
 
@@ -416,26 +435,46 @@ def test_hint_shows_after_500_ms_in_the_top_layer_and_goes_on_leave(target):
     window.close()
 
 
-def test_project_menu_opens_from_the_name_screen_and_esc_closes_it():
-    state = state_of(project(1), recent=["/p/a", "/p/b"])
-    app, window = open_window(state)
-    calls: list = []
-    window.open_path = lambda path: calls.append(path)
-    evaluate(app, window, "document.querySelector('[data-name]').click()")
-    wait(app, 0.4)
-    assert evaluate(app, window, "document.querySelectorAll('.layer [role=menuitem]').length") == 4
+def test_no_project_concept_in_the_top_bar_and_no_dialog_entry():
+    app, window = open_window(state_of(project(1)))
+    assert not hasattr(window, "new_project") and not hasattr(window, "open_project")
+    top = evaluate(app, window, "document.querySelector('.topbar').innerText")
+    assert "新建项目" not in top and "打开项目" not in top
+    assert evaluate(app, window, "document.querySelectorAll('.topbar button').length") == 0
     evaluate(
         app,
         window,
-        "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))",
+        "document.dispatchEvent(new KeyboardEvent('keydown',"
+        " {key: 'n', ctrlKey: true, bubbles: true}))",
     )
     wait(app, 0.3)
-    assert evaluate(app, window, "document.querySelectorAll('.layer [role=menuitem]').length") == 0
-    evaluate(app, window, "document.querySelector('[data-name]').click()")
-    wait(app, 0.3)
-    evaluate(app, window, "document.querySelectorAll('.layer .entry')[1].click()")
-    wait(app, 0.4)
-    assert calls == ["/p/b"]
+    assert evaluate(app, window, "document.querySelector('.layer').children.length") == 0
+    window.close()
+
+
+def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
+    app, window = open_window(state_of(project(1)))
+    got = js_json(
+        app,
+        window,
+        "(() => { const m = document.querySelector('[data-section=monitor]');"
+        " const mb = m.getBoundingClientRect(); const lb = m.querySelector('.lbl')"
+        ".getBoundingClientRect(); const keys = Array.from(m.querySelectorAll('[data-source]'))"
+        ".map(e => e.getBoundingClientRect());"
+        " return {n: keys.length, right: keys.every(k => k.left > lb.right),"
+        " row: keys.every(k => k.bottom <= lb.bottom + 4 && k.top >= mb.top - 16),"
+        " flush: Math.abs(Math.max(...keys.map(k => k.right)) - mb.right) < 1,"
+        " folders: document.querySelector('[data-folders]').children.length,"
+        " standalone: document.querySelector('[data-section=source]') === null}; })()",
+    )
+    assert got == {
+        "n": 3,
+        "right": True,
+        "row": True,
+        "flush": True,
+        "folders": 0,
+        "standalone": True,
+    }
     window.close()
 
 

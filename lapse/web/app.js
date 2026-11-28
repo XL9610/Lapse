@@ -13,8 +13,8 @@
     }
   };
 
-  // The project menu and the hover hint live in a layer on <body>, a sibling of #root, outside the
-  // scaled panel, so no screen or key covers them (UI-R12).
+  // The hover hint lives in a layer on <body>, a sibling of #root, outside the scaled panel, so no
+  // screen or key covers it (UI-R12).
   const layer = document.createElement('div');
   layer.className = 'layer';
   document.body.appendChild(layer);
@@ -64,49 +64,6 @@
     ['SPACE', '播放'],
     ['← →', '逐帧'],
   ];
-
-  function Chevron() {
-    return html`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#b9f0c9"
-      stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M3 7.5 6 4.5 9 7.5"></path>
-    </svg>`;
-  }
-
-  function Menu({ anchor, recent, onClose }) {
-    const rect = anchor.getBoundingClientRect();
-    const pick = (action) => () => {
-      onClose();
-      action();
-    };
-    return ReactDOM.createPortal(
-      html`<div class="scrim" onMouseDown=${onClose}>
-        <div class="plate" role="menu" aria-label="项目"
-          style=${{ left: rect.left + 'px', top: rect.bottom + 8 + 'px' }}
-          onMouseDown=${(e) => e.stopPropagation()}>
-          <div class="pair">
-            <button class="key mi" role="menuitem" onClick=${pick(() => call('new_project'))}>
-              <span class="grow">新建项目…</span><span class="kbd">Ctrl N</span>
-            </button>
-            <button class="key mi" role="menuitem" onClick=${pick(() => call('open_project'))}>
-              <span class="grow">打开项目…</span><span class="kbd">Ctrl O</span>
-            </button>
-          </div>
-          <span class="lbl">RECENT <b>最近项目</b></span>
-          <div class="recent">
-            ${recent.length === 0
-              ? html`<div class="emptyline">还没有最近项目</div>`
-              : recent.map(
-                  (entry) => html`<button class="entry" role="menuitem" key=${entry.path}
-                    title=${entry.path} onClick=${pick(() => call('open_recent', entry.path))}>
-                    <span class="ellipsis">${entry.name}</span>
-                  </button>`
-                )}
-          </div>
-        </div>
-      </div>`,
-      layer
-    );
-  }
 
   // One dark label in the layer, 500 ms after the pointer enters an element with data-tip
   // (UI-R12).
@@ -215,23 +172,23 @@
     return html`<span class="lamp" data-lamp=${color}></span>`;
   }
 
-  function TopBar({ state, open, setOpen, anchor }) {
+  // The path screen only shows (UI-R13): the parent path dim, the folder name bright, the caption
+  // on the right. A long parent path is cut at its left end (the mark after it keeps the
+  // trailing separator in place in the right-to-left box).
+  function TopBar({ state }) {
     const project = state.project;
     const tools = state.tools;
     return html`<div class="topbar">
       <span class="brand">LAPSE</span>
       ${project === null
         ? html`<div class="scr namescreen" data-empty="true" data-name="">
-            <span class="name">没有项目</span>
+            <span class="name">没有选择文件夹</span>
           </div>`
-        : html`<button class="scr namescreen" data-empty="false" data-name="" ref=${anchor}
-            aria-haspopup="menu" aria-expanded=${open} onClick=${() => setOpen(!open)}>
+        : html`<div class="scr namescreen" data-empty="false" data-name="">
+            <span class="parent mono">\u200e${project.parent}\u200e</span>
             <span class="name">${project.name}</span>
             <span class="meta mono">${project.caption}</span>
-            <${Chevron} />
-          </button>`}
-      <button class="key" data-action="new" onClick=${() => call('new_project')}>新建项目</button>
-      <button class="key" data-action="open" onClick=${() => call('open_project')}>打开项目</button>
+          </div>`}
       <span class="grow"></span>
       ${['lightcraft', 'ffmpeg'].map(
         (id) => html`<span class="lbl tool" data-tool=${id} data-on=${tools[id].on ? 'true' : 'false'}
@@ -244,7 +201,7 @@
 
   function Log({ state }) {
     const tips = state.tips.columns;
-    return html`<${Section} id="log" label="LOG" name="每帧记录" style=${{ gridColumn: 1, gridRow: 2 }}>
+    return html`<${Section} id="log" label="LOG" name="每帧记录" style=${{ gridColumn: 3, gridRow: 2 }}>
       <div class="scr log">
         <div class="row head">
           ${COLUMNS.map(
@@ -256,20 +213,40 @@
     <//>`;
   }
 
+  // The folder screen: only its frame and empty shape here; the rows come with the folder ticket
+  // (UI-R21).
+  function Folders() {
+    return html`<${Section} id="folders" label="FOLDERS" name="文件夹"
+      style=${{ gridColumn: 1, gridRow: '2 / 5' }}>
+      <div class="scr folders" data-folders=""></div>
+    <//>`;
+  }
+
+  // The three source keys sit at the right of the monitor's label row (UI-R5); not wired yet.
+  function Sources({ state }) {
+    return html`<div class="sources" role="radiogroup" aria-label="画面来源">
+      ${SOURCES.map(
+        ([id, text]) => html`<button class="key off source" key=${id} data-source=${id}
+          aria-disabled="true" data-tip=${state.tips.sources[id]}>
+          <${Lamp} color="off" /><span class="sname">${text}</span>
+        </button>`
+      )}
+    </div>`;
+  }
+
   function Monitor({ state }) {
     const standby = state.project === null;
     return html`<${Section} id="monitor" label="MONITOR" name="监视器"
-      style=${{ gridColumn: '3 / -1', gridRow: 2 }}>
+      style=${{ gridColumn: '5 / -1', gridRow: 2 }}>
+      <${Sources} state=${state} />
       <div class="monitor">
         <div class="glass-screen">
           ${standby
             ? html`<div class="gridlines"></div>
                 <div class="standby">
                   <span class="tag">STANDBY</span>
-                  <span class="title">从一组照片开始</span>
-                  <span class="hint">选一个装有 ARW 的文件夹，照片会显示在这块屏幕里</span>
-                  <button class="key go" data-action="standby-new"
-                    onClick=${() => call('new_project')}>选择照片文件夹…</button>
+                  <span class="title">在左边选一个文件夹</span>
+                  <span class="hint">右边带数字的文件夹里有照片，点一下就载入</span>
                 </div>`
             : null}
           ${state.notice === null
@@ -287,10 +264,9 @@
   }
 
   function ProcessKey({ step, selected, onSelect }) {
-    const dim = step.blocked !== null || step.state === '未配置';
     return html`<button class=${selected ? 'key step on' : 'key step'} data-step=${step.step}
       data-state=${step.state} data-blocked=${step.blocked === null ? '' : step.blocked}
-      data-suggested=${step.suggested ? 'true' : 'false'} data-dim=${dim ? 'true' : 'false'}
+      data-suggested=${step.suggested ? 'true' : 'false'} data-dim=${step.dim ? 'true' : 'false'}
       aria-pressed=${selected} data-tip=${step.tip} onClick=${() => onSelect(step.step)}>
       <${Lamp} color=${step.lamp} />
       <span class="num">${step.step}</span>
@@ -322,14 +298,12 @@
       }
       if (execute.action === 'cancel') {
         call('cancel_step', step.step);
-      } else if (execute.action === 'new_project') {
-        call('new_project');
       } else {
         call('run_step', step.step);
       }
     };
     const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
-    return html`<${Section} id="program" label="PROGRAM" name="流程" style=${{ gridColumn: 1, gridRow: 4 }}>
+    return html`<${Section} id="program" label="PROGRAM" name="流程" style=${{ gridColumn: 3, gridRow: 4 }}>
       <div class="keys">
         ${state.steps.map(
           (s) => html`<${ProcessKey} key=${s.step} step=${s} selected=${s.step === selected}
@@ -370,7 +344,7 @@
   }
 
   function FrameReadout() {
-    return html`<${Section} id="frame" label="FRAME" name="当前帧" style=${{ gridColumn: 3, gridRow: 4 }}>
+    return html`<${Section} id="frame" label="FRAME" name="当前帧" style=${{ gridColumn: 5, gridRow: 4 }}>
       <div class="scr frame">
         <span class="clock" data-clock="">00<span class="colon">:</span>00<span class="colon">:</span>00</span>
         <div class="readout">
@@ -388,7 +362,7 @@
     const arrow = (path) => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none"
       stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
       aria-hidden="true"><path d=${path}></path></svg>`;
-    return html`<${Section} id="transport" label="TRANSPORT" name="播放" style=${{ gridColumn: 5, gridRow: 4 }}>
+    return html`<${Section} id="transport" label="TRANSPORT" name="播放" style=${{ gridColumn: 7, gridRow: 4 }}>
       <div class="transport">
         ${key('previous', tips.previous, '', arrow('M10 3.5 5.5 8 10 12.5'))}
         ${key('play', tips.play, 'wide', html`<svg width="14" height="14" viewBox="0 0 16 16"
@@ -401,19 +375,6 @@
         ${key('remove_key', tips.remove_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
           aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor"
           stroke-width="1"></path></svg>移除`)}
-      </div>
-    <//>`;
-  }
-
-  function Source({ state }) {
-    return html`<${Section} id="source" label="SOURCE" name="画面来源" style=${{ gridColumn: 7, gridRow: 4 }}>
-      <div class="sources">
-        ${SOURCES.map(
-          ([id, text]) => html`<button class="key off source" key=${id} data-source=${id}
-            aria-disabled="true" data-tip=${state.tips.sources[id]}>
-            <${Lamp} color="off" /><span class="grow">${text}</span>
-          </button>`
-        )}
       </div>
     <//>`;
   }
@@ -450,8 +411,6 @@
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(1);
     const [param, setParam] = React.useState(0);
-    const [open, setOpen] = React.useState(false);
-    const anchor = React.useRef(null);
     const layout = useLayout();
     const tip = useTips();
     React.useEffect(() => {
@@ -464,25 +423,12 @@
         apply = null;
       };
     }, []);
-    React.useEffect(() => {
-      if (!open) {
-        return undefined;
-      }
-      const onKey = (e) => {
-        if (e.key === 'Escape') {
-          setOpen(false);
-        }
-      };
-      document.addEventListener('keydown', onKey);
-      return () => document.removeEventListener('keydown', onKey);
-    }, [open]);
     if (current === null) {
       return null;
     }
     const noProject = current.project === null;
-    if (noProject && (selected !== 1 || open)) {
+    if (noProject && selected !== 1) {
       setSelected(1);
-      setOpen(false);
     }
     const scaledHeight = layout.height * layout.scale;
     const viewport = {
@@ -501,33 +447,23 @@
               values="0 0 0 0 0.45  0 0 0 0 0.45  0 0 0 0 0.45  0 0 0 0.5 0"></feColorMatrix></filter>
             <rect width="100%" height="100%" filter="url(#pn)"></rect>
           </svg>
-          <${TopBar} state=${current} open=${open} setOpen=${setOpen} anchor=${anchor} />
+          <${TopBar} state=${current} />
+          <${Folders} />
           <${Log} state=${current} />
           <${Monitor} state=${current} />
-          <div class="groove" style=${{ gridRow: 3 }}></div>
+          <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>
           <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param}
             setParam=${setParam} />
           <${FrameReadout} />
           <${Transport} state=${current} />
-          <${Source} state=${current} />
           <div class="groove" style=${{ gridRow: 5 }}></div>
           <${Scope} state=${current} />
           <${Footer} state=${current} />
         </div>
       </div>
-      ${open && !noProject
-        ? html`<${Menu} anchor=${anchor.current} recent=${current.recent} onClose=${() => setOpen(false)} />`
-        : null}
       ${tip === null ? null : html`<${Tip} text=${tip.text} rect=${tip.rect} />`}
     </div>`;
   }
-
-  document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'o')) {
-      e.preventDefault();
-      call(e.key.toLowerCase() === 'n' ? 'new_project' : 'open_project');
-    }
-  });
 
   if (typeof QWebChannel !== 'undefined') {
     new QWebChannel(qt.webChannelTransport, (channel) => {

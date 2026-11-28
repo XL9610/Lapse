@@ -94,8 +94,10 @@ body {
   font-family: var(--mono);
 }
 
-/* The panel: 1600 px wide at scale 1; wider windows give the extra width to the monitor and the
-   source column, taller windows give the extra height to the log and monitor row (UI-R16). */
+/* The panel: 1600 px wide at scale 1. The folder screen (230), log and program (664) and the frame
+   screen (300) keep their widths; wider windows give the extra width to the monitor and the
+   transport, taller windows give the extra height to the folder screen, the log and the monitor
+   (UI-R16). */
 .panel {
   position: absolute;
   left: 0;
@@ -105,7 +107,7 @@ body {
   padding: 0 24px;
   background: linear-gradient(160deg, #e6e5e0 0%, #dad9d3 55%, #d0cfc9 100%);
   display: grid;
-  grid-template-columns: 664px 24px 300px 24px 264px 24px 1fr;
+  grid-template-columns: 230px 24px 664px 24px 300px 24px 1fr;
   grid-template-rows: 66px minmax(0, 1fr) 26px 162px 24px 198px 44px;
   overflow: hidden;
 }
@@ -284,53 +286,45 @@ body {
 
 .namescreen {
   height: 34px;
-  width: 572px;
+  width: 820px;
   box-sizing: border-box;
   border-radius: 6px;
   display: flex;
   align-items: center;
   padding: 0 14px;
   gap: 14px;
-  border: none;
-  cursor: pointer;
-  text-align: left;
   color: var(--data-bright);
 }
 
-.namescreen[data-empty="true"] {
-  cursor: default;
-}
-
-.namescreen[aria-expanded="true"] {
-  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.95), inset 0 0 0 1px #000000, 0 0 0 2px var(--ink);
+.namescreen .parent {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  font-size: 11px;
+  color: #6f8f7a;
 }
 
 .namescreen .name {
   font-size: 13px;
   font-weight: 500;
+  margin-left: -8px;
+}
+
+.namescreen[data-empty="true"] .name {
+  margin-left: 0;
 }
 
 .namescreen .meta {
   font-size: 11px;
   color: #6f8f7a;
   letter-spacing: 0.02em;
+  margin-left: auto;
 }
 
 .namescreen[data-empty="true"] .name {
   color: var(--data-dim);
-}
-
-.namescreen svg {
-  margin-left: auto;
-  position: relative;
-  z-index: 1;
-}
-
-.topbar .key {
-  height: 30px;
-  padding: 0 14px;
-  font-size: 12px;
-  font-weight: 500;
 }
 
 .topbar .grow {
@@ -339,6 +333,12 @@ body {
 
 .tool {
   cursor: default;
+}
+
+/* folders (UI-R21): the screen only, empty for now */
+.folders {
+  flex: 1;
+  min-height: 0;
 }
 
 /* log */
@@ -428,7 +428,7 @@ body {
   position: absolute;
   left: 0;
   right: 0;
-  top: 132px;
+  top: 168px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -444,8 +444,8 @@ body {
 }
 
 .standby .title {
-  font-size: 28px;
-  line-height: 36px;
+  font-size: 26px;
+  line-height: 34px;
   font-weight: 600;
   color: var(--data-bright);
   letter-spacing: 0.02em;
@@ -454,14 +454,6 @@ body {
 .standby .hint {
   font-size: 13px;
   color: var(--data-mid);
-}
-
-.standby .key {
-  margin-top: 16px;
-  height: 44px;
-  padding: 0 26px;
-  font-size: 14px;
-  font-weight: 600;
 }
 
 .notice {
@@ -743,25 +735,29 @@ body {
   padding-left: 2px;
 }
 
+/* the source keys at the right of the monitor's label row (UI-R5) */
 .sources {
+  position: absolute;
+  right: 0;
+  top: -9px;
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .source {
-  height: 40px;
-  padding: 0 12px;
+  height: 21px;
+  padding: 0 9px;
   display: flex;
   align-items: center;
-  gap: 9px;
-  text-align: left;
-  font-size: 12px;
+  gap: 6px;
+  border-radius: 5px;
+  font-size: 11px;
   font-weight: 600;
 }
 
-.source .grow {
-  flex: 1;
+.source .lamp {
+  width: 5px;
+  height: 5px;
 }
 
 /* scope */
@@ -854,7 +850,7 @@ body {
   flex: 1;
 }
 
-/* top layer (UI-R12): the hover hint and the project menu, outside the scaled panel */
+/* top layer (UI-R12): the hover hint, outside the scaled panel */
 .layer {
   position: fixed;
   inset: 0;
@@ -895,97 +891,4 @@ body {
   from {
     opacity: 0;
   }
-}
-
-.scrim {
-  position: absolute;
-  inset: 0;
-  pointer-events: auto;
-}
-
-.plate {
-  position: absolute;
-  width: 420px;
-  box-sizing: border-box;
-  padding: 14px;
-  border-radius: 10px;
-  background: linear-gradient(160deg, #eceae5 0%, #dedcd6 100%);
-  box-shadow: inset 0 1px 0 #ffffff, inset 0 0 0 1px rgba(0, 0, 0, 0.08),
-    0 30px 60px -18px rgba(0, 0, 0, 0.6), 0 8px 16px -6px rgba(0, 0, 0, 0.35);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  font-family: var(--font);
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--ink);
-}
-
-.plate .pair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.plate .key.mi {
-  height: 36px;
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.plate .mi .grow {
-  flex: 1;
-  text-align: left;
-}
-
-.plate .mi .kbd {
-  font-family: var(--mono);
-  font-size: 10px;
-  opacity: 0.55;
-}
-
-.plate .recent {
-  background: var(--screen);
-  border-radius: 6px;
-  padding: 4px 0;
-  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.95), inset 0 0 0 1px #000000;
-}
-
-.plate .entry {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: 26px;
-  padding: 0 12px;
-  border: none;
-  background: transparent;
-  color: var(--data);
-  font-size: 12px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.plate .entry .ellipsis {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.plate .entry:hover {
-  background: rgba(201, 247, 214, 0.12);
-}
-
-.plate .emptyline {
-  padding: 4px 12px;
-  font-size: 12px;
-  color: var(--data-dim);
-}
-
-.plate .lbl {
-  font-family: var(--mono);
 }
