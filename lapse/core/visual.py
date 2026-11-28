@@ -229,18 +229,31 @@ def recheck(frames: Sequence[np.ndarray], luts: np.ndarray) -> tuple[BandScores,
     return band_scores(frames), band_scores(after)
 
 
-def mean_log_brightness(frame: np.ndarray) -> float:
-    """Mean log2 brightness (SEQ-R3 ``lum_ev``) of an 8-bit sRGB frame; NaN if no pixel is valid."""
+def mean_log_brightness(
+    frame: np.ndarray, region: tuple[float, float, float, float] | None = None
+) -> float:
+    """Mean log2 brightness (SEQ-R3 ``lum_ev``) of an 8-bit sRGB frame; NaN if no pixel is valid.
+
+    With ``region`` (SEQ-R9, normalised x0,y0,x1,y1 of the upright picture) only that rectangle
+    counts: rows ``round(y0 * H)`` to ``round(y1 * H)``, columns likewise (VIS-R2).
+    """
     rgb = np.asarray(frame)
     if rgb.ndim != 3 or rgb.shape[2] != 3:
         raise ValueError("frame must be an HxWx3 RGB array")
+    if region is not None:
+        x0, y0, x1, y1 = region
+        h, w = rgb.shape[:2]
+        rgb = rgb[round(y0 * h) : round(y1 * h), round(x0 * w) : round(x1 * w)]
     v = rgb.astype(np.float32) / 255.0
     lin = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
     return lum_ev(lin.astype(np.float32))
 
 
-def brightness_curve(frames: Iterable[np.ndarray | None]) -> np.ndarray:
+def brightness_curve(
+    frames: Iterable[np.ndarray | None], region: tuple[float, float, float, float] | None = None
+) -> np.ndarray:
     """One ``mean_log_brightness`` per frame, taking one frame at a time; None gives NaN."""
     return np.array(
-        [float("nan") if f is None else mean_log_brightness(f) for f in frames], np.float64
+        [float("nan") if f is None else mean_log_brightness(f, region) for f in frames],
+        np.float64,
     )

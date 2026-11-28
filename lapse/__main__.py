@@ -7,7 +7,10 @@ on that path.
 
 `python -m lapse run FOOTAGE --project PROJECT -o OUT.mp4` runs the seven workflow steps with no
 UI (WF-R7); see `lapse.headless`. Options: `--range FIRST,LAST`, `--level 0-100`,
-`--curve {linear,smooth}`, `--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
+`--curve {linear,smooth}`, `--region X0,Y0,X1,Y1|none` (SEQ-R9 reference region, 0 to 1, snapped
+to the metering grid; omitted keeps the stored one), `--remeter` (decode again the frames that
+have no metering grid row, needed once for a project metered before the grid existed),
+`--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
 `--fps {24,25,30}`, `--crf 14-28`, `--engine {lightcraft,fallback}`. Options left out keep an
 existing project's stored values (a new project gets level 100, curve linear, 1080p, 30 fps,
 CRF 18, lightcraft); given ones override and are saved.
@@ -38,6 +41,7 @@ from typing import Any
 
 from lapse import __version__
 from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINES, FRAME_RATES
+from lapse.core.meter import GRID_LONG, GRID_SHORT, align_region
 from lapse.env import load_env_local
 from lapse.guard import init
 from lapse.headless import (
@@ -76,6 +80,20 @@ def _level(text: str) -> int:
     if not 0 <= value <= 100:
         raise argparse.ArgumentTypeError(f"{value} 不在 0 到 100 之间")
     return value
+
+
+def _region(text: str) -> tuple[float, float, float, float] | str:
+    if text.strip().lower() == "none":
+        return "none"
+    try:
+        x0, y0, x1, y1 = (float(part) for part in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} 不是 X0,Y0,X1,Y1 或 none") from None
+    try:  # the grid orientation is only known once the cache is read: check against landscape
+        align_region((x0, y0, x1, y1), GRID_SHORT, GRID_LONG)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+    return x0, y0, x1, y1
 
 
 def _step(text: str) -> int:
@@ -118,6 +136,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
     run.add_argument("--level", type=_level, metavar="0-100")
     run.add_argument("--curve", choices=("linear", "smooth"))
+    run.add_argument("--region", type=_region, metavar="X0,Y0,X1,Y1|none")
+    run.add_argument("--remeter", action="store_true", help="decode again frames without a grid")
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
     run.add_argument("--fps", type=int, choices=FRAME_RATES)
@@ -154,6 +174,8 @@ def _status(args: argparse.Namespace) -> int:
     for step in status["steps"]:
         print(f"步骤 {step['step']}/7 {step['name']}: {step['state']}")
     print(f"剪辑范围: {'无' if clip_range is None else f'{clip_range[0]}–{clip_range[1]}'}")
+    if project.region is not None:
+        print(f"参考区域: {','.join(f'{v:.4g}' for v in project.region)}")
     print(f"关键帧: {len(keyframes)} 个 ({', '.join(keyframes)})")
     print(f"最近输出: {project.export.output or '无'}")
     return 0
@@ -225,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         clip_range=args.clip_range,
         level=args.level,
         curve=args.curve,
+        region=args.region,
+        remeter=args.remeter,
         deflicker=args.deflicker,
         resolution=args.resolution,
         fps=args.fps,

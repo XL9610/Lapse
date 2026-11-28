@@ -347,3 +347,16 @@ def test_fit_and_recheck_rejects_no_frames(windowed):
     proj, _ = windowed
     with pytest.raises(ValueError):
         fit_and_recheck(proj, [], proj / "deflicker")
+
+
+def test_preview_curve_region_takes_the_rectangle(env):
+    _, proj = env
+    project, frames = build(env, n=2)
+    (proj / "preview").mkdir(exist_ok=True)
+    image = np.full((64, 96, 3), 40, np.uint8)
+    image[:32] = 200
+    for frame in frames:
+        Image.fromarray(image, "RGB").save(proj / "preview" / f"{Path(frame.file).stem}.jpg", "PNG")
+    top = preview_curve(proj, frames, (0.0, 0.0, 1.0, 0.5))
+    assert top == pytest.approx([math.log2(linear(200))] * 2, abs=1e-4)
+    assert np.array_equal(preview_curve(proj, frames), preview_curve(proj, frames, None))
