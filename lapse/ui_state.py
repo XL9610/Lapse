@@ -37,15 +37,16 @@ stays 已完成), then the workflow words. `suggested` is the amber 建议 of a 
 step 2 to 4 need step 1, step 5 steps 1 and 4, step 6 step 5 (so 1 and 4 too), step 7 step 1;
 only whether a step ever completed counts, never whether it is stale; while step 1 runs steps
 2 to 7 are blocked by 1) or None; a blocked key is dimmed, has no lamp and no small line. With no
-project open step 1 reads "等待照片"; with a project open an 未配置 step shows 未配置 and the
-variables instead (its `blocked` still holds N).
+project open (待机, UI-R13) all seven keys read as 还不能做: `dim`, no lamp, no small line, and
+step 1 is the pressed one; with a project open an 未配置 step shows 未配置 and the variables
+instead (its `blocked` still holds N). `dim` is true for 还不能做, 未配置 and 待机.
 
 Step display and execute key (UI-R15): `display` is `{"title", "text", "tone", "bar", "parameters"}`
 for the selected step ("编号 名称", the one-line status with its reason or the scan result, the
 tone "plain", "muted" or "amber", the progress bar `{"percent", "text"}` of a running step or
 None, and the parameters of steps 4 and 6). `execute` is `{"label", "sub", "enabled", "style",
 "action", "tip"}` per the UI-R15 table: style "orange" (the one key to press now) or "plain",
-action "run", "cancel", "new_project" or None. A parameter (UI-R8, UI-R9) is `{"key", "label",
+action "run", "cancel" or None. A parameter (UI-R8, UI-R9) is `{"key", "label",
 "text", "value", "minus", "plus"}`: `minus` and `plus` are the values the - and + keys send (5% for
 strengths, 0.005 for the threshold, one frame for the radius, the toggle for smooth exposure),
 clamped to the range, so at an end they equal the current value. Steps 4 and 6 list none while
@@ -63,8 +64,8 @@ scores known the step 6 display also lists "最高分 x.xxxx".
 
 import copy
 import json
+import os
 from collections.abc import Collection, Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
@@ -84,7 +85,6 @@ STEP_NAMES = (
 # The headless steps a UI step runs (UI-R15): step 4 is headless steps 3 and 4.
 HEADLESS_STEPS = {1: (1, 2), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = frozenset({3, 4, 5})
-RECENT_LIMIT = 8
 STALE_REASONS = {
     Change.CLIP_RANGE: "剪辑范围有改动",
     Change.KEYFRAMES: "关键帧有改动",
@@ -218,7 +218,7 @@ def _tip(
 ) -> str:
     """The step's tip: what it does, then why it is in this state (UI-R12)."""
     if no_project and step == 1:
-        why = "等待照片：先选一个装有 ARW 的文件夹"
+        why = "还不能做：先在文件夹屏里点一个带数字的文件夹"
     elif blocker is not None:
         why = f"还不能做：需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}"
     elif state == "运行中":
@@ -248,8 +248,6 @@ def _small(
     step: int, state: str, percent: int | None, cancelled: Any, suggested: bool, no_project: bool
 ) -> tuple[str, bool]:
     """The small line of a process key (UI-R2) and whether it is amber."""
-    if no_project and step == 1:
-        return "等待照片", False
     if state == "运行中":
         return ("运行中" if percent is None else f"运行中 {percent}%"), False
     if state == "未完成":
@@ -370,7 +368,7 @@ def _display(
     bar = None
     tone = "plain"
     if no_project and step == 1:
-        text, tone = "选一个装有 ARW 的文件夹。照片只读，不会被改动", "muted"
+        title, text, tone = "没有载入序列", "在文件夹屏里点一个带数字的文件夹", "muted"
     elif state == "运行中":
         text = "运行中"
         bar = {"percent": percent, "text": "" if percent is None else f"{percent}%"}
@@ -407,13 +405,13 @@ def _execute(
     """The execute key (UI-R15): the one action the selected step can do now."""
     label, sub, style, action = "—", "", "plain", None
     if no_project and step == 1:
-        label, sub, action = (
-            "选择文件夹",
-            "开始读取",
-            "new_project",
-        )  # the monitor key is the orange one
+        label = "等待选择"
     elif state == "运行中":
-        label, sub, action = "取消", "已完成的保留", "cancel"
+        label, sub, action = (
+            ("停止测光", "已测的保留", "cancel")
+            if step == 1
+            else ("取消", "已完成的保留", "cancel")
+        )
     elif blocker is not None or step == 2:
         pass
     elif state == "未配置":
@@ -472,7 +470,6 @@ def build_state(
     *,
     name: str = "",
     frame_count: int | None = None,
-    recent: Sequence[str] = (),
     notice: str | None = None,
     progress: Mapping[int, int] | None = None,
     cancelled: Mapping[int, int | tuple[int, int] | None] | None = None,
@@ -486,7 +483,7 @@ def build_state(
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
-    `recent` is the recent project paths, newest first (at most 8 are kept). `notice` is the text
+    `notice` is the text
     of a refused open (UI-R11), or None. `progress` is the percent (0 to 100) of each running step;
     a running step without an entry has `progress` None. `cancelled` holds the steps whose task was
     cancelled, with the percent at that moment (step 1 may give `(done, total)`, None when unknown);
@@ -542,9 +539,12 @@ def build_state(
                 "suggested": advice is not None,
                 "blocked": blocked,
                 "cancelled": stopped,
-                "lamp": "off" if blocker is not None else _lamp(state, advice is not None),
-                "small": "" if blocker is not None else small,
-                "small_amber": small_amber and blocker is None,
+                "dim": no_project or state == "未配置" or blocker is not None,
+                "lamp": "off"
+                if no_project or blocker is not None
+                else _lamp(state, advice is not None),
+                "small": "" if no_project or blocker is not None else small,
+                "small_amber": small_amber and not no_project and blocker is None,
                 "display": _display(
                     step,
                     state,
@@ -582,6 +582,7 @@ def build_state(
     if project is not None:
         info = {
             "name": name,
+            "parent": str(project.footage.parent).rstrip(os.sep) + os.sep,
             "footage": str(project.footage),
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
@@ -589,11 +590,9 @@ def build_state(
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
         }
-    entries = [{"name": Path(path).name, "path": str(path)} for path in recent[:RECENT_LIMIT]]
     return {
         "project": info,
         "steps": steps,
-        "recent": entries,
         "notice": notice,
         "tips": copy.deepcopy(TIPS),
         "tools": {

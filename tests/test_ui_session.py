@@ -17,7 +17,7 @@ from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
-from lapse.ui_session import OPENER_NAMES, Session
+from lapse.ui_session import OPENER_NAMES, Session, data_folder
 from lapse.ui_state import build_state
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -39,6 +39,24 @@ def made(tmp_path):
     create(project_dir, footage)
     guard.reset()
     return footage, project_dir
+
+
+def test_data_folder_finds_project_json_in_the_folder_or_its_dot_lapse(made, tmp_path):
+    footage, project_dir = made
+    assert data_folder(project_dir) == project_dir
+    assert data_folder(footage) is None
+    dot_lapse = footage / ".lapse"
+    dot_lapse.mkdir()
+    (dot_lapse / "project.json").write_text((project_dir / "project.json").read_text("utf-8"))
+    assert data_folder(footage) == dot_lapse
+    assert data_folder(tmp_path / "missing") is None
+
+
+def test_ui_command_with_a_folder_without_data_exits_2_and_opens_no_window(tmp_path, capsys):
+    from lapse import __main__ as entry
+
+    assert entry.main(["ui", str(tmp_path)]) == 2
+    assert "project.json" in capsys.readouterr().err
 
 
 def listing(folder):
@@ -107,7 +125,7 @@ def test_stale_lock_is_cleared_and_release_removes_it(made, tmp_path):
     data = json.loads((project_dir / lock.LOCK_FILE).read_text(encoding="utf-8"))
     assert data == {"pid": os.getpid(), "opener": "ui"}
     state = session.state(CONFIG)
-    assert state["project"]["name"] == "proj"
+    assert state["project"]["name"] == session.project.footage.name
     assert state["notice"] is None
     session.close()
     assert not (project_dir / lock.LOCK_FILE).exists()
@@ -149,7 +167,7 @@ def test_switching_releases_the_previous_lock_and_a_refusal_keeps_it(made, tmp_p
             json.dumps({"pid": other.pid, "opener": "mcp"}), encoding="utf-8"
         )
         assert not session.open_dir(first)
-        assert session.state(CONFIG)["project"]["name"] == "proj2"
+        assert session.project_dir == second
         assert (second / lock.LOCK_FILE).exists()
     finally:
         other.kill()

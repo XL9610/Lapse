@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -52,6 +53,7 @@ def test_complete_state_for_several_situations():
     info = build_state(opened, CONFIGURED, name="p", frame_count=100)["project"]
     assert info == {
         "name": "p",
+        "parent": "." + os.sep,
         "footage": "footage",
         "frame_count": 100,
         "clip_range": [3, 90],
@@ -81,14 +83,6 @@ def test_no_project_states():
         "可用",
         "可用",
     ]
-
-
-def test_recent_is_capped_at_eight_newest_first():
-    paths = [f"/p/project{n}" for n in range(12)]
-    entries = build_state(None, CONFIGURED, recent=paths)["recent"]
-    assert [e["path"] for e in entries] == paths[:8]
-    assert [e["name"] for e in entries] == [f"project{n}" for n in range(8)]
-    assert build_state(None, CONFIGURED)["recent"] == []
 
 
 def test_notice_is_the_refusal_message_or_none():
@@ -287,7 +281,7 @@ def test_every_step_has_a_two_line_tip_with_its_state_word():
             lines = step["tip"].split("\n")
             assert len(lines) == 2 and all(lines)
             if step["blocked"] is not None or state["project"] is None:
-                assert "还不能做" in lines[1] or "等待照片" in lines[1]
+                assert "还不能做" in lines[1]
                 continue
             assert step["state"] in lines[1] or (step["state"] == "可用" and "可以运行" in lines[1])
             seen.add(step["state"])
@@ -595,10 +589,12 @@ def test_redoing_an_earlier_step_makes_downstream_steps_stale():
 
 def test_blocked_flag_follows_whether_a_step_ever_completed():
     no_project = build_state(None, CONFIGURED)
-    assert step(no_project, 1)["blocked"] is None and step(no_project, 1)["small"] == "等待照片"
+    assert step(no_project, 1)["blocked"] is None
+    for n in range(1, 8):
+        assert step(no_project, n)["dim"] is True
+        assert (step(no_project, n)["lamp"], step(no_project, n)["small"]) == ("off", "")
     for n in range(2, 8):
         assert step(no_project, n)["blocked"] == 1
-        assert (step(no_project, n)["lamp"], step(no_project, n)["small"]) == ("off", "")
     running = build_state(opened(1, 4, 5), CONFIGURED, {1})
     assert [step(running, n)["blocked"] for n in range(2, 8)] == [1] * 6
     only_one = build_state(opened(1), CONFIGURED)
@@ -703,6 +699,13 @@ def test_execute_key_table_rows():
         "plain",
         "cancel",
     )
+    assert execute(build_state(opened(), CONFIGURED, {1}), 1) == (
+        "停止测光",
+        "已测的保留",
+        True,
+        "plain",
+        "cancel",
+    )
     # 4-6 done and fresh
     assert execute(build_state(opened(1, 3, 4), CONFIGURED), 4) == (
         "重跑步骤 4",
@@ -760,8 +763,9 @@ def test_execute_key_table_rows():
     assert step(blocked, 5)["display"]["text"] == "需要先完成步骤 4 读回并过渡"
     # standby
     standby = build_state(None, CONFIGURED)
-    assert execute(standby, 1) == ("选择文件夹", "开始读取", True, "plain", "new_project")
-    assert step(standby, 1)["display"]["text"] == "选一个装有 ARW 的文件夹。照片只读，不会被改动"
+    assert execute(standby, 1) == ("等待选择", "", False, "plain", None)
+    assert step(standby, 1)["display"]["title"] == "没有载入序列"
+    assert step(standby, 1)["display"]["text"] == "在文件夹屏里点一个带数字的文件夹"
     assert execute(standby, 2) == ("—", "", False, "plain", None)
 
 

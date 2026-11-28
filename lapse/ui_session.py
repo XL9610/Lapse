@@ -73,6 +73,16 @@ RUNNABLE_STEPS = (1, 3, 4, 5, 6)
 LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
+def data_folder(folder: Path | str) -> Path | None:
+    """Temporary (until the folder-loading flow of #151): the data folder of ``folder``.
+
+    ``folder`` itself when it holds `project.json`, else its `.lapse` sub-folder (PRJ-R1) when
+    that does, else None. `lapse ui <folder>` opens it for acceptance without a dialog.
+    """
+    folder = Path(folder)
+    return next((c for c in (folder, folder / ".lapse") if (c / PROJECT_FILE).is_file()), None)
+
+
 @dataclass(frozen=True)
 class StepJob:
     """The inputs of one run, copied when it is submitted (UI-R1b)."""
@@ -535,9 +545,8 @@ class Session:
             self.project,
             lightcraft,
             running,
-            name="" if self.project_dir is None else self.project_dir.name,
+            name="" if self.project is None else self.project.footage.name,
             frame_count=frame_count,
-            recent=self.recent,
             notice=self.notice,
             progress=progress,
             cancelled=self.cancelled,
