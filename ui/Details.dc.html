@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Lapse 细节组件</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#22221f}a:hover{color:#000000}
+.rp{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;font-size:13px;line-height:18px;font-variant-numeric:tabular-nums;color:#22221f}
+.rp span,.rp button,.rp label{white-space:nowrap}
+.rp button{font:inherit;color:inherit;margin:0;line-height:inherit;padding:0}
+.rp .wrap{white-space:normal}
+.rp .mono{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+.rp .lbl{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;line-height:12px;letter-spacing:0.14em;color:#7b7a72;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+.rp .lbl b{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;font-weight:500;letter-spacing:0.06em;color:#4a4943;font-size:11px}
+.rp .scr{background:#0a0d0b;border-radius:8px;box-shadow:inset 0 2px 8px rgba(0,0,0,0.95),inset 0 0 0 1px #000000,0 1px 0 rgba(255,255,255,0.9),0 -1px 0 rgba(0,0,0,0.14);position:relative;overflow:hidden}
+.rp .scr::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(125deg,rgba(255,255,255,0.055) 0%,rgba(255,255,255,0) 24%)}
+.rp .key{position:relative;border:none;border-radius:6px;background:linear-gradient(180deg,#f8f7f3 0%,#eae9e4 100%);box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.05),0 2px 0 #b5b4ad,0 3px 0 #a3a29b,0 5px 7px -2px rgba(0,0,0,0.32);cursor:pointer;color:#22221f;transition:transform 80ms ease-out,box-shadow 80ms ease-out,filter 120ms ease-out}
+.rp .key:hover{filter:brightness(1.03)}
+.rp .key:active,.rp .key.on{background:linear-gradient(180deg,#dcdbd5 0%,#e3e2dc 100%);box-shadow:inset 0 2px 4px rgba(0,0,0,0.3),inset 0 0 0 1px rgba(0,0,0,0.08),0 1px 0 #ffffff;transform:translateY(3px)}
+.rp .key.go{background:linear-gradient(180deg,#ff8f45 0%,#f06a1a 100%);color:#1f0e02;box-shadow:inset 0 1px 0 #ffc9a0,inset 0 0 0 1px rgba(0,0,0,0.08),0 2px 0 #b84c0c,0 3px 0 #9a3f08,0 5px 7px -2px rgba(0,0,0,0.35)}
+.rp .key.off{color:#a9a8a0;cursor:default;box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.04),0 2px 0 #c4c3bc,0 4px 5px -2px rgba(0,0,0,0.16)}
+.rp .key.off:hover{filter:none}
+.rp .key:focus-visible{outline:2px solid #22221f;outline-offset:3px}
+.rp .groove{position:absolute;left:24px;right:24px;height:2px;background:linear-gradient(180deg,rgba(0,0,0,0.13) 0 1px,rgba(255,255,255,0.75) 1px 2px)}
+.rp .fld{cursor:pointer;border:none;background:transparent;font:inherit;color:inherit;padding:2px 8px;border-radius:4px}
+.rp .plate{background:linear-gradient(160deg,#eceae5 0%,#dedcd6 100%);border-radius:14px;box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.08),0 30px 60px -18px rgba(0,0,0,0.6),0 8px 16px -6px rgba(0,0,0,0.35)}
+</style>
+</helmet>
+<div class="rp" style="position: relative; width: 1600px; height: 800px; box-sizing: border-box; padding: 24px 28px; overflow: hidden; background: linear-gradient(160deg, #e6e5e0 0%, #dad9d3 55%, #d0cfc9 100%); display: grid; grid-template-columns: 1fr 1fr; column-gap: 56px; row-gap: 32px; align-content: start">
+  <div style="display: flex; flex-direction: column; gap: 12px; min-width: 0">
+    <span class="lbl">PROJECT MENU <b>最近项目（UI-R13）</b></span>
+    <div style="position: relative; height: 262px">
+<div style="display: flex; align-items: center; gap: 16px; height: 40px">
+  <span style="font-size: 17px; font-weight: 700; letter-spacing: 0.24em; width: 96px">LAPSE</span>
+  <div class="scr" style="height: 34px; width: 420px; border-radius: 6px; display: flex; align-items: center; padding: 0 14px; gap: 14px; box-shadow: inset 0 2px 8px rgba(0,0,0,0.95), inset 0 0 0 1px #000000, 0 0 0 2px #22221f">
+    <span style="font-size: 13px; font-weight: 500; color: #d8ffe4">富士山日落</span>
+    <span class="mono" style="font-size: 11px; color: #6f8f7a">1,045 帧 · 剪辑 0017–1061</span>
+    <span style="flex: 1"></span>
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#b9f0c9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5 6 4.5 9 7.5"></path></svg>
+  </div>
+</div>
+<div class="plate" role="menu" aria-label="项目" style="position: absolute; left: 112px; top: 46px; width: 420px; box-sizing: border-box; padding: 14px; border-radius: 10px; display: flex; flex-direction: column; gap: 12px">
+  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+    <button class="key" role="menuitem" style="height: 36px; padding: 0 12px; display: flex; align-items: center; font-size: 12px; font-weight: 600"><span style="flex: 1; text-align: left">新建项目…</span><span class="mono" style="font-size: 10px; opacity: 0.55">Ctrl N</span></button>
+    <button class="key" role="menuitem" style="height: 36px; padding: 0 12px; display: flex; align-items: center; font-size: 12px; font-weight: 600"><span style="flex: 1; text-align: left">打开项目…</span><span class="mono" style="font-size: 10px; opacity: 0.55">Ctrl O</span></button>
+  </div>
+  <span class="lbl">RECENT <b>最近项目</b></span>
+  <div class="scr" style="border-radius: 6px; padding: 4px 0">
+    <div style="display: flex; align-items: center; height: 26px; padding: 0 12px; background: #c9f7d6; color: #0a0d0b; font-size: 12px"><span style="flex: 1; font-weight: 600">富士山日落</span><span class="mono" style="font-size: 11px">1,045 帧 · 昨天</span></div>
+    <div style="display: flex; align-items: center; height: 26px; padding: 0 12px; color: #b9f0c9; font-size: 12px"><span style="flex: 1">迪士尼日出</span><span class="mono" style="font-size: 11px; color: #6f8f7a">285 帧 · 今天</span></div>
+    <div style="display: flex; align-items: center; height: 26px; padding: 0 12px; color: #b9f0c9; font-size: 12px"><span style="flex: 1">晴空树日出</span><span class="mono" style="font-size: 11px; color: #6f8f7a">298 帧 · 11-21</span></div>
+    <div style="display: flex; align-items: center; height: 26px; padding: 0 12px; color: #55705f; font-size: 12px"><span style="flex: 1">富士山月落</span><span class="mono" style="font-size: 11px">找不到文件夹</span></div>
+  </div>
+</div></div>
+    <div style="display: flex; flex-direction: column; gap: 3px"><span class="wrap" style="font-size: 12px; line-height: 17px; color: #4a4943">点顶上的项目名屏打开；屏的外框加粗表示已展开。上面两个键是新建和打开，下面的小屏列出最近项目，最多 8 个，最新的在前。</span><span class="wrap" style="font-size: 12px; line-height: 17px; color: #4a4943">当前项目反白。文件夹已经不在的项目变暗并写明原因，点了不会打开。</span></div>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 12px; min-width: 0">
+    <span class="lbl">NOTICE <b>提示条（UI-R11）</b></span>
+    <div style="position: relative; height: 262px">
+<div style="position: absolute; left: 0; top: 0; width: 720px; height: 262px; border-radius: 12px; background: linear-gradient(180deg, #2c2c2a, #1b1b1a); box-shadow: 0 1px 0 rgba(255,255,255,0.9), 0 -1px 0 rgba(0,0,0,0.22); padding: 10px; box-sizing: border-box">
+  <div style="position: relative; width: 100%; height: 100%; border-radius: 5px; overflow: hidden; background: #060807; box-shadow: inset 0 0 0 1px #000000">
+    <div style="position: absolute; inset: 0; background-image: linear-gradient(rgba(125,255,176,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(125,255,176,0.05) 1px, transparent 1px); background-size: 100% 25%, 12.5% 100%"></div>
+    <div style="position: absolute; left: 0; right: 0; top: 118px; display: flex; flex-direction: column; align-items: center; gap: 8px">
+      <span class="mono" style="font-size: 11px; letter-spacing: 0.4em; color: #5d7b67">STANDBY</span>
+      <span style="font-size: 22px; line-height: 28px; font-weight: 600; color: #d8ffe4">从一组照片开始</span>
+    </div>
+    <div role="alert" style="position: absolute; left: 12px; right: 12px; top: 12px; height: 44px; border-radius: 4px; background: #1c1508; box-shadow: inset 0 0 0 1px #ffb84d; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 12px">
+      <span style="flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: #ff9a1f; box-shadow: 0 0 7px #ff9a1f;"></span>
+      <span style="font-size: 13px; color: #ffb84d; font-weight: 600">没有打开</span>
+      <span style="font-size: 13px; color: #f2dfc0">该项目正被 命令行 使用（进程 4242）</span>
+      <span style="flex: 1"></span>
+      <button class="key" style="height: 30px; padding: 0 14px; font-size: 12px; font-weight: 600">关闭</button>
+    </div>
+  </div>
+</div></div>
+    <div style="display: flex; flex-direction: column; gap: 3px"><span class="wrap" style="font-size: 12px; line-height: 17px; color: #4a4943">只出现在监视器里，像监视器自己的屏显：琥珀描边、琥珀灯、一句话说清发生了什么，右边一个「关闭」键。</span><span class="wrap" style="font-size: 12px; line-height: 17px; color: #4a4943">不自动消失。没有项目时它叠在待机画面上；有项目时叠在照片上，不遮住曲线和记录。</span></div>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 12px; min-width: 0">
+    <span class="lbl">HINT <b>悬停说明（UI-R12）</b></span>
+    <div style="position: relative; height: 262px">
+<div style="position: absolute; left: 0; top: 0; display: flex; gap: 12px"><button class="key" style="height: 40px; width: 157px; padding: 0 8px 0 11px; display: flex; align-items: center; gap: 8px; text-align: left; filter: brightness(1.03)"><span style="flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: #ff9a1f; box-shadow: 0 0 7px #ff9a1f;"></span><span class="mono" style="font-size: 12px; font-weight: 600; opacity: 0.55">4</span><span style="display: flex; flex-direction: column"><span style="font-size: 12px; line-height: 14px; font-weight: 600">读回并过渡</span><span class="mono" style="font-size: 10px; line-height: 12px; color: #b25600; font-weight: 600">过期</span></span></button><button class="key" style="height: 40px; width: 157px; padding: 0 8px 0 11px; display: flex; align-items: center; gap: 8px; text-align: left; "><span style="flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: #ff9a1f; box-shadow: 0 0 7px #ff9a1f;"></span><span class="mono" style="font-size: 12px; font-weight: 600; opacity: 0.55">5</span><span style="display: flex; flex-direction: column"><span style="font-size: 12px; line-height: 14px; font-weight: 600">视觉预览</span><span class="mono" style="font-size: 10px; line-height: 12px; color: #b25600; font-weight: 600">过期</span></span></button>
+</div>
+<div role="tooltip" style="position: absolute; left: 0; top: 56px; width: 286px; box-sizing: border-box; padding: 10px 12px; border-radius: 6px; background: #22221f; color: #f2f2ee; box-shadow: 0 10px 20px -8px rgba(0,0,0,0.5), 0 2px 4px rgba(0,0,0,0.3); display: flex; flex-direction: column; gap: 4px">
+  <span style="position: absolute; left: 22px; top: -5px; width: 10px; height: 10px; background: #22221f; transform: rotate(45deg)"></span>
+  <span class="wrap" style="font-size: 12px; line-height: 17px">读回关键帧的调色参数，在关键帧之间过渡，并自动平滑曝光</span>
+  <span class="mono" style="font-size: 11px; line-height: 15px; color: #ffb84d">过期 · 关键帧有改动</span>
+</div>
+<div class="scr" style="position: absolute; left: 356px; top: 0; width: 364px; height: 96px; overflow: visible">
+  <div class="mono" style="display: grid; grid-template-columns: 40px 68px 50px 54px 52px 1fr; height: 28px; align-items: center; padding: 6px 14px 0; font-size: 10px; color: #5d7b67"><span>序号</span><span>时间</span><span>快门</span><span style="text-align: right; color: #d8ffe4">亮度</span><span style="text-align: right">修正</span><span></span></div>
+  <div class="mono" style="display: grid; grid-template-columns: 40px 68px 50px 54px 52px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; color: #b9f0c9"><span>0519</span><span>17:35:38</span><span>1.3 s</span><span style="text-align: right">+5.48</span><span style="text-align: right; opacity: 0.6">+0.10</span><span></span></div>
+  <div class="mono" style="display: grid; grid-template-columns: 40px 68px 50px 54px 52px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; background: #c9f7d6; color: #0a0d0b"><span>0520</span><span>17:35:42</span><span>1.3 s</span><span style="text-align: right">+5.42</span><span style="text-align: right; opacity: 0.6">+0.12</span><span></span></div>
+</div>
+<div role="tooltip" style="position: absolute; left: 470px; top: 34px; width: 250px; box-sizing: border-box; padding: 10px 12px; border-radius: 6px; background: #22221f; color: #f2f2ee; box-shadow: 0 0 0 1px rgba(255,255,255,0.16), 0 10px 20px -8px rgba(0,0,0,0.6); z-index: 2">
+  <span style="position: absolute; left: 76px; top: -5px; width: 10px; height: 10px; background: #22221f; transform: rotate(45deg); box-shadow: -1px -1px 0 rgba(255,255,255,0.16)"></span>
+  <span class="wrap" style="font-size: 12px; line-height: 17px">拍摄亮度：由曝光参数和画面测光得到，单位 EV</span>
+</div></div>
+    <div style="display: flex; flex-direction: column; gap: 3px"><span class="wrap" style="font-size: 12px; line-height: 17px; color: #4a4943">深色小标签带一个指向尖角：第一行说这个东西是什么，第二行用等宽字写当前状态，需要处理时是琥珀色。</span><span class="wrap" style="font-size: 12px; line-height: 17px; color: #4a4943">悬停 500 ms 后出现，120 ms 淡入；流程键、列头、图例、所有按键都有。显示屏里的说明多一圈细边，避免和屏融在一起。</span></div>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 12px; min-width: 0">
+    <span class="lbl">FOLLOW <b>回到当前帧（UI-R17）</b></span>
+    <div style="position: relative; height: 262px">
+<span class="lbl" style="position: absolute; right: 0; top: 4px"><b style="color: #7b7a72">跟随已暂停</b></span>
+<button class="key" style="position: absolute; right: 96px; top: -8px; height: 30px; padding: 0 12px; display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10V2.5M2.8 5.5 6 2.3l3.2 3.2"></path></svg>回到当前帧 <span class="mono" style="opacity: 0.6">0520</span></button>
+<div class="scr" style="position: absolute; left: 0; right: 0; top: 34px; height: 228px">
+  <div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 28px; align-items: center; padding: 6px 14px 0; font-size: 10px; color: #5d7b67"><span>序号</span><span>文件名</span><span>时间</span><span>快门</span><span>光圈</span><span>ISO</span><span>◆</span><span style="text-align: right">亮度</span><span style="text-align: right">修正</span><span style="text-align: right">渲染后</span><span style="text-align: right">去闪</span><span></span></div>
+  <div class="mono" style="height: 22px; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #0a0d0b; background: #c9f7d6">▲ 当前帧 0520 在上方</div>
+  <div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; color: #b9f0c9;"><span>0870</span><span style="opacity: 0.6">DSC04990</span><span>17:59:02</span><span>2.0 s</span><span style="opacity: 0.6">f/8</span><span>800</span><span></span><span style="text-align: right">−0.92</span><span style="text-align: right; opacity: 0.6">+0.04</span><span style="text-align: right">1.02</span><span style="text-align: right; opacity: 0.6">0.0031</span><span></span></div><div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; color: #b9f0c9;"><span>0871</span><span style="opacity: 0.6">DSC04991</span><span>17:59:06</span><span>2.0 s</span><span style="opacity: 0.6">f/8</span><span>800</span><span></span><span style="text-align: right">−0.95</span><span style="text-align: right; opacity: 0.6">+0.07</span><span style="text-align: right">1.01</span><span style="text-align: right; opacity: 0.6">0.0038</span><span></span></div><div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; color: #b9f0c9;"><span>0872</span><span style="opacity: 0.6">DSC04992</span><span>17:59:10</span><span>2.0 s</span><span style="opacity: 0.6">f/8</span><span>800</span><span></span><span style="text-align: right">−0.98</span><span style="text-align: right; opacity: 0.6">+0.10</span><span style="text-align: right">1.00</span><span style="text-align: right; opacity: 0.6">0.0045</span><span></span></div><div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; color: #b9f0c9;"><span>0873</span><span style="opacity: 0.6">DSC04993</span><span>17:59:14</span><span>2.0 s</span><span style="opacity: 0.6">f/8</span><span>1000</span><span></span><span style="text-align: right">−1.01</span><span style="text-align: right; opacity: 0.6">−0.19</span><span style="text-align: right">0.99</span><span style="text-align: right; opacity: 0.6">0.0052</span><span></span></div><div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; color: #b9f0c9;"><span>0874</span><span style="opacity: 0.6">DSC04994</span><span>17:59:18</span><span>2.0 s</span><span style="opacity: 0.6">f/8</span><span>1000</span><span></span><span style="text-align: right">−1.04</span><span style="text-align: right; opacity: 0.6">−0.16</span><span style="text-align: right">0.98</span><span style="text-align: right; opacity: 0.6">0.0059</span><span></span></div><div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; color: #b9f0c9;"><span>0875</span><span style="opacity: 0.6">DSC04995</span><span>17:59:22</span><span>2.0 s</span><span style="opacity: 0.6">f/8</span><span>1000</span><span></span><span style="text-align: right">−1.07</span><span style="text-align: right; opacity: 0.6">−0.13</span><span style="text-align: right">0.97</span><span style="text-align: right; opacity: 0.6">0.0066</span><span></span></div><div class="mono" style="display: grid; grid-template-columns: 40px 98px 68px 50px 34px 42px 18px 54px 52px 48px 56px 1fr; height: 22px; align-items: center; padding: 0 14px; font-size: 12px; color: #b9f0c9;"><span>0876</span><span style="opacity: 0.6">DSC04996</span><span>17:59:26</span><span>2.0 s</span><span style="opacity: 0.6">f/8</span><span>1000</span><span></span><span style="text-align: right">−1.10</span><span style="text-align: right; opacity: 0.6">−0.10</span><span style="text-align: right">0.96</span><span style="text-align: right; opacity: 0.6">0.0073</span><span></span></div>
+</div></div>
+    <div style="display: flex; flex-direction: column; gap: 3px"><span class="wrap" style="font-size: 12px; line-height: 17px; color: #4a4943">滚动记录屏会暂停跟随：标签行写「跟随已暂停」，旁边出现「回到当前帧」键，带上帧号。</span><span class="wrap" style="font-size: 12px; line-height: 17px; color: #4a4943">屏里顶部或底部多一条反白的指示，告诉你当前帧在上方还是下方。按键或点这条指示，表格回到当前帧并继续跟随。</span></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1600,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

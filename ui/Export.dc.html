@@ -2,132 +2,44 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>Lapse 导出对话框</title>
+<title>Lapse 渲染导出</title>
 <script src="./support.js"></script>
 </head>
 <body>
 <x-dc>
 <helmet>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 body{margin:0}
-a{color:#ececea}a:hover{color:#ffffff}
-.ex{-webkit-font-smoothing:antialiased}
-.ex label,.ex a,.ex button,.ex span,.ex kbd{white-space:nowrap}
-.ex button,.ex input{font:inherit;color:inherit;margin:0}
-.ex input[type=range]{accent-color:#ececea}
-.ex .glass{background:rgba(24,24,27,0.74);backdrop-filter:blur(34px) saturate(1.8);-webkit-backdrop-filter:blur(34px) saturate(1.8);box-shadow:inset 0 1px 0 rgba(255,255,255,0.14),inset 0 0 0 1px rgba(255,255,255,0.07),0 14px 40px -12px rgba(0,0,0,0.55)}
-.ex .seg{transition:background-color 120ms ease-out,color 120ms ease-out}
-.ex .sb{transition:background-color 120ms ease-out}
-.ex .sb:hover{background:#2f2f34}
-.ex .pb{transition:background-color 120ms ease-out}
-.ex .pb:hover{background:#ffffff}
-.ex button:focus-visible,.ex a:focus-visible,.ex input:focus-visible{outline:none;box-shadow:0 0 0 1px #1c1c1e,0 0 0 3px #ececea}
-.ex .kc{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:6px;background:rgba(255,255,255,0.07);box-shadow:inset 0 0 0 1px rgba(255,255,255,0.12),inset 0 -1px 0 rgba(255,255,255,0.05);font-family:inherit;font-size:11px;font-weight:500;line-height:1;color:#d4d4d8}
-.ex [data-tip]{position:relative}
-.ex [data-tip]::after{content:attr(data-tip);position:absolute;left:0;top:calc(100% + 6px);z-index:40;width:max-content;max-width:260px;white-space:pre-line;padding:6px 10px;border-radius:8px;background:rgba(24,24,27,0.86);backdrop-filter:blur(20px) saturate(1.6);-webkit-backdrop-filter:blur(20px) saturate(1.6);box-shadow:inset 0 1px 0 rgba(255,255,255,0.14),inset 0 0 0 1px rgba(255,255,255,0.07),0 8px 24px -8px rgba(0,0,0,0.6);font-family:inherit;font-size:12px;line-height:16px;font-weight:400;color:#ececea;text-align:left;opacity:0;pointer-events:none;transition:opacity 120ms ease-out 0ms}
-.ex [data-tip]:hover::after{opacity:1;transition-delay:500ms}
-.ex .up[data-tip]::after{top:auto;bottom:calc(100% + 6px)}
-.ex .tr[data-tip]::after{left:auto;right:0}
+a{color:#22221f}a:hover{color:#000000}
+.rp{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;font-size:13px;line-height:18px;font-variant-numeric:tabular-nums;color:#22221f}
+.rp span,.rp button,.rp label{white-space:nowrap}
+.rp button{font:inherit;color:inherit;margin:0;line-height:inherit;padding:0}
+.rp .wrap{white-space:normal}
+.rp .mono{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+.rp .lbl{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;line-height:12px;letter-spacing:0.14em;color:#7b7a72;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+.rp .lbl b{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;font-weight:500;letter-spacing:0.06em;color:#4a4943;font-size:11px}
+.rp .scr{background:#0a0d0b;border-radius:8px;box-shadow:inset 0 2px 8px rgba(0,0,0,0.95),inset 0 0 0 1px #000000,0 1px 0 rgba(255,255,255,0.9),0 -1px 0 rgba(0,0,0,0.14);position:relative;overflow:hidden}
+.rp .scr::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(125deg,rgba(255,255,255,0.055) 0%,rgba(255,255,255,0) 24%)}
+.rp .key{position:relative;border:none;border-radius:6px;background:linear-gradient(180deg,#f8f7f3 0%,#eae9e4 100%);box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.05),0 2px 0 #b5b4ad,0 3px 0 #a3a29b,0 5px 7px -2px rgba(0,0,0,0.32);cursor:pointer;color:#22221f;transition:transform 80ms ease-out,box-shadow 80ms ease-out,filter 120ms ease-out}
+.rp .key:hover{filter:brightness(1.03)}
+.rp .key:active,.rp .key.on{background:linear-gradient(180deg,#dcdbd5 0%,#e3e2dc 100%);box-shadow:inset 0 2px 4px rgba(0,0,0,0.3),inset 0 0 0 1px rgba(0,0,0,0.08),0 1px 0 #ffffff;transform:translateY(3px)}
+.rp .key.go{background:linear-gradient(180deg,#ff8f45 0%,#f06a1a 100%);color:#1f0e02;box-shadow:inset 0 1px 0 #ffc9a0,inset 0 0 0 1px rgba(0,0,0,0.08),0 2px 0 #b84c0c,0 3px 0 #9a3f08,0 5px 7px -2px rgba(0,0,0,0.35)}
+.rp .key.off{color:#a9a8a0;cursor:default;box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.04),0 2px 0 #c4c3bc,0 4px 5px -2px rgba(0,0,0,0.16)}
+.rp .key.off:hover{filter:none}
+.rp .key:focus-visible{outline:2px solid #22221f;outline-offset:3px}
+.rp .groove{position:absolute;left:24px;right:24px;height:2px;background:linear-gradient(180deg,rgba(0,0,0,0.13) 0 1px,rgba(255,255,255,0.75) 1px 2px)}
+.rp .fld{cursor:pointer;border:none;background:transparent;font:inherit;color:inherit;padding:2px 8px;border-radius:4px}
+.rp .plate{background:linear-gradient(160deg,#eceae5 0%,#dedcd6 100%);border-radius:14px;box-shadow:inset 0 1px 0 #ffffff,inset 0 0 0 1px rgba(0,0,0,0.08),0 30px 60px -18px rgba(0,0,0,0.6),0 8px 16px -6px rgba(0,0,0,0.35)}
 </style>
 </helmet>
-<div class="ex" data-theme="dark" style="position: relative; width: 1600px; height: 1000px; overflow: hidden; background: #0e0e0f; font-family: -apple-system, BlinkMacSystemFont, &quot;SF Pro Text&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei UI&quot;, &quot;Segoe UI&quot;, system-ui, sans-serif; font-size: 13px; line-height: 18px; color: #ececea; font-variant-numeric: tabular-nums">
-
-  <!-- ===== the workbench behind the dialog, simplified ===== -->
-  <div aria-hidden="true" style="position: absolute; left: 0; top: 0; width: 1600px; height: 700px; overflow: hidden; background: linear-gradient(180deg, #2c2f5e 0%, #c0607a 38%, #f07a3c 66%, #8a4c4a 66%, #2e2030 100%)">
-    <div style="position: absolute; left: 0; right: 0; top: 0; height: 52px; background: rgba(8,8,10,0.5); border-bottom: 1px solid rgba(255,255,255,0.18)"></div>
-    <div style="position: absolute; left: 0; right: 0; bottom: 0; height: 52px; background: rgba(8,8,10,0.5); border-top: 1px solid rgba(255,255,255,0.18)"></div>
-    <div style="position: absolute; inset: 0; background: radial-gradient(ellipse at 60% 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.45) 100%)"></div>
-  </div>
-  <div aria-hidden="true" class="glass" style="position: absolute; left: 12px; right: 12px; top: 12px; height: 88px; border-radius: 28px; box-sizing: border-box; padding: 0 12px 0 26px; display: flex; align-items: center; gap: 28px">
-    <div style="flex-shrink: 0">
-      <div style="font-size: 17px; line-height: 22px; font-weight: 600">富士山日落 ▾</div>
-      <div style="font-size: 12px; line-height: 16px; color: #adadb3; margin-top: 2px">1,045 帧 · 剪辑 0017–1061 · 17:02–18:11 · 4 s 间隔</div>
-    </div>
-    <span style="width: 1px; height: 40px; background: rgba(255,255,255,0.12)"></span>
-  </div>
-  <div aria-hidden="true" class="glass" style="position: absolute; left: 12px; top: 112px; width: 660px; height: 576px; border-radius: 24px"></div>
-  <div aria-hidden="true" style="position: absolute; left: 28px; right: 28px; top: 898px; height: 30px; border-radius: 8px; background: linear-gradient(90deg, #2f2f34 0%, #2f2f34 1.6%, #dfe9f0 2%, #f4c08a 30%, #f07a3c 55%, #5a3348 80%, #121629 100%)"></div>
-
-  <!-- ===== modal scrim: 40% black; Esc = 取消 ===== -->
-  <div style="position: absolute; inset: 0; background: rgba(0,0,0,0.4); display: grid; place-items: center">
-    <div role="dialog" aria-modal="true" aria-labelledby="exp-title" style="width: 560px; border-radius: 26px; overflow: hidden; background: rgba(28,28,30,0.78); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6); box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(255,255,255,0.08), 0 20px 50px -12px rgba(0,0,0,0.7); display: flex; flex-direction: column">
-      <div style="padding: 16px 16px 12px; display: flex; align-items: baseline; gap: 10px; border-bottom: 1px solid #2c2c30">
-        <h1 id="exp-title" style="margin: 0; font-size: 15px; line-height: 20px; font-weight: 600">渲染导出</h1>
-        <span style="font-size: 12px; color: #adadb3">富士山日落 · 1,045 帧 · 剪辑 0017–1061</span>
-      </div>
-
-      <div style="margin: 16px 16px 0; padding: 10px 12px; border-radius: 14px; background: #3a2910; display: flex; flex-direction: column; gap: 4px">
-        <div style="font-size: 12px; font-weight: 600; color: #f2a12e">需要先重跑 2 个步骤</div>
-        <div style="font-size: 12px; color: #ececea">读回并过渡、视觉预览已过期：关键帧有改动。直接导出会用旧的每帧参数。</div>
-      </div>
-
-      <div style="padding: 16px; display: grid; grid-template-columns: 96px 1fr; row-gap: 14px; column-gap: 12px; align-items: center">
-        <span style="font-size: 12px; font-weight: 500; color: #adadb3">分辨率</span>
-        <div role="radiogroup" aria-label="分辨率" style="display: flex; width: max-content; padding: 2px; border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1)">
-          <sc-for list="{{res}}" as="o" hint-placeholder-count="2">
-            <button class="seg" role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
-          </sc-for>
-        </div>
-
-        <span style="font-size: 12px; font-weight: 500; color: #adadb3">帧率</span>
-        <div role="radiogroup" aria-label="帧率" style="display: flex; width: max-content; padding: 2px; border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1)">
-          <sc-for list="{{fps}}" as="o" hint-placeholder-count="3">
-            <button class="seg" role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
-          </sc-for>
-        </div>
-
-        <label for="q" style="font-size: 12px; font-weight: 500; color: #adadb3">质量</label>
-        <div data-tip="{{qTip}}" style="display: flex; align-items: center; gap: 10px">
-          <span style="font-size: 11px; color: #adadb3">低</span>
-          <input id="q" type="range" min="14" max="28" step="1" value="{{qVal}}" onChange="{{onQ}}" style="flex: 1">
-          <span style="font-size: 11px; color: #adadb3">高</span>
-        </div>
-
-        <span style="font-size: 12px; font-weight: 500; color: #adadb3">渲染引擎</span>
-        <div role="radiogroup" aria-label="渲染引擎" style="display: flex; width: max-content; padding: 2px; border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1)">
-          <sc-for list="{{engines}}" as="o" hint-placeholder-count="2">
-            <button class="seg" role="radio" aria-checked="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
-          </sc-for>
-        </div>
-
-        <span style="font-size: 12px; font-weight: 500; color: #adadb3">视觉去闪</span>
-        <label style="display: flex; align-items: center; gap: 8px; color: #6e6e75">
-          <input type="checkbox" disabled style="margin: 0">
-          <span style="color: #adadb3">套用视觉去闪 · 步骤 6 当前不需要，没有可套用的结果</span>
-        </label>
-
-        <label for="out" style="font-size: 12px; font-weight: 500; color: #adadb3">输出文件</label>
-        <div style="display: flex; gap: 8px">
-          <input id="out" type="text" value="fuji-sunset_1080p25.mp4" readonly style="flex: 1; height: 28px; box-sizing: border-box; padding: 0 12px; border-radius: 999px; border: 1px solid #727279; background: #252528; font-size: 12px">
-          <button class="sb tr" data-tip="用系统对话框选择输出位置和文件名" style="height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #727279; background: #252528; font-size: 12px; font-weight: 500; cursor: pointer">选择位置…</button>
-        </div>
-      </div>
-
-      <div style="padding: 12px 16px; border-top: 1px solid #2c2c30; display: flex; align-items: center; gap: 8px">
-        <span style="font-size: 11px; color: #adadb3; flex: 1">H.264 · yuv420p · BT.709 · 中心裁成 16:9</span>
-        <a class="sb up" href="Main.dc.html" data-tip="关闭对话框，不导出（Esc）" style="height: 32px; padding: 0 16px; border-radius: 999px; border: 1px solid #727279; background: #252528; font-size: 12px; font-weight: 500; text-decoration: none; display: flex; align-items: center">取消</a>
-        <a class="pb up tr" href="Main.dc.html" data-tip="先重跑过期的步骤，再用新的每帧参数导出" style="height: 32px; padding: 0 16px; border-radius: 999px; background: #ececea; color: #151516; font-size: 12px; font-weight: 600; text-decoration: none; display: flex; align-items: center">重跑读回并过渡、视觉预览，然后导出</a>
-      </div>
-    </div>
-  </div>
+<div style="width: 1600px; height: 1000px; overflow: hidden">
+  <dc-import name="Main" scene="export" hint-size="1600px,1000px"></dc-import>
 </div>
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1600,"height":1000}}'>
 class Component extends DCLogic {
-  constructor(props) { super(props); this.state = { res: '1080p', fps: 25, crf: 18, engine: 'lc' }; }
-  renderVals() {
-    const s = this.state;
-    const seg = (on) => 'height: 26px; padding: 0 12px; border: none; border-radius: 999px; font-size: 12px; font-weight: 500; cursor: pointer; background: ' + (on ? '#2f2f34' : 'transparent') + '; color: ' + (on ? '#ececea' : '#adadb3') + ';';
-    const opts = (key, list) => list.map(([v, label]) => ({ label, on: s[key] === v, style: seg(s[key] === v), pick: () => this.setState({ [key]: v }) }));
-    return {
-      res: opts('res', [['1080p', '1080p · 1920×1080'], ['4k', '4K · 3840×2160']]),
-      fps: opts('fps', [[24, '24 fps'], [25, '25 fps'], [30, '30 fps']]),
-      engines: opts('engine', [['lc', 'LightCraft'], ['fallback', '备用渲染（无调色）']]),
-      qVal: 42 - s.crf,
-      qTip: 'CRF ' + s.crf + ' · 数值越低画质越高、文件越大（默认 18）',
-      onQ: (e) => this.setState({ crf: 42 - Number(e.target.value) })
-    };
-  }
+  renderVals() { return {}; }
 }
 </script>
 </body>
