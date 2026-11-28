@@ -12,6 +12,7 @@
 | `LAPSE_LIGHTCRAFT_CLI` | `lightcraft-cli.exe` 的路径 |
 | `LAPSE_LIGHTCRAFT_APP` | `lightcraft.exe` 的路径 |
 | `LAPSE_FFMPEG` | `ffmpeg` 的路径；可选，未设置时从 PATH 查找 |
+| `LAPSE_PROJECTS_DIR` | 新建项目时默认的项目根目录；可选（PRJ-R1） |
 
 仓库里提交一份 `.env.example`，列出变量名，值留空。
 
