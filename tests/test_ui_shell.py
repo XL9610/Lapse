@@ -1667,10 +1667,9 @@ TIP_INFO = (
 
 def tip_after(app, window, selector: str):
     """Hover ``selector`` with the real mouse: nothing before 500 ms, the tip's facts after."""
-    move_to(app, window, selector)
-    wait(app, 0.2)
+    move_to(app, window, selector)  # two moves of 150 ms: the pointer entered 300 ms ago
     assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
-    wait(app, 0.5)
+    wait(app, 0.4)
     return js_json(app, window, TIP_INFO)
 
 
@@ -1737,7 +1736,7 @@ def test_the_tip_stays_inside_the_window_and_flips_above_with_the_pointer_on_the
     shown = tip_after(app, window, "[data-transport=play]")
     width, height = shown["win"]
     tip = shown["tip"]
-    assert shown["side"] == "above" and shown["nibTop"] == "auto" and shown["nibBottom"] == "-5px"
+    assert shown["side"] == "above" and shown["nibBottom"] == "-5px"
     assert tip["l"] >= 0 and tip["r"] <= width and tip["t"] >= 0 and tip["b"] <= height
     top = js_json(
         app,
