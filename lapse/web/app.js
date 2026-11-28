@@ -1,7 +1,8 @@
 // The control panel (UI-R1, UI-R1a): one React state value, the whole JSON state from Python.
 // Python calls window.lapse.setState(<JSON text>) after every change; nothing is computed here
 // except the panel scale (UI-R16), which parameter the - / + keys change (UI-R1) and the dragged
-// frame of the scope (UI-R18).
+// frame of the scope (UI-R18). A progress tick or a played frame arrives as a patch of the state
+// the page holds (merge below), never as a different state.
 (function () {
   const html = htm.bind(React.createElement);
   let apply = null;
@@ -67,18 +68,52 @@
     ['← →', '逐帧'],
   ];
 
+  // The data attributes of a tip: its text (the first line says what the thing is, the second its
+  // state), whether the state needs action (amber) and whether the target sits on a display
+  // screen (a thin ring, UI-R12).
+  const tipOf = (tip, screen) => ({
+    'data-tip': tip.text,
+    'data-tip-alert': tip.alert ? 'true' : 'false',
+    'data-tip-screen': screen ? 'true' : 'false',
+  });
+  const readTip = (element) => ({
+    text: element.getAttribute('data-tip'),
+    alert: element.getAttribute('data-tip-alert') === 'true',
+    screen: element.getAttribute('data-tip-screen') === 'true',
+    rect: element.getBoundingClientRect(),
+  });
+  const sameTip = (a, b) => a.text === b.text && a.alert === b.alert && a.screen === b.screen;
+  const TIP_GAP = 10;
+
   // One dark label in the layer, 500 ms after the pointer enters an element with data-tip
-  // (UI-R12).
-  function Tip({ text, rect }) {
+  // (UI-R12). The pointer is a turned square on the edge facing the target; the box goes above the
+  // target when there is no room below.
+  function Tip({ tip }) {
     const node = React.useRef(null);
+    const nib = React.useRef(null);
+    const [what, ...rest] = tip.text.split('\n');
     React.useLayoutEffect(() => {
       const box = node.current.getBoundingClientRect();
+      const rect = tip.rect;
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - box.width - 8));
-      const top = rect.bottom + 6 + box.height > window.innerHeight ? rect.top - 6 - box.height : rect.bottom + 6;
+      const below = rect.bottom + TIP_GAP + box.height <= window.innerHeight - 8;
+      const top = below ? rect.bottom + TIP_GAP : rect.top - TIP_GAP - box.height;
+      const aim = rect.left + Math.min(22, rect.width / 2);
       node.current.style.left = left + 'px';
       node.current.style.top = Math.max(8, top) + 'px';
-    }, [text, rect]);
-    return ReactDOM.createPortal(html`<div class="tip" role="tooltip" ref=${node}>${text}</div>`, layer);
+      node.current.setAttribute('data-side', below ? 'below' : 'above');
+      nib.current.style.left = Math.max(10, Math.min(aim - left, box.width - 20)) - 5 + 'px';
+    }, [tip]);
+    return ReactDOM.createPortal(
+      html`<div class="tip" role="tooltip" ref=${node} data-ring=${tip.screen ? 'true' : 'false'}>
+        <span class="nib" ref=${nib} data-nib=""></span>
+        <span class="what">${what}</span>
+        ${rest.length === 0
+          ? null
+          : html`<span class="state" data-alert=${tip.alert ? 'true' : 'false'}>${rest.join('\n')}</span>`}
+      </div>`,
+      layer
+    );
   }
 
   function useTips() {
@@ -101,7 +136,7 @@
           target.current = next;
           timer.current = setTimeout(() => {
             ReactDOM.flushSync(() =>
-              setTip({ text: next.getAttribute('data-tip'), rect: next.getBoundingClientRect() })
+              setTip(readTip(next))
             );
           }, 500);
         }
@@ -135,8 +170,8 @@
         clearTimeout(timer.current);
         target.current = null;
         setTip(null);
-      } else if (tip !== null && target.current.getAttribute('data-tip') !== tip.text) {
-        setTip({ text: target.current.getAttribute('data-tip'), rect: target.current.getBoundingClientRect() });
+      } else if (tip !== null && !sameTip(readTip(target.current), tip)) {
+        setTip(readTip(target.current));
       }
     });
     return tip;
@@ -189,13 +224,13 @@
           </div>`
         : html`<div class="scr namescreen" data-empty="false" data-name="">
             <span class="parent mono">\u200e${project.parent}\u200e</span>
-            <span class="name">${project.name}</span>
+            <span class="name">\u200e${project.name}\u200e</span>
             <span class="meta mono">${project.caption}</span>
           </div>`}
       <span class="grow"></span>
       ${['lightcraft', 'ffmpeg'].map(
         (id) => html`<span class="lbl tool" data-tool=${id} data-on=${tools[id].on ? 'true' : 'false'}
-          data-tip=${tools[id].tip} key=${id}>
+          ...${tipOf({ text: tools[id].tip, alert: tools[id].tip_alert }, false)} key=${id}>
           <${Lamp} color=${tools[id].on ? 'green' : 'off'} />${tools[id].label}
         </span>`
       )}
@@ -209,7 +244,7 @@
   const ROW_HEIGHT = 22;
   const OVERSCAN = 6;
 
-  function Row({ table, i, current, top }) {
+  const Row = React.memo(function Row({ table, i, current, top }) {
     const cells = table.cells;
     const hot = table.marks[i];
     const cell = (key, cls) => {
@@ -228,7 +263,7 @@
         data-over=${over ? 'true' : 'false'}>${cells.score[i] === null ? '·' : cells.score[i]}</span>
       <span class="flag" data-col="flags">${hot.join(' ')}</span>
     </div>`;
-  }
+  });
 
   function Log({ state }) {
     const tips = state.tips.columns;
@@ -355,7 +390,7 @@
       <div class="scr log">
         <div class="row head">
           ${COLUMNS.map(
-            ([key, text, cls]) => html`<span class=${cls} data-tip=${tips[key]} key=${key}>${text}</span>`
+            ([key, text, cls]) => html`<span class=${cls} ...${tipOf(tips[key], true)} key=${key}>${text}</span>`
           )}
         </div>
         ${[216, 360, 582].map(
@@ -399,7 +434,7 @@
         return html`<button class=${'key source' + (current ? ' on' : '') + (source === null ? ' off' : '')}
           key=${id} data-source=${id} role="radio" aria-checked=${current ? 'true' : 'false'}
           aria-disabled=${source === null ? 'true' : 'false'} data-state=${source === null ? '' : source.state}
-          data-tip=${state.tips.sources[id]} onClick=${() => source !== null && call('set_source', id)}>
+          ...${tipOf(state.tips.sources[id], false)} onClick=${() => source !== null && call('set_source', id)}>
           <${Lamp} color=${current ? 'green' : 'off'} /><span class="sname">${text}</span>
           <span class="ssub mono" data-amber=${sub === '过期' ? 'true' : 'false'}>${sub}</span>
         </button>`;
@@ -457,10 +492,11 @@
               : html`<${Photo} monitor=${monitor} />`}
           ${state.notice === null
             ? null
-            : html`<div class="notice" role="alert">
+            : html`<div class="notice" role="alert" data-notice="">
                 <${Lamp} color="amber" />
-                <span class="text">${state.notice}</span>
-                <button class="key close" aria-label="关闭" data-tip=${state.tips.controls.close_notice}
+                <span class="title" data-notice-title="">${state.notice.title}</span>
+                <span class="text" data-notice-text="">${state.notice.text}</span>
+                <button class="key close" aria-label="关闭" ...${tipOf(state.tips.controls.close_notice, false)}
                   onClick=${() => call('dismiss_notice')}>关闭</button>
               </div>`}
           <div class="sheen"></div>
@@ -473,7 +509,7 @@
     return html`<button class=${selected ? 'key step on' : 'key step'} data-step=${step.step}
       data-state=${step.state} data-blocked=${step.blocked === null ? '' : step.blocked}
       data-suggested=${step.suggested ? 'true' : 'false'} data-dim=${step.dim ? 'true' : 'false'}
-      aria-pressed=${selected} data-tip=${step.tip} onClick=${() => onSelect(step.step)}>
+      aria-pressed=${selected} ...${tipOf({ text: step.tip, alert: step.tip_alert }, false)} onClick=${() => onSelect(step.step)}>
       <${Lamp} color=${step.lamp} />
       <span class="num">${step.step}</span>
       <span class="text">
@@ -520,7 +556,7 @@
         )}
         <button class=${executeClass} data-execute="" data-style=${execute.style}
           aria-disabled=${execute.enabled ? 'false' : 'true'} data-action=${execute.action === null ? '' : execute.action}
-          data-tip=${execute.tip} onClick=${run}>
+          ...${tipOf({ text: execute.tip, alert: execute.tip_alert }, false)} onClick=${run}>
           <span class="label">${execute.label}</span>
           ${execute.sub === '' ? null : html`<span class="sub">${execute.sub}</span>`}
         </button>
@@ -542,9 +578,9 @@
         ${parameters.length === 0
           ? null
           : html`<button class="key adjust" aria-label="减小" data-adjust="minus"
-              data-tip=${state.tips.controls.decrease} onClick=${() => adjust(-1)}>−</button>
+              ...${tipOf(state.tips.controls.decrease, false)} onClick=${() => adjust(-1)}>−</button>
             <button class="key adjust" aria-label="增大" data-adjust="plus"
-              data-tip=${state.tips.controls.increase} onClick=${() => adjust(1)}>+</button>`}
+              ...${tipOf(state.tips.controls.increase, false)} onClick=${() => adjust(1)}>+</button>`}
       </div>
     <//>`;
   }
@@ -574,7 +610,7 @@
     const open = project !== null;
     const key = (id, tip, cls, content, enabled, pressed, onClick) => html`<button
       class=${'key ' + (enabled ? '' : 'off ') + cls + (pressed ? ' on' : '')} data-transport=${id}
-      aria-disabled=${enabled ? 'false' : 'true'} aria-pressed=${pressed ? 'true' : 'false'} data-tip=${tip}
+      aria-disabled=${enabled ? 'false' : 'true'} aria-pressed=${pressed ? 'true' : 'false'} ...${tipOf(tip, false)}
       onClick=${() => enabled && onClick()}>${content}</button>`;
     const arrow = (path) => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none"
       stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
@@ -761,7 +797,7 @@
     return html`<${Section} id="scope" label="SCOPE" name="亮度曲线" style=${{ gridColumn: '1 / -1', gridRow: 6 }}>
       <div class="legend">
         ${LEGEND.map(
-          ([id, text, cls, style]) => html`<button class="lbl" key=${id} data-legend=${id} data-tip=${tips[id]}
+          ([id, text, cls, style]) => html`<button class="lbl" key=${id} data-legend=${id} ...${tipOf(tips[id], true)}
             data-hidden=${hidden[id] ? 'true' : 'false'} aria-pressed=${!hidden[id]}
             style=${{ opacity: hidden[id] ? 0.4 : 1 }} onClick=${() => toggle(id)}>
             <i class=${cls} style=${style}></i><b>${text}</b>
@@ -796,6 +832,7 @@
                   ? null
                   : html`<button class="keymark" key=${frame} data-keyframe=${frame} style=${{ left: at(at_) + '%' }}
                       aria-label=${'关键帧 ' + String(frame).padStart(4, '0')}
+                      ...${tipOf(state.tips.controls.keyframe, true)}
                       onClick=${() => call('set_frame', frame)}><span></span></button>`;
               })
             : null}
@@ -881,6 +918,18 @@
       window.addEventListener('keydown', onKey, true);
       return () => window.removeEventListener('keydown', onKey, true);
     }, []);
+    // A key pressed with the mouse does not keep the focus (a click has detail 0 when it came from
+    // the keyboard, which keeps it): Space then plays instead of pressing that key again.
+    React.useEffect(() => {
+      const onClick = (e) => {
+        const key = e.target.closest ? e.target.closest('button') : null;
+        if (key !== null && e.detail > 0) {
+          key.blur();
+        }
+      };
+      document.addEventListener('click', onClick);
+      return () => document.removeEventListener('click', onClick);
+    }, []);
     React.useEffect(() => {
       apply = (next) =>
         ReactDOM.flushSync(() => {
@@ -936,7 +985,7 @@
           <${Footer} state=${current} />
         </div>
       </div>
-      ${tip === null ? null : html`<${Tip} text=${tip.text} rect=${tip.rect} />`}
+      ${tip === null ? null : html`<${Tip} tip=${tip} />`}
     </div>`;
   }
 
@@ -946,9 +995,36 @@
     });
   }
 
+  // The patch of a progress tick or a played frame (lapse.ui_state.state_payload): {"s": value}
+  // replaces, {"d": {key: node}} changes keys of an object, {"l": {index: node}} items of a list.
+  // What it does not change is the same object as before, so nothing big is drawn again.
+  function merge(old, node) {
+    if ('s' in node) {
+      return node.s;
+    }
+    if ('d' in node) {
+      const out = { ...old };
+      Object.keys(node.d).forEach((key) => {
+        out[key] = merge(old[key], node.d[key]);
+      });
+      return out;
+    }
+    const items = old.slice();
+    Object.keys(node.l).forEach((index) => {
+      items[Number(index)] = merge(old[Number(index)], node.l[index]);
+    });
+    return items;
+  }
+
   window.lapse = {
     setState(text) {
-      const next = typeof text === 'string' ? JSON.parse(text) : text;
+      let next = typeof text === 'string' ? JSON.parse(text) : text;
+      if (next.patch !== undefined) {
+        if (shown === null) {
+          return;
+        }
+        next = merge(shown, next.patch);
+      }
       // the table and the scope are the same objects while their revision is (the cursor moves
       // without them changing), so the curves are not drawn again for every frame of a playback
       const old = shown;

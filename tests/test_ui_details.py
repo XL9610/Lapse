@@ -1,0 +1,278 @@
+"""UI-R11, UI-R12: notice and tip data, the per-tick patch, and the small follow-ups of #143."""
+
+import json
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from ui_viewport import check_viewport
+
+from lapse.core.project import Project
+from lapse.core.workflow import Change
+from lapse.lightcraft import LightCraftConfig
+from lapse.ui_state import (
+    MonitorInput,
+    TableBase,
+    apply_patch,
+    build_scope,
+    build_state,
+    build_table,
+    state_json,
+    state_payload,
+)
+
+WEB = Path(__file__).resolve().parent.parent / "lapse" / "web"
+CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+UNCONFIGURED = LightCraftConfig(cli=None, app=None, missing=("LAPSE_LIGHTCRAFT_CLI",))
+BANNED = ("源亮度", "视觉层", "圣杯", "未实现")
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+
+
+def with_steps(*done: int) -> Project:
+    p = Project(footage=Path("footage"), clip_range=(0, 9))
+    for step in done:
+        p.workflow.complete(step)
+    return p
+
+
+def all_tips(state):
+    """Every tip of a state as (name, text, alert)."""
+    found = []
+    for group, entries in state["tips"].items():
+        for key, tip in entries.items():
+            found.append((f"tips.{group}.{key}", tip["text"], tip["alert"]))
+    for step in state["steps"]:
+        found.append((f"step{step['step']}", step["tip"], step["tip_alert"]))
+        found.append(
+            (f"execute{step['step']}", step["execute"]["tip"], step["execute"]["tip_alert"])
+        )
+    for name, tool in state["tools"].items():
+        found.append((f"tool.{name}", tool["tip"], tool["tip_alert"]))
+    return found
+
+
+def test_every_tip_has_what_it_is_and_a_state_line_without_banned_words():
+    p = with_steps(1, 4, 5)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # steps 4 and 5 stale
+    cases = (
+        build_state(None, CONFIGURED),
+        build_state(p, UNCONFIGURED, frame_count=10),
+        build_state(with_steps(1, 4, 5), CONFIGURED, {5}, progress={5: 10}, frame_count=10),
+    )
+    for state in cases:
+        tips = all_tips(state)
+        assert len(tips) >= 12 + 7 + 6 + 3 + 1 + 3 + 2 + 7 * 2
+        for name, text, alert in tips:
+            lines = text.split("\n")
+            assert len(lines) == 2 and all(line.strip() for line in lines), (name, text)
+            assert isinstance(alert, bool), name
+            assert not any(word in text for word in BANNED), name
+    groups = cases[0]["tips"]
+    assert {k: len(v) for k, v in groups.items()} == {
+        "columns": 12,
+        "legend": 7,
+        "transport": 6,
+        "sources": 3,
+        "controls": 4,
+    }
+    transport = groups["transport"]
+    for key, shortcut in (("previous", "←"), ("play", "空格"), ("next", "→")):
+        assert shortcut in transport[key]["text"].split("\n")[0]
+    assert "1" in transport["add_key"]["text"] and "0" in transport["remove_key"]["text"]
+
+
+def test_tips_are_amber_when_action_is_needed_and_plain_otherwise():
+    p = with_steps(1, 4, 5)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # steps 4 and 5 stale
+    state = build_state(p, UNCONFIGURED, frame_count=10)
+    by = {s["step"]: s for s in state["steps"]}
+    assert by[4]["tip_alert"] and by[5]["tip_alert"]  # stale
+    assert by[3]["tip_alert"]  # not configured
+    assert by[1]["tip_alert"] is False  # done
+    assert by[4]["execute"]["tip_alert"] is True
+    assert state["tools"]["lightcraft"]["tip_alert"] is True
+    assert state["tools"]["ffmpeg"]["tip_alert"] is True
+    assert state["tips"]["columns"]["rendered"]["text"].endswith("步骤 5 没有配置")
+    state = build_state(p, CONFIGURED, frame_count=10)
+    columns = state["tips"]["columns"]
+    assert columns["correction"]["alert"] and columns["rendered"]["alert"]  # steps 4 and 5 stale
+    assert "已过期" in columns["rendered"]["text"].split("\n")[1]
+    assert state["tips"]["legend"]["rendered"]["alert"]
+    # a finished project with everything current: nothing needs action on the keys
+    done = Project(footage=Path("footage"))
+    for step in (1, 4, 5, 6):
+        done.workflow.complete(step)
+    ready = build_state(done, CONFIGURED, frame_count=10, ffmpeg=True)
+    by = {s["step"]: s for s in ready["steps"]}
+    assert not by[1]["tip_alert"] and not by[4]["tip_alert"] and not by[6]["tip_alert"]
+    assert ready["tools"]["ffmpeg"]["tip_alert"] is False
+    assert ready["tips"]["legend"]["rendered"]["alert"] is False
+    # advised step 6 is amber too
+    advised = with_steps(1, 4, 5)
+    state = build_state(advised, CONFIGURED, scores=[0.01, 0.09], frame_numbers=[0, 1])
+    assert state["steps"][5]["suggested"] and state["steps"][5]["tip_alert"]
+    # nothing open: the keys cannot be used yet
+    assert all(s["tip_alert"] for s in build_state(None, CONFIGURED)["steps"])
+
+
+def test_a_relative_folder_gives_an_absolute_parent_with_the_separator(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    state = build_state(Project(footage=Path("sub") / "20260101 shoot"), CONFIGURED)
+    parent = state["project"]["parent"]
+    assert os.path.isabs(parent) and parent.endswith(os.sep)
+    assert parent == os.path.abspath(tmp_path / "sub").rstrip(os.sep) + os.sep
+    absolute = build_state(Project(footage=tmp_path / "a" / "b"), CONFIGURED)["project"]["parent"]
+    assert absolute == str(tmp_path / "a") + os.sep
+
+
+def big_state(frame=3, percent=None, rev=1, count=2000, running=()):
+    """A project of ``count`` frames with its table and curves, as `Session` builds it."""
+    p = with_steps(1, 4, 5)
+    p.clip_range = (0, count - 1)
+    frames = list(range(count))
+    base = TableBase(
+        frames,
+        [f"DSC{i:05d}.ARW" for i in frames],
+        [datetime(2026, 1, 1, 10, 0, 0)] * count,
+        [0.004] * count,
+        [8.0] * count,
+        [100.0] * count,
+        [0.1 + i / 1000 for i in frames],
+        [0.01] * count,
+        [i % 100 == 0 for i in frames],
+        [[] for _ in frames],
+        [True] * count,
+    )
+    rendered = {i: 1.0 + i / 1000 for i in frames}
+    table = build_table(base, rendered, [0.01] * count, frames, 0.04)
+    scope = build_scope(p, base, [], rendered, None, [(i % 255, 80, 120) for i in frames])
+    progress = {} if percent is None else {1: percent}
+    return build_state(
+        p,
+        CONFIGURED,
+        running,
+        name="shoot",
+        frame_count=count,
+        frame=frame,
+        table=table,
+        scope=scope,
+        progress=progress,
+        monitor=MonitorInput(image=f"file:///proj/cache/browse/DSC{frame:05d}.jpg"),
+        rev=rev,
+    )
+
+
+def test_a_progress_tick_and_a_played_frame_send_a_small_patch_of_a_big_state():
+    full = state_json(big_state())
+    assert len(full.encode()) > 150_000
+    first = big_state(percent=10, running={1})
+    assert state_payload(None, first) == state_json(first)
+    tick = state_payload(first, big_state(percent=11, running={1}))
+    assert tick.startswith('{"patch"') and len(tick.encode()) <= 2048
+    played = state_payload(big_state(frame=3), big_state(frame=4))
+    assert played.startswith('{"patch"') and len(played.encode()) <= 5120
+    assert state_payload(big_state(), big_state()) is None  # nothing changed
+
+
+def page_state(held, sent, state):
+    """What the page holds after it receives the payload for ``state`` (the page's merge rules)."""
+    text = state_payload(sent, state)
+    if text is None:
+        return held
+    got = json.loads(text)
+    return apply_patch(held, got["patch"]) if "patch" in got else got
+
+
+def test_partial_updates_leave_the_page_equal_to_the_full_state_at_every_step():
+    sequence = [big_state(frame=0, count=60)]  # open
+    sequence += [big_state(frame=0, count=60, percent=n, running={1}) for n in (5, 6, 40, 41)]
+    sequence += [big_state(frame=f, count=60) for f in (1, 2, 3, 2, 10)]  # played frames
+    sequence += [big_state(frame=10, count=60, percent=n, running={1}) for n in (1, 99)]
+    sequence.append(big_state(frame=10, count=60, rev=2))  # the task ended, the table was rebuilt
+    sequence.append(big_state(frame=11, count=60, rev=2))
+    sequence.append(build_state(None, CONFIGURED))  # closed
+    sequence.append(big_state(frame=0, count=60, rev=3))  # another folder opens
+    held = sent = None
+    kinds = []
+    for state in sequence:
+        held = page_state(held, sent, state)
+        text = state_payload(sent, state)
+        kinds.append("same" if text is None else "patch" if text.startswith('{"patch"') else "full")
+        sent = state
+        assert held == json.loads(state_json(state))
+    assert kinds.count("patch") >= 9 and kinds.count("full") >= 4
+
+
+def test_a_full_state_is_sent_when_the_table_inputs_or_the_folder_change():
+    old = big_state(count=30)
+    for new in (big_state(count=30, rev=2), build_state(None, CONFIGURED)):
+        assert state_payload(old, new) == state_json(new)
+    other = big_state(count=30)
+    other["project"]["footage"] = "elsewhere"
+    assert state_payload(old, other) == state_json(other)
+    assert state_payload(build_state(None, CONFIGURED), old) == state_json(old)
+
+
+def test_a_patch_changes_the_notice_and_the_steps_and_nothing_else():
+    old = big_state(count=30)
+    new = big_state(count=30, running={1}, percent=3)
+    new["notice"] = {"title": "没有载入", "text": "x"}
+    patch = json.loads(state_payload(old, new))["patch"]
+    assert set(patch["d"]) == {"notice", "steps", "status_line", "tips"} | (
+        {"project"} if "project" in patch["d"] else set()
+    )
+    assert apply_patch(json.loads(state_json(old)), patch) == json.loads(state_json(new))
+
+
+def css_blocks(text):
+    """(context, selector, declarations) of every rule; the context is the enclosing at-rule."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    found, stack, start = [], [], 0
+    for at, char in enumerate(text):
+        if char == "{":
+            head = " ".join(text[start:at].split())
+            stack.append((head, at + 1))
+            start = at + 1
+        elif char == "}":
+            head, body_start = stack.pop()
+            body = text[body_start:at]
+            if "{" not in body:
+                outer = stack[-1][0] if stack else ""
+                found.append((outer, head, " ".join(body.split())))
+            start = at + 1
+    return found
+
+
+def test_the_stylesheet_has_no_selector_written_twice():
+    css = (WEB / "design-system" / "lapse.css").read_text(encoding="utf-8")
+    rules = [r for r in css_blocks(css) if r[1] != "@font-face"]
+    assert len(rules) > 100
+    seen = set()
+    for context, selector, _ in rules:
+        assert (context, selector) not in seen, f"{selector} is written twice"
+        seen.add((context, selector))
+    assert len({(c, s, d) for c, s, d in rules}) == len(rules)
+
+
+def test_viewport_check_skips_only_when_the_screen_cannot_hold_the_window():
+    assert check_viewport((1600, 1000), (1600, 1000), (1707, 920)) is None
+    assert check_viewport((1600, 1000), (1600, 1000), (800, 600)) is None  # honoured anyway
+    reason = check_viewport((1707, 920), (2560, 1440), (1707, 920))
+    assert reason is not None and "2560x1440" in reason
+    with pytest.raises(AssertionError):
+        check_viewport((1500, 900), (1600, 1000), (2560, 1400))  # a big screen: a real mismatch
+    with pytest.raises(AssertionError):
+        check_viewport((1600, 999), (1600, 1000), (1600, 1000))  # exactly enough room
+    assert check_viewport((1600, 950), (1600, 1000), (1600, 999)) is not None
