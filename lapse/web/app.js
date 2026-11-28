@@ -265,6 +265,17 @@
       window.addEventListener('pointerup', done);
       window.addEventListener('pointercancel', done);
     };
+    // scroll keys go to the scroller the user last clicked without focusing it, so listen on the window
+    React.useEffect(() => {
+      const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+      const onKey = (e) => {
+        if (keys.includes(e.key)) {
+          touch(false);
+        }
+      };
+      window.addEventListener('keydown', onKey, true);
+      return () => window.removeEventListener('keydown', onKey, true);
+    }, []);
     const put = (top) => {
       const element = scroller.current;
       if (element === null) {
@@ -347,7 +358,7 @@
         )}
         ${rows === 0 ? html`<div class="nodata">— 没有数据 —</div>` : null}
         <div class="rows" ref=${scroller} onScroll=${onScroll} onWheelCapture=${() => touch(false)}
-          onKeyDownCapture=${() => touch(false)} onTouchStartCapture=${() => touch(false)}
+          onTouchStartCapture=${() => touch(false)}
           onPointerDownCapture=${press} data-follow=${following ? 'on' : 'paused'}
           data-rows-rendered=${shown.length} data-rows=${rows}>
           <div class="spacer" style=${{ height: rows * ROW_HEIGHT + 'px' }}>${shown}</div>
@@ -777,19 +788,13 @@
     const [param, setParam] = React.useState(0);
     // The frame under the pointer while the scope is dragged, until the state for it arrives.
     const [drag, setDrag] = React.useState(null);
-    const latest = React.useRef(null);
     const layout = useLayout();
     const tip = useTips();
     React.useEffect(() => {
       apply = (next) =>
         ReactDOM.flushSync(() => {
-          latest.current = next;
-          // a released drag ends with the first state that moved the frame, whatever frame it holds
-          setDrag((d) =>
-            d === null || !d.released || next.project === null || next.project.frame !== d.from || next.project.frame === d.frame
-              ? null
-              : d
-          );
+          // a released drag ends with the first state after it, whatever frame that holds
+          setDrag((d) => (d === null || d.released ? null : d));
           setCurrent(next);
         });
       if (pending !== null) {
@@ -836,8 +841,7 @@
           <${FrameReadout} state=${view} />
           <${Transport} state=${current} />
           <div class="groove" style=${{ gridRow: 5 }}></div>
-          <${Scope} state=${view}
-            setDrag=${(d) => setDrag(d.released ? { ...d, from: latest.current.project.frame } : d)} />
+          <${Scope} state=${view} setDrag=${setDrag} />
           <${Footer} state=${current} />
         </div>
       </div>

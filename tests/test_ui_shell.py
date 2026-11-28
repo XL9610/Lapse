@@ -981,6 +981,37 @@ def test_scope_drag_ends_with_the_first_state_even_when_the_frame_is_clamped():
     assert scope_info(app, window)["current"] == "120"
     push(app, window, scope_state(150))
     assert scope_info(app, window)["current"] == "150"
+    # a clamp back to the frame shown before the press ends the drag too
+    x, y = scope_x(info, 60)
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    assert scope_info(app, window)["current"] == "60"
+    push(app, window, scope_state(150))
+    assert scope_info(app, window)["current"] == "150"
+    window.close()
+
+
+def test_a_real_page_down_after_clicking_a_log_row_pauses_the_log_follow():
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = open_window(scope_state(100), (1600, 1000))
+    window.set_frame = lambda n: None
+    wait(app, 0.6)
+    assert scope_info(app, window)["follow"] == "on"
+    box = js_json(
+        app,
+        window,
+        "(() => { const r = document.querySelector('.lrow[data-frame=\"95\"]')"
+        ".getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })()",
+    )
+    pointer(app, window, "press", box["x"], box["y"])
+    pointer(app, window, "release", box["x"], box["y"])
+    wait(app, 0.4)
+    target = window.view.focusProxy() or window.view
+    QTest.keyClick(target, Qt.Key.Key_PageDown)
+    wait(app, 0.5)
+    assert scope_info(app, window)["follow"] == "paused"
     window.close()
 
 
