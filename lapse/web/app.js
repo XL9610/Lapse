@@ -249,7 +249,7 @@
       if (!hold) {
         untouch.current = setTimeout(() => {
           touched.current = false;
-        }, 400);
+        }, 150);
       }
     };
     const press = (e) => {
@@ -281,6 +281,8 @@
       }
     };
     const resume = () => {
+      touched.current = false;
+      clearTimeout(untouch.current);
       setFollowing(true);
       reveal();
     };
@@ -597,6 +599,9 @@
     // the hidden items belong to the open folder: another folder (or none) starts all shown
     const folder = project === null ? '' : project.footage;
     const [hiding, setHiding] = React.useState({ folder, items: {} });
+    if (hiding.folder !== folder) {
+      setHiding({ folder, items: {} });
+    }
     const hidden = hiding.folder === folder ? hiding.items : {};
     const [hover, setHover] = React.useState(null);
     const dragging = React.useRef(false);
