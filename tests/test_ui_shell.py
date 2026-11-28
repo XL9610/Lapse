@@ -733,7 +733,7 @@ def scope_state(frame: int, *, step6: bool = False, count: int = SCOPE_COUNT):
     table = build_table(base, None, scores, list(range(count)), 0.2)
     rendered = {i: i / 20 + 0.2 for i in range(0, count, 2)}
     colors = [(i % 256, 100, 50) if i % 3 else None for i in range(count)]
-    deflick = {i: i / 20 - 0.2 for i in range(count)}
+    deflick = {i: i / 20 + 0.1 for i in range(count)}
     scope = build_scope(p, base, table["over"], rendered, deflick, colors)
     return build_state(
         p,
