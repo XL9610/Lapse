@@ -61,6 +61,7 @@ class Project:
     export: ExportSettings = field(default_factory=ExportSettings)
     workflow: Workflow = field(default_factory=Workflow)
     curve: str = "linear"  # TR-R9: "linear" or "smooth"
+    region: tuple[float, float, float, float] | None = None  # SEQ-R9, grid-aligned, 0..1
 
 
 def _encode(value: Any) -> Any:
@@ -103,12 +104,21 @@ def _decode_changes(data: dict[str, Any]) -> dict[Change, Any]:
     return {Change[name]: _decode(value) for name, value in data.items()}
 
 
-def _unrecorded_curve(step: int, status: Status, basis: dict[Change, Any]) -> dict[Change, Any]:
-    """A finished step of an older project has no TR-R9 curve in its basis: record it as `None`
-    (never recorded), which `Workflow.adopt_unrecorded` fills in on the first change."""
-    if status is Status.DONE and Change.CURVE in dependencies(step) and Change.CURVE not in basis:
-        return basis | {Change.CURVE: None}
-    return basis
+def _unrecorded(step: int, status: Status, basis: dict[Change, Any]) -> dict[Change, Any]:
+    """A finished step of an older project has no TR-R9 curve or SEQ-R9 region in its basis:
+    record each as `None` (never recorded), which `Workflow.adopt_unrecorded` fills in on the
+    first change."""
+    if status is not Status.DONE:
+        return basis
+    missing = {
+        c: None for c in (Change.CURVE, Change.REGION) if c in dependencies(step) and c not in basis
+    }
+    return basis | missing
+
+
+def _region(value: Any) -> tuple[float, float, float, float] | None:
+    value = _decode(value)
+    return None if value is None else tuple(float(v) for v in value)
 
 
 def to_dict(project: Project) -> dict:
@@ -121,6 +131,7 @@ def to_dict(project: Project) -> dict:
         "keyframes": _encode(project.keyframes),
         "level": _encode(asdict(project.level)),
         "curve": project.curve,
+        "region": _encode(project.region),
         "deflicker": _encode(asdict(project.deflicker)),
         "export": _encode(asdict(project.export)),
         "workflow": {
@@ -153,6 +164,7 @@ def from_dict(data: dict) -> Project:
         keyframes=_decode(data["keyframes"]),
         level=LevelSettings(**_decode(data["level"])),
         curve=data.get("curve", "linear"),
+        region=_region(data.get("region")),
         deflicker=DeflickerSettings(**_decode(data["deflicker"])),
         export=ExportSettings(**_decode(data["export"])),
         workflow=Workflow(
@@ -160,7 +172,7 @@ def from_dict(data: dict) -> Project:
             steps={
                 int(step): StepRecord(
                     Status[record["status"]],
-                    _unrecorded_curve(
+                    _unrecorded(
                         int(step), Status[record["status"]], _decode_changes(record["basis"])
                     ),
                     tuple(record.get("upstream", ())),

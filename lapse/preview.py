@@ -40,8 +40,13 @@ def _open(path: Path) -> np.ndarray:
         return np.asarray(im.convert("RGB"), np.uint8)
 
 
-def preview_curve(project_dir: PathArg, frames: Sequence[FrameResult]) -> np.ndarray:
-    """Mean log brightness of each frame's preview; NaN for a missing or undecodable file."""
+def preview_curve(
+    project_dir: PathArg,
+    frames: Sequence[FrameResult],
+    region: tuple[float, float, float, float] | None = None,
+) -> np.ndarray:
+    """Mean log brightness of each frame's preview (inside ``region``, SEQ-R9, when given); NaN
+    for a missing or undecodable file."""
 
     def each() -> Iterator[np.ndarray | None]:
         for frame in frames:
@@ -50,7 +55,7 @@ def preview_curve(project_dir: PathArg, frames: Sequence[FrameResult]) -> np.nda
             except (OSError, ValueError):
                 yield None
 
-    return brightness_curve(each())
+    return brightness_curve(each(), region)
 
 
 def load_previews(project_dir: PathArg, frames: Sequence[FrameResult]) -> list[np.ndarray]:

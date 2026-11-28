@@ -3,6 +3,14 @@
 Frames are metered on WORKERS threads, one decode each (through `make_browse`). Results are kept
 in ``cache/frames.csv``; a frame with a finite ``lum_ev`` and its browse JPEG on disk is not
 decoded again. Every write goes through `lapse.guard`.
+
+``cache/meter_grid.npy`` (SEQ-R9) holds, row for row as in ``frames.csv``, each frame's 48 x 32
+metering grid from the same decode: shape ``(rows, 2, grid_rows, grid_cols)``. `effective_lum` is
+the only place that applies a reference region to it. A frame cached before the grid existed is
+not decoded again on a normal run; the grid is then left out, and only ``remeter`` decodes those
+frames again. A ``remeter`` that is cancelled keeps the grids it already has in
+``cache/meter_grid_part.npy`` (file names and their grids); the full file only exists when every
+row in ``frames.csv`` has a grid.
 """
 
 import csv
@@ -14,13 +22,17 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from lapse.browse import make_browse
+import numpy as np
+
+from lapse.browse import make_browse_grid
 from lapse.core.frames import FrameMeta
-from lapse.core.meter import decode_frame
-from lapse.guard import replace, write_text
+from lapse.core.meter import GRID_LONG, GRID_SHORT, align_region, decode_frame, region_lum
+from lapse.guard import delete, replace, save_npy, write_text
 
 WORKERS = 4
 CACHE_FILE = "cache/frames.csv"
+GRID_FILE = "cache/meter_grid.npy"
+PART_FILE = "cache/meter_grid_part.npy"
 BROWSE_DIR = "cache/browse"
 COLUMNS = (
     "index",
@@ -33,6 +45,16 @@ COLUMNS = (
     "model",
     "lum_ev",
 )
+
+
+class NeedsRemeter(ValueError):
+    """A reference region needs the metering grid and the cache has none that matches."""
+
+    def __init__(self, reason: str):
+        super().__init__(
+            f"需要先重新测光: {reason}。参考区域要用每帧的测光网格;"
+            "请用 run --remeter 重新测光一次(只重读文件,不会改动其他设置)"
+        )
 
 
 @dataclass
@@ -75,6 +97,111 @@ def _write_cache(project_dir: Path, frames: Sequence[FrameMeta], lum: dict[int, 
     replace(temp, target)
 
 
+def _cache_names(project_dir: Path) -> list[str]:
+    file = Path(project_dir) / CACHE_FILE
+    if not file.is_file():
+        return []
+    with file.open(encoding="utf-8", newline="") as f:
+        return [row["file"] for row in csv.DictReader(f)]
+
+
+def _load_grid(project_dir: Path, names: list[str]) -> np.ndarray | None:
+    """The grid file when it is a usable ``(len(names), 2, rows, cols)`` array, else None."""
+    file = Path(project_dir) / GRID_FILE
+    try:
+        grid = np.load(file, allow_pickle=False)
+    except (OSError, ValueError, EOFError):
+        return None
+    if grid.dtype != np.float32 or grid.ndim != 4 or grid.shape[0] != len(names):
+        return None
+    return grid if grid.shape[1] == 2 else None
+
+
+def _load_part(project_dir: Path) -> dict[str, np.ndarray]:
+    """File name to grid from the partial file; empty when it is missing or unusable."""
+    try:
+        part = np.load(Path(project_dir) / PART_FILE, allow_pickle=False)
+        if part.ndim != 1 or part.dtype.names != ("name", "grid"):
+            return {}
+        if part.dtype["grid"].base != np.float32 or part.dtype["grid"].shape[0] != 2:
+            return {}
+        return {str(row["name"]): row["grid"] for row in part}
+    except (OSError, ValueError, TypeError, EOFError):
+        return {}
+
+
+def _need_grid(project_dir: Path, names: list[str]) -> np.ndarray:
+    grid = _load_grid(project_dir, names)
+    if grid is None:
+        raise NeedsRemeter("没有与 cache/frames.csv 对齐的 cache/meter_grid.npy")
+    return grid
+
+
+def set_region(project_dir: Path, region: Sequence[float]) -> tuple[float, float, float, float]:
+    """The ``region`` aligned to the cached grid; nothing is read from footage or written.
+
+    Raises `NeedsRemeter` when there is no grid that matches ``cache/frames.csv``, and
+    `ValueError` for a region `align_region` refuses.
+    """
+    grid = _need_grid(project_dir, _cache_names(project_dir))
+    return align_region(tuple(region), grid.shape[2], grid.shape[3])
+
+
+def effective_lum(
+    project_dir: Path,
+    frames: Sequence[FrameMeta],
+    whole_lum: Sequence[float],
+    region: Sequence[float] | None,
+) -> list[float]:
+    """The ``lum`` of every frame that the rest of Lapse uses; the only place a region applies.
+
+    Without a region ``whole_lum`` comes back unchanged. With one each frame's value is
+    recomputed from its cached grid (NaN for a frame with no ``frames.csv`` row). Raises
+    `NeedsRemeter`, never falls back to the whole-frame values, when the grid is missing,
+    misaligned with ``frames.csv`` or cannot hold the region.
+    """
+    if region is None:
+        return list(whole_lum)
+    names = _cache_names(project_dir)
+    grid = _need_grid(project_dir, names)
+    region = tuple(region)
+    try:
+        aligned = align_region(region, grid.shape[2], grid.shape[3])
+    except ValueError:
+        raise NeedsRemeter("缓存的测光网格放不下参考区域") from None
+    if not all(math.isclose(a, b, abs_tol=1e-9) for a, b in zip(aligned, region, strict=True)):
+        raise NeedsRemeter("参考区域与缓存的测光网格不对齐")
+    row = {name: i for i, name in enumerate(names)}
+    return [
+        region_lum(grid[row[f.path.name]], aligned) if f.path.name in row else math.nan
+        for f in frames
+    ]
+
+
+def _write_grid(project_dir: Path, array: np.ndarray) -> None:
+    target = Path(project_dir) / GRID_FILE
+    temp = target.with_name(target.name + ".tmp")
+    save_npy(temp, array)
+    replace(temp, target)
+
+
+def _write_part(project_dir: Path, known: dict[str, np.ndarray]) -> None:
+    """Keep ``known`` (file name to grid) for the next run; with none, delete the partial file."""
+    target = Path(project_dir) / PART_FILE
+    if not known:
+        if target.exists():
+            delete(target)
+        return
+    width = max(len(name) for name in known)
+    kind = np.dtype([("name", f"U{width}"), ("grid", np.float32, next(iter(known.values())).shape)])
+    part = np.empty(len(known), kind)
+    for i, (name, grid) in enumerate(known.items()):
+        part[i] = (name, grid)
+    temp = target.with_name(target.name + ".tmp")
+    save_npy(temp, part)
+    replace(temp, target)
+
+
 def meter_frames(
     project_dir: Path,
     frames: Sequence[FrameMeta],
@@ -82,17 +209,29 @@ def meter_frames(
     decoder=decode_frame,
     cancelled: Callable[[], bool] = lambda: False,
     progress: Callable[[int, float], None] | None = None,
+    remeter: bool = False,
 ) -> MeterResult:
     """Meter and browse-render ``frames``; return ``lum`` by frame index and the skipped indices.
 
     ``cancelled`` is checked right before each decode; once true no new frame starts and frames
     in flight finish. ``progress(index, lum)`` is called from a worker thread for each frame done,
-    cached or not. The cache is rewritten at the end, also after a cancel.
+    cached or not. The cache is rewritten at the end, also after a cancel. ``remeter`` decodes
+    again the cached frames that have no grid row (their browse JPEG is kept) so the grid is
+    complete; without it such frames are not decoded and no grid is written.
     """
     project_dir = Path(project_dir)
     cache = load_cache(project_dir)
+    old_names = _cache_names(project_dir)
+    old_grid = _load_grid(project_dir, old_names)
+    if old_grid is not None:
+        known = {name: old_grid[i] for i, name in enumerate(old_names)}
+    else:
+        known = _load_part(project_dir)
     result = MeterResult()
     todo: list[int] = []
+    regrid: set[int] = set()
+    carried: dict[int, np.ndarray] = {}
+    gridless = False
     for i, frame in enumerate(frames):
         cached = cache.get(frame.path.name)
         if (
@@ -101,24 +240,69 @@ def meter_frames(
             and browse_path(project_dir, frame).is_file()
         ):
             result.lum[i] = cached
+            if frame.path.name in known:
+                carried[i] = known[frame.path.name]
+            elif remeter:
+                todo.append(i)
+                regrid.add(i)
+                continue
+            else:
+                gridless = True
             if progress:
                 progress(i, cached)
         else:
             todo.append(i)
 
-    def work(i: int) -> float | None:
+    def work(i: int) -> tuple[float, np.ndarray | None] | None:
         if cancelled():
             return None
-        lum = make_browse(frames[i].path, browse_path(project_dir, frames[i]), locked_wb, decoder)
+        lum, grid = make_browse_grid(
+            frames[i].path,
+            browse_path(project_dir, frames[i]),
+            locked_wb,
+            decoder,
+            write_image=i not in regrid,
+        )
         if progress:
             progress(i, lum)
-        return lum
+        return lum, grid
 
+    decoded: dict[int, np.ndarray | None] = {}
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        for i, lum in zip(todo, pool.map(work, todo), strict=True):
-            if lum is None:
-                result.not_processed.append(i)
+        for i, done in zip(todo, pool.map(work, todo), strict=True):
+            if done is None:
+                if i in regrid:  # cancelled before its grid row was made: keep the cached row
+                    gridless = True
+                else:
+                    result.not_processed.append(i)
             else:
-                result.lum[i] = lum
+                result.lum[i], decoded[i] = done
+    order = sorted(result.lum)
+    have = {
+        i: g for i in order if (g := carried[i] if i in carried else decoded.get(i)) is not None
+    }
+    shape = next((g.shape[1:] for g in have.values()), (GRID_SHORT, GRID_LONG))
+    have = {i: g for i, g in have.items() if g.shape[1:] == shape}
+    # a frame that failed to decode has a zero row (no valid pixel); one never decoded has none
+    complete = not gridless and all(i in carried or i in decoded for i in order)
+    unchanged = (
+        complete
+        and not decoded
+        and old_grid is not None
+        and [frames[i].path.name for i in order] == old_names
+    )
+    target = project_dir / GRID_FILE
+    if not unchanged and target.exists():
+        delete(target)  # never leave rows that no longer match frames.csv
     _write_cache(project_dir, frames, result.lum)
+    if complete:
+        if not unchanged:
+            zero = np.zeros((2, *shape), np.float32)
+            rows = [have.get(i, zero) for i in order]
+            _write_grid(
+                project_dir, np.stack(rows) if rows else np.zeros((0, 2, *shape), np.float32)
+            )
+        _write_part(project_dir, {})
+    else:  # no full grid: keep what was decoded, by file name, for the next remeter
+        _write_part(project_dir, {frames[i].path.name: g for i, g in have.items()})
     return result

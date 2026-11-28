@@ -1,13 +1,18 @@
-"""Per-frame metering of ARW files: ``lum`` in EV, NaN when undecodable (SEQ-R3).
+"""Per-frame metering of ARW files: ``lum`` in EV, NaN when undecodable (SEQ-R3), and the
+metering grid and reference region (SEQ-R9).
 
 No Qt, no disk writes.
 """
+
+import math
 
 import numpy as np
 import rawpy
 from PIL import Image
 
 METER_MAX_SIDE = 1024
+GRID_LONG = 48
+GRID_SHORT = 32
 
 _WEIGHTS = np.array([0.2126, 0.7152, 0.0722], np.float32)
 _UNITY_WB = [1.0, 1.0, 1.0, 1.0]
@@ -88,9 +93,89 @@ def _resize_linear(lin: np.ndarray, max_side: int) -> np.ndarray:
 
 def lum_ev(lin: np.ndarray) -> float:
     """Log2 mean luminance of the 1024 px linear image, ignoring black and clipped pixels."""
-    y = _resize_linear(lin, METER_MAX_SIDE) @ _WEIGHTS
+    return _lum_of(_resize_linear(lin, METER_MAX_SIDE))
+
+
+def _lum_of(small: np.ndarray) -> float:
+    y = small @ _WEIGHTS
     valid = y[(y > 1e-5) & (y < 0.98)]
     return float(np.mean(np.log2(valid))) if valid.size else float("nan")
+
+
+def grid_shape(height: int, width: int) -> tuple[int, int]:
+    """(rows, columns) of the metering grid: 48 cells on the long side, 32 on the short side."""
+    return (GRID_SHORT, GRID_LONG) if width >= height else (GRID_LONG, GRID_SHORT)
+
+
+def _lines(side: int, cells: int) -> np.ndarray:
+    return np.array([round(k * side / cells) for k in range(cells + 1)])
+
+
+def meter_lum_grid(lin: np.ndarray) -> tuple[float, np.ndarray]:
+    """`lum_ev` and `meter_grid` of ``lin`` from one 1024 px resize."""
+    small = _resize_linear(lin, METER_MAX_SIDE)
+    return _lum_of(small), _grid_of(small)
+
+
+def meter_grid(lin: np.ndarray) -> np.ndarray:
+    """Per cell the sum of ``log2(y)`` and the count of valid pixels (SEQ-R9).
+
+    Shape ``(2, rows, cols)``, float32: ``[0]`` sums, ``[1]`` counts (summed in float64, then
+    stored as float32). ``y`` and the validity test are those of `lum_ev`; the cell lines are
+    ``round(k * side / cells)``.
+    """
+    return _grid_of(_resize_linear(lin, METER_MAX_SIDE))
+
+
+def _grid_of(small: np.ndarray) -> np.ndarray:
+    y = (small @ _WEIGHTS).astype(np.float64)
+    valid = (y > 1e-5) & (y < 0.98)
+    logs = np.where(valid, np.log2(np.where(valid, y, 1.0)), 0.0)
+    rows, cols = grid_shape(*y.shape)
+    ys, xs = _lines(y.shape[0], rows), _lines(y.shape[1], cols)
+    grid = np.zeros((2, rows, cols))
+    for layer, values in enumerate((logs, valid.astype(np.float64))):
+        for r in range(rows):
+            band = np.concatenate(([0.0], np.cumsum(values[ys[r] : ys[r + 1]].sum(axis=0))))
+            grid[layer, r] = band[xs[1:]] - band[xs[:-1]]
+    return grid.astype(np.float32)
+
+
+def _cells(region: tuple[float, float, float, float], rows: int, cols: int) -> tuple[int, ...]:
+    x0, y0, x1, y1 = region
+    return tuple(
+        math.floor(c * n + 0.5) for c, n in ((x0, cols), (y0, rows), (x1, cols), (y1, rows))
+    )
+
+
+def align_region(
+    region: tuple[float, float, float, float], rows: int, cols: int
+) -> tuple[float, float, float, float]:
+    """Snap each edge to the nearest grid line and return it as ``k / cells``.
+
+    Raises `ValueError` for a box outside 0..1, an empty or inverted box, or one smaller than 2 x 2
+    cells after snapping.
+    """
+    values = tuple(region)
+    if len(values) != 4 or not all(math.isfinite(v) for v in values):
+        raise ValueError("参考区域需要四个有限的数 x0,y0,x1,y1")
+    if not all(0.0 <= v <= 1.0 for v in values):
+        raise ValueError(f"参考区域 {values} 超出画面,坐标需要在 0 到 1 之间")
+    x0, y0, x1, y1 = values
+    if x0 >= x1 or y0 >= y1:
+        raise ValueError(f"参考区域 {values} 需要 x0 < x1 且 y0 < y1")
+    c0, r0, c1, r1 = _cells(values, rows, cols)
+    if c1 - c0 < 2 or r1 - r0 < 2:
+        raise ValueError(f"参考区域 {values} 太小,按 {cols} x {rows} 的网格对齐后不足 2 x 2 个格子")
+    return c0 / cols, r0 / rows, c1 / cols, r1 / rows
+
+
+def region_lum(grid: np.ndarray, region: tuple[float, float, float, float]) -> float:
+    """``lum`` of the cells inside ``region`` of one frame's grid; NaN without a valid pixel."""
+    _, rows, cols = grid.shape
+    c0, r0, c1, r1 = _cells(region, rows, cols)
+    count = float(grid[1, r0:r1, c0:c1].sum(dtype=np.float64))
+    return float(grid[0, r0:r1, c0:c1].sum(dtype=np.float64) / count) if count > 0 else float("nan")
 
 
 def camera_wb(raw) -> list[float] | None:
