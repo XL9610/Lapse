@@ -971,3 +971,227 @@ def test_stage_from_6_then_from_7_deflicker_on_exports_corrected_frames(rig, tmp
     full = tmp_path / "full"
     assert go(rig, tmp_path, "--deflicker", "on", project=full) == 0
     assert (tmp_path / "out" / "x.mp4").read_bytes() == staged
+
+
+def _curve_keyframes(rig, tmp_path):
+    """Three in-range keyframes (positions 4, 15, 33) of a project made by a first run."""
+    assert go(rig, tmp_path, "--level", "0") == 0
+    project = load_project(tmp_path)
+    project.keyframes = {}
+    keys = []
+    for index, exposure, temp in ((4, 0.0, 3000.0), (15, 1.0, 4000.0), (33, 1.0, 6000.0)):
+        params = copy.deepcopy(BASE)
+        params["light"]["exposure"] = exposure
+        params["wb"]["temp"] = temp
+        project.keyframes[f"DSC{index:04d}.ARW"] = params
+        keys.append((index, params))
+    headless.save(tmp_path / "proj", project)
+    return keys
+
+
+def _settings(tmp_path, index):
+    path = tmp_path / "proj" / "settings" / f"DSC{index:04d}.json"
+    return json.loads(path.read_text("utf-8"))
+
+
+def test_curve_option_writes_smooth_frames_and_is_kept(rig, tmp_path):
+    from lapse.core.transition import interpolate
+
+    keys = _curve_keyframes(rig, tmp_path)
+    assert load_project(tmp_path).curve == "linear"
+    assert go(rig, tmp_path, "--level", "0", "--curve", "smooth") == 0
+    assert load_project(tmp_path).curve == "smooth"
+    smooth = {i: _settings(tmp_path, i) for i in range(4, 34)}
+    for i, params in smooth.items():
+        want = interpolate(keys, i, "smooth")
+        assert params["light"]["exposure"] == pytest.approx(want["light"]["exposure"])
+        assert params["wb"]["temp"] == pytest.approx(want["wb"]["temp"])
+    assert any(
+        smooth[i]["wb"]["temp"] != pytest.approx(interpolate(keys, i)["wb"]["temp"])
+        for i in range(5, 33)
+    )
+    assert go(rig, tmp_path, "--level", "0") == 0
+    assert load_project(tmp_path).curve == "smooth"
+    assert {i: _settings(tmp_path, i) for i in range(4, 34)} == smooth
+    assert go(rig, tmp_path, "--level", "0", "--curve", "linear") == 0
+    assert load_project(tmp_path).curve == "linear"
+    assert _settings(tmp_path, 10)["wb"]["temp"] == pytest.approx(
+        interpolate(keys, 10)["wb"]["temp"]
+    )
+
+
+def test_curve_option_is_refused_outside_step_4(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--curve", "smooth", "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and event["step"] == 4 and "--curve" in event["message"]
+
+
+def test_curve_option_rejects_unknown_value(rig, tmp_path, capsys):
+    with pytest.raises(SystemExit) as stop:
+        go(rig, tmp_path, "--curve", "foo")
+    assert stop.value.code == 2
+    assert "--curve" in capsys.readouterr().err
+
+
+def _review_module():
+    import importlib.util
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("review", root / "tools" / "review.py")
+    review = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(review)
+    return review
+
+
+def _recipe_rig(rig, tmp_path, monkeypatch, stored):
+    """A graded project stored with curve `stored`, steps 1 to 6 done; the recipe's runs go
+    through the stand-ins, and the `fail_on`-th one (1 or 2) raises the given error."""
+    _curve_keyframes(rig, tmp_path)
+    assert go(rig, tmp_path, "--level", "0", "--curve", stored, "--deflicker", "on") == 0
+    review = _review_module()
+    monkeypatch.setattr(review.tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    monkeypatch.setenv("LAPSE_FOOTAGE_FUJI_SUNSET", str(rig.footage))
+    real = headless.run_headless
+    runs = []
+
+    def staged(options, **kwargs):
+        runs.append(options.curve)
+        result = real(
+            options,
+            reader=rig.reader,
+            decoder=rig.decoder,
+            runner=rig,
+            **kwargs,
+        )
+        return result
+
+    monkeypatch.setattr(headless, "run_headless", staged)
+    return review, runs
+
+
+def _stale_after(tmp_path):
+    from lapse.project import open_project
+
+    project = open_project(tmp_path / "proj").project
+    return project, {s for s in range(4, 7) if project.workflow.is_stale(s)}
+
+
+def _frames_curve(tmp_path):
+    """The curve the project's files were built from: which one `settings/` matches."""
+    from lapse.core.transition import interpolate
+
+    project = load_project(tmp_path)
+    keys = [(int(k[3:7]), p) for k, p in project.keyframes.items()]
+    probe = _settings(tmp_path, 10)["wb"]["temp"]
+    for curve in ("linear", "smooth"):
+        if probe == pytest.approx(interpolate(keys, 10, curve)["wb"]["temp"]):
+            return curve
+
+
+@pytest.mark.parametrize("stored", ["linear", "smooth"])
+def test_tr_ac13_leaves_the_project_matching_its_files(rig, tmp_path, monkeypatch, stored):
+    review, runs = _recipe_rig(rig, tmp_path, monkeypatch, stored)
+    other = "smooth" if stored == "linear" else "linear"
+    review.tr_ac13(project=tmp_path / "proj")
+    assert runs == [other, stored]
+    project, stale = _stale_after(tmp_path)
+    assert project.curve == stored
+    assert _frames_curve(tmp_path) == stored
+    assert project.workflow.inputs[Change.CURVE] == stored
+    assert not project.workflow.stale_causes(4) and not project.workflow.stale_causes(5)
+    assert project.workflow.is_stale(6)
+
+
+@pytest.mark.parametrize("stored", ["linear", "smooth"])
+def test_tr_ac13_cancel_before_the_stored_curve_marks_steps_stale(
+    rig, tmp_path, monkeypatch, stored
+):
+    review, runs = _recipe_rig(rig, tmp_path, monkeypatch, stored)
+    real = headless.run_headless
+
+    def cancelled(options, **kwargs):
+        if runs:
+            raise headless.RunCancelledError(5, "视觉预览")
+        runs.append(options.curve)
+        return real(options, **kwargs)
+
+    monkeypatch.setattr(headless, "run_headless", cancelled)
+    with pytest.raises(headless.RunCancelledError):
+        review.tr_ac13(project=tmp_path / "proj")
+    project, stale = _stale_after(tmp_path)
+    assert project.curve == stored
+    assert project.workflow.inputs[Change.CURVE] == stored
+    assert stale == {4, 6} and project.workflow.status(5) != Status.DONE
+
+
+@pytest.mark.parametrize("stored", ["linear", "smooth"])
+def test_tr_ac13_failure_in_the_second_run_marks_steps_stale(rig, tmp_path, monkeypatch, stored):
+    review, runs = _recipe_rig(rig, tmp_path, monkeypatch, stored)
+    real = headless.run_headless
+
+    def failing(options, **kwargs):
+        if len(runs) == 1:
+            rig.fail_render_in = "preview"
+        return real(options, **kwargs)
+
+    monkeypatch.setattr(headless, "run_headless", failing)
+    with pytest.raises(headless.StepFailed):
+        review.tr_ac13(project=tmp_path / "proj")
+    rig.fail_render_in = None
+    project, stale = _stale_after(tmp_path)
+    assert project.curve == stored
+    assert project.workflow.inputs[Change.CURVE] == stored
+    assert project.workflow.status(5) != Status.DONE
+    assert project.workflow.is_stale(6)
+
+
+def _graded_render(rig):
+    """A render stand-in whose brightness follows the frame's white balance setting."""
+    real = rig.render
+
+    def render(args):
+        result = real(args)
+        out = Path(args[args.index("-o") + 1])
+        temp = json.loads(Path(args[args.index("--settings") + 1]).read_text("utf-8"))["wb"]["temp"]
+        Image.fromarray(np.full((64, 96, 3), int(temp / 30), np.uint8), "RGB").save(out)
+        return result
+
+    rig.render = render
+
+
+@pytest.mark.parametrize("exported", [True, False])
+def test_tr_ac13_compares_the_preview_frames_each_run_rendered(
+    rig, tmp_path, monkeypatch, exported
+):
+    import shutil
+
+    import lapse.export
+
+    review, runs = _recipe_rig(rig, tmp_path, monkeypatch, "linear")
+    if not exported:
+        shutil.rmtree(tmp_path / "proj" / "render")
+    _graded_render(rig)
+    before = len(rig.calls_of("render"))
+    seen = {}
+
+    def encode(versions, **kwargs):
+        for name, frames in versions:
+            seen[name] = {p.name: p.read_bytes() for p in frames}
+        return {}
+
+    monkeypatch.setattr(lapse.export, "encode_comparison", encode)
+    review.tr_ac13(project=tmp_path / "proj")
+    targets = {
+        Path(a[a.index("-o") + 1]).name.replace(".part", "")
+        for a in rig.calls_of("render")[before:]
+        if Path(a[a.index("-o") + 1]).parent.name == "preview"
+    }
+    folders = {Path(a[a.index("-o") + 1]).parent.name for a in rig.calls_of("render")[before:]}
+    assert folders == {"preview"}
+    assert len(rig.calls_of("render")[before:]) == 2 * len(targets)
+    assert set(seen["直线"]) == set(seen["平滑"]) == targets
+    assert any(seen["直线"][n] != seen["平滑"][n] for n in targets)

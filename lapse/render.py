@@ -125,6 +125,7 @@ def build_frames(
         base,
         level_enabled=project.level.enabled,
         level_strength=project.level.strength,
+        curve=project.curve,
     )
 
 

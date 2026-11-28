@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.signal import savgol_filter
 
-from lapse.core.transition import interpolate
+from lapse.core.transition import interpolate, interpolator
 
 WINDOW = 31
 ORDER = 2
@@ -98,9 +98,13 @@ def frame_params(
     first: int,
     last: int,
     base: Mapping,
+    curve: str = "linear",
 ) -> list[dict]:
     """Params of frames ``first..last``; ``base`` everywhere when no keyframe is in range."""
     keys = transition_keys(keyframes, names, first, last)
     if not keys:
         return [copy.deepcopy(dict(base)) for _ in range(first, last + 1)]
-    return [interpolate(keys, p) for p in range(first, last + 1)]
+    if curve == "linear":
+        return [interpolate(keys, p) for p in range(first, last + 1)]
+    at = interpolator(keys, curve)  # one fit per parameter for all frames
+    return [at(p) for p in range(first, last + 1)]

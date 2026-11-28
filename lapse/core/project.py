@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from lapse.core.visual import DEFAULT_STRENGTH, DEFAULT_THRESHOLD, RADIUS
-from lapse.core.workflow import Change, Status, StepRecord, Workflow
+from lapse.core.workflow import Change, Status, StepRecord, Workflow, dependencies
 
 SCHEMA_VERSION = 1
 
@@ -60,6 +60,7 @@ class Project:
     deflicker: DeflickerSettings = field(default_factory=DeflickerSettings)
     export: ExportSettings = field(default_factory=ExportSettings)
     workflow: Workflow = field(default_factory=Workflow)
+    curve: str = "linear"  # TR-R9: "linear" or "smooth"
 
 
 def _encode(value: Any) -> Any:
@@ -102,6 +103,14 @@ def _decode_changes(data: dict[str, Any]) -> dict[Change, Any]:
     return {Change[name]: _decode(value) for name, value in data.items()}
 
 
+def _unrecorded_curve(step: int, status: Status, basis: dict[Change, Any]) -> dict[Change, Any]:
+    """A finished step of an older project has no TR-R9 curve in its basis: record it as `None`
+    (never recorded), which `Workflow.adopt_unrecorded` fills in on the first change."""
+    if status is Status.DONE and Change.CURVE in dependencies(step) and Change.CURVE not in basis:
+        return basis | {Change.CURVE: None}
+    return basis
+
+
 def to_dict(project: Project) -> dict:
     """``project`` as a JSON-serialisable dict with a top-level ``schema_version``."""
     workflow = project.workflow
@@ -111,6 +120,7 @@ def to_dict(project: Project) -> dict:
         "clip_range": _encode(project.clip_range),
         "keyframes": _encode(project.keyframes),
         "level": _encode(asdict(project.level)),
+        "curve": project.curve,
         "deflicker": _encode(asdict(project.deflicker)),
         "export": _encode(asdict(project.export)),
         "workflow": {
@@ -142,14 +152,17 @@ def from_dict(data: dict) -> Project:
         clip_range=_decode(data["clip_range"]),
         keyframes=_decode(data["keyframes"]),
         level=LevelSettings(**_decode(data["level"])),
+        curve=data.get("curve", "linear"),
         deflicker=DeflickerSettings(**_decode(data["deflicker"])),
         export=ExportSettings(**_decode(data["export"])),
         workflow=Workflow(
-            inputs=_decode_changes(workflow["inputs"]),
+            inputs=dict.fromkeys(Change) | _decode_changes(workflow["inputs"]),
             steps={
                 int(step): StepRecord(
                     Status[record["status"]],
-                    _decode_changes(record["basis"]),
+                    _unrecorded_curve(
+                        int(step), Status[record["status"]], _decode_changes(record["basis"])
+                    ),
                     tuple(record.get("upstream", ())),
                 )
                 for step, record in workflow["steps"].items()

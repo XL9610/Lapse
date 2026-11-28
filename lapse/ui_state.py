@@ -87,6 +87,7 @@ STALE_REASONS = {
     Change.KEYFRAMES: "关键帧有改动",
     Change.LC_GRADES: "调色有改动",
     Change.LEVEL: "亮度平滑设置有改动",
+    Change.CURVE: "过渡方式有改动",
     Change.DEFLICKER_PARAMS: "去闪参数有改动",
 }
 ABOUT = (
