@@ -122,6 +122,48 @@ def test_rerun_uses_cache(proj):
     assert stub.calls == 1
 
 
+def test_store_off_meters_the_same_and_writes_nothing(proj):
+    project_dir, _ = proj
+    before = sorted(project_dir.rglob("*"))
+    ticks = []
+    off = meter_frames(
+        project_dir,
+        make_frames(6),
+        decoder=Stub(),
+        on_progress=ticks.append,
+        store=False,
+    )
+    assert sorted(project_dir.rglob("*")) == before  # no cache folder, file or JPEG
+    assert [t.done for t in ticks] == [1, 2, 3, 4, 5, 6]
+    on = meter_frames(project_dir, make_frames(6), decoder=Stub())
+    assert off.lum == on.lum and off.not_processed == on.not_processed == []
+    assert (project_dir / "cache" / "frames.csv").is_file()
+
+
+def test_store_off_still_cancels_and_reads_an_existing_cache(proj):
+    project_dir, _ = proj
+    meter_frames(project_dir, make_frames(4), decoder=Stub())
+    stub = Stub()
+    again = meter_frames(project_dir, make_frames(4), decoder=stub, store=False)
+    assert stub.calls == 0 and len(again.lum) == 4
+    stub = Stub()
+    result = meter_frames(
+        proj[0] / "x", make_frames(10), decoder=stub, cancelled=lambda: True, store=False
+    )
+    assert stub.calls == 0 and result.lum == {} and len(result.not_processed) == 10
+
+
+def test_a_failing_write_carries_the_metering(proj, monkeypatch):
+    def refused(*args, **kwargs):
+        raise PermissionError(13, "read-only")
+
+    monkeypatch.setattr("lapse.sequence_cache.write_text", refused)
+    stub = Stub()
+    with pytest.raises(PermissionError) as raised:
+        meter_frames(proj[0], make_frames(3), decoder=stub)
+    assert stub.calls == 3 and sorted(raised.value.metered.lum) == [0, 1, 2]
+
+
 def test_decode_failure_retried(proj):
     def bad(path):
         raise RuntimeError("bad")
