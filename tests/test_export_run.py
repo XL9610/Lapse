@@ -111,6 +111,12 @@ class World:
         assert self.session.open_dir(self.project_dir)
         assert self.session.set_export_output(str(self.output))
         assert self.session.open_export()
+        # the root listing lands before the run, not inside its first patch
+        self.drain_until(
+            lambda: (
+                str(self.session.root) in self.session.folders and not self.session._folder_pending
+            )
+        )
         self.states.clear()
 
     def call_headless(self, options, **kwargs):

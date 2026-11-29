@@ -1527,6 +1527,7 @@ def build_state(
     folder_root: str = "",
     folder_rows: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     recent: Sequence[Mapping[str, Any]] = (),
+    root_row: Mapping[str, Any] | None = None,
     export_open: bool = False,
     browse_only: bool = False,
     export_task: Mapping[str, Any] | None = None,
@@ -1558,7 +1559,9 @@ def build_state(
     `grade_changes` is the last step 4 read-back (`Session.grade_changes`, None when none was seen):
     step 4's display line and tip show it.
     `folder_root` and `folder_rows` (`list_folders` results by folder path) are the folder screen's
-    `folders`; `recent` are the `recent.listing` entries, shown as `recent` (SEQ-R13, PRJ-R10).
+    `folders` (with the root's own row, `root_row`, as `folders.top`); every row and every
+    `recent` entry carries its tip and `tip_alert`; `recent` are the `recent.listing` entries,
+    shown as `recent` (SEQ-R13, PRJ-R10).
     `export_open` is whether the export dialog is open (`Session.export_open`); `export_task` the
     running export (`phase`, `done`, `total`, `remaining`, `stopping`) and `export_result` how the
     last one ended (`kind`, `text`), see `build_export_dialog`.
@@ -1717,8 +1720,9 @@ def build_state(
         "project": info,
         "folders": {
             "root": folder_root,
+            "top": _folder_state(root_row or folder_row_blank(folder_root), current),
             "rows": {
-                path: [{**row, "current": _folder_key(row["path"]) == current} for row in rows]
+                path: [_folder_state(row, current) for row in rows]
                 for path, rows in (folder_rows or {}).items()
             },
         },
@@ -1729,7 +1733,19 @@ def build_state(
                 "count": item["count"],
                 "loaded": item["loaded"],
                 "found": item["found"],
+                "lapse": item["lapse"],
                 "current": _folder_key(item["path"]) == current,
+                **_folder_tip(
+                    {
+                        "path": item["path"],
+                        "count": item["count"],
+                        "lapse": item["lapse"],
+                        "children": False,
+                        "dim": False,
+                        "found": item["found"],
+                    },
+                    _folder_key(item["path"]) == current,
+                ),
             }
             for item in recent
         ],
@@ -1769,6 +1785,24 @@ def _folder_key(path: str | Path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
+def folder_row_blank(root: str) -> dict[str, Any]:
+    """The root's row before it is read: no count, no flag."""
+    return {
+        "name": root,
+        "path": root,
+        "count": None,
+        "lapse": False,
+        "children": False,
+        "dim": False,
+    }
+
+
+def _folder_state(row: Mapping[str, Any], current: str | None) -> dict[str, Any]:
+    """A folder row as the state shows it: its fields, `current` and its tip."""
+    is_current = _folder_key(row["path"]) == current
+    return {**row, "current": is_current, **_folder_tip(row, is_current)}
+
+
 def _hidden(entry: os.DirEntry) -> bool:
     if entry.name.startswith("."):
         return True
@@ -1802,13 +1836,38 @@ def _is_file(entry: os.DirEntry) -> bool:
         return False
 
 
+def _folder_info(path: str | Path, inner: list[os.DirEntry] | None) -> dict[str, Any]:
+    """`count`, `lapse`, `children` and `dim` of the folder at ``path`` from its first-level entries
+    ``inner`` (None when it cannot be read)."""
+    count = None
+    lapse = children = False
+    if inner is not None:
+        count = sum(1 for e in inner if e.name.lower().endswith(".arw") and _is_file(e))
+        lapse = any(e.name == ".lapse" and _is_dir(e) for e in inner)
+        children = any(_is_dir(e) and not _hidden(e) for e in inner)
+    return {
+        "path": str(path),
+        "count": count,
+        "lapse": lapse,
+        "children": children,
+        "dim": inner is not None and count == 0 and not children,
+    }
+
+
+def folder_row(folder: str | Path) -> dict[str, Any]:
+    """The same fields as a `list_folders` row for ``folder`` itself (the root of the folder
+    screen), its name being the whole path. Only names are read."""
+    return {"name": str(folder), **_folder_info(folder, _entries(folder))}
+
+
 def list_folders(folder: str | Path) -> list[dict[str, Any]]:
     """The folder screen's rows (SEQ-R13) for the direct sub-folders of `folder`, in natural order:
-    `{"name", "path", "count", "lapse", "dim"}`. `count` is the number of first-level `.arw` files
-    (None when the folder cannot be read), `lapse` whether it has a `.lapse` folder, `dim` whether
-    it has no photo and no sub-folder (false when unreadable). Dot-named and system-hidden
-    folders are not listed. Only names are read: no file is opened, nothing is written and nothing
-    is listed deeper than the sub-folders themselves (and their own names, for `dim`).
+    `{"name", "path", "count", "lapse", "children", "dim"}`. `count` is the number of first-level
+    `.arw` files (None when the folder cannot be read), `lapse` whether it has a `.lapse` folder,
+    `children` whether it has a sub-folder, `dim` whether it has no photo and no sub-folder (false
+    when unreadable). Dot-named and system-hidden folders are not listed. Only names are read: no
+    file is opened, nothing is written and nothing is listed deeper than the sub-folders
+    themselves (and their own names, for `children` and `dim`).
     """
     entries = _entries(folder)
     if entries is None:
@@ -1817,23 +1876,27 @@ def list_folders(folder: str | Path) -> list[dict[str, Any]]:
     for entry in sorted(entries, key=lambda e: natural_key(e.name)):
         if not _is_dir(entry) or _hidden(entry):
             continue
-        inner = _entries(entry.path)
-        count = lapse = None
-        dim = False
-        if inner is not None:
-            count = sum(1 for e in inner if e.name.lower().endswith(".arw") and _is_file(e))
-            lapse = any(e.name == ".lapse" and _is_dir(e) for e in inner)
-            dim = count == 0 and not any(_is_dir(e) and not _hidden(e) for e in inner)
-        rows.append(
-            {
-                "name": entry.name,
-                "path": str(Path(folder) / entry.name),
-                "count": count,
-                "lapse": bool(lapse),
-                "dim": dim,
-            }
-        )
+        info = _folder_info(Path(folder) / entry.name, _entries(entry.path))
+        rows.append({"name": entry.name, **info})
     return rows
+
+
+def _folder_tip(row: Mapping[str, Any], current: bool) -> dict[str, Any]:
+    """A folder row's tip (UI-R12): the full path, then its state; amber for a missing folder."""
+    count = row["count"]
+    if current:
+        state = "当前载入的文件夹"
+    elif row.get("found") is False:
+        state = "找不到这个文件夹，点了不会载入"
+    elif row["dim"]:
+        state = "这里没有 ARW，点了不会载入"
+    elif count:
+        state = f"{count} 张 ARW" + (" · 已有 Lapse 数据" if row["lapse"] else "")
+    elif row["children"]:
+        state = "点一下展开或收起"
+    else:
+        state = "读不了这个文件夹" if count is None else "这里没有 ARW"
+    return {"tip": f"{row['path']}\n{state}", "tip_alert": row.get("found") is False}
 
 
 def photos_root(env: Mapping[str, str] | None = None, home: Path | None = None) -> Path:

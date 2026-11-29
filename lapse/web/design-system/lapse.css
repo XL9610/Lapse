@@ -339,10 +339,166 @@ body {
   cursor: default;
 }
 
-/* folders (UI-R21): the screen only, empty for now */
+/* folders (UI-R21): 最近 and the tree in one scroller; rows 26 px, the tree rows virtualised */
 .folders {
   flex: 1;
   min-height: 0;
+}
+
+.fscroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(125, 255, 176, 0.25) transparent;
+}
+
+.ftree {
+  position: relative;
+}
+
+.fgap {
+  height: 10px;
+}
+
+.frow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 10px 0 10px;
+  font-size: 12px;
+  color: var(--data);
+  box-shadow: inset 0 -1px 0 rgba(125, 255, 176, 0.07);
+  transition: background 120ms ease-out;
+}
+
+.ftree > .frow {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.frow.fhead {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--data-mid);
+  background: rgba(125, 255, 176, 0.06);
+  box-shadow: inset 0 -1px 0 rgba(125, 255, 176, 0.22);
+  cursor: default;
+}
+
+.frow.wait {
+  color: #55705f;
+  cursor: default;
+}
+
+.frow button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fmain {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fmark {
+  width: 10px;
+  flex-shrink: 0;
+  font-size: 9px;
+  text-align: center;
+  opacity: 0.7;
+}
+
+.fmark.dot {
+  color: var(--green);
+  opacity: 1;
+}
+
+.ftri {
+  height: 100%;
+}
+
+.fname {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fchip {
+  font-size: 10px;
+  line-height: 14px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(125, 255, 176, 0.12);
+  color: var(--data);
+}
+
+.fmiss {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.frow:not(.fhead):not(.wait):not([data-current="true"]):not([data-dim="true"]):hover {
+  background: rgba(125, 255, 176, 0.07);
+}
+
+.frow:not(.fhead):not(.wait):not([data-current="true"]):not([data-dim="true"]):active {
+  background: rgba(125, 255, 176, 0.13);
+  transition-duration: 80ms;
+}
+
+.frow[data-dim="true"] {
+  color: #55705f;
+}
+
+.frow[data-dim="true"] button,
+.frow[data-current="true"] button {
+  cursor: default;
+}
+
+.frow[data-current="true"] {
+  background: #c9f7d6;
+  color: #0a0d0b;
+  font-weight: 600;
+}
+
+.frow[data-current="true"] .fmark.dot {
+  color: #0a0d0b;
+}
+
+.frow[data-current="true"] .fchip {
+  background: rgba(10, 13, 11, 0.16);
+  color: inherit;
+}
+
+.frow button:focus {
+  outline: none;
+}
+
+.frow button:focus-visible {
+  outline: 1px solid var(--data-bright);
+  outline-offset: -1px;
+}
+
+.frow[data-current="true"] button:focus-visible {
+  outline-color: #0a0d0b;
 }
 
 /* log */

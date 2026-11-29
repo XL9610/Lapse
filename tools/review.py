@@ -41,6 +41,8 @@ count, a border check per side (each outermost 8 px strip against the 8 px strip
 FAIL when a strip is much darker than its neighbour, a black border; a dark picture edge with no
 such jump passes) and the largest brightness step in EV between neighbouring frames (PASS when
 at most 0.02).
+UI-AC20 builds a temp photo root of empty `.ARW` folders and opens the window on it (the load part
+uses the owner's own footage).
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
 temp folder; UI-AC11 also writes the export dialog (stale steps, ready, output refused, and
 exporting, done, failed and cancelled at both window sizes, a chain running and stopped at a step,
@@ -1158,6 +1160,49 @@ def ui_r13() -> Path:
 
 
 RECIPES["UI-R13"] = ui_r13
+
+
+def ui_ac20() -> Path:
+    """Build a temp photo root (a leaf photo folder, a folder with photos and sub-folders, a folder
+    with only sub-folders, an empty dim folder and one with `.lapse`, all with empty `.ARW` files),
+    print the steps and open the window on it (`LAPSE_PHOTOS_DIR` set to it) until it is closed.
+    Look at the folder screen against ui/previews/01-work.jpg and 08-details.jpg: row height,
+    indent,
+    triangle, green dot, count chip, dim rows, the current row, long names elided. The empty files
+    cannot be metered: the load part of UI-AC20 (a click fills the log within two seconds, metering,
+    stop and resume, the green dot after step 1, back and forth, Explorer shows only `.lapse`
+    added) uses the owner's own footage under their `LAPSE_PHOTOS_DIR`: run `uv run lapse ui` and
+    click it."""
+    from lapse.app import run_ui
+
+    root = Path(tempfile.mkdtemp(prefix="lapse-ui-ac20-"))
+
+    def photos(path: str, count: int = 0, lapse: bool = False) -> None:
+        folder = root / path
+        folder.mkdir(parents=True, exist_ok=True)
+        for i in range(count):
+            (folder / f"DSC{i:05d}.ARW").write_bytes(b"")
+        if lapse:
+            (folder / ".lapse").mkdir()
+
+    photos("20260126 迪士尼日出", 285, lapse=True)
+    photos("20260214 横滨夜景", 6)
+    photos("20260503 富士山月落 with a very long folder name that has to be cut", 4, lapse=True)
+    photos("客户素材/2025 样片", 3)
+    photos("试拍/备份")
+    photos("说明文档")
+    print(f"Temp photo root: {root}")
+    print("Check: the folder screen lists these folders with the right counts, a dot on the ones")
+    print("with .lapse, triangles on the ones with sub-folders, dim rows for 说明文档 and 备份,")
+    print("long names cut with an ellipsis, nothing outside the screen at 1600x1000 and 1440x900.")
+    print("A click on a folder with photos loads it with no dialog; a click on a dim row does")
+    print("nothing; the open folder stays highlighted in the tree and in 最近.")
+    os.environ["LAPSE_PHOTOS_DIR"] = str(root)
+    run_ui()
+    return root
+
+
+RECIPES["UI-AC20"] = ui_ac20
 
 
 LC_AC10_FRAMES = 5
