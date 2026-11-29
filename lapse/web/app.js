@@ -961,6 +961,11 @@
         </div>
         <div class="foot">
           <span class="mono format" data-footer="">${dialog.footer}</span>
+          ${dialog.clean === null ? null : dialog.clean.kind === 'offer'
+            ? html`<button class=${dialog.clean.enabled ? 'key' : 'key off'} data-clean=""
+                aria-disabled=${dialog.clean.enabled ? 'false' : 'true'} ...${tipOf(tips.clean, false)}
+                onClick=${() => dialog.clean.enabled && call('clean_export_frames')}>${dialog.clean.label}</button>`
+            : html`<span class="mono cleaned" data-cleaned="" ...${tipOf(tips.clean, false)}>${dialog.clean.text}</span>`}
           <button class=${dialog.cancel.enabled ? 'key' : 'key off'} data-cancel=""
             aria-disabled=${dialog.cancel.enabled ? 'false' : 'true'} ...${tipOf(tips.cancel, false)}
             onClick=${() => dialog.cancel.enabled && (dialog.cancel.step === null ? call(dialog.cancel.action) : call(dialog.cancel.action, dialog.cancel.step))}>${dialog.cancel.label}</button>

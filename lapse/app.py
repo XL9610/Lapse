@@ -203,6 +203,10 @@ class Bridge(QObject):
     def start_export(self) -> None:
         QTimer.singleShot(0, self._window, self._window.start_export)
 
+    @Slot()
+    def clean_export_frames(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.clean_export_frames)
+
 
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
@@ -337,7 +341,9 @@ class MainWindow(QMainWindow):
 
     def start_export(self) -> None:
         self.session.start_export()
-        self.refresh()
+
+    def clean_export_frames(self) -> None:
+        self.session.clean_export_frames()
 
     def closeEvent(self, event) -> None:
         """Stop the ticker, close the session, then shut down the scheduler this window made (an
