@@ -45,6 +45,38 @@ def evaluate(app, window, script: str):
     return got[0] if got else None
 
 
+OPENED: list = []
+
+
+def release_windows() -> None:
+    """Teardown of every window a test made: close it (the session and its scheduler stop),
+    `deleteLater` it and process the event loop including `DeferredDelete`, so it is really gone
+    before the next test. Closing a window the test already closed is harmless."""
+    if not OPENED:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
+
+    windows = OPENED[:]
+    OPENED.clear()
+    for window in windows:
+        if isValid(window):
+            window.close()
+            window.deleteLater()
+    app = QApplication.instance()
+    if app is not None:
+        for _ in range(2):
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            app.processEvents()
+
+
+@pytest.fixture(autouse=True)
+def window_teardown():
+    yield
+    release_windows()
+
+
 def open_window(state: dict, size: tuple[int, int] = (1600, 1000)):
     from PySide6.QtWidgets import QApplication
 
@@ -52,6 +84,7 @@ def open_window(state: dict, size: tuple[int, int] = (1600, 1000)):
 
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
+    OPENED.append(window)
     window.setMinimumSize(0, 0)
     window.resize(*size)
     window.state_changed.emit(state)
@@ -1383,6 +1416,7 @@ def real_window(tmp_path, count=60, clip=None, size=(1600, 1000), photo_size=(30
     (project_dir / "cache" / "frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
+    OPENED.append(window)
     window.setMinimumSize(0, 0)
     window.resize(*size)
     assert window.session.open_dir(project_dir)
@@ -2155,3 +2189,70 @@ def test_the_hovered_key_marker_scales_to_1_35_and_keeps_a_16_px_box(tmp_path):
     )
     assert size["w"] >= 16 and size["h"] >= 16
     window.close()
+
+
+def lane_names() -> list[str]:
+    import threading
+
+    return [t.name for t in threading.enumerate() if t.name in ("lapse-heavy", "lapse-preview")]
+
+
+def test_thread_opening_and_closing_a_window_twenty_times_leaves_no_threads_behind():
+    import threading
+
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    release_windows()
+    wait(app, 0.2)
+    start = threading.active_count()
+    for _ in range(20):
+        window = MainWindow()
+        OPENED.append(window)
+        window.close()
+        release_windows()
+        wait(app, 0.05)
+    assert lane_names() == []
+    # margin 0: a window's own lanes are joined on close; Qt's pool threads are shared and stay
+    assert threading.active_count() <= start
+
+
+def test_thread_close_ends_the_lanes_clears_on_change_and_closing_twice_is_harmless():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+
+    QApplication.instance() or QApplication([])
+    before = lane_names()
+    window = MainWindow()
+    OPENED.append(window)
+    assert len(lane_names()) == len(before) + 2
+    scheduler = window._scheduler
+    window.close()
+    window.close()
+    assert lane_names() == before
+    assert window.session.on_change is None
+    scheduler.shutdown()
+
+
+def test_thread_an_injected_session_keeps_its_scheduler_on_close():
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from lapse.tasks import QueueDispatcher, TaskScheduler
+    from lapse.ui_session import Session
+
+    QApplication.instance() or QApplication([])
+    scheduler = TaskScheduler(QueueDispatcher())
+    try:
+        window = MainWindow(Session(scheduler=scheduler))
+        OPENED.append(window)
+        window.close()
+        assert window._scheduler is None
+        names = lane_names()
+        assert "lapse-heavy" in names and "lapse-preview" in names
+        scheduler.submit_preview(lambda data, ctx: None, {})  # still accepts tasks
+    finally:
+        scheduler.shutdown()

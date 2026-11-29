@@ -22,7 +22,9 @@ Steps run as heavy tasks of a `TaskScheduler` whose dispatcher (`UiDispatcher`) 
 callback to the UI thread; progress and the end of a run refresh the state through
 `Session.on_change`. There is no folder dialog (UI-R21); the open flow, the project lock
 (opener `ui`) and the recent list are `lapse.ui_session.Session`, which calls `guard.init` when
-a project opens and releases the lock on window close and exit. `run_ui(folder)` opens a data
+a project opens and releases the lock on window close and exit. Closing the window also shuts
+down the scheduler it made (bounded wait), drops later results, clears `Session.on_change` and
+`deleteLater`s itself, so no worker thread outlives it. `run_ui(folder)` opens a data
 folder from the command line (temporary, until #151); without one the window starts in standby.
 After every action the whole state is built again; the page keeps no state of its own.
 """
@@ -71,10 +73,20 @@ class UiDispatcher(QObject):
 
     def __init__(self) -> None:
         super().__init__()
-        self.posted.connect(lambda fn: fn())
+        self._closed = False
+        self.posted.connect(self._run)
 
     def post(self, fn) -> None:
-        self.posted.emit(fn)
+        if not self._closed:
+            self.posted.emit(fn)
+
+    def close(self) -> None:
+        """Drop every post from now on, also those already queued."""
+        self._closed = True
+
+    def _run(self, fn) -> None:
+        if not self._closed:
+            fn()
 
 
 class Bridge(QObject):
@@ -151,9 +163,8 @@ class MainWindow(QMainWindow):
     def __init__(self, session: Session | None = None) -> None:
         super().__init__()
         self._dispatcher = UiDispatcher()
-        self.session = (
-            Session(scheduler=TaskScheduler(self._dispatcher)) if session is None else session
-        )
+        self._scheduler = TaskScheduler(self._dispatcher) if session is None else None
+        self.session = Session(scheduler=self._scheduler) if session is None else session
         self.session.on_change = self.refresh
         self.setWindowTitle("Lapse")
         self.setMinimumSize(*MIN_SIZE)
@@ -261,9 +272,17 @@ class MainWindow(QMainWindow):
         self.session.step(delta)
 
     def closeEvent(self, event) -> None:
+        """Stop the ticker, close the session, then shut down the scheduler this window made (an
+        injected session keeps its own); later results are dropped and the session no longer calls
+        back into the window. Safe to repeat."""
         self._ticker.stop()
         self.session.close()
+        if self._scheduler is not None:
+            self._scheduler.shutdown()
+        self._dispatcher.close()
+        self.session.on_change = None
         super().closeEvent(event)
+        self.deleteLater()
 
     def _send(self) -> None:
         text = state_payload(self._sent, self._state)

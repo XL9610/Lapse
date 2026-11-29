@@ -11,6 +11,7 @@ published and ends the task 未完成.
 import copy
 import queue
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from enum import Enum
@@ -18,6 +19,8 @@ from typing import Any, Protocol
 
 type TaskFn = Callable[[Any, TaskContext], Any]
 type Callback = Callable[[Any], None]
+
+SHUTDOWN_TIMEOUT = 10.0  # seconds `TaskScheduler.shutdown` waits in all for its two lanes to end
 
 
 class TaskState(Enum):
@@ -36,16 +39,22 @@ class Dispatcher(Protocol):
 
 
 class QueueDispatcher:
-    """`post` is thread-safe; `drain` runs every queued callable on the calling thread, in order."""
+    """`post` is thread-safe; `drain` runs every queued callable on the calling thread, in order.
+    After `close` posts are dropped and `drain` runs nothing."""
 
     def __init__(self) -> None:
         self._queue: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        self._closed = False
 
     def post(self, fn: Callable[[], None]) -> None:
-        self._queue.put(fn)
+        if not self._closed:
+            self._queue.put(fn)
+
+    def close(self) -> None:
+        self._closed = True
 
     def drain(self) -> None:
-        while True:
+        while not self._closed:
             try:
                 fn = self._queue.get_nowait()
             except queue.Empty:
@@ -157,6 +166,8 @@ class _Lane:
             self._run(handle)
 
     def stop(self) -> None:
+        """Stop taking tasks: waiting ones never start and end 未完成; the worker leaves after the
+        task it is running."""
         with self._cond:
             self._stopping = True
             pending = list(self._waiting)
@@ -164,7 +175,11 @@ class _Lane:
             self._cond.notify()
         for handle in pending:
             handle._drop(TaskState.INCOMPLETE)
-        self._thread.join()
+
+    def join(self, deadline: float) -> None:
+        """Wait for the worker until the `time.monotonic()` ``deadline``; a worker still running a
+        task then stays a daemon thread."""
+        self._thread.join(max(0.0, deadline - time.monotonic()))
 
 
 class TaskScheduler:
@@ -174,6 +189,7 @@ class TaskScheduler:
         self._dispatcher = dispatcher
         self._lock = threading.Lock()
         self._version = 0
+        self._shut = False
         self._heavy = _Lane("lapse-heavy", latest_only=False, run=self._run)
         self._preview = _Lane("lapse-preview", latest_only=True, run=self._run)
 
@@ -206,10 +222,17 @@ class TaskScheduler:
     ) -> TaskHandle:
         return self._submit(self._preview, fn, inputs, on_commit, on_partial)
 
-    def shutdown(self) -> None:
-        """Stop and join both workers. Waiting tasks never start and end 未完成."""
+    def shutdown(self, timeout: float = SHUTDOWN_TIMEOUT) -> None:
+        """Stop both workers and join them for at most ``timeout`` seconds in all. Waiting tasks
+        never start and end 未完成; a running task is not interrupted, a worker still busy at the
+        deadline is left as a daemon thread, and the result of any task is dropped. Safe to
+        repeat."""
+        self._shut = True
+        deadline = time.monotonic() + timeout
         self._heavy.stop()
         self._preview.stop()
+        self._heavy.join(deadline)
+        self._preview.join(deadline)
 
     def _submit(
         self,
@@ -247,7 +270,10 @@ class TaskScheduler:
         handle._ended.set()
 
     def _commit(self, handle: TaskHandle, result: Any) -> None:
-        """Runs on the dispatcher's thread: commit only if no input changed since submission."""
+        """Runs on the dispatcher's thread: commit only if no input changed since submission and
+        the scheduler is not shut down."""
+        if self._shut:
+            return
         with handle._lock:
             current = handle.version == self.version
             handle._state = TaskState.DONE if current else TaskState.DISCARDED

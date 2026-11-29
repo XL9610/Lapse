@@ -692,10 +692,14 @@ class Session:
             self.project = open_project(self.project_dir).project
 
     def close(self) -> None:
-        """Cancel a running step, wait for it to end, then release the open project's lock."""
+        """Cancel a running step, wait for it to end, abandon the preview task (not waited, its
+        result is dropped), then release the open project's lock."""
         if self._task is not None:
             self._task.cancel()
             self._task.wait()
+        if self._score_task is not None:
+            self._score_task.cancel()
+            self._score_task = None
         self.running = self._task = self.percent = None
         self.cancelled = {}
         self._run_id += 1
