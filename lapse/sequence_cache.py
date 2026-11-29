@@ -2,7 +2,12 @@
 
 Frames are metered on WORKERS threads, one decode each (through `make_browse`). Results are kept
 in ``cache/frames.csv``; a frame with a finite ``lum_ev`` and its browse JPEG on disk is not
-decoded again. Every write goes through `lapse.guard`.
+decoded again, unless its photo changed. ``frames.csv`` ends with the photo's ``size`` and
+``mtime_ns`` (its `stat`, read once when the run is planned); a frame whose cached stamp exists and
+differs from the photo's now is decoded again, one with no stamp (a cache written before the
+columns) matches by name alone and gets its stamp when the cache is next written. `cache_stamps`
+and `same_stamp` are the one matching rule, shared with `compare_cache`, which reads only the
+cache and the photos' `stat`. Every write goes through `lapse.guard`.
 
 ``cache/meter_grid.npy`` (SEQ-R9) holds, row for row as in ``frames.csv``, each frame's 48 x 32
 metering grid from the same decode: shape ``(rows, 2, grid_rows, grid_cols)``. `effective_lum` is
@@ -47,7 +52,11 @@ COLUMNS = (
     "program",
     "model",
     "lum_ev",
+    "size",
+    "mtime_ns",
 )
+
+Stamp = tuple[int, int]  # a photo's st_size and st_mtime_ns
 
 
 @dataclass(frozen=True)
@@ -88,6 +97,80 @@ def load_cache(project_dir: Path) -> dict[str, float]:
         return {row["file"]: float(row["lum_ev"]) for row in csv.DictReader(f)}
 
 
+def file_stamp(path: Path) -> Stamp | None:
+    """The photo's size and modification time in ns; None when it cannot be read."""
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    return info.st_size, info.st_mtime_ns
+
+
+def _read_rows(project_dir: Path) -> list[dict[str, str]]:
+    file = Path(project_dir) / CACHE_FILE
+    try:
+        with file.open(encoding="utf-8", newline="") as f:
+            return list(csv.DictReader(f))
+    except (OSError, ValueError):
+        return []
+
+
+def cache_stamps(project_dir: Path) -> dict[str, Stamp | None]:
+    """File name to the stamp cached in ``cache/frames.csv``; None for a row without one."""
+    stamps: dict[str, Stamp | None] = {}
+    for row in _read_rows(project_dir):
+        if "file" not in row:
+            continue
+        try:
+            stamps[row["file"]] = (int(row["size"]), int(row["mtime_ns"]))
+        except (KeyError, TypeError, ValueError):
+            stamps[row["file"]] = None
+    return stamps
+
+
+def same_stamp(cached: Stamp | None, current: Stamp | None) -> bool:
+    """Whether a cached frame still matches its photo: no stamp on either side matches."""
+    return cached is None or current is None or cached == current
+
+
+@dataclass
+class CacheDiff:
+    """The cache against the photos present: the old order and the names that differ."""
+
+    order: dict[int, str] = field(default_factory=dict)  # old frame index to file name
+    added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    replaced: list[str] = field(default_factory=list)
+
+    @property
+    def baseline(self) -> bool:
+        return bool(self.order)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.added or self.removed or self.replaced)
+
+
+def compare_cache(project_dir: Path, paths: Sequence[Path]) -> CacheDiff:
+    """Compare ``cache/frames.csv`` with the photos ``paths``; reads the csv and `stat` only."""
+    diff = CacheDiff()
+    for row in _read_rows(project_dir):
+        try:
+            diff.order[int(row["index"])] = row["file"]
+        except (KeyError, ValueError):
+            continue
+    stamps = cache_stamps(project_dir)
+    now = {Path(p).name: Path(p) for p in paths}
+    diff.added = [name for name in now if name not in stamps]
+    diff.removed = [name for name in stamps if name not in now]
+    diff.replaced = [
+        name
+        for name, path in now.items()
+        if name in stamps and not same_stamp(stamps[name], file_stamp(path))
+    ]
+    return diff
+
+
 def _cell(value) -> str:
     return "" if value is None else str(value)
 
@@ -98,7 +181,12 @@ def _make_cache_dir(project_dir: Path) -> None:
     make_dir(Path(project_dir) / CACHE_FILE.rpartition("/")[0], exist_ok=True)
 
 
-def _write_cache(project_dir: Path, frames: Sequence[FrameMeta], lum: dict[int, float]) -> None:
+def _write_cache(
+    project_dir: Path,
+    frames: Sequence[FrameMeta],
+    lum: dict[int, float],
+    stamps: dict[int, Stamp | None],
+) -> None:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(COLUMNS)
@@ -109,6 +197,7 @@ def _write_cache(project_dir: Path, frames: Sequence[FrameMeta], lum: dict[int, 
         writer.writerow(
             [i, f.path.name, stamp, _cell(f.shutter_s), _cell(f.aperture), _cell(f.iso)]
             + [_cell(f.exposure_mode), _cell(f.camera_model), repr(lum[i])]
+            + list(stamps[i] or ("", ""))
         )
     target = Path(project_dir) / CACHE_FILE
     temp = write_text(target.with_name(target.name + ".tmp"), out.getvalue(), encoding="utf-8")
@@ -249,6 +338,7 @@ def meter_frames(
     """
     project_dir = Path(project_dir)
     cache = load_cache(project_dir)
+    cached_stamps = cache_stamps(project_dir)
     old_names = _cache_names(project_dir)
     old_grid = _load_grid(project_dir, old_names)
     if old_grid is not None:
@@ -277,11 +367,13 @@ def meter_frames(
     regrid: set[int] = set()
     carried: dict[int, np.ndarray] = {}
     gridless = False
+    stamps = {i: file_stamp(frame.path) for i, frame in enumerate(frames)}
     for i, frame in enumerate(frames):
         cached = cache.get(frame.path.name)
         if (
             cached is not None
             and math.isfinite(cached)
+            and same_stamp(cached_stamps.get(frame.path.name), stamps[i])
             and browse_path(project_dir, frame).is_file()
         ):
             result.lum[i] = cached
@@ -347,7 +439,7 @@ def meter_frames(
     if not unchanged and target.exists():
         delete(target)  # never leave rows that no longer match frames.csv
     _make_cache_dir(project_dir)
-    _write_cache(project_dir, frames, result.lum)
+    _write_cache(project_dir, frames, result.lum, stamps)
     if complete:
         if not unchanged:
             zero = np.zeros((2, *shape), np.float32)
