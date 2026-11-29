@@ -1,10 +1,10 @@
 """Entry point: `uv run lapse` or `python -m lapse`.
 
 `python -m lapse ui` opens the workbench window (`lapse.app`: a QWebEngine view of `lapse/web/`
-fed with the JSON state of `lapse.ui_state`). It starts in standby (UI-R13); loading a folder is
-done in the folder screen (#151, #153). Until then `python -m lapse ui FOLDER` opens existing data
-for acceptance: FOLDER is a data folder with `project.json`, or a photo folder whose `.lapse`
-holds one (`lapse.ui_session.data_folder`). PySide6 is imported only on that path.
+fed with the JSON state of `lapse.ui_state`). It starts in standby (UI-R13); a folder is loaded
+with a click in the folder screen (UI-R21). `python -m lapse ui FOLDER` loads the photo folder
+FOLDER at start through `Session.load_folder`, exactly like that click (a folder that does not
+exist is an error, exit code 2, before the window opens). PySide6 is imported only on that path.
 
 `python -m lapse run FOOTAGE [--project PROJECT] -o OUT.mp4` runs the seven workflow steps with no
 UI (WF-R7); see `lapse.headless`. Without `--project` the project is `FOOTAGE/.lapse` (PRJ-R1),
@@ -170,7 +170,7 @@ def _parser() -> argparse.ArgumentParser:
     ui.add_argument(
         "folder",
         nargs="?",
-        help="temporary: open this data folder (project.json) or photo folder (.lapse) at start",
+        help="a photo folder (ARW files) to load at start, as a click in the folder screen does",
     )
     commands.add_parser("mcp", help="serve the tools status, run, cancel, scores, frame over stdio")
     return parser
@@ -267,13 +267,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ui":
         folder = None
         if args.folder is not None:
-            from lapse.ui_session import data_folder
-
-            folder = data_folder(args.folder)
-            if folder is None:
-                print(
-                    f"没有找到 project.json：{args.folder}（也不在它的 .lapse 里）", file=sys.stderr
-                )
+            folder = Path(args.folder)
+            if not folder.is_dir():
+                print(f"不是文件夹：{args.folder}", file=sys.stderr)
                 return 2
         from lapse.app import run_ui
 

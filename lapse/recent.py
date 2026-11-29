@@ -5,7 +5,8 @@ The default file is `~/.lapse/recent.json`, outside any footage folder. Each ent
 most 8, newest first. `save` writes only through `lapse.guard`, so it is called after a project has
 been opened or a folder loaded (when `guard.init` has run). A missing or corrupt file loads as an
 empty list, and so does a file of the old form (a list of folder strings): it is neither read nor
-rewritten. `listing` adds whether each folder still exists and never removes an entry.
+rewritten. `listing` adds whether each folder still exists and has a `.lapse` folder (`found`,
+`lapse`) and never removes an entry.
 """
 
 import json
@@ -15,9 +16,13 @@ from typing import Any
 from lapse.guard import make_dir, write_text
 
 LIMIT = 8
-DEFAULT_FILE = Path.home() / ".lapse" / "recent.json"
 
 type Entry = dict[str, Any]
+
+
+def default_file() -> Path:
+    """The per-user file, resolved at call time (tests point it at a temp file)."""
+    return Path.home() / ".lapse" / "recent.json"
 
 
 def _same(a: str, b: str) -> bool:
@@ -39,9 +44,11 @@ def _valid(item: Any) -> bool:
     )
 
 
-def load(file: Path = DEFAULT_FILE) -> list[Entry]:
+def load(file: Path | None = None) -> list[Entry]:
     try:
-        data = json.loads(Path(file).read_text(encoding="utf-8"))
+        data = json.loads(
+            Path(default_file() if file is None else file).read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):
         return []
     if not isinstance(data, list):
@@ -55,8 +62,16 @@ def load(file: Path = DEFAULT_FILE) -> list[Entry]:
 
 
 def listing(recent: list[Entry]) -> list[Entry]:
-    """The entries with a `found` flag: whether the folder exists now. Nothing is removed."""
-    return [{**item, "found": Path(item["path"]).is_dir()} for item in recent]
+    """The entries with a `found` flag (whether the folder exists now) and a `lapse` flag (whether
+    it has a `.lapse` folder). Nothing is removed."""
+    return [
+        {
+            **item,
+            "found": Path(item["path"]).is_dir(),
+            "lapse": (Path(item["path"]) / ".lapse").is_dir(),
+        }
+        for item in recent
+    ]
 
 
 def save(file: Path, recent: list[Entry]) -> None:

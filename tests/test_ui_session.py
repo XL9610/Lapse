@@ -70,11 +70,11 @@ def test_data_folder_finds_project_json_in_the_folder_or_its_dot_lapse(made, tmp
     assert data_folder(tmp_path / "missing") is None
 
 
-def test_ui_command_with_a_folder_without_data_exits_2_and_opens_no_window(tmp_path, capsys):
+def test_ui_command_with_a_missing_folder_exits_2_and_opens_no_window(tmp_path, capsys):
     from lapse import __main__ as entry
 
-    assert entry.main(["ui", str(tmp_path)]) == 2
-    assert "project.json" in capsys.readouterr().err
+    assert entry.main(["ui", str(tmp_path / "missing")]) == 2
+    assert capsys.readouterr().err
 
 
 def listing(folder):
