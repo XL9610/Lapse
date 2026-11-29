@@ -42,7 +42,9 @@ leaves no MP4. The summary has only the fields the executed steps produced. The 
 """
 
 import copy
+import errno
 import math
+import shutil
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -64,8 +66,16 @@ from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.workflow import Change, Status, Workflow
 from lapse.deflicker import load_lut
-from lapse.export import ExportCancelled, encode_mp4, output_size
-from lapse.guard import RunCancelled, make_dir, run, save_image
+from lapse.export import (
+    ExportCancelled,
+    InsufficientSpaceError,
+    check_render_space,
+    drive_label,
+    encode_mp4,
+    estimate_render_bytes,
+    output_size,
+)
+from lapse.guard import RunCancelled, delete, make_dir, run, save_image
 from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import (
@@ -347,6 +357,8 @@ def export_sequence(
     save(folder, project)
     export = project.export
     report = progress or (lambda phase, done, total: None)
+    if deflicker:  # the corrected frames are written whole, whatever `render/` already holds
+        check_render_space(folder, estimate_render_bytes(len(frames), export.size))
     render_export_frames(
         folder,
         project,
@@ -370,7 +382,19 @@ def export_sequence(
                 rgb = np.asarray(image.convert("RGB"), np.uint8)
             lut = load_lut(folder / "deflicker", frame.position)
             target = lut_dir / f"{stem}.jpg"
-            save_image(Image.fromarray(apply_lut(rgb, lut), "RGB"), target, quality=95)
+            try:
+                save_image(Image.fromarray(apply_lut(rgb, lut), "RGB"), target, quality=95)
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                if target.exists():
+                    delete(target)
+                drive = drive_label(folder)
+                needed = estimate_render_bytes(1, export.size)
+                missing = max(needed - shutil.disk_usage(folder).free, 0)
+                raise InsufficientSpaceError(
+                    f"{drive}空间写满了，导出中断", drive, needed, missing
+                ) from error
             corrected.append(target)
             report("deflicker", n, len(frames))
         files = corrected

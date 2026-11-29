@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from lapse import guard, headless, render, ui_session
+from lapse import export, guard, headless, render, ui_session
 from lapse.core.workflow import Change, Status
 from lapse.export import drive_label
 from lapse.headless import RunCancelledError, RunOptions
@@ -199,7 +199,12 @@ def test_the_export_runs_to_the_mp4(world):
     shown = world.dialog()
     assert shown["result"] == {"kind": "done"} and shown["run"] is None and shown["locked"] is False
     assert shown["condition"] == {"title": "导出完成", "text": str(world.output), "tone": "ok"}
-    assert shown["cancel"] == {"label": "关闭", "enabled": True, "action": "close_export"}
+    assert shown["cancel"] == {
+        "label": "关闭",
+        "enabled": True,
+        "action": "close_export",
+        "step": None,
+    }
     assert session.running is None and world.residue() == []
     assert world.dialog()["primary"]["enabled"] is True
 
@@ -218,7 +223,12 @@ def test_phases_progress_and_the_patch_size(world):
     )
     assert isinstance(shown["run"]["bar"]["percent"], int) and shown["run"]["stopping"] is False
     assert shown["primary"] == {"label": "导出中", "enabled": False, "reason": "正在导出"}
-    assert shown["cancel"] == {"label": "取消导出", "enabled": True, "action": "cancel_step"}
+    assert shown["cancel"] == {
+        "label": "取消导出",
+        "enabled": True,
+        "action": "cancel_step",
+        "step": 7,
+    }
     state = world.session.state(world.config)
     assert state["steps"][6]["state"] == "运行中" and state["steps"][6]["progress"] is None
     assert state["status_line"] == "正在渲染导出" and "%" not in state["status_line"]
@@ -276,7 +286,12 @@ def test_cancel_while_rendering_keeps_the_frames_and_the_old_file(world):
     assert world.stand.reached.wait(5)
     assert world.session.cancel_step(7)
     stopping = world.dialog()  # the task has not ended yet: no state of the end was drained
-    assert stopping["cancel"] == {"label": "正在取消…", "enabled": False, "action": "cancel_step"}
+    assert stopping["cancel"] == {
+        "label": "正在取消…",
+        "enabled": False,
+        "action": "cancel_step",
+        "step": 7,
+    }
     assert stopping["run"]["stopping"] is True
     world.settle()
     shown = world.dialog()
@@ -542,21 +557,88 @@ def test_the_result_is_cleared_by_a_setting_closing_a_new_start_and_the_folder(w
     assert session.export_result is None
 
 
-def test_a_cancelled_task_that_never_started_ends_cancelled(world):
-    held = threading.Event()
-
-    def work(job, context):
-        held.wait(5)
-
-    world.session.work = work
-    assert world.session.run_step(5)
-    world.drain_until(lambda: world.session.running == 5)
-    held.set()
-    world.settle()
+def test_a_cancel_after_the_task_finished_reports_what_happened(world):
     assert world.session.start_export()
+    assert world.session._task.wait(10)  # finished; its end has not been drained yet
     assert world.session.cancel_step(7)
     world.settle()
-    assert world.dialog()["result"]["kind"] in ("done", "cancelled")
+    assert world.dialog()["result"] == {"kind": "done"}
+    assert world.output.is_file()
+    assert open_project(world.project_dir).project.workflow.status(7) is Status.DONE
+    assert world.session.state(world.config)["steps"][6]["state"] == "已完成"
+
+
+def test_a_lock_refusal_shows_in_the_dialog(world, monkeypatch):
+    from lapse import lock
+
+    lock.release(world.project_dir)
+    world.session._locked = False
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(lock, "acquire", refuse)
+    calls = len(world.stand.calls)
+    assert world.session.start_export() is False
+    shown = world.dialog()
+    assert shown["result"] == {"kind": "failed"} and shown["condition"]["title"] == "导出没有完成"
+    assert shown["condition"]["text"] == world.session.notice["text"]
+    assert world.session.running is None and len(world.stand.calls) == calls
+
+
+def test_a_missing_lightcraft_program_has_its_own_reason(world):
+    cli = str(world.tmp / "lightcraft-cli")
+
+    def gone(args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", cli)
+
+    world.stand.render = gone
+    assert world.session.start_export()
+    world.settle()
+    shown = world.dialog()
+    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+    assert world.residue() == [] and not world.output.exists()
+
+
+def test_a_disk_that_fills_during_the_deflicker_names_the_drive(tmp_path, monkeypatch):
+    made = World(tmp_path, monkeypatch, jumps={18: 30})
+    try:
+        assert made.session.set_export_deflicker(True)
+        real, seen = headless.save_image, []
+
+        def save(image, target, **kwargs):
+            seen.append(target)
+            if len(seen) == 4:
+                Path(target).write_bytes(b"half")  # the partial file the full disk leaves
+                raise OSError(errno.ENOSPC, "disk full")
+            return real(image, target, **kwargs)
+
+        monkeypatch.setattr(headless, "save_image", save)
+        assert made.session.start_export()
+        made.settle()
+        shown = made.dialog()
+        assert shown["result"] == {"kind": "failed"}
+        assert shown["condition"]["text"] == f"{drive_label(made.project_dir)}空间写满了，导出中断"
+        assert not made.output.exists() and made.residue() == []
+        assert not seen[3].exists()
+    finally:
+        made.close()
+
+
+def test_the_deflicker_frames_count_in_the_space_check(tmp_path, monkeypatch):
+    made = World(tmp_path, monkeypatch, jumps={18: 30})
+    try:
+        assert made.session.set_export_deflicker(True)
+        monkeypatch.setitem(
+            export.check_render_space.__kwdefaults__, "disk_usage", lambda path: Usage(1, 0, 1)
+        )
+        assert made.session.start_export()
+        made.settle()
+        text = made.dialog()["condition"]["text"]
+        assert text.startswith(f"{drive_label(made.project_dir)}空间不够：")
+        assert list((made.project_dir / "render").glob("*")) == []
+    finally:
+        made.close()
 
 
 def test_the_patch_of_a_tick_applies_to_the_state(world):

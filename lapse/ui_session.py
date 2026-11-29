@@ -289,6 +289,9 @@ def export_job(job: StepJob, context: TaskContext) -> None:
         cause = error.error if isinstance(error, StepFailed) else error
         if isinstance(cause, InsufficientSpaceError):
             raise RuntimeError(str(cause)) from error
+        cli = lightcraft_config().cli
+        if isinstance(cause, FileNotFoundError) and cli is not None and cause.filename == str(cli):
+            raise RuntimeError("找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI") from error
         what = "导出" if phase is None else EXPORT_PHASES[phase]
         raise RuntimeError(f"{what}失败，没有生成视频") from error
 
@@ -881,6 +884,8 @@ class Session:
         self._cancel_asked = True
         self._task.cancel()
         if self._task.state is TaskState.INCOMPLETE:  # it never started, so no end is posted
+            if step == 7:
+                self.export_result = {"kind": "cancelled", "text": ""}
             self._end()
         return True
 
@@ -947,9 +952,8 @@ class Session:
             self.cancelled[self.running] = self.percent
         if self.running == 7:
             self.export_run = None
-            if self.export_result is None:
-                kind = "cancelled" if self._cancel_asked else "done"
-                self.export_result = {"kind": kind, "text": self._export_output}
+            if self.export_result is None:  # no failure, no cancel: the task finished
+                self.export_result = {"kind": "done", "text": self._export_output}
         self.running = self._task = self.percent = None
         self._run_id += 1
         self._reread()
@@ -1583,7 +1587,10 @@ class Session:
             project, output, ffmpeg=_ffmpeg_found(), lightcraft=self.lightcraft(), running=()
         ):
             return False
-        if not self._ensure_lock():
+        refused = self._lock_notice()
+        if refused is not None:  # shown in the dialog too: the workbench under it is inert
+            self.notice = refused
+            self.export_result = {"kind": "failed", "text": refused["text"]}
             return False
         job = StepJob(
             7,

@@ -1437,7 +1437,8 @@ body {
   color: var(--amber-text);
 }
 
-.export .condition[data-tone="ok"] .title {
+.export .condition[data-tone="ok"] .title,
+.export .condition[data-tone="plain"] .title {
   color: var(--data-bright);
 }
 
@@ -1553,6 +1554,10 @@ body {
   background: var(--screen);
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.9), 0 1px 0 #ffffff;
   position: relative;
+}
+
+.export .groove8.off {
+  opacity: 0.45;
 }
 
 .export .groove8 .fill {

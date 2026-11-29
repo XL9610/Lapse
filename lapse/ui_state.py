@@ -113,8 +113,8 @@ The export dialog (EXP-R2, EXP-AC9): `project.export` is built by `build_export_
 settings, the workflow and `project.export_output`: `open` (`Session.export_open`), `title`, the
 choices `size`, `fps`, `crf`, `engine` (each with its value, its options and the texts beside them),
 `deflicker` (`on`, `enabled`, `reason`), `footer`, `condition` (`{title, text, tone}`), `primary`
-(`{label, enabled, reason}`), `cancel` (`{label, enabled, action}`, the footer's left key), `run`
-(None, or `{bar: {percent, text}, stopping}` while step 7 exports; the condition then shows the
+(`{label, enabled, reason}`), `cancel` (`{label, enabled, action, step}`, the footer's left key,
+`step` the argument of `cancel_step`), `run` (None, or `{bar: {percent, text}, stopping}` while step 7 exports; the condition then shows the
 phase and its numbers), `result` (None, or `{kind: done|failed|cancelled}`; the condition then
 shows how it ended), `locked` (true while it exports: every setting is disabled and the dialog
 cannot be closed) and `tips` (`{text, alert}` for every key). The page only draws it.
@@ -1301,7 +1301,7 @@ def build_export_dialog(
         why is not None,
     )
     run = None
-    cancel = {"label": "取消", "enabled": True, "action": "close_export"}
+    cancel = {"label": "取消", "enabled": True, "action": "close_export", "step": None}
     tips["cancel"] = _tip_of("取消：关上导出窗口，不导出", "设置已经保存")
     busy = None
     if running:
@@ -1315,14 +1315,14 @@ def build_export_dialog(
         primary = {"label": "导出中", "enabled": False, "reason": "正在导出"}
         tips["primary"] = _tip_of("导出中：正在生成视频", "正在导出")
         if task["stopping"]:
-            cancel = {"label": "正在取消…", "enabled": False, "action": "cancel_step"}
+            cancel = {"label": "正在取消…", "enabled": False, "action": "cancel_step", "step": 7}
             tips["cancel"] = _tip_of("取消导出：正在停止", "停下之后会告诉你")
         else:
-            cancel = {"label": "取消导出", "enabled": True, "action": "cancel_step"}
+            cancel = {"label": "取消导出", "enabled": True, "action": "cancel_step", "step": 7}
             tips["cancel"] = _tip_of("取消导出：停止导出，不生成文件", "已渲染的中间帧保留")
     elif result is not None:
         condition = _export_result(result)
-        cancel = {"label": "关闭", "enabled": True, "action": "close_export"}
+        cancel = {"label": "关闭", "enabled": True, "action": "close_export", "step": None}
         tips["cancel"] = _tip_of("关闭：关上导出窗口", "设置已经保存")
     return {
         "open": is_open,

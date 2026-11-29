@@ -336,8 +336,8 @@ class MainWindow(QMainWindow):
             self.session.set_export_output(path)
 
     def start_export(self) -> None:
-        if self.session.start_export():
-            self.refresh()
+        self.session.start_export()
+        self.refresh()
 
     def closeEvent(self, event) -> None:
         """Stop the ticker, close the session, then shut down the scheduler this window made (an

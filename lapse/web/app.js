@@ -924,7 +924,7 @@
           <span class="name">质量</span>
           <div class="quality" ...${tipOf(tips.crf, false)}>
             <span class="mono end">${crf.low}</span>
-            <div class="groove8" data-groove="">
+            <div class=${locked ? 'groove8 off' : 'groove8'} data-groove="">
               <div class="fill" style=${{ width: fraction * 100 + '%' }}></div>
               <input type="range" min="0" max=${crf.values.length - 1} step="1" value=${crf.index}
                 aria-label="质量" aria-valuetext=${crf.text} data-crf=${crf.value} disabled=${locked}
@@ -963,7 +963,7 @@
           <span class="mono format" data-footer="">${dialog.footer}</span>
           <button class=${dialog.cancel.enabled ? 'key' : 'key off'} data-cancel=""
             aria-disabled=${dialog.cancel.enabled ? 'false' : 'true'} ...${tipOf(tips.cancel, false)}
-            onClick=${() => dialog.cancel.enabled && (dialog.cancel.action === 'cancel_step' ? call('cancel_step', 7) : call(dialog.cancel.action))}>${dialog.cancel.label}</button>
+            onClick=${() => dialog.cancel.enabled && (dialog.cancel.step === null ? call(dialog.cancel.action) : call(dialog.cancel.action, dialog.cancel.step))}>${dialog.cancel.label}</button>
           <button class=${dialog.primary.enabled ? 'key go' : 'key off'} data-primary=""
             aria-disabled=${dialog.primary.enabled ? 'false' : 'true'} ...${tipOf({ text: tips.primary.text, alert: tips.primary.alert }, false)}
             onClick=${() => dialog.primary.enabled && call('start_export')}>${dialog.primary.label}</button>
