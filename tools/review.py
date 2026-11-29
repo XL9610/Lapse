@@ -36,7 +36,8 @@ and prints the render time of step 7, the size of `render/` and the MP4 path; a 
 MP4 in Windows Media Player and on an iPhone and compares the colours with the Lapse monitor.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
 temp folder; UI-AC11 also writes the export dialog (stale steps, ready, output refused, and
-exporting, done, failed and cancelled at both window sizes).
+exporting, done, failed and cancelled at both window sizes, a chain running and stopped at a step,
+and the 清理中间帧 key offered and cleaned).
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -785,7 +786,7 @@ def _export_states() -> dict:
     videos = Path(tempfile.gettempdir()) / "Videos"
 
     def made(
-        *, stale: bool, refused: bool, running=(), task=None, result=None, output=None
+        *, stale: bool, refused: bool, running=(), task=None, result=None, output=None, clean=None
     ) -> dict:
         project = Project(footage=Path("sample"), clip_range=(17, 1061))
         project.export.fps = 25
@@ -810,13 +811,16 @@ def _export_states() -> dict:
             export_open=True,
             export_task=task,
             export_result=result,
+            export_clean=clean,
         )
 
     long_path = str(
         videos / "a-long-folder-name" / "another-long-folder" / ("film-" * 20 + "x.mp4")
     )
     task = {"phase": "render", "done": 412, "total": 1045, "remaining": 340.0, "stopping": False}
+    chain = {"step": 5, "position": 2, "total": 3, "percent": 40, "stopping": False}
     quiet = {"stale": False, "refused": False}
+    done = {"kind": "done", "text": long_path}
     return {
         "export-stale": made(stale=True, refused=False),
         "export-ready": made(stale=False, refused=False),
@@ -827,10 +831,31 @@ def _export_states() -> dict:
             **quiet, result={"kind": "failed", "text": "编码失败，没有生成视频"}, output=long_path
         ),
         "export-cancelled": made(**quiet, result={"kind": "cancelled", "text": ""}),
+        "export-chain": made(**quiet, running=(5,), task=chain, output=long_path),
+        "export-chain-failed": made(
+            **quiet, result={"kind": "failed", "text": "运行出错，可以再运行一次", "step": 5}
+        ),
+        "export-chain-cancelled": made(
+            **quiet, result={"kind": "cancelled", "text": "", "step": 4}
+        ),
+        "export-clean-offer": made(**quiet, result=done, output=long_path, clean={"freed": None}),
+        "export-clean-cleaned": made(
+            **quiet, result=done, output=long_path, clean={"freed": int(3.2 * 1024**3)}
+        ),
     }
 
 
-RESULT_STATES = ("exporting", "done", "failed", "cancelled")
+TWO_SIZES = (
+    "export-exporting",
+    "export-done",
+    "export-failed",
+    "export-cancelled",
+    "export-chain",
+    "export-chain-failed",
+    "export-chain-cancelled",
+    "export-clean-offer",
+    "export-clean-cleaned",
+)
 
 
 def _folder_size(folder: Path) -> int:
@@ -882,13 +907,12 @@ RECIPES["EXP-AC6"] = exp_ac6
 def ui_ac11() -> Path:
     """Open the working shell and the standby screen at 1600x1000 and save a PNG of each, then
     the export dialog open in three states (stale steps, ready, output refused) and, at 1600x1000
-    and 1440x900, exporting, done, failed and cancelled."""
+    and 1440x900, exporting, done, failed and cancelled, a chain running step 5 of 3, a chain
+    stopped (failed at step 5, cancelled at step 4) and the 清理中间帧 key offered and cleaned."""
     states = _shell_states()
     jobs = [("work", (1600, 1000), states["work"]), ("standby", (1600, 1000), states["standby"])]
     for label, state in _export_states().items():
-        sizes = (
-            ((1600, 1000), (1440, 900)) if label.split("-")[1] in RESULT_STATES else ((1600, 1000),)
-        )
+        sizes = ((1600, 1000), (1440, 900)) if label in TWO_SIZES else ((1600, 1000),)
         jobs += [
             (label if len(sizes) == 1 else f"{label}-{w}x{h}", (w, h), state) for w, h in sizes
         ]

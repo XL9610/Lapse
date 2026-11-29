@@ -5,7 +5,6 @@ no display."""
 import errno
 import json
 import re
-import stat
 import sys
 import threading
 import time
@@ -178,12 +177,23 @@ def world(tmp_path, monkeypatch):
     made.close()
 
 
-def program(tmp_path, monkeypatch, text, name="ffmpeg"):
-    """A stand-in ffmpeg: a script that `text` makes behave."""
-    path = tmp_path / name
-    path.write_text("#!/bin/sh\n" + text + "\n", encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+def ffmpeg_program(tmp_path, monkeypatch, code=None):
+    """A stand-in ffmpeg that works on Windows too: the file exists so it is found, and the
+    process the guard starts for it is this Python running ``code``, or, with no code, the start
+    itself fails with an `OSError`."""
+    path = tmp_path / "ffmpeg"
+    path.write_bytes(b"")
     monkeypatch.setenv("LAPSE_FFMPEG", str(path))
+    real_popen = guard.subprocess.Popen
+
+    def popen(args, *rest, **kwargs):
+        if str(args[0]) == str(path):
+            if code is None:
+                raise OSError(5, "cannot start")
+            args = [sys.executable, "-c", code]
+        return real_popen(args, *rest, **kwargs)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", popen)
     return path
 
 
@@ -415,15 +425,14 @@ def test_a_running_step_blocks_the_export(world):
     world.settle()
 
 
-def test_stale_steps_keep_the_rerun_key_and_start_nothing(world):
+def test_stale_steps_keep_the_rerun_key_and_start_the_chain(world):
     world.session.project.workflow.set_input(Change.KEYFRAMES, ["other"])
     shown = world.dialog()
     assert shown["primary"]["label"].startswith("重跑步骤") and shown["primary"]["enabled"]
     assert shown["condition"]["title"].startswith("需要先重跑")
-    calls = len(world.stand.calls)
-    assert world.session.start_export() is False
-    assert world.session.running is None and len(world.stand.calls) == calls
-    assert not (world.project_dir / "render").exists()
+    assert world.session.start_export() is True
+    assert world.session.running == 4 and world.session.cancel_step(4)
+    world.settle()
 
 
 def test_the_fallback_engine_is_refused(world):
@@ -504,10 +513,32 @@ def test_a_failed_render_is_a_chinese_reason(world):
 
 
 def test_a_failed_encoder_is_a_chinese_reason(world, tmp_path, monkeypatch):
-    program(tmp_path, monkeypatch, "echo boom >&2\nexit 1")
+    ffmpeg_program(tmp_path, monkeypatch, "import sys; sys.stderr.write('boom'); sys.exit(1)")
     assert world.session.start_export()
     world.settle()
     assert_failed_in_chinese(world, "编码失败，没有生成视频")
+
+
+def test_an_encoder_that_cannot_start_is_not_a_missing_lightcraft(world, tmp_path, monkeypatch):
+    assert not (world.tmp / "lightcraft-cli").exists()
+    ffmpeg_program(tmp_path, monkeypatch)
+    assert world.session.start_export()
+    world.settle()
+    assert_failed_in_chinese(world, "编码失败，没有生成视频")
+
+
+def test_nothing_is_written_or_deleted_in_the_browse_only_state(world):
+    render = world.project_dir / "render"
+    assert world.session.start_export()
+    world.settle()
+    assert world.session.export_result["kind"] == "done" and any(render.iterdir())
+    before = sorted(str(p) for p in world.project_dir.rglob("*"))
+    world.session.browse_only = True
+    assert world.session.clean_export_frames() is False
+    world.session.export_result = None
+    assert world.session.start_export() is False
+    assert world.session.running is None
+    assert sorted(str(p) for p in world.project_dir.rglob("*")) == before
 
 
 def test_the_settings_are_locked_while_it_runs(world):
@@ -604,6 +635,23 @@ def test_a_lock_refusal_shows_in_the_dialog(world, monkeypatch):
     assert world.session.running is None and len(world.stand.calls) == calls
 
 
+def test_a_lock_refusal_is_chinese_without_the_system_text(world, monkeypatch):
+    from lapse import lock
+
+    lock.release(world.project_dir)
+    world.session._locked = False
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("[Errno 13] Permission denied: 'x'")
+
+    monkeypatch.setattr(lock, "acquire", refuse)
+    assert world.session.start_export() is False
+    text = f"{world.project_dir} 不能写入。请检查文件夹的权限，或关掉占用它的程序后再试"
+    assert world.session.notice == {"title": "没有写入", "text": text}
+    assert world.dialog()["condition"]["text"] == text
+    assert "Errno" not in text and "Permission denied" not in text
+
+
 def test_a_missing_lightcraft_program_has_its_own_reason(world):
     cli = str(world.tmp / "lightcraft-cli")
 
@@ -647,9 +695,7 @@ def test_the_deflicker_frames_count_in_the_space_check(tmp_path, monkeypatch):
     made = World(tmp_path, monkeypatch, jumps={18: 30})
     try:
         assert made.session.set_export_deflicker(True)
-        monkeypatch.setitem(
-            export.check_render_space.__kwdefaults__, "disk_usage", lambda path: Usage(1, 0, 1)
-        )
+        full_disk(monkeypatch, {"full": True})
         assert made.session.start_export()
         made.settle()
         text = made.dialog()["condition"]["text"]
@@ -673,3 +719,90 @@ def test_the_patch_of_a_tick_applies_to_the_state(world):
     assert patch.startswith('{"patch"')
     assert apply_patch(first, json.loads(patch)["patch"]) == second
     world.settle()
+
+
+def test_the_summed_space_check_fails_before_any_write(tmp_path, monkeypatch):
+    made = World(tmp_path, monkeypatch, jumps={18: 30})
+    try:
+        assert made.session.set_export_deflicker(True)
+        size = made.session.project.export.size
+        each = export.estimate_render_bytes(FRAMES, size)
+        free = each + each // 2  # holds the frames to render, and the LUT frames, not both
+        monkeypatch.setitem(
+            render.render_export_frames.__kwdefaults__, "disk_usage", lambda path: Usage(1, 0, free)
+        )
+        calls = len(made.stand.calls)
+        assert made.session.start_export()
+        made.settle()
+        text = made.dialog()["condition"]["text"]
+        assert text.startswith(f"{drive_label(made.project_dir)}空间不够：")
+        assert export._size_text(2 * each) in text
+        assert len(made.stand.calls) == calls and not (made.project_dir / "render").exists()
+    finally:
+        made.close()
+
+
+def test_just_enough_space_for_the_sum_passes(tmp_path, monkeypatch):
+    made = World(tmp_path, monkeypatch, jumps={18: 30})
+    try:
+        assert made.session.set_export_deflicker(True)
+        size = made.session.project.export.size
+        free = 2 * export.estimate_render_bytes(FRAMES, size)
+        monkeypatch.setitem(
+            render.render_export_frames.__kwdefaults__, "disk_usage", lambda path: Usage(1, 0, free)
+        )
+        assert made.session.start_export()
+        made.settle()
+        assert made.dialog()["result"] == {"kind": "done"}
+    finally:
+        made.close()
+
+
+@pytest.mark.parametrize("how", ["no filename", "os error"])
+def test_a_missing_program_is_found_by_its_file_not_the_error(world, how):
+    def gone(args, **kwargs):
+        if how == "os error":
+            raise OSError(5, "Input/output error")
+        raise FileNotFoundError(2, "No such file or directory")
+
+    world.stand.render = gone
+    assert world.session.start_export()
+    world.settle()
+    shown = world.dialog()
+    assert shown["result"] == {"kind": "failed"}
+    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+
+
+def test_with_the_program_present_a_failure_is_the_usual_one(world):
+    (world.tmp / "lightcraft-cli").write_text("x")
+
+    def gone(args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    world.stand.render = gone
+    assert world.session.start_export()
+    world.settle()
+    assert_failed_in_chinese(world, "渲染中间帧失败，没有生成视频")
+
+
+def test_a_program_that_is_not_there_is_reported_through_the_real_guard_run(world, monkeypatch):
+    """No injected exception: `guard.run` starts the configured program, which is absent."""
+    cli = world.tmp / "lightcraft-cli"
+    assert not cli.exists()
+
+    def call(options, **kwargs):
+        return headless.run_headless(
+            options,
+            reader=world.stand.reader,
+            decoder=world.stand.decoder,
+            runner=guard.run,
+            out=lambda line: None,
+            **{key: value for key, value in kwargs.items() if key != "out"},
+        )
+
+    monkeypatch.setattr(ui_session, "run_headless", call)
+    assert world.session.start_export()
+    world.settle()
+    shown = world.dialog()
+    assert shown["result"] == {"kind": "failed"}
+    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
