@@ -221,7 +221,7 @@ def photo_frames(folder, n):
     frames = [replace(f, path=folder / f.path.name) for f in make_frames(n)]
     for i, f in enumerate(frames):
         f.path.write_bytes(b"x" * (i + 1))
-        os.utime(f.path, ns=(10**18 + i, 10**18 + i))
+        os.utime(f.path, ns=(10**18 + i * 10**9, 10**18 + i * 10**9))
     return frames
 
 
@@ -241,7 +241,8 @@ def test_cache_has_the_photo_stamp_and_a_changed_photo_is_decoded_again(proj, tm
     stub = Stub()
     meter_frames(project_dir, frames, decoder=stub)
     assert stub.calls == 0
-    os.utime(frames[2].path, ns=(10**18 + 99, 10**18 + 99))  # only the mtime differs
+    later = 10**18 + 99 * 10**9
+    os.utime(frames[2].path, ns=(later, later))  # only the mtime differs
     frames[3].path.write_bytes(b"changed!!")  # only the size differs
     stub = Stub()
 

@@ -368,7 +368,7 @@ def put(folder, *ids, size=0):
     for i in ids:
         path = folder / f"F{i:03d}.ARW"
         path.write_bytes(b"x" * size)
-        os.utime(path, ns=(STAMP_NS + i, STAMP_NS + i))
+        os.utime(path, ns=(STAMP_NS + i * 10**9, STAMP_NS + i * 10**9))
 
 
 def done_folder(rig, tmp_path, ids, edit=None):
