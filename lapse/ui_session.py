@@ -39,8 +39,8 @@ Key frames (KF-R2): `add_key` and `remove_key` act on the cursor frame's RAW fil
 table) and follow the settings flow below (copy, `adopt_unrecorded`, `Change.KEYFRAMES` input, lock,
 `save`, then `_reload_table`); a repeat add or a remove of a non-key changes nothing and shows no
 notice. `key_state` is `project.keys`: whether each key can be pressed and the reason shown in its
-tip. A folder that is read-only or locked by another process is found when the lock is taken, and
-gives that notice.
+tip. A folder locked by another process is found when the lock is taken and gives its notice; one
+that cannot be written makes the session browse-only (below) and the edit is refused.
 
 Settings (UI-R8, UI-R9): `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`,
 `set_deflicker_radius` and `set_deflicker_strength` return True when the value was accepted. The
@@ -49,7 +49,8 @@ page is not trusted, so each checks type and range (bool and non-numbers refused
 sets a notice. An accepted value is set on a copy of the project with the matching WF-R3 input
 (`Change.LEVEL`, `Change.DEFLICKER_PARAMS`), saved, and only then taken. While a step runs, or
 with no project, every setter is refused with a notice that clears when the task ends, so the
-end-of-task reread cannot drop an edit. A finished step that never recorded the input (a
+end-of-task reread cannot drop an edit. In browse-only every setter is refused with no state
+change. A finished step that never recorded the input (a
 project from before it was recorded) takes the value before the change as its basis, so setting it
 back returns the step to 已完成 (WF-R2). `on_change` runs after every call.
 
@@ -100,19 +101,37 @@ task takes the lock and reads `project.json` again if it exists (what `lapse run
 kept), then meters (only the frames missing from `cache/frames.csv`, or whose photo's size or
 modification time differs from the cached stamp), detects, sets the clip range and completes step
 1, and saves: the first write. A live lock holder gives the notice and stops the task with the
-frames still shown. A folder whose `.lapse` has `project.json` with step 1 done is only restored,
-no task starts, when `compare_cache` (file names and `stat`, no photo opened) finds no photo added,
-removed or replaced. Otherwise the same task runs and, at its first write, reconciles (SEQ-R12
-item 5): the clip range follows its in and out photos by name (the suggested range when one is
-gone), key frames of removed photos are dropped, step 1 goes to 未完成 and steps 4-6 stale (they
-stay stale after step 1 completes), all saved at once, and the notice `changed_notice` is shown;
+frames still shown. A folder whose `.lapse` has `project.json` with step 1 done is only
+restored, no task starts, when `compare_cache` (file names and `stat`, no photo opened) finds
+no photo added, removed or replaced. Otherwise the same task runs and, at its first write,
+reconciles (SEQ-R12 item 5): the clip range follows its in and out photos by name (the
+suggested range when one is gone), key frames of removed photos are dropped, step 1 goes to
+未完成 and steps 4-6 stale (they stay stale after step 1 completes), all saved at once, and the
+notice `changed_notice` is shown;
 nothing in `preview/`, `render/`, `deflicker/` or `cache/browse/` is deleted.
+
+Browse-only (PRJ-R9, UI-R20 item 9): no probe file is written. The first real write that fails
+with a permission or read-only refusal (`unwritable`: errno EACCES, EPERM, EROFS; on Windows
+winerror 5 or 19; never `ProjectLocked`, `FootageWriteError` or `GuardNotInitialisedError`) is the
+proof that the folder cannot be written: `_write_failed` releases the lock, removes only the empty
+folders that attempt made, sets `browse_only` and the notice "只能浏览" (kept until the folder
+changes or `close`; loading the same folder again tries again). A full disk, a file in use or any
+other `OSError` does not: a failing save keeps the old values and shows its notice, and a failing
+write of the metering keeps the decoded frames in memory (no second decode), shows
+`unsaved_notice` and leaves step 1 未完成 and the session editable. The task runs step 1 again with
+`store=False` (or keeps the frames it had already metered), and the
+frames, `lum`, grids and detection stay in memory: the table is `memory_table` of them and the
+project is never saved. No lock is taken, no edit and no step 1 to 7 run is accepted, and the
+monitor shows the ARW's quick preview whatever the source. `close` and a folder change drop
+all of it.
+
 `reader`, `decoder` and `quick_preview` are replaceable in tests.
 """
 
 import base64
 import copy
 import csv
+import errno
 import itertools
 import math
 import time
@@ -145,7 +164,7 @@ from lapse.core.frames import (
 )
 from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes
-from lapse.core.meter import decode_frame
+from lapse.core.meter import align_region, decode_frame, region_lum
 from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
@@ -183,9 +202,10 @@ from lapse.project import PROJECT_FILE, create, is_default_dir, open_project, re
 from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
 from lapse.sequence_cache import BROWSE_DIR, CacheDiff, NeedsRemeter, compare_cache, effective_lum
-from lapse.step1 import detect_step1, run_step1
+from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
+    BROWSE_ONLY_REASON,
     DEFAULT_FPS,
     EXPORT_PHASES,
     FPS_CHOICES,
@@ -211,6 +231,31 @@ LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
 Notice = dict[str, str]
+BROWSE_ONLY_NOTICE: Notice = {
+    "title": "只能浏览",
+    "text": "这个文件夹不能写入，只能浏览。把照片拷到硬盘上再处理",
+}
+
+
+def unwritable(error: OSError) -> bool:
+    """Whether ``error`` says the folder cannot be written (PRJ-R9 item 2): a permission or
+    read-only refusal. A full disk, a file in use and any other `OSError` are not."""
+    winerror = getattr(error, "winerror", None)
+    if winerror is not None:  # on Windows several causes share errno EACCES
+        return winerror in (5, 19)  # access denied, write-protected
+    return error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+
+
+def unsaved_notice(error: OSError) -> Notice:
+    """The notice for a write that failed for a reason other than the folder being unwritable."""
+    winerror = getattr(error, "winerror", None)
+    if error.errno == errno.ENOSPC or winerror == 112:
+        why = "磁盘空间不足"
+    elif winerror in (32, 33):
+        why = "文件正被其他程序占用"
+    else:
+        why = "写入时出错"
+    return _notice("结果没有保存", f"{why}，测光结果没有存到文件夹里。排除原因后重新载入即可")
 
 
 def _notice(title: str, text: str) -> Notice:
@@ -312,6 +357,10 @@ class LoadJob:
 
 class _LoadRefused(Exception):
     """The lock is held by a live other process; the load stops before it writes."""
+
+
+class _BrowseOnly(Exception):
+    """The folder cannot be written; the load starts again without storing anything."""
 
 
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
@@ -540,24 +589,12 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
         )
         for i in order
     ]
-    exposure = camera_exposure(metas)
-    stray: set[int] = set()
-    after_gap: set[int] = set()
-    # SEQ-R7 detection has finished with step 1; before that there are no flags
-    detected = project.workflow.status(1) is Status.DONE
-    if detected and order == list(range(len(order))) and all(m.capture_time for m in metas):
-        report = detect_gaps([FrameExposure(m.capture_time, 0.0, 0.0, 0.0) for m in metas])
-        stray, after_gap = set(report.stray), {i + 1 for i in report.gaps}
     graded: dict[int, tuple[float | None, float | None]] = {}
     for row in _csv_rows(project_dir / "frames.csv") or []:
         try:
             graded[int(row["position"])] = (_float(row.get("lum")), _float(row.get("corr")))
         except (KeyError, ValueError):
             continue
-    names = [by_index[i]["file"] for i in order]
-    keys = {k.name for k in resolve_keyframes(project.keyframes, names, 0, len(names) - 1)}
-    first, last = project.clip_range or (order[0], order[-1])
-    base = TableBase([], [], [], [], [], [], [], [], [], [], [])
     whole = []
     for i in order:
         value = graded.get(i, (None, None))[0]
@@ -567,8 +604,58 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
         shown = effective_lum(project_dir, metas, whole, project.region)
     except NeedsRemeter:
         shown = [math.nan] * len(whole)
+    return _table_base(project, order, [by_index[i]["file"] for i in order], metas, graded, shown)
+
+
+def memory_table(
+    project: Project,
+    frames: Sequence[FrameMeta],
+    lum: dict[int, float],
+    grids: dict[int, np.ndarray],
+) -> TableBase:
+    """The same rows from the frames, `lum` and metering grids of a load that stored nothing
+    (no disk); `project.region` applies to the grids as `effective_lum` does."""
+    shown = [lum.get(i, math.nan) for i in range(len(frames))]
+    if project.region is not None:
+        shown = [math.nan] * len(frames)
+        for i, grid in grids.items():
+            try:
+                aligned = align_region(tuple(project.region), grid.shape[1], grid.shape[2])
+            except ValueError:
+                continue
+            if all(
+                math.isclose(a, b, abs_tol=1e-9)
+                for a, b in zip(aligned, project.region, strict=True)
+            ):
+                shown[i] = region_lum(grid, aligned)
+    return _table_base(
+        project, list(range(len(frames))), [f.path.name for f in frames], list(frames), {}, shown
+    )
+
+
+def _table_base(
+    project: Project,
+    order: list[int],
+    names: list[str],
+    metas: list[FrameMeta],
+    graded: dict[int, tuple[float | None, float | None]],
+    shown: list[float],
+) -> TableBase:
+    """The table rows of frames ``order`` (file ``names``, their ``metas``, ``shown`` brightness);
+    the one place that builds the columns, from `cache/frames.csv` or from memory."""
+    exposure = camera_exposure(metas)
+    stray: set[int] = set()
+    after_gap: set[int] = set()
+    # SEQ-R7 detection has finished with step 1; before that there are no flags
+    detected = project.workflow.status(1) is Status.DONE
+    if detected and order == list(range(len(order))) and all(m.capture_time for m in metas):
+        report = detect_gaps([FrameExposure(m.capture_time, 0.0, 0.0, 0.0) for m in metas])
+        stray, after_gap = set(report.stray), {i + 1 for i in report.gaps}
+    keys = {k.name for k in resolve_keyframes(project.keyframes, names, 0, len(names) - 1)}
+    first, last = project.clip_range or (order[0], order[-1])
+    base = TableBase([], [], [], [], [], [], [], [], [], [], [])
     for n, i in enumerate(order):
-        row, meta = by_index[i], metas[n]
+        meta = metas[n]
         corr = graded.get(i, (None, None))[1]
         lum = shown[n]
         marks = []
@@ -580,14 +667,14 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
             if lum is None or not math.isfinite(lum) or not math.isfinite(exposure[n]):
                 marks.append("补值")
         base.frames.append(i)
-        base.files.append(row["file"])
+        base.files.append(names[n])
         base.times.append(meta.capture_time)
         base.shutter.append(meta.shutter_s)
         base.aperture.append(meta.aperture)
         base.iso.append(meta.iso)
         base.lum.append(lum)
         base.corr.append(corr)
-        base.key.append(row["file"] in keys)
+        base.key.append(names[n] in keys)
         base.marks.append(marks)
         base.inside.append(first <= i <= last)
     return base
@@ -671,6 +758,8 @@ class Session:
         self._task: TaskHandle | None = None
         self._run_id = 0
         self._refusal: Notice | None = None
+        self.browse_only = False
+        self._memory: tuple[list[FrameMeta], dict[int, float], dict[int, np.ndarray]] | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
         self.export_file = Path(export_file)
@@ -743,9 +832,11 @@ class Session:
         if self.running is None or (stoppable and self.running == 1):
             return False
         name = STEP_NAMES[self.running - 1]
-        self.notice = self._refusal = _notice(
-            "没有载入", f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目"
-        )
+        if not self.browse_only:
+            self.notice = self._refusal = _notice(
+                "没有载入",
+                f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目",
+            )
         return True
 
     def _take(self, project_dir: Path, footage: Path) -> bool:
@@ -779,7 +870,11 @@ class Session:
                 "没有载入", f"{footage} 不是装有 ARW 照片的文件夹，请换一个文件夹"
             )
             return False
-        if self.project is not None and footage.resolve() == self.project.footage.resolve():
+        if (
+            self.project is not None
+            and not self.browse_only  # a browse-only folder is loaded again: the user may have
+            and footage.resolve() == self.project.footage.resolve()  # fixed its permission
+        ):
             self.notice = None
             return True
         if self._busy(stoppable=True) or self.scheduler is None:
@@ -822,16 +917,35 @@ class Session:
         return True
 
     def _load_body(self, job: LoadJob, context: TaskContext) -> None:
-        """The task of `load_folder`: step 1 over `run_step1`, the first write after its info."""
+        """The task of `load_folder`: step 1 over `run_step1`, the first write after its info.
+        A folder that cannot be written is metered in memory only (`browse_only`)."""
         project = job.project
+        seen: list[LoadedSequence] = []
+        cache_dir = job.project_dir / "cache"
+        # the folders that exist now; a failed attempt removes only the empty ones it made
+        before = {d for d in (job.project_dir, cache_dir, cache_dir / "browse") if d.exists()}
+
+        def not_writable(error: OSError) -> bool:
+            """A write failed: the notice (browse-only or unsaved), the empty folders this attempt
+            made removed; True when the session is now browse-only."""
+            notice = self._write_failed(error, unsaved_notice(error))
+            for folder in (cache_dir / "browse", cache_dir, job.project_dir):
+                if folder not in before:
+                    self._remove_empty(folder)
+            context.publish(("refused", notice))
+            return self.browse_only
 
         def on_info(loaded: LoadedSequence) -> None:
             nonlocal project
+            first = not seen
+            seen[:] = [loaded]
             context.publish(("info", loaded))
+            if self.browse_only or not first:
+                return
             refused = self._lock_notice()
             if refused is not None:
                 context.publish(("refused", refused))
-                raise _LoadRefused
+                raise _BrowseOnly if self.browse_only else _LoadRefused
             if (job.project_dir / PROJECT_FILE).is_file():
                 project = open_project(job.project_dir).project
                 context.publish(("project", copy.deepcopy(project)))
@@ -839,15 +953,20 @@ class Session:
                     diff = compare_cache(job.project_dir, [f.path for f in loaded.frames])
                     if diff.baseline and diff.changed:
                         notice = reconcile_project(project, loaded.frames, diff)
-                        save(job.project_dir, project)
+                        try:
+                            save(job.project_dir, project)
+                        except OSError as error:
+                            if not_writable(error):
+                                raise _BrowseOnly from error
+                            return
                         context.publish(("project", copy.deepcopy(project)))
                         context.publish(("notice", notice))
 
         def on_progress(progress) -> None:
             context.publish(min(100, progress.done * 100 // progress.total))
 
-        try:
-            result = run_step1(
+        def meter(store: bool) -> Step1Result:
+            return run_step1(
                 job.footage,
                 job.project_dir,
                 reader=self.reader,
@@ -855,8 +974,36 @@ class Session:
                 cancelled=context.cancelled,
                 on_info=on_info,
                 on_progress=on_progress,
+                store=store,
             )
-            if not result.cancelled:
+
+        unsaved = False  # the metering could not be stored, though the folder may be writable
+        try:
+            try:
+                try:
+                    result = meter(True)
+                except _BrowseOnly:
+                    result = meter(False)
+            except OSError as error:
+                if not hasattr(error, "metered"):  # not a write of the metering
+                    raise
+                unsaved = not not_writable(error)
+                if error.metered is None:
+                    result = meter(False)
+                else:  # the frames were decoded: keep them, no second decode
+                    gaps, stray, suggested, complete = detect_step1(seen[0].frames)
+                    result = Step1Result(
+                        seen[0],
+                        error.metered,
+                        context.cancelled(),
+                        gaps,
+                        stray,
+                        suggested,
+                        complete,
+                    )
+            if unsaved:  # step 1 stays 未完成: nothing of it is on disk; the rows are in memory
+                context.publish(("memory", self._memory_of(result)))
+            elif not result.cancelled:
                 count = len(result.loaded.frames)
                 set_clip_range(project, project.clip_range or result.suggested, count)
                 stale = [
@@ -869,7 +1016,14 @@ class Session:
                 for s in stale:  # the reconcile's marks stay until steps 4-6 run again
                     record = project.workflow.steps[s]
                     record.upstream = (*record.upstream, 1)
-                save(job.project_dir, project)
+                if not self.browse_only:
+                    try:
+                        save(job.project_dir, project)
+                    except OSError as error:
+                        not_writable(error)
+            if self.browse_only:
+                context.publish(("memory", self._memory_of(result)))
+                context.publish(("project", copy.deepcopy(project)))
         except _LoadRefused:
             pass
         except Exception as error:
@@ -877,6 +1031,10 @@ class Session:
             raise
         finally:
             context.publish(("ended", None))
+
+    @staticmethod
+    def _memory_of(result: Step1Result) -> tuple:
+        return list(result.loaded.frames), dict(result.metered.lum), dict(result.metered.grids)
 
     @staticmethod
     def _arw_count(footage: Path) -> int:
@@ -901,11 +1059,15 @@ class Session:
         """Take the project lock once (opener `ui`) before the first write into the project.
 
         Returns None when it is held by this session, else the refusal notice (a live holder, or
-        the folder could not be written); nothing has been written then.
+        the folder cannot be written and the session is browse-only); nothing has been written
+        then. No file is written to find out: the first real write failing decides (PRJ-R9).
         """
         if self._locked:
             return None
+        if self.browse_only:
+            return dict(BROWSE_ONLY_NOTICE)
         assert self.project_dir is not None
+        created = not self.project_dir.exists()
         try:
             lock.acquire(self.project_dir, "ui")
         except lock.ProjectLocked as error:
@@ -914,11 +1076,44 @@ class Session:
                 "没有写入", f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再改"
             )
         except OSError as error:
-            return _notice(
-                "没有写入", f"{self.project_dir} 不能写入：{error}。请检查文件夹的权限后再试"
+            if created:  # a folder this attempt made and could not fill is not left behind
+                self._remove_empty(self.project_dir)
+            return self._write_failed(
+                error,
+                _notice(
+                    "没有写入", f"{self.project_dir} 不能写入：{error}。请检查文件夹的权限后再试"
+                ),
             )
         self._locked = True
         return None
+
+    def _write_failed(self, error: OSError, otherwise: Notice) -> Notice:
+        """A write of this session failed. A permission or read-only refusal means the folder
+        cannot be written (PRJ-R9): the lock taken is released, the session is browse-only and the
+        notice says so. Any other `OSError` is ``otherwise`` and changes nothing else. A refusal
+        of the guard is a bug and raises."""
+        if isinstance(error, guard.FootageWriteError | guard.GuardNotInitialisedError):
+            raise error
+        if not unwritable(error):
+            return otherwise
+        if self._locked and self.project_dir is not None:
+            try:
+                lock.release(self.project_dir)
+            except OSError:
+                pass
+        self._locked = False
+        self.browse_only = True
+        self._shown = None
+        self.notice = dict(BROWSE_ONLY_NOTICE)
+        return dict(BROWSE_ONLY_NOTICE)
+
+    @staticmethod
+    def _remove_empty(folder: Path) -> None:
+        try:
+            if folder.is_dir() and not any(folder.iterdir()):
+                guard.remove_dir(folder)
+        except OSError:
+            pass
 
     def _ensure_lock(self) -> bool:
         """`_lock_notice` that also sets the notice; True when the session may write."""
@@ -940,6 +1135,7 @@ class Session:
             or project is None
             or project_dir is None
             or self.running is not None
+            or self.browse_only
             or step not in RUNNABLE_STEPS
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
         ):
@@ -1014,9 +1210,12 @@ class Session:
             self.project = partial[1]
         elif partial[0] in ("refused", "notice"):
             self.notice = partial[1]
+            self._shown = None
         elif partial[0] == "export":
             _, phase, done, total, remaining = partial
             self.export_run = {"phase": phase, "done": done, "total": total, "remaining": remaining}
+        elif partial[0] == "memory":
+            self._memory = partial[1]
         elif partial[0] == "cancelled":
             self.export_result = {"kind": "cancelled", "text": ""}
         elif partial[0] == "failed" and self.running == 7:
@@ -1050,7 +1249,11 @@ class Session:
 
     def _reread(self) -> None:
         """Read the project the run saved; the in-memory one is not the newer."""
-        if self.project_dir is not None and (self.project_dir / PROJECT_FILE).is_file():
+        if (
+            not self.browse_only
+            and self.project_dir is not None
+            and (self.project_dir / PROJECT_FILE).is_file()
+        ):
             self.project = open_project(self.project_dir).project
 
     def close(self) -> None:
@@ -1069,6 +1272,9 @@ class Session:
         self.scores = self.frame_numbers = self.rendered = None
         self.colors = self.deflick = None
         self._base = self._table = self._scope = None
+        self.browse_only, self._memory = False, None
+        if self.notice == BROWSE_ONLY_NOTICE:
+            self.notice = None
         if self.project_dir is not None and self._locked:
             lock.release(self.project_dir)
         self._locked = False
@@ -1085,8 +1291,12 @@ class Session:
         self._table = self._shown = None
         if self.project is None or self.project_dir is None:
             self._base = None
+        elif self.browse_only:  # nothing was stored: the rows come from the metering in memory
+            self._base = None if self._memory is None else memory_table(self.project, *self._memory)
         else:
             self._base = read_table(self.project_dir, self.project)
+            if self._base is None and self._memory is not None:  # the metering was not saved
+                self._base = memory_table(self.project, *self._memory)
 
     def _refresh_scores(self, keep: bool = False) -> None:
         """Compute the scores for the advice (VIS-R4), the rendered brightness of the table, and the
@@ -1099,7 +1309,7 @@ class Session:
         self.colors, self.rendered = kept_colors, kept_rendered
         self._table = None
         project, project_dir = self.project, self.project_dir
-        if project is None or project_dir is None:
+        if project is None or project_dir is None or self.browse_only:
             return
         files = None if self._base is None else list(self._base.files)
         names = rows = None
@@ -1156,7 +1366,12 @@ class Session:
     def _settle(self, ok: bool, notice: Notice | None = None) -> bool:
         if notice is not None:
             self.notice = self._rejection = notice
-        elif ok and self.notice is not None and self.notice == self._rejection:
+        elif (
+            ok
+            and not self.browse_only
+            and self.notice is not None
+            and self.notice == self._rejection
+        ):
             self.notice = None
         if self.on_change is not None:
             self.on_change()
@@ -1170,6 +1385,8 @@ class Session:
         not show."""
         if self.project is None or self.project_dir is None:
             return self._settle(False, _notice("设置没有改", "没有打开的项目，请先打开一个文件夹"))
+        if self.browse_only:
+            return False
         if self.running is not None:
             name = STEP_NAMES[self.running - 1]
             self.notice = self._refusal = _notice(
@@ -1194,7 +1411,12 @@ class Session:
         except OSError as error:
             return self._settle(
                 False,
-                _notice("设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"),
+                self._write_failed(
+                    error,
+                    _notice(
+                        "设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"
+                    ),
+                ),
             )
         self.project = copied
         if not keep_table:
@@ -1206,6 +1428,8 @@ class Session:
         name = self._cursor_file()
         if self.project is None or self.project_dir is None:
             return {"add": False, "remove": False, "reason": None}
+        if self.browse_only:
+            return {"add": False, "remove": False, "reason": BROWSE_ONLY_REASON}
         if self.running is not None:
             step = f"步骤 {self.running} {STEP_NAMES[self.running - 1]} 正在运行"
             return {"add": False, "remove": False, "reason": step}
@@ -1256,7 +1480,10 @@ class Session:
         except OSError as error:
             return self._settle(
                 False,
-                _notice("关键帧没有保存", f"无法保存关键帧：{error}。请检查项目文件夹能否写入"),
+                self._write_failed(
+                    error,
+                    _notice("关键帧没有保存", f"无法保存关键帧：{error}。请检查项目文件夹能否写入"),
+                ),
             )
         self.project = copied
         self._reload_table()
@@ -1452,7 +1679,7 @@ class Session:
         }
         lut = lut_path(project_dir / "deflicker", self.frame)
         available = {
-            "browse": files["browse"].is_file(),
+            "browse": not self.browse_only and files["browse"].is_file(),
             "visual": workflow.status(5) is Status.DONE and files["visual"].is_file(),
             "deflick": workflow.status(6) is Status.DONE
             and files["visual"].is_file()
@@ -1461,7 +1688,7 @@ class Session:
         image, size = None, None
         quick = None
         if (
-            not available["browse"]
+            not available["browse"]  # browse-only: never a browse file, always the quick preview
             and self.source == "browse"
             and loaded is not None
             and self.frame < len(loaded.frames)
@@ -1511,6 +1738,7 @@ class Session:
             lightcraft_version=EXPECTED_VERSION if lightcraft.configured else None,
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
+            browse_only=self.browse_only,
             rev=self._rev,
             export_dir=self._export_dir(),
             export_portrait=self._export_portrait(),

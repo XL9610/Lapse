@@ -70,6 +70,7 @@ def test_complete_state_for_several_situations():
         "caption": "88 帧 · 剪辑 0003–0090",
         "frame": 0,
         "keyframe_frames": [],
+        "browse_only": False,
     }
 
 
@@ -1234,3 +1235,21 @@ def test_a_key_change_sends_the_complete_state_and_a_frame_move_a_patch(tmp_path
     moved = session.state(CONFIGURED)
     assert moved["project"]["rev"] == new["project"]["rev"]
     assert "patch" in json.loads(state_payload(new, moved))
+
+
+def test_browse_only_state_of_the_steps_keys_and_sources():
+    done = project()
+    done.workflow.complete(1)
+    state = build_state(done, CONFIGURED, name="p", frame_count=3, browse_only=True)
+    reason = "这个文件夹不能写入，只能浏览"
+    assert state["project"]["browse_only"] is True
+    assert states(state) == ["已完成"] + ["还不能做"] * 6
+    assert all(reason in s["tip"] and s["tip_alert"] and s["dim"] for s in state["steps"][1:])
+    assert not any(s["execute"]["enabled"] for s in state["steps"][1:])
+    browse = state["project"]["sources"][0]
+    assert (browse["name"], browse["state"]) == ("快速预览", "正常")
+    assert state["status_line"] == "只能浏览 · 结果不会保存"
+    state_json(state)
+    plain = build_state(done, CONFIGURED, name="p", frame_count=3)
+    assert plain["project"]["browse_only"] is False
+    assert states(plain)[0] == "已完成" and "还不能做" not in states(plain)
