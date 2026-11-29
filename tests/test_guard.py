@@ -29,6 +29,7 @@ from lapse.guard import (
     move,
     remove_dir,
     remove_link,
+    remove_tree,
     replace,
     run,
     save_image,
@@ -200,6 +201,7 @@ def _every_operation(project):
         lambda: delete(project / "a.bin"),
         lambda: remove_dir(project / "sub"),
         lambda: remove_link(project / "a.bin"),
+        lambda: remove_tree(project / "sub", project),
         lambda: make_dir(project / "new" / "deeper", parents=True),
         lambda: move(project / "a.bin", project / "moved.bin"),
         lambda: replace(project / "a.bin", project / "replaced.bin"),
@@ -1296,3 +1298,135 @@ def test_lapse_run_refuses_output_and_cwd_outside_it(lapse, stand_in, no_launch)
         run(_stand_in_args(stand_in, lapse / "o"), outputs=[lapse / "o"], cwd=footage)
     assert not stand_in[1].exists()
     assert not output.exists()
+
+
+# remove_tree
+
+
+def _tree(project):
+    tree = project / "tmp"
+    (tree / "a" / "b").mkdir(parents=True)
+    (tree / "f.bin").write_bytes(b"f")
+    (tree / "a" / "b" / "g.bin").write_bytes(b"g")
+    return tree
+
+
+def test_remove_tree_removes_nested_tree(ready):
+    footage, project = ready
+    tree = _tree(project)
+    remove_tree(tree, project)
+    assert not tree.exists()
+    assert (project / "a.bin").read_bytes() == b"a"
+    assert (footage / "DSC0001.ARW").read_bytes() == b"raw"
+
+
+def test_remove_tree_removes_a_link_inside_without_entering_it(ready, tmp_path):
+    _, project = ready
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.bin").write_bytes(b"k")
+    tree = _tree(project)
+    _link_dir(outside, tree / "a" / "link")
+    remove_tree(tree, project)
+    assert not tree.exists()
+    assert _snapshot(outside) == {"keep.bin": b"k"}
+
+
+def test_remove_tree_refuses_a_link_as_target(ready, tmp_path):
+    _, project = ready
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.bin").write_bytes(b"k")
+    _link_dir(outside, project / "link")
+    before = _snapshot(tmp_path)
+    with pytest.raises(PermissionError):
+        remove_tree(project / "link", project)
+    assert _snapshot(tmp_path) == before
+
+
+def test_remove_tree_refuses_a_link_inside_pointing_into_footage_and_removes_nothing(ready):
+    footage, project = ready
+    tree = _tree(project)
+    _link_dir(footage, tree / "a" / "link")
+    before = _snapshot(project.parent)
+    with pytest.raises(FootageWriteError):
+        remove_tree(tree, project)
+    assert _snapshot(project.parent) == before
+
+
+def test_remove_tree_refuses_footage_and_what_holds_it(ready):
+    footage, project = ready
+    holder = footage.parent
+    before = _snapshot(holder.parent)
+    for target, inside in (
+        (footage, holder),
+        (footage / "empty", footage),
+        (holder, holder.parent),
+    ):
+        with pytest.raises(PermissionError):
+            remove_tree(target, inside)
+    assert _snapshot(holder.parent) == before
+
+
+def test_remove_tree_refuses_a_target_not_strictly_inside(ready, tmp_path):
+    _, project = ready
+    tree = _tree(project)
+    other = tmp_path / "other"
+    other.mkdir()
+    before = _snapshot(tmp_path)
+    for target, inside in ((project, project), (tree, other), (other, project), (tree, tree)):
+        with pytest.raises(PermissionError):
+            remove_tree(target, inside)
+    with pytest.raises(PermissionError):
+        remove_tree(tree / ".." / "..", project)
+    assert _snapshot(tmp_path) == before
+
+
+def test_remove_tree_refuses_project_data_roots_and_home(ready, tmp_path, monkeypatch):
+    footage, project = ready
+    data = footage / ".lapse"
+    data.mkdir()
+    (data / "x.bin").write_bytes(b"x")
+    (project / "sub").mkdir()
+    (project / "sub" / "project.json").write_text("{}")
+    home = project / "home"
+    (home / "inner").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    before = _snapshot(tmp_path)
+    for target, inside in (
+        (data, footage),
+        (project / "sub", project),
+        (home, project),
+        (Path(tmp_path.anchor), Path(tmp_path.anchor)),
+    ):
+        with pytest.raises(PermissionError):
+            remove_tree(target, inside)
+    assert _snapshot(tmp_path) == before
+
+
+def test_remove_tree_allows_a_tree_in_data_folder(ready):
+    footage, _ = ready
+    data = footage / ".lapse"
+    tree = data / "lightcraft-base-tmp"
+    (tree / "d").mkdir(parents=True)
+    (tree / "d" / "x.bin").write_bytes(b"x")
+    remove_tree(tree, data)
+    assert data.is_dir() and not tree.exists()
+
+
+def test_remove_tree_refused_before_init(dirs):
+    _, project = dirs
+    tree = _tree(project)
+    with pytest.raises(GuardNotInitialisedError):
+        remove_tree(tree, project)
+    assert tree.is_dir()
+
+
+def test_remove_tree_is_not_shutil_rmtree():
+    assert (
+        "rmtree"
+        not in (ROOT / "lapse" / "guard.py")
+        .read_text(encoding="utf-8")
+        .split("def remove_tree")[1]
+        .split("def make_dir")[0]
+    )
