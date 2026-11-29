@@ -2301,6 +2301,8 @@ def export_window(tmp_path, monkeypatch, size=(1600, 1000)):
     from lapse import ui_session
 
     monkeypatch.setattr(ui_session, "_ffmpeg_found", lambda: True)
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(tmp_path / "lightcraft-cli"))
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(tmp_path / "lightcraft-app"))
     app, window = real_window(tmp_path, size=size)
     window.session.project.workflow.complete(1)
     window.refresh()
@@ -2529,3 +2531,159 @@ def test_export_dialog_children_stay_inside_the_plate_with_a_long_output_path(
         assert info["dir"] == "rtl" and info["ellipsis"] == "ellipsis" and info["ends"]
         assert info["clipped"] and info["choose"] == pytest.approx(info["inner"], abs=0.5)
         window.close()
+
+
+# Exporting from the dialog (EXP-R3 to R6, issue #181): a stand-in task body in place of the real
+# sequence (tests/test_export_run.py covers that), real clicks and keys through the window.
+EXPORT_STATE = (
+    "(() => { const d = document.querySelector('[role=dialog]');"
+    " const p = d.getBoundingClientRect(); const outside = [];"
+    " d.querySelectorAll('*').forEach(e => { const r = e.getBoundingClientRect();"
+    " if (r.width > 0 && (r.left < p.left - 0.5 || r.right > p.right + 0.5"
+    " || r.top < p.top - 0.5 || r.bottom > p.bottom + 0.5))"
+    " outside.push(e.outerHTML.slice(0, 80)); });"
+    " const c = d.querySelector('[data-condition]');"
+    " const t = c.querySelector('[data-condition-text]');"
+    " const off = (sel) => Array.from(d.querySelectorAll(sel)).map(e =>"
+    " e.getAttribute('aria-disabled') === 'true' && e.classList.contains('off'));"
+    " const crf = d.querySelector('input[type=range]');"
+    " const bar = c.querySelector('[data-bar] span');"
+    " const cancel = d.querySelector('[data-cancel]');"
+    " const primary = d.querySelector('[data-primary]');"
+    " return { outside, title: c.querySelector('.title').textContent, text: t.textContent,"
+    " tone: c.dataset.tone, bar: bar === null ? null : bar.style.width,"
+    " options: off('[data-option]'), choose: off('[data-choose]'),"
+    " deflicker: off('[data-deflicker]'), slider: crf.disabled,"
+    " cancel: cancel.textContent, cancelOff: cancel.classList.contains('off'),"
+    " primary: primary.textContent, primaryOff: primary.getAttribute('aria-disabled'),"
+    " rtl: getComputedStyle(t).direction, clipped: t.scrollWidth > t.clientWidth,"
+    " ringed: d.querySelector(':focus-visible') !== null,"
+    " plate: {l: p.left, r: p.right, t: p.top, w: p.width, scale: p.width / 600} }; })()"
+)
+
+
+class ExportTask:
+    """The stand-in body of the export task: a tick, then it waits to be released or cancelled."""
+
+    def __init__(self):
+        import threading
+
+        self.release = threading.Event()
+        self.started = threading.Event()
+        self.fail: str | None = None
+
+    def __call__(self, job, context):
+        from lapse.headless import RunCancelledError
+
+        context.publish(("export", "render", 4, 12, None))
+        self.started.set()
+        while not self.release.is_set():
+            if context.cancelled():
+                raise RunCancelledError(job.step, "导出")
+            time.sleep(0.01)
+        if self.fail:
+            raise RuntimeError(self.fail)
+
+
+def exporting_window(tmp_path, monkeypatch, size):
+    """The export dialog open over a project whose steps are fresh; the output path is long."""
+    from lapse.project import save
+
+    app, window = export_window(tmp_path, monkeypatch, size)
+    session = window.session
+    for step in (2, 3, 4, 5):
+        session.project.workflow.complete(step)
+    save(session.project_dir, session.project)
+    task = ExportTask()
+    session.work = task
+    path = tmp_path / "out" / ("a" * 200 + "film.mp4")
+    assert session.set_export_output(str(path))
+    window.refresh()
+    open_export(app, window)
+    return app, window, task, path
+
+
+def export_state(app, window) -> dict:
+    return js_json(app, window, EXPORT_STATE)
+
+
+@pytest.mark.parametrize("size", [(1600, 1000), (1440, 900)])
+def test_export_runs_from_the_dialog_and_every_state_stays_inside_the_plate(
+    tmp_path, monkeypatch, size
+):
+    from PySide6.QtCore import Qt
+
+    app, window, task, path = exporting_window(tmp_path, monkeypatch, size)
+    assert export_state(app, window)["primary"] == "导出"
+    click_on(app, window, "[data-primary]")
+    assert task.started.wait(5)
+    wait(app, 0.5)
+    shown = export_state(app, window)
+    assert window.session.running == 7 and shown["outside"] == []
+    assert shown["title"] == "渲染中间帧" and shown["text"] == "4 / 12 · 正在估算"
+    assert shown["bar"] == "33%" and shown["primary"] == "导出中" and shown["primaryOff"] == "true"
+    assert shown["cancel"] == "取消导出" and not shown["cancelOff"] and not shown["ringed"]
+    assert all(shown["options"]) and shown["choose"] == [True] and shown["deflicker"] == [True]
+    assert shown["slider"] is True
+    plate = shown["plate"]
+    assert plate["w"] == pytest.approx(600 * plate["scale"], abs=0.5)
+    before = window.session.project.export.size
+    click_on(app, window, '[data-option=size][data-value="4K"]')
+    click_on(app, window, "[data-choose]")
+    assert window.session.project.export.size == before
+    key(window, Qt.Key.Key_Escape)
+    wait(app, 0.4)
+    click_on(app, window, '[data-step="5"]')  # the scrim, outside the plate
+    assert window.session.export_open and dialog_info(app, window)["dialog"]
+    task.release.set()
+    wait(app, 0.8)
+    shown = export_state(app, window)
+    assert shown["title"] == "导出完成" and shown["tone"] == "ok" and shown["outside"] == []
+    assert shown["text"].endswith("film.mp4\u200e") and shown["rtl"] == "rtl" and shown["clipped"]
+    assert shown["cancel"] == "关闭" and not any(shown["options"]) and not shown["ringed"]
+    assert shown["slider"] is False
+    key(window, Qt.Key.Key_Escape)
+    wait(app, 0.4)
+    assert not dialog_info(app, window)["dialog"] and not window.session.export_open
+    window.close()
+
+
+@pytest.mark.parametrize("size", [(1600, 1000), (1440, 900)])
+def test_export_cancel_and_failure_states_stay_inside_the_plate(tmp_path, monkeypatch, size):
+    app, window, task, path = exporting_window(tmp_path, monkeypatch, size)
+    click_on(app, window, "[data-primary]")
+    assert task.started.wait(5)
+    wait(app, 0.4)
+    click_on(app, window, "[data-cancel]")  # 取消导出
+    wait(app, 0.8)
+    shown = export_state(app, window)
+    assert shown["title"] == "已取消导出" and shown["tone"] == "amber" and shown["outside"] == []
+    assert shown["text"] == "没有生成文件。已渲染的中间帧保留，下次导出不用重新渲染。"
+    assert shown["cancel"] == "关闭" and not shown["ringed"] and not any(shown["options"])
+    assert window.session.export_open
+    click_on(app, window, "[data-cancel]")  # 关闭
+    assert not dialog_info(app, window)["dialog"]
+    open_export(app, window)
+    task.fail = "编码失败，没有生成视频"
+    task.started.clear()
+    click_on(app, window, "[data-primary]")
+    assert task.started.wait(5)
+    task.release.set()
+    wait(app, 0.8)
+    shown = export_state(app, window)
+    assert shown["title"] == "导出没有完成" and shown["text"] == "编码失败，没有生成视频"
+    assert shown["tone"] == "amber" and shown["outside"] == [] and not shown["ringed"]
+    assert shown["cancel"] == "关闭" and not any(shown["options"])
+    window.close()
+
+
+def test_export_settings_work_again_after_a_result(tmp_path, monkeypatch):
+    app, window, task, path = exporting_window(tmp_path, monkeypatch, (1600, 1000))
+    task.release.set()
+    click_on(app, window, "[data-primary]")
+    wait(app, 0.8)
+    assert export_state(app, window)["title"] == "导出完成"
+    click_on(app, window, '[data-option=size][data-value="4K"]')
+    assert window.session.project.export.size == (3840, 2160)
+    assert dialog_info(app, window)["dialog"] and export_state(app, window)["title"] != "导出完成"
+    window.close()
