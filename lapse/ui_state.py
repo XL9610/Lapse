@@ -647,7 +647,14 @@ def _display(
             text = scan
         tone = "muted"
     shown = [] if state in ("运行中", "未配置") or blocker is not None else parameters
-    return {"title": title, "text": text, "tone": tone, "bar": bar, "parameters": shown}
+    return {
+        "title": title,
+        "text": text,
+        "tone": tone,
+        "bar": bar,
+        "parameters": shown,
+        "choice": None,
+    }
 
 
 def _execute(
@@ -701,6 +708,71 @@ def _execute(
         "tip": tip,
         "tip_alert": _needs_action(state, advice, blocker, no_project),
     }
+
+
+def _range_keys(
+    entry: dict[str, Any],
+    project: Project,
+    suggested: tuple[int, int] | None,
+    frame_count: int | None,
+    running: Collection[int],
+    browse_only: bool,
+) -> None:
+    """UI-R20 item 6 (SEQ-R11): step 1 done with a suggested range that is not all frames turns
+    its execute key into the range choice, and its display gets the key 保留全部 while the choice
+    is pending. Edits ``entry`` (step 1) in place; with no choice to make it stays 已完成."""
+    if suggested is None or not frame_count:
+        return
+    everything = (0, frame_count - 1)
+    if suggested == everything:
+        return
+
+    def span(frames: tuple[int, int]) -> str:
+        return f"{frames[0]:04d}–{frames[1]:04d}"
+
+    def sub(frames: tuple[int, int]) -> str:
+        return f"{span(frames)} · {frames[1] - frames[0] + 1} 帧"
+
+    current = project.clip_range
+    pending = not project.range_chosen
+    if pending:
+        label, target, action = "采用建议范围", suggested, "adopt_range"
+    elif current == suggested:
+        label, target, action = "改为保留全部", everything, "keep_all"
+    else:
+        label, target, action = "改回建议范围", suggested, "adopt_range"
+    reason = None
+    if browse_only:
+        reason = BROWSE_ONLY_REASON
+    elif running:
+        step = next(iter(running))
+        reason = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
+
+    def tip(label: str, target: tuple[int, int], about: str) -> str:
+        if reason is not None:
+            state = reason
+        else:
+            verb = "保持" if current == target else "改为"
+            state = f"{label} · 剪辑范围{verb} {span(target)}（{target[1] - target[0] + 1} 帧）"
+        return f"{about}\n{state}"
+
+    entry["execute"] = {
+        "label": label,
+        "sub": sub(target),
+        "enabled": reason is None,
+        "style": "orange" if pending else "plain",
+        "action": action,
+        "tip": tip(label, target, "执行键：做选中步骤现在能做的那一个动作"),
+        "tip_alert": pending,
+    }
+    if pending:
+        entry["display"]["choice"] = {
+            "label": "保留全部",
+            "enabled": reason is None,
+            "action": "keep_all",
+            "tip": tip("保留全部", everything, "保留全部：不用建议范围，剪辑范围用全部帧"),
+            "tip_alert": False,
+        }
 
 
 def _status_line(steps: Sequence[Mapping[str, Any]]) -> str:
@@ -1450,6 +1522,7 @@ def build_state(
     export_task: Mapping[str, Any] | None = None,
     export_result: Mapping[str, Any] | None = None,
     export_clean: Mapping[str, Any] | None = None,
+    suggested: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1478,6 +1551,8 @@ def build_state(
     running export (`phase`, `done`, `total`, `remaining`, `stopping`) and `export_result` how the
     last one ended (`kind`, `text`), see `build_export_dialog`.
     `browse_only` is `Session.browse_only` (PRJ-R9): the folder cannot be written.
+    `suggested` is the SEQ-R7 suggested clip range (`Session.suggested_range`, None when unknown):
+    with step 1 done it decides the keys of the range choice (`_range_keys`).
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -1572,6 +1647,8 @@ def build_state(
                 else {}
             )
         )
+    if project is not None and steps[0]["state"] == "已完成":
+        _range_keys(steps[0], project, suggested, frame_count, running, browse_only)
     for entry in steps[1:] if browse_only else ():
         entry["display"]["text"] = BROWSE_ONLY_REASON
         entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{BROWSE_ONLY_REASON}"

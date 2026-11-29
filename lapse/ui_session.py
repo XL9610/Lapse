@@ -215,12 +215,15 @@ from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
 from lapse.sequence_cache import (
     BROWSE_DIR,
+    CACHE_FILE,
     CacheDiff,
     NeedsRemeter,
     compare_cache,
     effective_lum,
+    file_stamp,
     grids_lum,
     name_key,
+    read_metas,
 )
 from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
@@ -337,6 +340,7 @@ def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: Cache
 
     The clip range follows its in and out photos by file name, key frames of photos that are
     gone are dropped, step 1 goes to 未完成 and the finished steps 4-6 stale. Writes nothing.
+    ``range_chosen`` is never touched, also when a lost range is replaced by the suggestion.
     """
     suggested = detect_step1(list(frames))[2]
     position = {name_key(f.path.name): i for i, f in enumerate(frames)}
@@ -837,6 +841,7 @@ class Session:
         self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
+        self._suggestion: tuple[Any, tuple[int, int] | None] | None = None
         self._counts: dict[Path, tuple[int, int]] = {}
         self._shown: tuple[tuple, MonitorInput] | None = None
 
@@ -1068,7 +1073,7 @@ class Session:
                 context.publish(("memory", self._memory_of(result)))
             elif not result.cancelled:
                 count = len(result.loaded.frames)
-                set_clip_range(project, project.clip_range or result.suggested, count)
+                set_clip_range(project, project.clip_range or (0, count - 1), count)
                 stale = [
                     s
                     for s in (4, 5, 6)
@@ -1411,7 +1416,7 @@ class Session:
         self.export_open = False
         self.export_run = self.export_result = self.export_cleaned = self.clean_error = None
         self.grade_changes = None
-        self._counts, self._shown = {}, None
+        self._counts, self._shown, self._suggestion = {}, None, None
 
     def _reload_table(self) -> None:
         """Read the table rows again; the one place a state's table reads files."""
@@ -1550,6 +1555,56 @@ class Session:
         if not keep_table:
             self._table = None
         return self._settle(True)
+
+    def suggested_range(self) -> tuple[int, int] | None:
+        """The SEQ-R7 suggested clip range of the open folder once step 1 is done, else None.
+        Detected in memory from the loaded photos, or from the shooting info in `frames.csv`
+        (a restored folder); kept until either changes and dropped with the folder."""
+        project, project_dir = self.project, self.project_dir
+        if project is None or project_dir is None or project.workflow.status(1) is not Status.DONE:
+            return None
+        loaded = self.loaded
+        if loaded is not None:
+            key = id(loaded)
+        else:
+            stamp = file_stamp(project_dir / CACHE_FILE)
+            key = (project_dir, stamp)
+        if self._suggestion is None or self._suggestion[0] != key:
+            frames = list(loaded.frames) if loaded is not None else read_metas(project_dir)
+            self._suggestion = (key, detect_step1(frames)[2] if frames else None)
+        return self._suggestion[1]
+
+    def _range_choice(self, adopt: bool) -> bool:
+        """SEQ-R11: settle the clip range on the suggestion (``adopt``) or on all frames; False
+        when there is no choice to make, nothing was written or a task is running."""
+        suggested, count = self.suggested_range(), self._frame_count()
+        if suggested is None or not count or suggested == (0, count - 1):
+            return False
+        target = suggested if adopt else (0, count - 1)
+
+        def apply(copied: Project) -> bool:
+            if copied.clip_range == target and copied.range_chosen:
+                return False
+            set_clip_range(copied, target, count)
+            copied.range_chosen = True
+            return True
+
+        return self._set(
+            "剪辑范围",
+            "采用建议范围或保留全部",
+            True,
+            apply,
+            Change.CLIP_RANGE,
+            lambda p: p.clip_range,
+        )
+
+    def adopt_suggested_range(self) -> bool:
+        """采用建议范围: the clip range becomes the suggested one and counts as chosen."""
+        return self._range_choice(True)
+
+    def keep_all_frames(self) -> bool:
+        """保留全部: the clip range is all frames and counts as chosen."""
+        return self._range_choice(False)
 
     def key_state(self) -> dict[str, Any]:
         """Whether the keys 加关键帧 and 移除 can be pressed on the cursor frame, and why not."""
@@ -1875,6 +1930,7 @@ class Session:
             export_task=self._export_task(),
             export_result=self.export_result,
             export_clean=self._export_clean(),
+            suggested=self.suggested_range(),
         )
 
     def _export_task(self) -> dict[str, Any] | None:

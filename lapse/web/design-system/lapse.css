@@ -923,6 +923,11 @@ body {
   font-weight: 600;
 }
 
+.adjust.choice {
+  width: 92px;
+  font-size: 12px;
+}
+
 /* frame, transport, source */
 .frame {
   flex: 1;

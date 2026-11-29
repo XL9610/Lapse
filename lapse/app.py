@@ -159,6 +159,14 @@ class Bridge(QObject):
         QTimer.singleShot(0, self._window, self._window.remove_key)
 
     @Slot()
+    def adopt_suggested_range(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.adopt_suggested_range)
+
+    @Slot()
+    def keep_all_frames(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.keep_all_frames)
+
+    @Slot()
     def toggle_play(self) -> None:
         QTimer.singleShot(0, self._window, self._window.toggle_play)
 
@@ -316,6 +324,14 @@ class MainWindow(QMainWindow):
 
     def remove_key(self) -> None:
         self.session.remove_key()
+        self.refresh()
+
+    def adopt_suggested_range(self) -> None:
+        self.session.adopt_suggested_range()
+        self.refresh()
+
+    def keep_all_frames(self) -> None:
+        self.session.keep_all_frames()
         self.refresh()
 
     def toggle_play(self) -> None:
