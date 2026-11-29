@@ -242,3 +242,27 @@ def test_remeter_reports_each_decoded_frame_and_estimates_from_them(proj):
     assert all(e.remaining_s is None for e in events[:9])
     assert all(e.remaining_s is not None for e in events[9:])
     assert (project_dir / GRID_FILE).is_file()
+
+
+def run_step_1(proj, progress):
+    from lapse.headless import RunOptions, run_headless
+
+    footage, project_dir = proj
+    options = RunOptions(footage, project_dir, project_dir / "x.mp4", from_step=1, to_step=1)
+    return run_headless(
+        options, reader=reader, decoder=Stub(), out=lambda line: None, progress=progress
+    )
+
+
+def test_run_headless_gives_step_1_progress_to_a_callback_with_a_fourth_argument(proj):
+    make_footage(proj[0], 4)
+    got = []
+    run_step_1(proj, lambda step, done, total, remaining=None: got.append((step, done, total)))
+    assert got == [(1, n, 4) for n in (1, 2, 3, 4)]
+
+
+def test_run_headless_keeps_a_three_argument_callback_working(proj):
+    make_footage(proj[0], 4)
+    got = []
+    run_step_1(proj, lambda step, done, total: got.append((step, done, total)))
+    assert got == []  # step 1 does not render: only steps 4 to 6 call it

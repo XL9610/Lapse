@@ -1909,9 +1909,11 @@ def test_a_long_folder_name_is_cut_at_its_left_and_keeps_its_right_end():
     window.close()
 
 
+@pytest.mark.parametrize("step", [1, 5])
 def test_progress_ticks_and_played_frames_patch_the_page_and_end_equal_to_a_full_push(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, step
 ):
+    """Step 1 ticks arrive as `Session.metering` (done of total); step 5 still as a percent."""
     import lapse.app as app_module
 
     app, window = real_window(tmp_path, count=200)
@@ -1934,17 +1936,28 @@ def test_progress_ticks_and_played_frames_patch_the_page_and_end_equal_to_a_full
         ".filter(e => e.__kept).length,"
         " bar: (document.querySelector('[data-display] .figure') || {}).textContent }))()"
     )
-    window.session.running, window.session.percent = 1, 10
+
+    def tick(value):
+        if step == 1:
+            window.session.metering = (value, 200, None)
+        else:
+            window.session.percent = value
+
+    window.session.running = step
+    tick(20 if step == 1 else 10)
     window.refresh()
+    if step != 1:
+        click_on(app, window, f'[data-step="{step}"]')
     wait(app, 0.4)
     assert evaluate(app, window, mark) > 10
-    for percent in (11, 12, 40):
-        window.session.percent = percent
+    for value in (22, 24, 80) if step == 1 else (11, 12, 40):
+        tick(value)
         window.refresh()
         wait(app, 0.15)
         assert sent[-1].startswith('{"patch"') and len(sent[-1].encode()) < 3000
     got = js_json(app, window, kept)
-    assert got["kept"] == got["all"] and got["bar"] and "40" in got["bar"]
+    assert got["kept"] == got["all"] and got["bar"]
+    assert got["bar"].startswith("80 / 200") if step == 1 else "40" in got["bar"]
     for frame in (3, 4, 5, 6):
         window.session.set_frame(frame)
         wait(app, 0.15)
@@ -1959,7 +1972,7 @@ def test_progress_ticks_and_played_frames_patch_the_page_and_end_equal_to_a_full
     after = evaluate(app, window, snapshot)
     assert before == after
     # the task ends: the state drops its running step and a full push corrects it
-    window.session.running = window.session.percent = None
+    window.session.running = window.session.percent = window.session.metering = None
     window.refresh()
     wait(app, 0.4)
     assert js_json(app, window, "document.querySelectorAll('[data-state=运行中]').length") == 0

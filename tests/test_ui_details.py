@@ -137,7 +137,7 @@ def test_a_relative_folder_gives_an_absolute_parent_with_the_separator(tmp_path,
     assert absolute == str(tmp_path / "a") + os.sep
 
 
-def big_state(frame=3, percent=None, rev=1, count=2000, running=()):
+def big_state(frame=3, percent=None, rev=1, count=2000, running=(), metering=None):
     """A project of ``count`` frames with its table and curves, as `Session` builds it."""
     p = with_steps(1, 4, 5)
     p.clip_range = (0, count - 1)
@@ -169,6 +169,7 @@ def big_state(frame=3, percent=None, rev=1, count=2000, running=()):
         table=table,
         scope=scope,
         progress=progress,
+        metering=metering,
         monitor=MonitorInput(image=f"file:///proj/cache/browse/DSC{frame:05d}.jpg"),
         rev=rev,
     )
@@ -180,6 +181,9 @@ def test_a_progress_tick_and_a_played_frame_send_a_small_patch_of_a_big_state():
     first = big_state(percent=10, running={1})
     assert state_payload(None, first) == state_json(first)
     tick = state_payload(first, big_state(percent=11, running={1}))
+    assert tick.startswith('{"patch"') and len(tick.encode()) <= 2048
+    metered = big_state(percent=10, running={1}, metering=(200, 2000, 95.0))
+    tick = state_payload(metered, big_state(percent=11, running={1}, metering=(201, 2000, 94.0)))
     assert tick.startswith('{"patch"') and len(tick.encode()) <= 2048
     played = state_payload(big_state(frame=3), big_state(frame=4))
     assert played.startswith('{"patch"') and len(played.encode()) <= 5120
@@ -274,3 +278,66 @@ def test_viewport_check_skips_only_when_the_screen_cannot_hold_the_window():
     with pytest.raises(AssertionError):
         check_viewport((1600, 999), (1600, 1000), (1600, 1000))  # exactly enough room
     assert check_viewport((1600, 950), (1600, 1000), (1600, 999)) is not None
+
+
+@pytest.mark.parametrize(
+    ("remaining", "text"),
+    [
+        (None, "正在估算"),
+        (0.2, "约 1 秒"),
+        (4, "约 4 秒"),
+        (90, "约 2 分钟"),
+        (7200, "约 2 小时"),
+        (3600, "约 1 小时"),
+        (7800, "约 2 小时 10 分钟"),
+    ],
+)
+def test_step_1_figure_has_the_count_and_the_remaining_time(remaining, text):
+    state = big_state(running={1}, count=285, metering=(87, 285, remaining))
+    steps, project = state["steps"], state["project"]
+    assert steps[0]["small"] == "87 / 285"
+    assert steps[0]["display"]["text"] == "测光和生成浏览图"
+    assert steps[0]["display"]["bar"] == {"percent": 30, "text": f"87 / 285 · {text}"}
+    assert state["status_line"] == "正在测光和生成浏览图 · 87 / 285"
+    assert project["meter_label"] == "已测光 87 / 285"
+    assert project["caption"] == "285 张 · 正在读取"
+    assert (
+        steps[0]["execute"]["tip"].split("\n")[1].endswith("已测的 87 帧会保留，再次运行从这里继续")
+    )
+
+
+def test_step_1_running_without_a_report_reads_zero_of_the_photo_count():
+    state = big_state(running={1}, count=5)
+    assert state["steps"][0]["small"] == "0 / 5"
+    assert state["steps"][0]["display"]["bar"]["text"] == "0 / 5 · 正在估算"
+    assert state["steps"][0]["execute"]["tip"].endswith("已测的会保留，再次运行从这里继续")
+
+
+def test_step_1_running_without_a_photo_count_keeps_the_plain_texts():
+    state = build_state(with_steps(), CONFIGURED, {1}, frame_count=None)
+    assert state["steps"][0]["small"] == "运行中"
+    assert state["steps"][0]["display"]["text"] == "运行中"
+    assert state["project"]["meter_label"] == ""
+    assert state["project"]["caption"] == "正在读取"
+
+
+def test_a_stopped_step_1_offers_to_continue_from_the_measured_frames():
+    state = build_state(with_steps(), CONFIGURED, (), frame_count=285, cancelled={1: (87, 285)})
+    step = state["steps"][0]
+    assert step["state"] == "未完成" and step["small"] == "未完成 87 / 285"
+    assert step["display"]["text"] == "已完成 87 / 285 帧，再次运行会从这里继续"
+    assert step["display"]["tone"] == "amber"
+    assert step["execute"]["label"] == "运行步骤 1" and step["execute"]["style"] == "orange"
+    assert step["execute"]["action"] == "run"
+    assert state["project"]["meter_label"] == ""
+    stopped_early = build_state(with_steps(), CONFIGURED, (), frame_count=285, cancelled={1: None})
+    assert "上次没有跑完" in stopped_early["steps"][0]["display"]["text"]
+
+
+def test_the_page_reads_the_new_project_keys_only_under_a_guard():
+    """Standby has `project: null`: a bare `project.meter_label` read blanks the window."""
+    source = (Path(__file__).parent.parent / "lapse" / "web" / "app.js").read_text("utf-8")
+    reads = [line for line in source.splitlines() if "project.meter_label" in line]
+    assert reads
+    for line in reads:
+        assert "project === null" in line or "project !== null" in line, line
