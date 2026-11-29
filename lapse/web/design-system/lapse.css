@@ -58,6 +58,29 @@ body {
   overflow: hidden;
 }
 
+* {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input[type="text"],
+input[type="search"],
+input[type="number"],
+input[type="email"],
+input[type="url"],
+input[type="tel"],
+input[type="password"],
+input:not([type]),
+textarea,
+[contenteditable] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+img {
+  -webkit-user-drag: none;
+}
+
 .viewport {
   position: relative;
   overflow: hidden;

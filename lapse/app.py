@@ -259,6 +259,7 @@ class MainWindow(QMainWindow):
         self._page.setWebChannel(self._channel)
         self.view = QWebEngineView(self)
         self.view.setPage(self._page)
+        self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.setCentralWidget(self.view)
         # returns the chosen output path or "" (a test replaces it, no native dialog opens)
         self.export_chooser: Callable[[str], str] = lambda start: _choose_save_file(self, start)
