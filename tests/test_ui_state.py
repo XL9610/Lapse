@@ -58,8 +58,8 @@ def test_complete_state_for_several_situations():
     assert info.pop("table")["rows"] == 0
     assert info.pop("scope")["raw"] == []
     assert [x["id"] for x in info.pop("sources")] == ["browse", "visual", "deflick"]
-    assert {"monitor", "readout", "play", "rev", "keys"} <= info.keys()
-    for part in ("monitor", "readout", "play", "rev", "keys"):
+    assert {"monitor", "readout", "play", "rev", "keys", "export_output"} <= info.keys()
+    for part in ("monitor", "readout", "play", "rev", "keys", "export_output"):
         info.pop(part)
     assert info == {
         "name": "p",
