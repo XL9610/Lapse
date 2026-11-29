@@ -13,14 +13,24 @@ so gaps in the source numbering don't matter. ffmpeg writes a temporary file nex
 which is renamed onto the target only when ffmpeg succeeded and nobody cancelled. Every exit path
 removes the staged frames, the staging folder and the temporary file. Every filesystem change and
 the ffmpeg start go through `lapse.guard`.
+
+The output path (EXP-R2): `default_file_name` and `default_output_dir` give the default, the last
+used folder is stored per user in `~/.lapse/export.json` (`load_last_dir`, `save_last_dir`, the
+latter only through `lapse.guard`), and `check_output` refuses a path inside the photo folder. The
+space check (EXP-R3): `estimate_render_bytes` guesses the size of the intermediate frames and
+`check_render_space` raises `InsufficientSpaceError` naming the drive, how much is needed and how
+much is missing.
 """
 
 import functools
+import json
+import math
 import os
 import secrets
 import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -35,10 +45,18 @@ from lapse.guard import (
     run,
     save_image,
     write_bytes,
+    write_text,
 )
+from lapse.guard import _within as _inside
 
 SIZES = ((1920, 1080), (3840, 2160))
 _ACCEPTED = SIZES + tuple((h, w) for w, h in SIZES)
+DEFAULT_EXPORT_FILE = Path.home() / ".lapse" / "export.json"
+# A conservative guess of a JPEG quality 95 frame's bytes per pixel (real ones are smaller).
+JPEG_Q95_BYTES_PER_PIXEL = 1.0
+GB = 1024**3
+MB = 1024**2
+OUTPUT_IN_PHOTO_FOLDER = "不能导出到照片文件夹里面，请另选一个位置"
 
 
 def output_size(first_frame: PathArg, size: tuple[int, int]) -> tuple[int, int]:
@@ -46,6 +64,114 @@ def output_size(first_frame: PathArg, size: tuple[int, int]) -> tuple[int, int]:
     with Image.open(fp=first_frame) as image:
         width, height = image.size
     return size if width >= height else (size[1], size[0])
+
+
+def default_file_name(folder_name: str, size: tuple[int, int], fps: int) -> str:
+    """`<folder name>_<short side>p<fps>.mp4`; `size` is the size the output will have."""
+    return f"{folder_name}_{min(size)}p{fps}.mp4"
+
+
+def videos_dir() -> Path:
+    """The user's Videos folder."""
+    return Path.home() / "Videos"
+
+
+def _usable(folder: Path) -> bool:
+    return folder.is_dir() and os.access(folder, os.W_OK)
+
+
+def default_output_dir(photo_folder: Path, last_used: Path | None, videos: Path) -> Path:
+    """The folder of the default output (EXP-R2): the last used one, else the photo folder's
+    parent, else `videos`. A folder inside the photo folder, a root parent, or one that is not an
+    existing writable folder is skipped."""
+    photo = Path(photo_folder).resolve()
+    if (
+        last_used is not None
+        and _usable(last_used)
+        and not _inside(Path(last_used).resolve(), photo)
+    ):
+        return Path(last_used)
+    parent = Path(photo_folder).parent
+    if parent != parent.parent and _usable(parent):
+        return parent
+    return Path(videos)
+
+
+def load_last_dir(file: Path = DEFAULT_EXPORT_FILE) -> Path | None:
+    """The last used export folder, None for a missing or corrupt file."""
+    try:
+        data = json.loads(Path(file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    last = data.get("last_dir") if isinstance(data, dict) else None
+    return Path(last) if isinstance(last, str) and last else None
+
+
+def save_last_dir(file: Path, folder: Path) -> None:
+    file = Path(file)
+    make_dir(file.parent, parents=True, exist_ok=True)
+    write_text(file, json.dumps({"last_dir": str(folder)}, ensure_ascii=False, indent=2))
+
+
+def check_output(output: PathArg, photo_folder: PathArg) -> str | None:
+    """None when `output` may be written, else the reason: its folder is in the photo folder."""
+    folder = Path(output).parent.resolve()
+    if _inside(folder, Path(photo_folder).resolve()):
+        return OUTPUT_IN_PHOTO_FOLDER
+    return None
+
+
+class InsufficientSpaceError(RuntimeError):
+    """The drive holding `render/` is too small or full; carries the drive and the byte counts."""
+
+    def __init__(self, message: str, drive: str, needed: int, missing: int):
+        super().__init__(message)
+        self.drive = drive
+        self.needed = needed
+        self.missing = missing
+
+
+def estimate_render_bytes(frame_count: int, size: tuple[int, int]) -> int:
+    """The bytes of `frame_count` intermediate frames of pixel size `size` (an estimate)."""
+    return math.ceil(frame_count * size[0] * size[1] * JPEG_Q95_BYTES_PER_PIXEL)
+
+
+def drive_label(path: PathArg) -> str:
+    """`F: 盘` for a path with a Windows drive, else its mount point (or top folder) and ` 盘`."""
+    path = Path(path).absolute()
+    if path.drive:
+        return f"{path.drive} 盘"
+    top = path
+    while not top.is_mount() and top != top.parent:
+        top = top.parent
+    return f"{top} 盘"
+
+
+def _size_text(count: int) -> str:
+    if count < GB:
+        return f"{max(math.ceil(count / MB), 1)} MB"
+    return f"{math.ceil(count / GB)} GB"
+
+
+def check_render_space(
+    project_dir: PathArg,
+    needed: int,
+    *,
+    disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
+) -> None:
+    """Raise `InsufficientSpaceError` when the drive holding `<project_dir>/render` has less than
+    `needed` bytes free."""
+    free = disk_usage(project_dir).free
+    if free >= needed:
+        return
+    drive = drive_label(project_dir)
+    missing = needed - free
+    raise InsufficientSpaceError(
+        f"{drive}空间不够：中间帧大约需要 {_size_text(needed)}，还差 {_size_text(missing)}",
+        drive,
+        needed,
+        missing,
+    )
 
 
 class FfmpegNotFoundError(RuntimeError):

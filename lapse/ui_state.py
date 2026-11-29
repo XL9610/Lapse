@@ -118,11 +118,13 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow, export_check
+from lapse.export import check_output, default_file_name
 from lapse.lightcraft import LightCraftConfig
 
 STEP_NAMES = (
@@ -992,6 +994,28 @@ def build_readout(
     }
 
 
+def build_export_output(
+    project: Project, export_dir: Path | None, portrait: bool
+) -> dict[str, Any]:
+    """EXP-R2: the output path (the stored one or the default), whether it is the default, and
+    the reason it may not be used (None when it may)."""
+    settings = project.export
+    path = settings.output
+    if path is None:
+        size = settings.size[::-1] if portrait else settings.size
+        folder = (
+            os.path.dirname(os.path.abspath(project.footage)) if export_dir is None else export_dir
+        )
+        path = os.path.join(folder, default_file_name(project.footage.name, size, settings.fps))
+    reason = check_output(path, project.footage)
+    return {
+        "path": str(path),
+        "default": settings.output is None,
+        "reason": reason,
+        "allowed": reason is None,
+    }
+
+
 def build_state(
     project: Project | None,
     lightcraft: LightCraftConfig,
@@ -1013,6 +1037,8 @@ def build_state(
     ffmpeg: bool = False,
     monitor: MonitorInput | None = None,
     rev: int = 0,
+    export_dir: Path | None = None,
+    export_portrait: bool = False,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1128,6 +1154,7 @@ def build_state(
             "name": name,
             "parent": os.path.dirname(os.path.abspath(project.footage)).rstrip(os.sep) + os.sep,
             "footage": str(project.footage),
+            "export_output": build_export_output(project, export_dir, export_portrait),
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
             "caption": caption(frame_count, project.clip_range),

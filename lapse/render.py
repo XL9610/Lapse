@@ -9,11 +9,16 @@ up to date when its image exists, its settings file is byte-identical to the new
 `render/<stem>.stamp` records the same size and quality. `write_frames_csv` writes `frames.csv`.
 `render_preview` is the VIS-R1 preview: the same render at long edge 960, quality 90, into
 `preview/`.
-`render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3).
+`render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3). Before it
+makes any folder it checks that the drive holding `render/` has room for the frames that are not up
+to date (`lapse.export.check_render_space`, `InsufficientSpaceError`); a disk that fills while
+rendering raises the same error naming the drive.
 Every write goes through `lapse.guard`.
 """
 
+import errno
 import json
+import shutil
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +29,12 @@ from lapse import guard
 from lapse.core.export_settings import validate_export_settings
 from lapse.core.project import Project
 from lapse.core.transition_frames import FrameResult, frames_csv, transition_frames
+from lapse.export import (
+    InsufficientSpaceError,
+    check_render_space,
+    drive_label,
+    estimate_render_bytes,
+)
 from lapse.guard import PathArg, delete, make_dir, replace, run, write_text
 from lapse.lightcraft import (
     _DEVELOP_FIELDS,
@@ -133,6 +144,40 @@ def _settings_text(params: Mapping) -> str:
     return json.dumps(params, sort_keys=True, ensure_ascii=False, indent=2)
 
 
+def _up_to_date(out: Path, settings: Path, stamp: Path, text: str, stamp_text: str) -> bool:
+    return (
+        out.exists()
+        and settings.exists()
+        and settings.read_text(encoding="utf-8") == text
+        and stamp.exists()
+        and stamp.read_text(encoding="utf-8") == stamp_text
+    )
+
+
+def _pending(
+    project_dir: Path, frames: Sequence[FrameResult], size: int, quality: int, folder: str
+) -> list[FrameResult]:
+    """The frames that `render_frames` would render: those that are not up to date."""
+    stamp_text = f"size={size} quality={quality}"
+    pending = []
+    for frame in frames:
+        stem = Path(frame.file).stem
+        if not _up_to_date(
+            project_dir / folder / f"{stem}.jpg",
+            project_dir / "settings" / f"{stem}.json",
+            project_dir / folder / f"{stem}.stamp",
+            _settings_text(frame.params),
+            stamp_text,
+        ):
+            pending.append(frame)
+    return pending
+
+
+def _frame_size(size: int) -> tuple[int, int]:
+    """The pixel size of a 16:9 frame of long edge `size`."""
+    return size, size * 9 // 16
+
+
 def render_frames(
     project_dir: PathArg,
     project: Project,
@@ -143,12 +188,15 @@ def render_frames(
     folder: str = "render",
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
+    disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
 ) -> None:
     """Write each frame's settings and render the frames that are not up to date (LC-R7).
 
     Raises `LightCraftNotConfigured` before writing anything, `LightCraftRenderError` naming the
     frame and exit code for a failed render (frames not yet started are then not started), and
-    `guard.RunCancelled` once `cancelled` is true, after every worker has stopped. The images,
+    `guard.RunCancelled` once `cancelled` is true, after every worker has stopped, and
+    `InsufficientSpaceError` when the disk is full (ENOSPC, or a failed render with less free space
+    than one frame needs). The images,
     `.part.jpg` files and stamps go into the project sub-folder `folder`; `settings/` is shared.
     """
     config = lightcraft_config()
@@ -175,13 +223,7 @@ def render_frames(
         part = render_dir / f"{stem}.part.jpg"
         stamp = render_dir / f"{stem}.stamp"
         text = _settings_text(frame.params)
-        if (
-            out.exists()
-            and settings.exists()
-            and settings.read_text(encoding="utf-8") == text
-            and stamp.exists()
-            and stamp.read_text(encoding="utf-8") == stamp_text
-        ):
+        if _up_to_date(out, settings, stamp, text, stamp_text):
             return
         for old in (out, stamp, part):
             if old.exists():
@@ -216,11 +258,26 @@ def render_frames(
     def run_one(args: list[PathArg], part: Path):
         return runner(args, outputs=[part], cwd=project_dir, cancelled=cancelled)
 
+    def full(needed: int) -> InsufficientSpaceError:
+        drive = drive_label(project_dir)
+        free = disk_usage(project_dir).free
+        return InsufficientSpaceError(
+            f"{drive}空间写满了，导出中断", drive, needed, max(needed - free, 0)
+        )
+
     def job(frame: FrameResult) -> None:
         try:
             render_one(frame)
+        except OSError as error:
+            if error.errno != errno.ENOSPC:
+                raise
+            failed.set()
+            raise full(estimate_render_bytes(1, _frame_size(size))) from error
         except LightCraftRenderError:
             failed.set()
+            one = estimate_render_bytes(1, _frame_size(size))
+            if disk_usage(project_dir).free < one:
+                raise full(one) from None
             raise
 
     with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
@@ -261,6 +318,7 @@ def render_export_frames(
     *,
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
+    disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
 ) -> None:
     """Render the frames at the export size, JPEG quality 95 (EXP-R3).
 
@@ -268,17 +326,28 @@ def render_export_frames(
     long edge whether the frames come out landscape or portrait.
 
     Raises `ExportSettingsError` before any write or program run when the export settings are
-    invalid.
+    invalid, and `InsufficientSpaceError` in the same way when the drive holding `render/` cannot
+    take the frames that are not up to date (the estimate uses the landscape preset's pixel count,
+    which portrait shares).
     """
     validate_export_settings(project.export, project.workflow)
+    project_dir = Path(project_dir).absolute()
+    size = project.export.size[0]
+    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render")
+    check_render_space(
+        project_dir,
+        estimate_render_bytes(len(pending), project.export.size),
+        disk_usage=disk_usage,
+    )
     render_frames(
         project_dir,
         project,
         frames,
-        size=project.export.size[0],
+        size=size,
         quality=EXPORT_JPEG_QUALITY,
         cancelled=cancelled,
         runner=runner,
+        disk_usage=disk_usage,
     )
 
 
