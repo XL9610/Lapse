@@ -545,6 +545,10 @@
         call('cancel_step', step.step);
       } else if (execute.action === 'open_export') {
         call('open_export');
+      } else if (execute.action === 'adopt_range') {
+        call('adopt_suggested_range');
+      } else if (execute.action === 'keep_all') {
+        call('keep_all_frames');
       } else {
         call('run_step', step.step);
       }
@@ -580,7 +584,13 @@
               aria-pressed=${i === index} onClick=${() => setParam(i)}>${p.label} ${p.text}</button>`
           )}
         </div>
-        ${parameters.length === 0
+        ${display.choice !== null
+          ? html`<button class=${display.choice.enabled ? 'key adjust choice' : 'key adjust choice off'}
+              data-choice="" data-action=${display.choice.action}
+              aria-disabled=${display.choice.enabled ? 'false' : 'true'}
+              ...${tipOf({ text: display.choice.tip, alert: display.choice.tip_alert }, false)}
+              onClick=${() => display.choice.enabled && call('keep_all_frames')}>${display.choice.label}</button>`
+          : parameters.length === 0
           ? null
           : html`<button class="key adjust" aria-label="减小" data-adjust="minus"
               ...${tipOf(state.tips.controls.decrease, false)} onClick=${() => adjust(-1)}>−</button>

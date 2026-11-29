@@ -141,6 +141,7 @@ held state and the patch into exactly the state `build_state` made.
 import json
 import math
 import os
+import stat
 from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -149,10 +150,12 @@ from pathlib import Path
 from typing import Any
 
 from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY
+from lapse.core.frames import natural_key
 from lapse.core.grading import GradeChange, grade_summary
 from lapse.core.project import DeflickerSettings, ExportSettings, LevelSettings, Project
 from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow, export_check
+from lapse.env import load_env_local
 from lapse.export import check_output, default_file_name
 from lapse.lightcraft import LightCraftConfig
 
@@ -653,7 +656,14 @@ def _display(
             text = scan
         tone = "muted"
     shown = [] if state in ("运行中", "未配置") or blocker is not None else parameters
-    return {"title": title, "text": text, "tone": tone, "bar": bar, "parameters": shown}
+    return {
+        "title": title,
+        "text": text,
+        "tone": tone,
+        "bar": bar,
+        "parameters": shown,
+        "choice": None,
+    }
 
 
 def _execute(
@@ -707,6 +717,71 @@ def _execute(
         "tip": tip,
         "tip_alert": _needs_action(state, advice, blocker, no_project),
     }
+
+
+def _range_keys(
+    entry: dict[str, Any],
+    project: Project,
+    suggested: tuple[int, int] | None,
+    frame_count: int | None,
+    running: Collection[int],
+    browse_only: bool,
+) -> None:
+    """UI-R20 item 6 (SEQ-R11): step 1 done with a suggested range that is not all frames turns
+    its execute key into the range choice, and its display gets the key 保留全部 while the choice
+    is pending. Edits ``entry`` (step 1) in place; with no choice to make it stays 已完成."""
+    if suggested is None or not frame_count:
+        return
+    everything = (0, frame_count - 1)
+    if suggested == everything:
+        return
+
+    def span(frames: tuple[int, int]) -> str:
+        return f"{frames[0]:04d}–{frames[1]:04d}"
+
+    def sub(frames: tuple[int, int]) -> str:
+        return f"{span(frames)} · {frames[1] - frames[0] + 1} 帧"
+
+    current = project.clip_range
+    pending = not project.range_chosen
+    if pending:
+        label, target, action = "采用建议范围", suggested, "adopt_range"
+    elif current == suggested:
+        label, target, action = "改为保留全部", everything, "keep_all"
+    else:
+        label, target, action = "改回建议范围", suggested, "adopt_range"
+    reason = None
+    if browse_only:
+        reason = BROWSE_ONLY_REASON
+    elif running:
+        step = next(iter(running))
+        reason = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
+
+    def tip(label: str, target: tuple[int, int], about: str) -> str:
+        if reason is not None:
+            state = reason
+        else:
+            verb = "保持" if current == target else "改为"
+            state = f"{label} · 剪辑范围{verb} {span(target)}（{target[1] - target[0] + 1} 帧）"
+        return f"{about}\n{state}"
+
+    entry["execute"] = {
+        "label": label,
+        "sub": sub(target),
+        "enabled": reason is None,
+        "style": "orange" if pending else "plain",
+        "action": action,
+        "tip": tip(label, target, "执行键：做选中步骤现在能做的那一个动作"),
+        "tip_alert": pending,
+    }
+    if pending:
+        entry["display"]["choice"] = {
+            "label": "保留全部",
+            "enabled": reason is None,
+            "action": "keep_all",
+            "tip": tip("保留全部", everything, "保留全部：不用建议范围，剪辑范围用全部帧"),
+            "tip_alert": False,
+        }
 
 
 def _status_line(steps: Sequence[Mapping[str, Any]]) -> str:
@@ -1449,11 +1524,15 @@ def build_state(
     export_dir: Path | None = None,
     export_portrait: bool = False,
     grade_changes: list[GradeChange] | None = None,
+    folder_root: str = "",
+    folder_rows: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    recent: Sequence[Mapping[str, Any]] = (),
     export_open: bool = False,
     browse_only: bool = False,
     export_task: Mapping[str, Any] | None = None,
     export_result: Mapping[str, Any] | None = None,
     export_clean: Mapping[str, Any] | None = None,
+    suggested: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1478,10 +1557,14 @@ def build_state(
     not playing); `rev` is the revision of `table` and `scope`.
     `grade_changes` is the last step 4 read-back (`Session.grade_changes`, None when none was seen):
     step 4's display line and tip show it.
+    `folder_root` and `folder_rows` (`list_folders` results by folder path) are the folder screen's
+    `folders`; `recent` are the `recent.listing` entries, shown as `recent` (SEQ-R13, PRJ-R10).
     `export_open` is whether the export dialog is open (`Session.export_open`); `export_task` the
     running export (`phase`, `done`, `total`, `remaining`, `stopping`) and `export_result` how the
     last one ended (`kind`, `text`), see `build_export_dialog`.
     `browse_only` is `Session.browse_only` (PRJ-R9): the folder cannot be written.
+    `suggested` is the SEQ-R7 suggested clip range (`Session.suggested_range`, None when unknown):
+    with step 1 done it decides the keys of the range choice (`_range_keys`).
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -1576,6 +1659,8 @@ def build_state(
                 else {}
             )
         )
+    if project is not None and steps[0]["state"] == "已完成":
+        _range_keys(steps[0], project, suggested, frame_count, running, browse_only)
     for entry in steps[1:] if browse_only else ():
         entry["display"]["text"] = BROWSE_ONLY_REASON
         entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{BROWSE_ONLY_REASON}"
@@ -1627,8 +1712,27 @@ def build_state(
                 "fps_choices": list(FPS_CHOICES),
             },
         }
+    current = None if project is None else _folder_key(project.footage)
     return {
         "project": info,
+        "folders": {
+            "root": folder_root,
+            "rows": {
+                path: [{**row, "current": _folder_key(row["path"]) == current} for row in rows]
+                for path, rows in (folder_rows or {}).items()
+            },
+        },
+        "recent": [
+            {
+                "path": item["path"],
+                "name": Path(item["path"]).name or item["path"],
+                "count": item["count"],
+                "loaded": item["loaded"],
+                "found": item["found"],
+                "current": _folder_key(item["path"]) == current,
+            }
+            for item in recent
+        ],
         "steps": steps,
         "notice": None if notice is None else {"title": notice["title"], "text": notice["text"]},
         "tips": _fixed_tips(steps, info),
@@ -1659,6 +1763,89 @@ def build_state(
         },
         "status_line": BROWSE_ONLY_LINE if browse_only else _status_line(steps),
     }
+
+
+def _folder_key(path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _hidden(entry: os.DirEntry) -> bool:
+    if entry.name.startswith("."):
+        return True
+    try:
+        attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM))
+
+
+def _entries(folder: str | Path) -> list[os.DirEntry] | None:
+    """The first-level entries of `folder` (names and kinds only), None when it cannot be read."""
+    try:
+        with os.scandir(folder) as scan:
+            return list(scan)
+    except OSError:
+        return None
+
+
+def _is_dir(entry: os.DirEntry) -> bool:
+    try:
+        return entry.is_dir()
+    except OSError:
+        return False
+
+
+def _is_file(entry: os.DirEntry) -> bool:
+    try:
+        return entry.is_file()
+    except OSError:
+        return False
+
+
+def list_folders(folder: str | Path) -> list[dict[str, Any]]:
+    """The folder screen's rows (SEQ-R13) for the direct sub-folders of `folder`, in natural order:
+    `{"name", "path", "count", "lapse", "dim"}`. `count` is the number of first-level `.arw` files
+    (None when the folder cannot be read), `lapse` whether it has a `.lapse` folder, `dim` whether
+    it has no photo and no sub-folder (false when unreadable). Dot-named and system-hidden
+    folders are not listed. Only names are read: no file is opened, nothing is written and nothing
+    is listed deeper than the sub-folders themselves (and their own names, for `dim`).
+    """
+    entries = _entries(folder)
+    if entries is None:
+        return []
+    rows = []
+    for entry in sorted(entries, key=lambda e: natural_key(e.name)):
+        if not _is_dir(entry) or _hidden(entry):
+            continue
+        inner = _entries(entry.path)
+        count = lapse = None
+        dim = False
+        if inner is not None:
+            count = sum(1 for e in inner if e.name.lower().endswith(".arw") and _is_file(e))
+            lapse = any(e.name == ".lapse" and _is_dir(e) for e in inner)
+            dim = count == 0 and not any(_is_dir(e) and not _hidden(e) for e in inner)
+        rows.append(
+            {
+                "name": entry.name,
+                "path": str(Path(folder) / entry.name),
+                "count": count,
+                "lapse": bool(lapse),
+                "dim": dim,
+            }
+        )
+    return rows
+
+
+def photos_root(env: Mapping[str, str] | None = None, home: Path | None = None) -> Path:
+    """The folder screen's root: `LAPSE_PHOTOS_DIR` when it is an existing folder, else the user's
+    Pictures folder. Without `env` the environment is read after `load_env_local`."""
+    if env is None:
+        load_env_local()
+        env = os.environ
+    value = env.get("LAPSE_PHOTOS_DIR", "")
+    if value and Path(value).is_dir():
+        return Path(value)
+    return (Path.home() if home is None else Path(home)) / "Pictures"
 
 
 def state_json(state: dict[str, Any]) -> str:

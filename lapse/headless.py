@@ -579,6 +579,8 @@ class _Run:
             self.project = create(self.folder, o.footage)
         gaps, stray, note = self.load_sequence()
         count = len(self.metas)
+        if o.clip_range or self.project.clip_range is None:  # it sets the range itself: chosen
+            self.project.range_chosen = True
         set_clip_range(
             self.project, o.clip_range or self.project.clip_range or self.suggested, count
         )

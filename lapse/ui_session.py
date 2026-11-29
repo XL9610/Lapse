@@ -145,6 +145,8 @@ import csv
 import errno
 import itertools
 import math
+import queue
+import threading
 import time
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
@@ -215,12 +217,15 @@ from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
 from lapse.sequence_cache import (
     BROWSE_DIR,
+    CACHE_FILE,
     CacheDiff,
     NeedsRemeter,
     compare_cache,
     effective_lum,
+    file_stamp,
     grids_lum,
     name_key,
+    read_metas,
 )
 from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
@@ -240,6 +245,8 @@ from lapse.ui_state import (
     build_table,
     export_blocker,
     export_rerun,
+    list_folders,
+    photos_root,
     play_start,
     play_step,
     step_frame,
@@ -338,6 +345,7 @@ def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: Cache
 
     The clip range follows its in and out photos by file name, key frames of photos that are
     gone are dropped, step 1 goes to 未完成 and the finished steps 4-6 stale. Writes nothing.
+    ``range_chosen`` is never touched, also when a lost range is replaced by the suggestion.
     """
     suggested = detect_step1(list(frames))[2]
     position = {name_key(f.path.name): i for i, f in enumerate(frames)}
@@ -400,6 +408,7 @@ class _BrowseOnly(Exception):
 
 CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
 CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
+LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
 LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
 
@@ -769,6 +778,12 @@ def _as_float(value: Any, valid: bool) -> Any:
     return float(value) if valid else value
 
 
+def _same_source(old: Any, new: Any) -> bool:
+    """Whether a cached suggestion was detected from ``new``: the same loaded sequence object, or
+    the same `frames.csv` (folder and stamp)."""
+    return old is new if isinstance(new, LoadedSequence) else old == new
+
+
 class Session:
     def __init__(
         self,
@@ -819,6 +834,11 @@ class Session:
         self._memory: tuple[list[FrameMeta], dict[int, float], dict[int, np.ndarray]] | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
+        self.root: Path = photos_root()
+        self.folders: dict[str, list[dict]] = {}
+        self._folder_ids: dict[str, int] = {}
+        self._folder_pending: set[str] = set()
+        self._lister: tuple[threading.Thread, queue.SimpleQueue] | None = None
         self.export_file = Path(export_file)
         self.last_export_dir = load_last_dir(self.export_file)
         self.project: Project | None = None
@@ -838,6 +858,7 @@ class Session:
         self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
+        self._suggestion: tuple[Any, int, tuple[int, int] | None] | None = None
         self._counts: dict[Path, tuple[int, int]] = {}
         self._shown: tuple[tuple, MonitorInput] | None = None
 
@@ -1069,7 +1090,7 @@ class Session:
                 context.publish(("memory", self._memory_of(result)))
             elif not result.cancelled:
                 count = len(result.loaded.frames)
-                set_clip_range(project, project.clip_range or result.suggested, count)
+                set_clip_range(project, project.clip_range or (0, count - 1), count)
                 stale = [
                     s
                     for s in (4, 5, 6)
@@ -1387,6 +1408,7 @@ class Session:
         """Cancel a running step, wait for it to end, abandon the preview task (not waited, its
         result is dropped), then release the open project's lock."""
         self._chain = None  # no later step starts
+        self._stop_lister()
         if self._task is not None:
             self._task.cancel()
             self._task.wait()
@@ -1412,7 +1434,7 @@ class Session:
         self.export_open = False
         self.export_run = self.export_result = self.export_cleaned = self.clean_error = None
         self.grade_changes = None
-        self._counts, self._shown = {}, None
+        self._counts, self._shown, self._suggestion = {}, None, None
 
     def _reload_table(self) -> None:
         """Read the table rows again; the one place a state's table reads files."""
@@ -1551,6 +1573,59 @@ class Session:
         if not keep_table:
             self._table = None
         return self._settle(True)
+
+    def suggested_range(self) -> tuple[int, int] | None:
+        """The SEQ-R7 suggested clip range of the open folder once step 1 is done, else None.
+        Detected in memory from the loaded photos, or from the shooting info in `frames.csv`
+        (a restored folder); kept until either changes and dropped with the folder."""
+        project, project_dir = self.project, self.project_dir
+        if project is None or project_dir is None or project.workflow.status(1) is not Status.DONE:
+            return None
+        loaded = self.loaded
+        key = loaded if loaded is not None else (project_dir, file_stamp(project_dir / CACHE_FILE))
+        if self._suggestion is None or not _same_source(self._suggestion[0], key):
+            frames = list(loaded.frames) if loaded is not None else read_metas(project_dir)
+            self._suggestion = (key, len(frames), detect_step1(frames)[2] if frames else None)
+        _, detected, suggested = self._suggestion
+        # photos added or removed since: no choice until the folder is loaded again (SEQ-R12)
+        return suggested if detected == self._frame_count() else None
+
+    def _range_choice(self, adopt: bool) -> bool:
+        """SEQ-R11: settle the clip range on the suggestion (``adopt``) or on all frames; False
+        when there is no choice to make, nothing was written or a task is running."""
+        suggested, count = self.suggested_range(), self._frame_count()
+        if suggested is None or not count or suggested == (0, count - 1):
+            return False
+        target = suggested if adopt else (0, count - 1)
+
+        def apply(copied: Project) -> bool:
+            if copied.clip_range == target and copied.range_chosen:
+                return False
+            set_clip_range(copied, target, count)
+            copied.range_chosen = True
+            return True
+
+        try:
+            return self._set(
+                "剪辑范围",
+                "采用建议范围或保留全部",
+                True,
+                apply,
+                Change.CLIP_RANGE,
+                lambda p: p.clip_range,
+            )
+        except ValueError:  # the range does not fit: nothing was changed
+            return self._settle(
+                False, _notice("设置没有改", "剪辑范围和文件夹里的照片对不上，请重新载入这个文件夹")
+            )
+
+    def adopt_suggested_range(self) -> bool:
+        """采用建议范围: the clip range becomes the suggested one and counts as chosen."""
+        return self._range_choice(True)
+
+    def keep_all_frames(self) -> bool:
+        """保留全部: the clip range is all frames and counts as chosen."""
+        return self._range_choice(False)
 
     def key_state(self) -> dict[str, Any]:
         """Whether the keys 加关键帧 and 移除 can be pressed on the cursor frame, and why not."""
@@ -1837,7 +1912,80 @@ class Session:
                 available[self.source] = False
         return MonitorInput(self.source, available, image, size)
 
+    def list_folders(self, path: str | Path) -> None:
+        """Read the sub-folders of ``path`` for the folder screen (SEQ-R13) and cache the rows;
+        calling it again reads again. With a scheduler a plain background thread of the session
+        reads (names only, fast, never behind a step) and the commit runs on the scheduler's
+        dispatcher; without one it runs at once. A result that is not the latest for its path, or
+        arrives after `close`, is dropped."""
+        key = str(path)
+        folder_id = self._folder_ids[key] = self._folder_ids.get(key, 0) + 1
+
+        def commit(rows: list[dict]) -> None:
+            if folder_id == self._folder_ids[key]:
+                self._folder_pending.discard(key)
+                self.folders[key] = rows
+                if self.on_change is not None:
+                    self.on_change()
+
+        if self.scheduler is None:
+            commit(list_folders(path))
+            return
+        self._folder_pending.add(key)
+        if self._lister is None:
+            requests: queue.SimpleQueue = queue.SimpleQueue()
+            thread = threading.Thread(
+                target=self._list_loop,
+                args=(requests, self.scheduler._dispatcher),
+                name="lapse-folders",
+                daemon=True,
+            )
+            self._lister = thread, requests
+            thread.start()
+        self._lister[1].put((key, folder_id, Path(path), commit))
+
+    def _list_loop(self, requests: queue.SimpleQueue, dispatcher: Any) -> None:
+        """The listing thread: one request after another until the stop mark (None)."""
+        while (request := requests.get()) is not None:
+            key, folder_id, path, commit = request
+            if folder_id != self._folder_ids.get(key):
+                continue  # a newer request for this path is queued
+            rows = list_folders(path)
+            dispatcher.post(lambda rows=rows, commit=commit: commit(rows))
+
+    def _stop_lister(self) -> None:
+        """Stop the listing thread and wait for it (bounded); its pending results are dropped."""
+        for key in self._folder_ids:
+            self._folder_ids[key] += 1
+        self._folder_pending.clear()
+        if self._lister is not None:
+            thread, requests = self._lister
+            self._lister = None
+            requests.put(None)
+            thread.join(LISTING_JOIN_TIMEOUT)
+
+    def _list_root(self) -> None:
+        key = str(self.root)
+        if key in self.folders or key in self._folder_pending:
+            return
+        if self.scheduler is None:  # state is being built: no on_change from here
+            self.folders[key] = list_folders(self.root)
+        else:
+            self.list_folders(self.root)
+
+    def click_recent(self, path: str) -> bool:
+        """A click on a recent entry (PRJ-R10): the folder is loaded through `load_folder`. A
+        folder that is not found is not loaded and nothing changes; the open folder does nothing.
+        True when it was loaded."""
+        folder = Path(path)
+        if not folder.is_dir() or (
+            self.project is not None and folder.resolve() == self.project.footage.resolve()
+        ):
+            return False
+        return self.load_folder(folder)
+
     def state(self, lightcraft: LightCraftConfig) -> dict:
+        self._list_root()
         frame_count = self._frame_count()
         previews = None
         if self.project_dir is not None:
@@ -1872,10 +2020,14 @@ class Session:
             export_dir=self._export_dir(),
             export_portrait=self._export_portrait(),
             grade_changes=self.grade_changes,
+            folder_root=str(self.root),
+            folder_rows=self.folders,
+            recent=recent.listing(self.recent),
             export_open=self.export_open,
             export_task=self._export_task(),
             export_result=self.export_result,
             export_clean=self._export_clean(),
+            suggested=self.suggested_range(),
         )
 
     def _export_task(self) -> dict[str, Any] | None:

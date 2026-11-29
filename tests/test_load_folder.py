@@ -1407,3 +1407,16 @@ def test_the_project_data_notice_goes_when_the_final_save_works(rig, tmp_path, m
     text = reconcile_save_fails(rig, tmp_path, monkeypatch, 1)
     assert "project.json" not in text and "没有保存" not in text
     assert rig.session.notice["title"] != "项目数据没有保存"
+
+
+def test_click_recent_loads_the_folder_through_load_folder(tmp_path, rig):
+    folder = make_folder(tmp_path, "shoot", 3)
+    rig.release.set()
+    assert rig.session.click_recent(str(folder)) is True
+    rig.settle()
+    assert rig.session.project is not None
+    assert rig.session.project.footage == folder.resolve()
+    assert rig.session.click_recent(str(folder)) is False  # the open folder does nothing
+    gone = tmp_path / "gone"
+    assert rig.session.click_recent(str(gone)) is False
+    assert rig.session.project.footage == folder.resolve()
