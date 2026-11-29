@@ -391,6 +391,9 @@ def test_a_window_below_1280_px_keeps_scale_point_eight_and_scrolls():
     window.close()
 
 
+EDGE = 0.5  # px of float noise in layout boxes at fractional display scaling
+
+
 def test_step_4_read_back_line_keeps_the_chip_and_keys_inside_the_display_row():
     changes = [
         GradeChange(f"DSC{n:04d}.ARW", ("color.vibrance", "light.contrast", "light.exposure"))
@@ -414,12 +417,12 @@ def test_step_4_read_back_line_keeps_the_chip_and_keys_inside_the_display_row():
     assert len(info["chips"]) == 2 and len(info["keys"]) == 2
     row = info["row"]
     for box in info["chips"] + info["keys"]:
-        assert row["l"] <= box["l"] and box["r"] <= row["r"]
-        assert row["t"] <= box["t"] and box["b"] <= row["b"]
-    assert info["text"]["r"] <= info["chips"][0]["l"]
+        assert row["l"] <= box["l"] + EDGE and box["r"] <= row["r"] + EDGE
+        assert row["t"] <= box["t"] + EDGE and box["b"] <= row["b"] + EDGE
+    assert info["text"]["r"] <= info["chips"][0]["l"] + EDGE
     chips = sorted(info["chips"] + info["keys"], key=lambda b: b["l"])
     for left, right in zip(chips, chips[1:], strict=False):
-        assert left["r"] <= right["l"]
+        assert left["r"] <= right["l"] + EDGE
     window.close()
 
 
