@@ -207,22 +207,28 @@ def _tree_entries(folder: Path) -> list[tuple[Path, str]]:
 
 
 def remove_tree(target: PathArg, inside: PathArg) -> None:
-    """Remove the directory `target` and everything in it, which must lie strictly inside `inside`.
+    """Remove the directory `target` and everything in it, a direct child of the folder `inside`.
 
-    Refused, with nothing removed, when `target` is itself a symlink or junction, is not strictly
-    inside `inside` once both are resolved, is or contains a footage folder, is a project data
-    folder (a `.lapse` or a folder holding project.json), or is a drive root or a home directory
-    (or contains the home directory). Every entry is checked by `check_write` before the first
-    removal; a link inside is removed as a link (`remove_link`) and never entered. Removal is
-    bottom-up through `delete`, `remove_dir` and `remove_link`.
+    The caller passes a fixed folder name (a constant, never a name from outside): only that one
+    folder goes, and its siblings in `inside` are out of reach. Refused, with nothing removed,
+    when either path has a `..` segment as given, `target` is itself a symlink or junction, is
+    not a direct child of `inside` once both are resolved, is or contains a footage folder, is a
+    project data folder (a `.lapse` or a folder holding project.json), or is a drive root or a
+    home directory (or contains the home directory). Every entry is checked by `check_write`
+    before the first removal; a link inside is removed as a link (`remove_link`) and never
+    entered. Removal is bottom-up through `delete`, `remove_dir` and `remove_link`.
     """
     path = Path(target)
+    if ".." in path.parts or ".." in Path(inside).parts:
+        raise TreeRemovalRefused(f"refusing to remove {path}: a '..' segment in {path} or {inside}")
     if _is_link(path):
         raise TreeRemovalRefused(f"refusing to remove {path}: it is a link")
     resolved = check_write(path)
     container = check_write(inside)
-    if resolved == container or not _within(resolved, container):
-        raise TreeRemovalRefused(f"refusing to remove {resolved}: it is not inside {container}")
+    if resolved.parent != container:
+        raise TreeRemovalRefused(
+            f"refusing to remove {resolved}: it is not a direct child of {container}"
+        )
     if not resolved.is_dir():
         raise NotADirectoryError(f"{resolved} is not a directory")
     if resolved.parent == resolved or resolved.name.casefold() == ".lapse":

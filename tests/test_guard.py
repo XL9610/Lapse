@@ -1430,3 +1430,36 @@ def test_remove_tree_is_not_shutil_rmtree():
         .split("def remove_tree")[1]
         .split("def make_dir")[0]
     )
+
+
+def test_remove_tree_removes_only_a_direct_child_of_inside(ready):
+    _, project = ready
+    tree = _tree(project)
+    deeper = tree / "a"
+    sibling = project / "lightcraft-library"
+    sibling.mkdir()
+    (sibling / "library.sqlite").write_bytes(b"db")
+    before = _snapshot(project)
+    with pytest.raises(PermissionError):
+        remove_tree(deeper, project)  # inside the project, but not a direct child
+    assert _snapshot(project) == before
+    remove_tree(tree, project)
+    assert not tree.exists() and (sibling / "library.sqlite").read_bytes() == b"db"
+
+
+def test_remove_tree_refuses_a_dotdot_path_to_a_sibling(ready):
+    _, project = ready
+    tree = _tree(project)
+    sibling = project / "lightcraft-library"
+    sibling.mkdir()
+    (sibling / "library.sqlite").write_bytes(b"db")
+    before = _snapshot(project)
+    for target, inside in (
+        (tree / ".." / "lightcraft-library", project),
+        (str(tree) + "/../lightcraft-library", project),
+        (sibling, tree / ".."),
+        (project / "x" / ".." / "tmp", project),
+    ):
+        with pytest.raises(PermissionError):
+            remove_tree(target, inside)
+    assert _snapshot(project) == before
