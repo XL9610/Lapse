@@ -319,3 +319,30 @@ def test_open_close_and_each_setter_reach_the_page_as_a_patch(made, tmp_path, mo
     other.mkdir()
     changed = json.loads(state_payload(held, build_state(None, CONFIG)))
     assert "patch" not in changed
+
+
+def test_the_chain_and_clean_texts_are_chinese_and_free_of_banned_words():
+    import re
+
+    chain = {"step": 5, "position": 2, "total": 3, "percent": None, "stopping": False}
+    shown = [
+        dialog(fresh(), export_task=chain, running=(5,)),
+        dialog(
+            fresh(), export_result={"kind": "failed", "text": "运行出错，可以再运行一次", "step": 5}
+        ),
+        dialog(fresh(), export_result={"kind": "cancelled", "text": "", "step": 4}),
+        dialog(
+            fresh(), export_result={"kind": "done", "text": "成片"}, export_clean={"freed": None}
+        ),
+        dialog(fresh(), export_result={"kind": "done", "text": "成片"}, export_clean={"freed": 0}),
+    ]
+    assert shown[0]["condition"]["text"] == "准备中" and shown[0]["locked"] is True
+    assert shown[4]["clean"]["text"] == "没有要清理的中间帧"
+    for item in shown:
+        texts = [item["condition"]["title"], item["condition"]["text"], item["primary"]["label"]]
+        texts += [item["cancel"]["label"]]
+        texts += (
+            [] if item["clean"] is None else [item["clean"]["label"], item["tips"]["clean"]["text"]]
+        )
+        assert not any(word in state_json(item) for word in BANNED)
+        assert not any(re.search("[A-Za-z]", t) for t in texts)

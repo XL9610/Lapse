@@ -122,11 +122,14 @@ settings, the workflow and `project.export_output`: `open` (`Session.export_open
 choices `size`, `fps`, `crf`, `engine` (each with its value, its options and the texts beside them),
 `deflicker` (`on`, `enabled`, `reason`), `footer`, `condition` (`{title, text, tone}`), `primary`
 (`{label, enabled, reason}`), `cancel` (`{label, enabled, action, step}`, the footer's left key,
-`step` the argument of `cancel_step`), `run` (None, or
-`{bar: {percent, text}, stopping}` while step 7 exports; the condition then shows the phase and
-its numbers), `result` (None, or `{kind: done|failed|cancelled}`; the condition then
-shows how it ended), `locked` (true while it exports: every setting is disabled and the dialog
-cannot be closed) and `tips` (`{text, alert}` for every key). The page only draws it.
+`step` the argument of `cancel_step`), `run` (None, or `{bar: {percent, text}, stopping}` while the
+export runs: its steps before it, one at a time, then step 7; the condition shows the step and
+its place in the chain, or the phase and its numbers), `result` (None, or
+`{kind: done|failed|cancelled}`; the condition then shows how it ended, and which step a chain
+stopped at), `clean` (None, or `{kind: offer|cleaned, label, enabled, text}`, `text` why a clean
+stopped: the 清理中间帧 key after a done export, then the freed size), `locked` (true while it
+runs, from the first step to the end: every setting is disabled and the dialog cannot be closed)
+and `tips` (`{text, alert}` for every key). The page only draws it.
 
 What is sent (UI-R1, UI-R7): `state_payload` gives the complete state text, or, while the folder and
 `project.rev` are the same as in the state the page holds, a patch `{"patch": node}` of only what
@@ -1116,9 +1119,34 @@ def _time_text(seconds: float) -> str:
     return f"{max(1, math.ceil(seconds))} 秒"
 
 
+def size_text(size: int) -> str:
+    """A byte count in 1024-based units: `1023 B`, `5 KB`, `3.2 GB` (one decimal from MB up)."""
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024**2:
+        return f"{size // 1024} KB"
+    if size < 1024**3:
+        return f"{size / 1024**2:.1f} MB"
+    return f"{size / 1024**3:.1f} GB"
+
+
+def _clean_text(freed: int) -> str:
+    return f"已释放 {size_text(freed)}" if freed else "没有要清理的中间帧"
+
+
 def _export_run(task: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
     """The condition display and `run` of an export that is running: the phase, its numbers and
-    its bar (no percent while encoding)."""
+    its bar (no percent while encoding). A step before the export (`position` in ``task``) shows
+    its name, its place in the chain and its percent."""
+    if "position" in task:
+        step, percent = task["step"], task["percent"]
+        title = f"步骤 {step} {STEP_NAMES[step - 1]} · {task['position']} / {task['total']}"
+        text = "准备中" if percent is None else f"{percent}%"
+        bar = {"percent": percent, "text": "" if percent is None else f"{percent}%"}
+        return (
+            {"title": title, "text": text, "tone": "plain"},
+            {"bar": bar, "stopping": task["stopping"]},
+        )
     phase, done, total, remaining = task["phase"], task["done"], task["total"], task["remaining"]
     title = EXPORT_PHASES[phase]
     if phase == "encode":
@@ -1180,9 +1208,17 @@ def _export_condition(
     return {"title": "可以导出", "text": "所有步骤的结果都是最新的。", "tone": "ok"}
 
 
-def _export_result(result: Mapping[str, str]) -> dict[str, str]:
+def _export_result(result: Mapping[str, Any]) -> dict[str, str]:
     """The condition display of a finished export: done (the output path), failed (the reason) or
-    cancelled."""
+    cancelled; one that stopped at a step before the export names the step."""
+    step = result.get("step")
+    if step is not None:
+        at = f"停在步骤 {step} {STEP_NAMES[step - 1]}"
+        kept = "已完成的步骤保留，没有导出。"
+        if result["kind"] == "failed":
+            text = f"{at}：{result['text']}。{kept}"
+            return {"title": "导出没有完成", "text": text, "tone": "amber"}
+        return {"title": "已取消导出", "text": f"{at}，已取消。{kept}", "tone": "amber"}
     if result["kind"] == "done":
         return {"title": "导出完成", "text": result["text"], "tone": "ok"}
     if result["kind"] == "failed":
@@ -1222,12 +1258,16 @@ def build_export_dialog(
     portrait: bool,
     is_open: bool,
     task: Mapping[str, Any] | None = None,
-    result: Mapping[str, str] | None = None,
+    result: Mapping[str, Any] | None = None,
+    clean: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """EXP-R2, EXP-AC9: everything the export dialog draws, from the settings, the workflow and
     the output (`build_export_output`). `portrait` swaps the sizes (EXP-R4); `running` are the
     steps with a task. `task` is the export while it runs (`phase`, `done`, `total`, `remaining`,
-    `stopping`) and `result` how the last one ended (`kind` and `text`), both from `Session`."""
+    `stopping`; or the step before it, with `step`, `position`, `total`, `percent`) and `result`
+    how the last one ended (`kind`, `text`, and `step` when it stopped at a step before the
+    export), both from `Session`. `clean` is None, or `{freed}`: None while the intermediate frames
+    can be cleaned, the bytes cleaned after that (EXP-R7)."""
     settings, workflow = project.export, project.workflow
     clip = project.clip_range
     count = frame_count if clip is None or frame_count is None else clip[1] - clip[0] + 1
@@ -1329,18 +1369,37 @@ def build_export_dialog(
     )
     if task is not None:
         condition, run = _export_run(task)
+        at = task.get("step", 7)
         primary = {"label": "导出中", "enabled": False, "reason": "正在导出"}
         tips["primary"] = _tip_of("导出中：正在生成视频", "正在导出")
         if task["stopping"]:
-            cancel = {"label": "正在取消…", "enabled": False, "action": "cancel_step", "step": 7}
+            cancel = {"label": "正在取消…", "enabled": False, "action": "cancel_step", "step": at}
             tips["cancel"] = _tip_of("取消导出：正在停止", "停下之后会告诉你")
         else:
-            cancel = {"label": "取消导出", "enabled": True, "action": "cancel_step", "step": 7}
-            tips["cancel"] = _tip_of("取消导出：停止导出，不生成文件", "已渲染的中间帧保留")
+            cancel = {"label": "取消导出", "enabled": True, "action": "cancel_step", "step": at}
+            tips["cancel"] = _tip_of(
+                "取消导出：停止导出，不生成文件",
+                "已完成的步骤保留" if at != 7 else "已渲染的中间帧保留",
+            )
     elif result is not None:
         condition = _export_result(result)
         cancel = {"label": "关闭", "enabled": True, "action": "close_export", "step": None}
         tips["cancel"] = _tip_of("关闭：关上导出窗口", "设置已经保存")
+    clean_key = None
+    if clean is not None and result is not None and result["kind"] == "done":
+        if clean["freed"] is None:
+            can = not running
+            error = clean.get("error") or ""
+            clean_key = {"kind": "offer", "label": "清理中间帧", "enabled": can, "text": error}
+            tips["clean"] = _tip_of(
+                "清理中间帧：删除导出用的中间帧，成片不受影响",
+                error or ("可以清理" if can else "有步骤正在运行"),
+                bool(error) or not can,
+            )
+        else:
+            text = _clean_text(clean["freed"])
+            clean_key = {"kind": "cleaned", "label": "", "enabled": False, "text": text}
+            tips["clean"] = _tip_of("清理中间帧：已经清理", text)
     return {
         "open": is_open,
         "title": title,
@@ -1356,6 +1415,7 @@ def build_export_dialog(
         "run": run,
         "result": None if result is None or task is not None else {"kind": result["kind"]},
         "locked": task is not None,
+        "clean": clean_key,
         "tips": tips,
     }
 
@@ -1388,7 +1448,8 @@ def build_state(
     export_open: bool = False,
     browse_only: bool = False,
     export_task: Mapping[str, Any] | None = None,
-    export_result: Mapping[str, str] | None = None,
+    export_result: Mapping[str, Any] | None = None,
+    export_clean: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1541,6 +1602,7 @@ def build_state(
                 is_open=export_open,
                 task=export_task,
                 result=export_result,
+                clean=export_clean,
             ),
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),

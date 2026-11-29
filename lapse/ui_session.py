@@ -35,6 +35,13 @@ the output path and 套用), the body `export_job` calls `run_headless` from ste
 reason, `cancelled`), both memory only. `close_export` and the `set_export_*` setters do nothing
 while step 7 runs.
 
+The chain (#186): when `export_check` lists steps to re-run, `start_export` runs them first as
+ordinary step tasks (`_launch`, one at a time): `_end` of each step reads the project it saved,
+recomputes the list and submits the next task before `running` goes None (so there is no gap), then
+submits step 7. A failure, a cancel or a step still listed stops the chain (`_follow_chain`) and
+`export_result` carries `step`; `close` drops the chain first. `clean_export_frames` (EXP-R7) calls
+`clean_render` once after a `done` result and keeps the bytes in `export_cleaned`.
+
 Key frames (KF-R2): `add_key` and `remove_key` act on the cursor frame's RAW file name (from the
 table) and follow the settings flow below (copy, `adopt_unrecorded`, `Change.KEYFRAMES` input, lock,
 `save`, then `_reload_table`); a repeat add or a remove of a non-key changes nothing and shows no
@@ -180,6 +187,7 @@ from lapse.export import (
     FfmpegNotFoundError,
     InsufficientSpaceError,
     check_output,
+    clean_render,
     default_output_dir,
     find_ffmpeg,
     load_last_dir,
@@ -389,7 +397,30 @@ class _BrowseOnly(Exception):
     """The folder cannot be written; the load starts again without storing anything."""
 
 
+CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
+CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
+LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+
+
+def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> str | None:
+    """The Chinese reason of a failure the user can act on (a full disk; the configured LightCraft
+    program missing, only when ``lightcraft``: the failing phase or step runs it), else None. The
+    program is checked as a file, not through the error's `filename`, which Windows may leave
+    empty. The guard's own refusals are not a missing program."""
+    cause = error.error if isinstance(error, StepFailed) else error
+    if isinstance(cause, InsufficientSpaceError):
+        return str(cause)
+    refused = isinstance(cause, guard.FootageWriteError | guard.GuardNotInitialisedError)
+    if (
+        lightcraft
+        and isinstance(cause, OSError)
+        and not refused
+        and cli is not None
+        and not Path(cli).is_file()
+    ):
+        return LIGHTCRAFT_MISSING
+    return None
 
 
 def export_job(job: StepJob, context: TaskContext) -> None:
@@ -428,12 +459,9 @@ def export_job(job: StepJob, context: TaskContext) -> None:
     except RunCancelledError:
         raise
     except Exception as error:
-        cause = error.error if isinstance(error, StepFailed) else error
-        if isinstance(cause, InsufficientSpaceError):
-            raise RuntimeError(str(cause)) from error
-        cli = lightcraft_config().cli
-        if isinstance(cause, FileNotFoundError) and cli is not None and cause.filename == str(cli):
-            raise RuntimeError("找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI") from error
+        reason = known_reason(error, lightcraft_config().cli, phase in (None, "render"))
+        if reason is not None:
+            raise RuntimeError(reason) from error
         what = "导出" if phase is None else EXPORT_PHASES[phase]
         raise RuntimeError(f"{what}失败，没有生成视频") from error
 
@@ -803,7 +831,10 @@ class Session:
         self.export_open = False
         self._export_output = ""
         self.export_run: dict[str, Any] | None = None  # step 7 running: phase, done, total
-        self.export_result: dict[str, str] | None = None  # how the last export ended
+        self.export_result: dict[str, Any] | None = None  # how the last export ended
+        self.export_cleaned: int | None = None  # bytes `clean_export_frames` freed
+        self.clean_error: str | None = None  # why the last clean stopped
+        self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
         self._counts: dict[Path, tuple[int, int]] = {}
@@ -1118,7 +1149,8 @@ class Session:
             return self._write_failed(
                 error,
                 _notice(
-                    "没有写入", f"{self.project_dir} 不能写入：{error}。请检查文件夹的权限后再试"
+                    "没有写入",
+                    f"{self.project_dir} 不能写入。请检查文件夹的权限，或关掉占用它的程序后再试",
                 ),
             )
         self._locked = True
@@ -1179,13 +1211,26 @@ class Session:
             return False
         if not self._ensure_lock():
             return False
-        job = StepJob(
+        self._launch(self._step_job(step))
+        return True
+
+    def _export_running(self) -> bool:
+        return self._chain is not None or (self.running == 7 and self.export_run is not None)
+
+    def _step_job(self, step: int) -> StepJob:
+        project, project_dir = self.project, self.project_dir
+        assert project is not None and project_dir is not None
+        return StepJob(
             step, project.footage, project_dir, project.clip_range, tuple(project.keyframes)
         )
-        self.running, self.percent, self.notice = step, None, None
-        if step == 4:
+
+    def _launch(self, job: StepJob) -> None:
+        """Submit ``job`` as the one heavy task; its step is `running` from here on."""
+        assert self.scheduler is not None
+        self.running, self.percent, self.notice = job.step, None, None
+        if job.step == 4:
             self.grade_changes = None
-        self.cancelled.pop(step, None)
+        self.cancelled.pop(job.step, None)
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
@@ -1194,17 +1239,21 @@ class Session:
             job,
             on_partial=lambda partial: self._partial(run_id, partial),
         )
-        return True
 
     def cancel_step(self, step: int) -> bool:
         """Ask the running step ``step`` to stop; its finished part stays on disk."""
-        if self._task is None or self.running != step:
+        # a chain's step or its export is the one task whatever step the page named: its state may
+        # be older than the hand-over to the next task
+        if self._task is None or (self.running != step and not self._export_running()):
             return False
+        step = self.running
         self._cancel_asked = True
         self._task.cancel()
         if self._task.state is TaskState.INCOMPLETE:  # it never started, so no end is posted
             if step == 7:
                 self.export_result = {"kind": "cancelled", "text": ""}
+            elif self._chain is not None:
+                self.export_result = {"kind": "cancelled", "text": "", "step": step}
             self._end()
         return True
 
@@ -1214,10 +1263,16 @@ class Session:
         except Exception as error:
             if context.cancelled() or isinstance(error, RunCancelledError | guard.RunCancelled):
                 self._reset_cancelled(job)
-                if job.step == 7:
+                if job.step == 7 or self._chain is not None:
                     context.publish(("cancelled", None))
                 raise
-            context.publish(("failed", str(error)))
+            context.publish(
+                (
+                    "failed",
+                    str(error),
+                    known_reason(error, self.lightcraft().cli, job.step in LIGHTCRAFT_STEPS),
+                )
+            )
             raise
         finally:
             context.publish(("ended", None))
@@ -1253,10 +1308,15 @@ class Session:
             self.export_run = {"phase": phase, "done": done, "total": total, "remaining": remaining}
         elif partial[0] == "memory":
             self._memory = partial[1]
-        elif partial[0] == "cancelled":
+        elif partial[0] == "cancelled" and self.running == 7:
             self.export_result = {"kind": "cancelled", "text": ""}
+        elif partial[0] == "cancelled":
+            self.export_result = {"kind": "cancelled", "text": "", "step": self.running}
         elif partial[0] == "failed" and self.running == 7:
             self.export_result = {"kind": "failed", "text": partial[1]}
+        elif partial[0] == "failed" and self._chain is not None:
+            reason = partial[2] or CHAIN_FAILED_REASON
+            self.export_result = {"kind": "failed", "text": reason, "step": self.running}
         elif partial[0] == "failed":
             self.notice = _notice(
                 "步骤没有完成", f"步骤 {self.running} 失败：{partial[1]}。可以再运行一次"
@@ -1272,17 +1332,46 @@ class Session:
             self.notice = None
         if self._cancel_asked:
             self.cancelled[self.running] = self.percent
-        if self.running == 7:
+        step = self.running
+        if step == 7:
             self.export_run = None
             if self.export_result is None:  # no failure, no cancel: the task finished
                 self.export_result = {"kind": "done", "text": self._export_output}
-        self.running = self._task = self.percent = None
         self._run_id += 1
         self._reread()
+        if self._chain is not None and step != 7 and self._follow_chain(step):
+            self._reload_table()
+            if self.on_change is not None:
+                self.on_change()
+            return
+        self._chain = None
+        self.running = self._task = self.percent = None
         self._reload_table()
         self._refresh_scores()
         if self.on_change is not None:
             self.on_change()
+
+    def _follow_chain(self, step: int) -> bool:
+        """The chain step ``step`` has ended and the project it saved is read. True when the next
+        task is submitted (`running` never goes None between two), else the chain stops here and
+        `export_result` says why."""
+        chain, project = self._chain, self.project
+        assert chain is not None and project is not None
+        if self.export_result is None and self._cancel_asked:
+            self.export_result = {"kind": "cancelled", "text": "", "step": step}
+        rerun = export_check(project.workflow, project.export.apply_deflicker).rerun
+        if self.export_result is None and step in rerun:  # ended, yet not done: no loop
+            self.export_result = {"kind": "failed", "text": CHAIN_FAILED_REASON, "step": step}
+        if self.export_result is not None:
+            return False
+        if not rerun:
+            self._chain = None
+            self._launch_export()
+            return True
+        done = chain["position"]
+        self._chain = {"position": done + 1, "total": done + len(rerun)}
+        self._launch(self._step_job(rerun[0]))
+        return True
 
     def _reread(self) -> None:
         """Read the project the run saved; the in-memory one is not the newer."""
@@ -1296,6 +1385,7 @@ class Session:
     def close(self) -> None:
         """Cancel a running step, wait for it to end, abandon the preview task (not waited, its
         result is dropped), then release the open project's lock."""
+        self._chain = None  # no later step starts
         if self._task is not None:
             self._task.cancel()
             self._task.wait()
@@ -1319,7 +1409,7 @@ class Session:
         self.frame = 0
         self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
         self.export_open = False
-        self.export_run = self.export_result = None
+        self.export_run = self.export_result = self.export_cleaned = self.clean_error = None
         self.grade_changes = None
         self._counts, self._shown = {}, None
 
@@ -1784,10 +1874,18 @@ class Session:
             export_open=self.export_open,
             export_task=self._export_task(),
             export_result=self.export_result,
+            export_clean=self._export_clean(),
         )
 
     def _export_task(self) -> dict[str, Any] | None:
         """The running export for the state: its phase, numbers and whether a cancel was asked."""
+        if self._chain is not None and self.running is not None:
+            return {
+                "step": self.running,
+                **self._chain,
+                "percent": self.percent,
+                "stopping": self._cancel_asked,
+            }
         if self.running != 7 or self.export_run is None:
             return None
         return {**self.export_run, "stopping": self._cancel_asked}
@@ -1850,10 +1948,11 @@ class Session:
         return True
 
     def close_export(self) -> None:
-        """Close the dialog and forget how the last export ended; not while step 7 exports."""
-        if self.running == 7:
+        """Close the dialog and forget how the last export ended; not while it exports (its steps
+        before step 7 included)."""
+        if self.running == 7 or self._chain is not None:
             return
-        self.export_result = None
+        self.export_result = self.export_cleaned = self.clean_error = None
         if self.export_open:
             self.export_open = False
             if self.on_change is not None:
@@ -1917,13 +2016,14 @@ class Session:
 
     def _export_changed(self) -> bool:
         """A setting is being changed: the last export's result no longer applies. Always True."""
-        self.export_result = None
+        self.export_result = self.export_cleaned = self.clean_error = None
         return True
 
     def start_export(self) -> bool:
-        """The primary key of the dialog (EXP-R3): run the export as the one heavy task (WF-R6);
-        False, with nothing written or started, when the dialog's key could not be pressed or
-        steps must be re-run first (that case does nothing here)."""
+        """The primary key of the dialog (EXP-R3): run the export as the one heavy task (WF-R6),
+        after the steps `export_check` lists, each as an ordinary step task, one at a time (see
+        `_follow_chain`). False, with nothing written or started, when the dialog's key could not
+        be pressed."""
         project, project_dir = self.project, self.project_dir
         if (
             self.scheduler is None
@@ -1931,7 +2031,7 @@ class Session:
             or project_dir is None
             or project.workflow.status(1) is not Status.DONE
             or self.running is not None
-            or export_check(project.workflow, project.export.apply_deflicker).rerun
+            or self.browse_only
         ):
             return False
         output = build_export_output(project, self._export_dir(), self._export_portrait())
@@ -1944,29 +2044,68 @@ class Session:
             self.notice = refused
             self.export_result = {"kind": "failed", "text": refused["text"]}
             return False
-        job = StepJob(
-            7,
-            project.footage,
-            project_dir,
-            project.clip_range,
-            tuple(project.keyframes),
-            Path(output["path"]),
-            project.export.apply_deflicker,
-        )
-        self.running, self.percent, self.notice = 7, None, None
         self._export_output = output["path"]
-        self.export_run = {"phase": "render", "done": 0, "total": None, "remaining": None}
-        self.export_result = None
-        self.cancelled.pop(7, None)
-        self._cancel_asked = False
-        self._run_id += 1
-        run_id = self._run_id
-        self._task = self.scheduler.submit_heavy(
-            lambda snapshot, context: self._body(snapshot, context),
-            job,
-            on_partial=lambda partial: self._partial(run_id, partial),
-        )
+        self.export_result = self.export_cleaned = self.clean_error = None
+        rerun = export_check(project.workflow, project.export.apply_deflicker).rerun
+        if rerun:
+            self._chain = {"position": 1, "total": len(rerun)}
+            self._launch(self._step_job(rerun[0]))
+        else:
+            self._launch_export()
         return True
+
+    def _render_frames(self) -> bool:
+        """Whether `render/` holds anything to clean."""
+        folder = None if self.project_dir is None else self.project_dir / "render"
+        return folder is not None and folder.is_dir() and any(folder.iterdir())
+
+    def clean_export_frames(self) -> bool:
+        """EXP-R7: delete the intermediate frames (`render/`) after a successful export, once;
+        False, with nothing changed, while a task runs or when the dialog is not showing a done
+        result or there is nothing to clean."""
+        if (
+            self.running is not None
+            or self.project_dir is None
+            or self.browse_only
+            or self.export_result is None
+            or self.export_result["kind"] != "done"
+            or self.export_cleaned is not None
+            or not self._render_frames()
+            or not self._ensure_lock()
+        ):
+            return False
+        try:
+            self.export_cleaned = clean_render(self.project_dir)
+        except (guard.FootageWriteError, guard.GuardNotInitialisedError):
+            raise
+        except OSError:
+            self.clean_error = CLEAN_FAILED_REASON
+        if self.on_change is not None:
+            self.on_change()
+        return True
+
+    def _export_clean(self) -> dict[str, Any] | None:
+        """The clean key for the state: None unless a done result shows and `render/` has frames
+        (or was just cleaned)."""
+        if self.export_result is None or self.export_result["kind"] != "done":
+            return None
+        if self.export_cleaned is not None:
+            return {"freed": self.export_cleaned}
+        if self._render_frames():
+            return {"freed": None, "error": self.clean_error}
+        return None
+
+    def _launch_export(self) -> None:
+        """Submit step 7 for the output path chosen at the start."""
+        project, project_dir = self.project, self.project_dir
+        assert project is not None and project_dir is not None
+        job = replace(
+            self._step_job(7),
+            output=Path(self._export_output),
+            deflicker=project.export.apply_deflicker,
+        )
+        self.export_run = {"phase": "render", "done": 0, "total": None, "remaining": None}
+        self._launch(job)
 
     def _table_state(self) -> dict[str, Any]:
         """The cached table; built again only after `_table` was dropped by an input change."""

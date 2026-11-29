@@ -69,7 +69,6 @@ from lapse.deflicker import load_lut
 from lapse.export import (
     ExportCancelled,
     InsufficientSpaceError,
-    check_render_space,
     drive_label,
     encode_mp4,
     estimate_render_bytes,
@@ -357,8 +356,9 @@ def export_sequence(
     save(folder, project)
     export = project.export
     report = progress or (lambda phase, done, total: None)
-    if deflicker:  # the corrected frames are written whole, whatever `render/` already holds
-        check_render_space(folder, estimate_render_bytes(len(frames), export.size))
+    # the corrected frames are written whole, whatever `render/` already holds; the one space check
+    # takes them together with the frames still to render
+    lut_bytes = estimate_render_bytes(len(frames), export.size) if deflicker else 0
     render_export_frames(
         folder,
         project,
@@ -366,6 +366,7 @@ def export_sequence(
         cancelled=cancelled,
         runner=runner,
         progress=lambda done, total: report("render", done, total),
+        extra_bytes=lut_bytes,
     )
     render_dir = folder / "render"
     stems = [Path(f.file).stem for f in frames]
