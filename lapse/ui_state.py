@@ -179,6 +179,7 @@ STALE_REASONS = {
     Change.CURVE: "过渡方式有改动",
     Change.REGION: "参考区域有改动",
     Change.DEFLICKER_PARAMS: "去闪参数有改动",
+    Change.EXPORT_SETTINGS: "导出引擎有改动",
 }
 NEEDS = {2: (1,), 3: (1,), 4: (1,), 5: (1, 4), 6: (1, 4, 5), 7: (1,)}
 STRENGTH_STEP = 5

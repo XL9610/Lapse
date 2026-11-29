@@ -36,7 +36,11 @@ Step 7 is `export_sequence`, the one export sequence (settings saved, `render_ex
 for the fallback engine, `render_fallback_export_frames`, the LUT pass, `encode_mp4`, step 7
 complete) that `lapse run`, MCP and the UI's export task all call. The fallback engine (EXP-R8)
 needs no LightCraft and no step but 1, and applies no deflicker LUT: asking for one with it is a
-bad argument (`BadArgs`, before any step and any write).
+bad argument (`BadArgs`, before any step and any write). Step 7 records the engine that made the
+film (`complete(7, engine=...)`): a fallback film depends on step 1, the clip range, the level and
+the region only, so it is not stale for steps 2 to 6; it is stale when the engine chosen now
+differs. `--level` is allowed with `--from 7` when the run is a fallback run, because step 7
+applies it then.
 
 Cancel: `cancelled` is passed to every call that takes one and checked between steps. A cancel
 raises `RunCancelledError`, apart from `StepFailed`; rendered frames stay on disk and `encode_mp4`
@@ -269,6 +273,8 @@ def check_options(options: RunOptions) -> None:
         ("--engine", options.engine, 7),
     )
     for flag, value, step in belongs:
+        if flag == "--level" and _fallback_run(options) and options.from_step <= 7:
+            continue  # the fallback engine applies the level in step 7 (EXP-R8)
         if value is not None and not options.from_step <= step <= options.to_step:
             raise BadArgs(
                 step,
@@ -478,7 +484,7 @@ def export_sequence(
         crf=export.crf,
         cancelled=cancelled,
     )
-    project.workflow.complete(7)
+    project.workflow.complete(7, engine=export.engine)
     save(folder, project)
     return files
 
