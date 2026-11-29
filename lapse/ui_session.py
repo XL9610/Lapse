@@ -788,7 +788,7 @@ def _same_source(old: Any, new: Any) -> bool:
 class Session:
     def __init__(
         self,
-        recent_file: Path = recent.DEFAULT_FILE,
+        recent_file: Path | None = None,
         scheduler: TaskScheduler | None = None,
         work: Callable[[StepJob, TaskContext], Any] = run_job,
         lightcraft: Callable[[], LightCraftConfig] = lightcraft_config,
@@ -833,7 +833,7 @@ class Session:
         self._refusal: Notice | None = None
         self.browse_only = False
         self._memory: tuple[list[FrameMeta], dict[int, float], dict[int, np.ndarray]] | None = None
-        self.recent_file = Path(recent_file)
+        self.recent_file = Path(recent.default_file() if recent_file is None else recent_file)
         self.recent = recent.load(self.recent_file)
         self.root: Path = photos_root()
         self.folders: dict[str, list[dict]] = {}

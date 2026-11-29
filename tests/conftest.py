@@ -66,6 +66,15 @@ def _lightcraft_guard(request):
 
 
 @pytest.fixture(autouse=True)
+def _temp_recent_file(tmp_path_factory, monkeypatch):
+    """The recent list is a per-test temp file, never the user's `~/.lapse/recent.json`."""
+    from lapse import recent
+
+    file = tmp_path_factory.mktemp("recent_home") / "recent.json"
+    monkeypatch.setattr(recent, "default_file", lambda: file)
+
+
+@pytest.fixture(autouse=True)
 def _empty_photos_root(tmp_path_factory, monkeypatch):
     """The folder screen's root is an empty tmp folder, never the machine's Pictures folder."""
     monkeypatch.setenv("LAPSE_PHOTOS_DIR", str(tmp_path_factory.mktemp("photos_root")))

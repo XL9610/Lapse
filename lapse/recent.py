@@ -16,9 +16,13 @@ from typing import Any
 from lapse.guard import make_dir, write_text
 
 LIMIT = 8
-DEFAULT_FILE = Path.home() / ".lapse" / "recent.json"
 
 type Entry = dict[str, Any]
+
+
+def default_file() -> Path:
+    """The per-user file, resolved at call time (tests point it at a temp file)."""
+    return Path.home() / ".lapse" / "recent.json"
 
 
 def _same(a: str, b: str) -> bool:
@@ -40,9 +44,11 @@ def _valid(item: Any) -> bool:
     )
 
 
-def load(file: Path = DEFAULT_FILE) -> list[Entry]:
+def load(file: Path | None = None) -> list[Entry]:
     try:
-        data = json.loads(Path(file).read_text(encoding="utf-8"))
+        data = json.loads(
+            Path(default_file() if file is None else file).read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):
         return []
     if not isinstance(data, list):

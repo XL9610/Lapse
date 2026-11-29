@@ -599,3 +599,20 @@ def test_enter_on_a_focused_row_loads_it(tmp_path, monkeypatch):
     wait(app, 0.3)
     assert calls == [("load_folder", str(root / "mixed"))]
     window.close()
+
+
+def test_no_test_touches_the_users_real_recent_file(tmp_path):
+    from lapse import recent
+    from lapse.guard import init
+    from lapse.ui_session import Session
+
+    real = Path.home() / ".lapse" / "recent.json"
+    before = real.read_bytes() if real.exists() else None
+    folder = make_folder(tmp_path, "footage", 2)
+    session = Session()  # no recent file given: the default resolves at call time
+    assert session.recent_file != real and recent.default_file() != real
+    init([folder])
+    session.note_loaded(folder, 2)  # saves the recent list
+    assert session.recent_file.is_file() and recent.load()[0]["path"] == str(folder)
+    after = real.read_bytes() if real.exists() else None
+    assert after == before
