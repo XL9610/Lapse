@@ -1,7 +1,7 @@
 """Produce the artifact for one [人工] acceptance item (spec/00-overview.md §6 rule 3).
 
     uv run python tools/review.py <acceptance id> [--crop x,y,w,h] [--project DIR] [--frames a,b]
-        [--region x0,y0,x1,y1]
+        [--region x0,y0,x1,y1] [--after]
 
 e.g. VIS-AC7.
 
@@ -18,6 +18,11 @@ writes the full-clip 整帧 / 参考区域 side-by-side video to `comparison/seq
 Close the project in the Lapse UI first: the recipe runs steps 4 and 5 on it.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
+LC-AC10 prepares the check that LightCraft does not scan the photo folder's `.lapse` (Windows,
+LAPSE_FOOTAGE_SKYTREE_SUNRISE): it lists the footage folder into `before.txt`, creates `.lapse` with
+a few JPEGs and three keyframes inside the clip range, and prints the steps (first
+`lapse run ... --to 2`, then LightCraft); `--after` writes `after.txt` and
+prints the differences outside `.lapse`. It starts no LightCraft.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
 temp folder.
 
@@ -906,6 +911,97 @@ def ui_r13() -> Path:
 RECIPES["UI-R13"] = ui_r13
 
 
+LC_AC10_FRAMES = 5
+LC_AC10_FOLDER = "lapse-lc-ac10"
+
+
+def _lc_ac10_listing(footage: Path) -> list[str]:
+    """`path<TAB>size<TAB>mtime_ns` of every file under ``footage`` outside its `.lapse`."""
+    lines = []
+    for root, folders, files in os.walk(footage):
+        if Path(root) == footage and ".lapse" in folders:
+            folders.remove(".lapse")
+        for name in files:
+            path = Path(root) / name
+            info = path.stat()
+            lines.append(
+                f"{path.relative_to(footage).as_posix()}\t{info.st_size}\t{info.st_mtime_ns}"
+            )
+    return sorted(lines)
+
+
+def lc_ac10(after: bool = False) -> Path:
+    """Prepare (and with ``after`` check) the LightCraft scan of `.lapse` on the sunrise footage.
+
+    Without ``after``: write `before.txt`, make `<footage>/.lapse` with a few browse, preview and
+    render JPEGs and three keyframes, and print the steps to run in LightCraft. With ``after``:
+    write `after.txt` and print the differences outside `.lapse` (or "no difference").
+    """
+    import difflib
+
+    from lapse import guard, project
+    from lapse.core.frames import load_folder
+    from lapse.env import load_env_local
+    from lapse.sequence_cache import browse_path, meter_frames
+
+    load_env_local()
+    footage_text = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
+    if not footage_text:
+        raise SystemExit("LC-AC10 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
+    footage = Path(footage_text).resolve()
+    if not footage.is_dir():
+        raise SystemExit(f"LC-AC10: {footage} is not a folder")
+    work = Path(tempfile.gettempdir()) / LC_AC10_FOLDER
+    before_file, after_file = work / "before.txt", work / "after.txt"
+    guard.init([footage])
+    guard.make_dir(work, parents=True, exist_ok=True)
+    if after:
+        if not before_file.is_file():
+            raise SystemExit(f"LC-AC10: {before_file} is missing; run without --after first")
+        old = before_file.read_text(encoding="utf-8").splitlines()
+        new = _lc_ac10_listing(footage)
+        guard.write_text(after_file, "\n".join(new) + "\n", encoding="utf-8")
+        diff = [
+            line
+            for line in difflib.unified_diff(old, new, "before", "after", lineterm="", n=0)
+            if not line.startswith(("---", "+++", "@@"))
+        ]
+        print("LC-AC10 outside .lapse: " + ("\n".join(diff) if diff else "no difference"))
+        return after_file
+    data_dir = project.default_dir(footage)
+    if data_dir.exists():
+        raise SystemExit(f"LC-AC10: {data_dir} already exists; remove it by hand and run again")
+    listing = _lc_ac10_listing(footage)
+    guard.write_text(before_file, "\n".join(listing) + "\n", encoding="utf-8")
+    frames = load_folder(footage).frames
+    if len(frames) < 3:
+        raise SystemExit(f"LC-AC10: {footage} has fewer than 3 ARW files")
+    opened = project.create(data_dir, footage)
+    meter_frames(data_dir, frames[:LC_AC10_FRAMES])
+    for frame in frames[:LC_AC10_FRAMES]:
+        jpeg = browse_path(data_dir, frame).read_bytes()
+        for folder in ("preview", "render"):
+            guard.make_dir(data_dir / folder, parents=True, exist_ok=True)
+            guard.write_bytes(data_dir / folder / f"{frame.path.stem}.jpg", jpeg)
+    # Among the frames made above: the sunrise clip range starts at 0, the stray frames are at
+    # the end, so these stay inside the range and LC-R4 imports all three.
+    picked = (frames[0], frames[LC_AC10_FRAMES // 2], frames[LC_AC10_FRAMES - 1])
+    opened.keyframes = {frame.path.name: {} for frame in picked}
+    project.save(data_dir, opened)
+    print(f"LC-AC10: wrote {data_dir} with browse, preview and render JPEGs and 3 keyframes.")
+    print(f"LC-AC10: file list of the footage folder before: {before_file}")
+    print("LC-AC10: steps 3 and 4 stay locked until steps 1 and 2 are done. Run first:")
+    print(f"  uv run lapse run {footage} -o {work / 'out'} --to 2")
+    print("  then open the folder in Lapse (uv run lapse ui <footage folder>), click")
+    print("  步骤 3 在 LightCraft 中打开 (the 3 keyframes lie inside the clip range, so LightCraft")
+    print("  imports 3), look at the LightCraft library, close LightCraft, then run")
+    print("  uv run python tools/review.py LC-AC10 --after")
+    return before_file
+
+
+RECIPES["LC-AC10"] = lc_ac10
+
+
 def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -916,6 +1012,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--project", type=Path)
     parser.add_argument("--frames", type=_frames)
     parser.add_argument("--region", type=_region)
+    parser.add_argument("--after", action="store_true")
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -948,6 +1045,11 @@ def main(argv: list[str]) -> int:
             print(f"{key} takes no --region.")
             return 2
         kwargs["region"] = args.region
+    if args.after:
+        if "after" not in inspect.signature(recipe).parameters:
+            print(f"{key} takes no --after.")
+            return 2
+        kwargs["after"] = True
     print(f"{key}: {recipe(**kwargs)}")
     return 0
 

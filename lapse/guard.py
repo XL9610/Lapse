@@ -10,6 +10,8 @@ only on the paths it approved. `remove_link` removes a symlink or junction itsel
 following it, after checking both the link's target and the link's own location. `run` is the
 only way to start an external program: it checks every declared output path and the working
 directory first, takes the arguments as a list and never uses a shell.
+`make_project_dir` makes a project folder and, on Windows, hides a newly made first-level `.lapse`
+with `attrib +h` through `run`; a failure to hide it is ignored.
 Given a `cancelled` check, `run` polls it while the program runs and on cancel terminates the
 program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`.
 """
@@ -188,6 +190,30 @@ def make_dir(target: PathArg, *, parents: bool = False, exist_ok: bool = False) 
     for folder in approved:
         folder.mkdir(exist_ok=True)
     resolved.mkdir(exist_ok=exist_ok)
+    return resolved
+
+
+def is_data_dir(folder: PathArg) -> bool:
+    """Whether `folder` is the first-level `.lapse` of a footage folder (default project data)."""
+    resolved = Path(folder).resolve()
+    return any(_parts(resolved) == (*_parts(f), ".lapse") for f in _footage_folders())
+
+
+def make_project_dir(folder: PathArg) -> Path:
+    """Create the project folder `folder` with its parents; hide it when it is new (PRJ-R6).
+
+    Only a newly created first-level `.lapse` of a footage folder on Windows gets the hidden
+    attribute, set by `attrib +h` through `run` with the folder itself as output and cwd. A
+    failure to set it is not an error. A folder that already exists is left alone.
+    """
+    resolved = check_write(folder)
+    existed = resolved.is_dir()
+    make_dir(resolved, parents=True, exist_ok=True)
+    if not existed and WINDOWS and is_data_dir(resolved):
+        try:
+            run(["attrib", "+h", resolved], outputs=[resolved], cwd=resolved)
+        except Exception:
+            pass
     return resolved
 
 

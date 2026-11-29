@@ -1,36 +1,65 @@
-"""The recent project list (UI-R13): plain functions and a per-user JSON file, no Qt.
+"""The recent photo-folder list (PRJ-R10, UI-R13): plain functions and a per-user JSON file, no Qt.
 
-The default file is `~/.lapse/recent.json`, outside any footage folder. `save` writes only through
-`lapse.guard`, so it is called after a project has been opened or created (when `guard.init` has
-run). A missing or corrupt file loads as an empty list; entries whose folder is gone stay in it.
+The default file is `~/.lapse/recent.json`, outside any footage folder. Each entry is
+`{"path": <photo folder>, "count": <ARW count>, "loaded": <UTC ISO-8601 time>}`; the list holds at
+most 8, newest first. `save` writes only through `lapse.guard`, so it is called after a project has
+been opened or a folder loaded (when `guard.init` has run). A missing or corrupt file loads as an
+empty list, and so does a file of the old form (a list of folder strings): it is neither read nor
+rewritten. `listing` adds whether each folder still exists and never removes an entry.
 """
 
 import json
 from pathlib import Path
+from typing import Any
 
 from lapse.guard import make_dir, write_text
 
 LIMIT = 8
 DEFAULT_FILE = Path.home() / ".lapse" / "recent.json"
 
-
-def push(recent: list[str], path: str | Path) -> list[str]:
-    """The list with ``path`` first, duplicates removed and at most 8 entries."""
-    entry = str(path)
-    return [entry, *(item for item in recent if item != entry)][:LIMIT]
+type Entry = dict[str, Any]
 
 
-def load(file: Path = DEFAULT_FILE) -> list[str]:
+def _same(a: str, b: str) -> bool:
+    return Path(a).resolve() == Path(b).resolve()
+
+
+def push(recent: list[Entry], path: str | Path, count: int, loaded: str) -> list[Entry]:
+    """The list with the folder ``path`` first, an older entry of it removed, at most 8 entries."""
+    entry = {"path": str(path), "count": count, "loaded": loaded}
+    return [entry, *(item for item in recent if not _same(item["path"], entry["path"]))][:LIMIT]
+
+
+def _valid(item: Any) -> bool:
+    return (
+        isinstance(item, dict)
+        and isinstance(item.get("path"), str)
+        and type(item.get("count")) is int
+        and isinstance(item.get("loaded"), str)
+    )
+
+
+def load(file: Path = DEFAULT_FILE) -> list[Entry]:
     try:
         data = json.loads(Path(file).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+    if not isinstance(data, list):
         return []
-    return data[:LIMIT]
+    entries = [
+        {"path": item["path"], "count": item["count"], "loaded": item["loaded"]}
+        for item in data
+        if _valid(item)
+    ]
+    return entries[:LIMIT]
 
 
-def save(file: Path, recent: list[str]) -> None:
+def listing(recent: list[Entry]) -> list[Entry]:
+    """The entries with a `found` flag: whether the folder exists now. Nothing is removed."""
+    return [{**item, "found": Path(item["path"]).is_dir()} for item in recent]
+
+
+def save(file: Path, recent: list[Entry]) -> None:
     file = Path(file)
     make_dir(file.parent, parents=True, exist_ok=True)
     write_text(file, json.dumps(recent, ensure_ascii=False, indent=2))

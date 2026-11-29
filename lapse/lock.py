@@ -6,6 +6,9 @@ process is refused with `ProjectLocked` (UI-R11 text: `refusal_message`); a lock
 longer exists, or one that cannot be read, is stale and is cleared by `acquire`. The lock is
 released on success, failure and cancel. `lapse status` only reads and never takes the lock.
 The file is written and deleted through `lapse.guard` (PRJ-R5), so call `guard.init` first.
+`acquire` creates the project folder when it is missing (hidden on Windows when it is a photo
+folder's `.lapse`, `guard.make_project_dir`), so a project folder only appears at the first lock
+or write. The UI takes the lock at its first write, not when it loads a folder.
 """
 
 import json
@@ -15,7 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from lapse.guard import delete, make_dir, write_text
+from lapse.guard import delete, make_project_dir, write_text
 
 LOCK_FILE = "lapse.lock"
 OPENERS = ("ui", "cli", "mcp")
@@ -105,7 +108,7 @@ def acquire(project_dir: Path, opener: str) -> None:
     holder = check(project_dir)
     if holder is not None:
         raise ProjectLocked(*holder)
-    make_dir(project_dir, parents=True, exist_ok=True)
+    make_project_dir(project_dir)
     write_text(project_dir / LOCK_FILE, json.dumps({"pid": os.getpid(), "opener": opener}))
 
 

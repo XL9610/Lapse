@@ -3,11 +3,14 @@
 `run_headless` calls the same core, render, preview, deflicker and export functions the UI will
 call, one step after another, and prints one start line and one end line per step through `out`.
 A step that raises any exception stops the run with `StepFailed`; no later step starts. The
-project is saved after every state change. The only files this module writes itself are the
-LUT-corrected frames in `render/lut/` (VIS-R7), through `lapse.guard`; `render/<stem>.jpg` is
-never changed in place, because a re-run would apply the LUT twice. The stored export size is the
-landscape preset; the MP4 is portrait (width and height swapped) when the first rendered frame is
-taller than wide (EXP-R4), and the LUT frames keep the rendered frames' pixel size.
+project is saved after every state change. The project folder is the photo folder's `.lapse`
+unless `--project` names another one outside it (`resolve_project`); it is made by the first
+write (the lock), so a refused run leaves nothing behind. The only files this module writes
+itself are the LUT-corrected frames in `render/lut/` (VIS-R7), through `lapse.guard`;
+`render/<stem>.jpg` is never changed in place, because a re-run would apply the LUT twice. The
+stored export size is the landscape preset; the MP4 is portrait (width and height swapped) when
+the first rendered frame is taller than wide (EXP-R4), and the LUT frames keep the rendered
+frames' pixel size.
 
 On an existing project the stored clip range, level, curve, reference region and export settings
 are kept; only the options given on the command line change them, and they are saved back. A new
@@ -61,7 +64,16 @@ from lapse.export import ExportCancelled, encode_mp4, output_size
 from lapse.guard import RunCancelled, make_dir, run, save_image
 from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
-from lapse.project import PROJECT_FILE, create, ensure_base, open_project, save
+from lapse.project import (
+    PROJECT_FILE,
+    create,
+    default_dir,
+    ensure_base,
+    is_default_dir,
+    is_inside,
+    open_project,
+    save,
+)
 from lapse.render import build_frames, render_export_frames, render_preview, write_frames_csv
 from lapse.sequence_cache import NeedsRemeter, effective_lum, set_region
 from lapse.sequence_cache import check_region as check_cached_region
@@ -82,7 +94,7 @@ class RunOptions:
     """
 
     footage: Path
-    project: Path
+    project: Path  # `resolve_project` gives the default `.lapse` when no folder was named
     output: Path
     clip_range: tuple[int, int] | None = None
     level: int | None = None
@@ -159,6 +171,34 @@ class NotReady(Exception):
         super().__init__(message)
         self.step = step
         self.code = code
+
+
+def resolve_project(footage: Path, project: Path | str | None) -> Path:
+    """The project folder of a run (PRJ-R1): the given one, or the footage's `.lapse`.
+
+    A folder inside the footage folder (or the footage folder itself) other than its first-level
+    `.lapse` is refused with `BadArgs`, symlinks resolved. Nothing is written.
+    """
+    footage = Path(footage).resolve()
+    if project is None:
+        return default_dir(footage)
+    folder = Path(project).resolve()
+    if is_inside(folder, footage) and not is_default_dir(folder, footage):
+        raise BadArgs(
+            None,
+            f"项目文件夹 {folder} 在素材文件夹 {footage} 里面;"
+            "里面只能用它的 .lapse,或者把项目放到素材文件夹之外",
+        )
+    return folder
+
+
+def find_project(path: Path | str) -> Path | None:
+    """The project folder at ``path`` or in its `.lapse` (the photo folder), else `None`."""
+    folder = Path(path).resolve()
+    for candidate in (folder, default_dir(folder)):
+        if (candidate / PROJECT_FILE).is_file():
+            return candidate
+    return None
 
 
 def check_options(options: RunOptions) -> None:
