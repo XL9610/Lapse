@@ -946,6 +946,7 @@ def exp_ac5() -> Path:
 
     from lapse import guard
     from lapse.env import load_env_local
+    from lapse.export import SIZES
     from lapse.headless import RunOptions, run_headless
 
     load_env_local()
@@ -982,7 +983,9 @@ def exp_ac5() -> Path:
     step = max((abs(b - a) for a, b in zip(evs, evs[1:], strict=False)), default=0.0)
     print(f"EXP-AC5 MP4: {output}")
     print(f"EXP-AC5 size of render/: {_folder_size(project_dir / 'render') / 1024**2:.1f} MB")
-    print(f"EXP-AC5 frames: {len(files)}, first {sizes[0]}, last {sizes[-1]}")
+    print(f"EXP-AC5 frames: {len(files)}")
+    print(f"EXP-AC5 rendered frame size (long edge 1920, 3:2): first {sizes[0]}, last {sizes[-1]}")
+    print(f"EXP-AC5 film size (1080p): {SIZES[0][0]} x {SIZES[0][1]}")
     for side in ("top", "bottom", "left", "right"):
         if side in borders:
             name, outer, inner = borders[side]
