@@ -329,14 +329,15 @@ class MainWindow(QMainWindow):
     def choose_export_output(self) -> None:
         """EXP-R2: the chooser starts at the current output; a cancelled one changes nothing."""
         project = None if self._state is None else self._state["project"]
-        if project is None:
+        if project is None or project["export"]["locked"]:
             return
         path = self.export_chooser(project["export_output"]["path"])
         if path:
             self.session.set_export_output(path)
 
     def start_export(self) -> None:
-        self.session.start_export()
+        if self.session.start_export():
+            self.refresh()
 
     def closeEvent(self, event) -> None:
         """Stop the ticker, close the session, then shut down the scheduler this window made (an

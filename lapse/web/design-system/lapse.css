@@ -873,7 +873,8 @@ body {
   flex: 1;
 }
 
-.strip .bar {
+.strip .bar,
+.export .condition .bar {
   flex: 1;
   height: 6px;
   margin: 0 10px;
@@ -882,7 +883,8 @@ body {
   overflow: hidden;
 }
 
-.strip .bar span {
+.strip .bar span,
+.export .condition .bar span {
   position: absolute;
   left: 0;
   top: 0;
@@ -890,7 +892,8 @@ body {
   background: repeating-linear-gradient(90deg, #c9f7d6 0 6px, #0a0d0b 6px 8px);
 }
 
-.strip .figure {
+.strip .figure,
+.export .condition .figure {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--data-mid);
@@ -1422,6 +1425,7 @@ body {
 .export .condition {
   border-radius: 6px;
   padding: 10px 14px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1441,6 +1445,35 @@ body {
   font-size: 12px;
   line-height: 17px;
   color: var(--data);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.export .condition .progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 3px 0;
+}
+
+.export .condition .progress .bar {
+  margin: 0;
+}
+
+.export .condition .progress .figure {
+  flex-shrink: 0;
+  width: 36px;
+  text-align: right;
+}
+
+/* a path is cut at its left end, so the file name stays visible */
+.export .condition .text.elide {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
 }
 
 .export .settings {

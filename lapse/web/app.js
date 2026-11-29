@@ -889,11 +889,13 @@
     const tips = dialog.tips;
     const crf = dialog.crf;
     const fraction = crf.index / (crf.values.length - 1);
+    const locked = dialog.locked;
     const choice = (kind, option, tip, setter, cls) => html`<button
-      class=${(option.selected ? 'key on ' : 'key ') + cls} key=${option.value} data-option=${kind}
-      data-value=${option.value} aria-pressed=${option.selected} ...${tipOf(tip, false)}
-      onClick=${() => call(setter, option.value)}>${option.label}</button>`;
-    return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => call('close_export')}></div>
+      class=${(locked ? 'key off ' : option.selected ? 'key on ' : 'key ') + cls} key=${option.value} data-option=${kind}
+      data-value=${option.value} aria-pressed=${option.selected} aria-disabled=${locked ? 'true' : 'false'}
+      ...${tipOf(tip, false)} onClick=${() => !locked && call(setter, option.value)}>${option.label}</button>`;
+    const result = dialog.result === null ? null : dialog.result.kind;
+    return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => !locked && call('close_export')}></div>
       <div class="plate export" role="dialog" aria-label="渲染导出" data-export="" tabindex="-1">
         <div class="head">
           <span class="lbl">EXPORT <b>渲染导出</b></span><span class="grow"></span>
@@ -901,7 +903,12 @@
         </div>
         <div class="scr condition" data-tone=${dialog.condition.tone} data-condition="">
           <span class="title">${dialog.condition.title}</span>
-          <span class="wrap text">${dialog.condition.text}</span>
+          ${dialog.run === null
+            ? null
+            : html`<span class="progress"><span class="bar" data-bar=""><span
+                  style=${{ width: (dialog.run.bar.percent === null ? 0 : dialog.run.bar.percent) + '%' }}></span></span>
+                <span class="figure">${dialog.run.bar.text}</span></span>`}
+          <span class=${result === 'done' ? 'wrap text elide' : 'wrap text'} data-condition-text="">${result === 'done' ? '\u200e' + dialog.condition.text + '\u200e' : dialog.condition.text}</span>
         </div>
         <div class="settings">
           <span class="name">分辨率</span>
@@ -920,7 +927,7 @@
             <div class="groove8" data-groove="">
               <div class="fill" style=${{ width: fraction * 100 + '%' }}></div>
               <input type="range" min="0" max=${crf.values.length - 1} step="1" value=${crf.index}
-                aria-label="质量" aria-valuetext=${crf.text} data-crf=${crf.value}
+                aria-label="质量" aria-valuetext=${crf.text} data-crf=${crf.value} disabled=${locked}
                 onChange=${(e) => call('set_export_crf', crf.values[Number(e.target.value)])} />
               <div class="thumb" style=${{ left: fraction * 100 + '%' }}></div>
             </div>
@@ -933,10 +940,10 @@
           </div>
           <span class="name">视觉去闪</span>
           <div class="opts center">
-            <button class=${dialog.deflicker.enabled ? (dialog.deflicker.on ? 'key on' : 'key') : 'key off'}
+            <button class=${dialog.deflicker.enabled && !locked ? (dialog.deflicker.on ? 'key on' : 'key') : 'key off'}
               data-deflicker="" aria-pressed=${dialog.deflicker.on}
-              aria-disabled=${dialog.deflicker.enabled ? 'false' : 'true'} ...${tipOf(tips.deflicker, false)}
-              onClick=${() => dialog.deflicker.enabled && call('set_export_deflicker', !dialog.deflicker.on)}>套用</button>
+              aria-disabled=${dialog.deflicker.enabled && !locked ? 'false' : 'true'} ...${tipOf(tips.deflicker, false)}
+              onClick=${() => dialog.deflicker.enabled && !locked && call('set_export_deflicker', !dialog.deflicker.on)}>套用</button>
             ${dialog.deflicker.reason === '' ? null : html`<span class="reason" data-reason="deflicker">${dialog.deflicker.reason}</span>`}
           </div>
           <span class="name" style=${{ alignSelf: 'start', marginTop: '9px' }}>输出文件</span>
@@ -945,16 +952,18 @@
               <div class="scr mono path" data-path="" ...${tipOf(tips.path, true)} data-allowed=${output.allowed ? 'true' : 'false'}>
                 <span class="text" data-path-text="">${'‎' + output.path + '‎'}</span>
               </div>
-              <button class="key" data-choose="" ...${tipOf(tips.choose, false)}
-                onClick=${() => call('choose_export_output')}>选择位置…</button>
+              <button class=${locked ? 'key off' : 'key'} data-choose="" aria-disabled=${locked ? 'true' : 'false'}
+                ...${tipOf(tips.choose, false)}
+                onClick=${() => !locked && call('choose_export_output')}>选择位置…</button>
             </div>
             ${output.reason === null ? null : html`<span class="warn" data-output-reason="">${output.reason}</span>`}
           </div>
         </div>
         <div class="foot">
           <span class="mono format" data-footer="">${dialog.footer}</span>
-          <button class="key" data-cancel="" ...${tipOf(tips.cancel, false)}
-            onClick=${() => call('close_export')}>取消</button>
+          <button class=${dialog.cancel.enabled ? 'key' : 'key off'} data-cancel=""
+            aria-disabled=${dialog.cancel.enabled ? 'false' : 'true'} ...${tipOf(tips.cancel, false)}
+            onClick=${() => dialog.cancel.enabled && (dialog.cancel.action === 'cancel_step' ? call('cancel_step', 7) : call(dialog.cancel.action))}>${dialog.cancel.label}</button>
           <button class=${dialog.primary.enabled ? 'key go' : 'key off'} data-primary=""
             aria-disabled=${dialog.primary.enabled ? 'false' : 'true'} ...${tipOf({ text: tips.primary.text, alert: tips.primary.alert }, false)}
             onClick=${() => dialog.primary.enabled && call('start_export')}>${dialog.primary.label}</button>
@@ -991,7 +1000,9 @@
           // the dialog owns the keys: Esc closes, Tab stays inside, the rest goes to its controls
           if (e.key === 'Escape') {
             e.preventDefault();
-            call('close_export');
+            if (!shown.project.export.locked) {
+              call('close_export');
+            }
           } else if (e.key === 'Tab') {
             const box = document.querySelector('[data-export]');
             const items = Array.from(box.querySelectorAll('button, input')).filter((n) => !n.disabled);
