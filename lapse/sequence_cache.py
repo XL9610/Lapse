@@ -34,7 +34,16 @@ import numpy as np
 from lapse.browse import make_browse_grid
 from lapse.core.frames import FrameMeta
 from lapse.core.meter import GRID_LONG, GRID_SHORT, align_region, decode_frame, region_lum
-from lapse.guard import delete, make_dir, make_project_dir, replace, save_npy, write_text
+from lapse.guard import (
+    FootageWriteError,
+    GuardNotInitialisedError,
+    delete,
+    make_dir,
+    make_project_dir,
+    replace,
+    save_npy,
+    write_text,
+)
 
 WORKERS = 4
 MIN_DECODED_FOR_ESTIMATE = 10
@@ -82,6 +91,9 @@ class NeedsRemeter(ValueError):
 class MeterResult:
     lum: dict[int, float] = field(default_factory=dict)
     not_processed: list[int] = field(default_factory=list)
+    grids: dict[int, np.ndarray] = field(
+        default_factory=dict
+    )  # metering grid of each frame with one
 
 
 def browse_path(project_dir: Path, frame: FrameMeta) -> Path:
@@ -395,19 +407,27 @@ def meter_frames(
         else:
             todo.append(i)
 
+    failed: list[OSError] = []
+
     def work(i: int) -> tuple[float, np.ndarray | None] | None:
         if cancelled():
             return None
         with lock:
             if state["start"] is None:
                 state["start"] = time.monotonic()
-        lum, grid = make_browse_grid(
-            frames[i].path,
-            browse_path(project_dir, frames[i]),
-            locked_wb,
-            decoder,
-            write_image=store and i not in regrid,
-        )
+        try:
+            lum, grid = make_browse_grid(
+                frames[i].path,
+                browse_path(project_dir, frames[i]),
+                locked_wb,
+                decoder,
+                write_image=store and not failed and i not in regrid,
+            )
+        except OSError as error:
+            if isinstance(error, FootageWriteError | GuardNotInitialisedError):
+                raise
+            failed.append(error)  # keep the decoded frame; later frames are only metered
+            lum, grid = error.metering
         if progress:
             progress(i, lum)
         report(True)
@@ -427,8 +447,16 @@ def meter_frames(
                 else:
                     result.lum[i], decoded[i] = done
     except OSError as error:
-        error.metered = None
+        error.metered = None  # a write before any decode (the folders)
         raise
+    result.grids = {
+        i: g
+        for i in result.lum
+        if (g := carried[i] if i in carried else decoded.get(i)) is not None
+    }
+    if failed:  # a browse JPEG could not be written: the frames decoded in this run are kept
+        failed[0].metered = result
+        raise failed[0]
     if not store:
         return result
     try:

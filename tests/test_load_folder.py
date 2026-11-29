@@ -1,6 +1,8 @@
 """SEQ-R12, SEQ-AC24 (up to a running step 5 refusing the change): the folder load flow, no Qt."""
 
 import copy
+import errno
+import math
 import os
 import threading
 import time
@@ -21,7 +23,7 @@ from lapse.project import PROJECT_FILE, read_project, save
 from lapse.sequence_cache import CacheDiff, load_cache
 from lapse.step1 import detect_step1
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
-from lapse.ui_session import Session, changed_notice
+from lapse.ui_session import Session, changed_notice, unwritable
 from tests.test_sequence_cache import Stub
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -741,9 +743,11 @@ def test_browse_only_refuses_every_change(rig, tmp_path, monkeypatch):
     rig.settle()
     session = rig.session
     calls.clear()
+    monkeypatch.setattr("lapse.ui_session.export_blocker", lambda *a, **k: None)  # reach the lock
     before = copy.deepcopy(session.project)
     started = len(rig.jobs)
     changes = [
+        session.start_export,
         session.add_key,
         session.remove_key,
         lambda: session.set_level_enabled(False),
@@ -857,3 +861,191 @@ def test_a_guard_refusal_is_a_bug_not_a_read_only_folder(rig, tmp_path, monkeypa
     rig.settle()
     assert not rig.session.browse_only
     assert rig.session.notice["title"] == "步骤没有完成"
+
+
+def refuse_with(monkeypatch, module, name, error):
+    """Make ``module.name`` raise ``error`` (the same instance each call); nothing else changes."""
+
+    def refused(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(module, name, refused)
+
+
+def windows_error(code):
+    """A `PermissionError` as Windows makes it: errno EACCES for several winerror codes."""
+    error = PermissionError(errno.EACCES, "refused")
+    error.winerror = code
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (PermissionError(errno.EACCES, "x"), True),
+        (PermissionError(errno.EPERM, "x"), True),
+        (OSError(errno.EROFS, "x"), True),
+        (OSError(errno.ENOSPC, "x"), False),
+        (OSError(errno.EIO, "x"), False),
+        (OSError("no errno"), False),
+        (windows_error(5), True),
+        (windows_error(19), True),
+        (windows_error(32), False),
+        (windows_error(33), False),
+        (windows_error(112), False),
+    ],
+)
+def test_only_a_permission_or_read_only_refusal_is_unwritable(error, expected):
+    assert unwritable(error) is expected
+
+
+def test_a_browse_jpeg_that_fails_keeps_every_decoded_frame(rig, tmp_path, monkeypatch):
+    folder = make_folder(tmp_path, "a", 5)
+    refuse(monkeypatch, [], (guard,), ("save_image",))
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    session = rig.session
+    assert session.browse_only and session.notice == BROWSE_NOTICE
+    assert rig.decoder.calls == 5  # not decoded a second time
+    assert session._base.lum == pytest.approx([expected_lum(i) for i in range(5)])
+    assert session.state(CONFIG)["steps"][0]["state"] == "已完成"
+    assert lock.check(folder / ".lapse") is None
+    assert not (folder / ".lapse").exists()  # no empty browse/ or cache/ left
+
+
+def test_a_failed_browse_jpeg_keeps_an_existing_folder_and_removes_only_new_ones(
+    rig, tmp_path, monkeypatch
+):
+    folder = make_folder(tmp_path, "a", 3)
+    (folder / ".lapse" / "cache").mkdir(parents=True)
+    refuse(monkeypatch, [], (guard,), ("save_image",))
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert rig.decoder.calls == 3
+    assert (folder / ".lapse" / "cache").is_dir()
+    assert not (folder / ".lapse" / "cache" / "browse").exists()
+    assert list((folder / ".lapse").rglob("*")) == [folder / ".lapse" / "cache"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(errno.ENOSPC, "disk full"), windows_error(32), OSError(errno.EIO, "io")],
+)
+@pytest.mark.parametrize("failing", ["save_image", "write_text"])
+def test_another_write_failure_keeps_the_frames_and_the_session_editable(
+    rig, tmp_path, monkeypatch, error, failing
+):
+    folder = make_folder(tmp_path, "a", 4)
+    module = guard if failing == "save_image" else sequence_cache
+    refuse_with(monkeypatch, module, failing, error)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    session = rig.session
+    assert not session.browse_only
+    assert rig.decoder.calls == 4
+    notice = session.notice
+    assert notice["title"] == "结果没有保存" and notice["text"]
+    assert all(ord(c) > 127 or c in "，。 " for c in notice["title"] + notice["text"])
+    assert session._base is not None and len(session._base.lum) == 4
+    assert session.state(CONFIG)["project"]["browse_only"] is False
+    monkeypatch.undo()
+    assert session.set_level_strength(50) is True  # editable: the lock is taken and it is saved
+    assert read_project(folder / ".lapse").level.strength == 50
+
+
+def test_a_failing_save_of_another_kind_is_not_browse_only(rig, tmp_path, monkeypatch):
+    folder = make_folder(tmp_path, "a", 3)
+    refuse_with(monkeypatch, lapse_project, "write_text", OSError(errno.ENOSPC, "disk full"))
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    session = rig.session
+    assert not session.browse_only and rig.decoder.calls == 3
+    assert session.notice["title"] == "结果没有保存"
+    assert "磁盘空间不足" in session.notice["text"]
+
+
+def test_a_failed_lock_write_of_another_kind_is_not_browse_only(rig, tmp_path, monkeypatch):
+    folder = make_folder(tmp_path, "a", 3)
+    refuse_with(monkeypatch, lock, "write_text", OSError(errno.ENOSPC, "disk full"))
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert not rig.session.browse_only
+    assert rig.session.notice["title"] == "没有写入"
+
+
+def test_reading_a_photo_that_fails_is_not_browse_only(rig, tmp_path):
+    folder = make_folder(tmp_path, "a", 3)
+
+    def broken(path):
+        raise PermissionError(errno.EACCES, "cannot read")
+
+    rig.session.reader = broken
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert not rig.session.browse_only
+    assert rig.session.notice != BROWSE_NOTICE
+
+
+def test_loading_the_same_folder_again_retries(rig, tmp_path, monkeypatch):
+    folder = make_folder(tmp_path, "a", 3)
+    with monkeypatch.context() as patched:
+        refuse(patched, [], (lock,), ("make_project_dir",))
+        assert rig.session.load_folder(folder)
+        rig.settle()
+        assert rig.session.browse_only
+    assert rig.session.load_folder(folder)  # the permission is fixed
+    rig.settle()
+    session = rig.session
+    assert not session.browse_only and session.notice is None
+    assert (folder / ".lapse" / PROJECT_FILE).is_file()
+    assert session.state(CONFIG)["steps"][0]["state"] == "已完成"
+
+
+def test_the_reconcile_save_refused_goes_browse_only(rig, tmp_path, monkeypatch):
+    folder = done_folder(rig, tmp_path, range(4))
+    put(folder, 4)
+    refuse(monkeypatch, [], (lapse_project,), ("write_text",))
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    session = rig.session
+    assert session.browse_only and session.notice == BROWSE_NOTICE
+    assert len(session._base.lum) == 5
+    assert lock.check(folder / ".lapse") is None
+
+
+def test_the_memory_table_applies_the_region_like_the_disk_table(rig, tmp_path, monkeypatch):
+    folder = done_folder(rig, tmp_path, range(3))
+    project = read_project(folder / ".lapse")
+    project.region = (0.0, 0.0, 0.5, 0.5)
+    save(folder / ".lapse", project)
+    disk = rig.session
+    assert disk.load_folder(folder)  # unchanged and done: restored from disk
+    on_disk = list(disk._base.lum)
+    disk.close()
+    put(folder, 3)  # a changed folder meters again
+    refuse(monkeypatch, [], all_modules())
+    assert disk.load_folder(folder)
+    rig.settle()
+    assert disk.browse_only and len(disk._base.lum) == 4
+    assert disk._base.lum[:3] == pytest.approx(on_disk)
+
+
+def test_memory_table_takes_the_region_from_the_grids():
+    from lapse.core.frames import FrameMeta
+    from lapse.core.meter import GRID_LONG, GRID_SHORT, align_region, region_lum
+    from lapse.ui_session import memory_table
+
+    frames = [
+        FrameMeta(Path(f"F{i}.ARW"), None, None, None, None, None, None, False, math.nan)
+        for i in range(2)
+    ]
+    grid = np.zeros((2, GRID_SHORT, GRID_LONG), np.float32)
+    grid[0, :, : GRID_LONG // 2] = 1.0
+    grid[1, :, : GRID_LONG // 2] = 1.0
+    project = Project(footage=Path("x"))
+    whole = memory_table(project, frames, {0: 1.0, 1: 2.0}, {0: grid})
+    assert whole.lum == [1.0, 2.0]
+    project.region = (0.0, 0.0, 0.5, 1.0)
+    shown = memory_table(project, frames, {0: 1.0, 1: 2.0}, {0: grid}).lum
+    expected = region_lum(grid, align_region(project.region, GRID_SHORT, GRID_LONG))
+    assert shown[0] == pytest.approx(expected) and math.isnan(shown[1])

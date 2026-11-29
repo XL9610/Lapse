@@ -1,6 +1,7 @@
 """UI-R11, UI-R13, PRJ-R7: the recent list and the open flow, with no Qt."""
 
 import copy
+import errno
 import json
 import math
 import os
@@ -883,6 +884,21 @@ def test_save_failure_keeps_the_old_settings(made, tmp_path, monkeypatch):
 
     def fail(*args):
         raise OSError("disk full")
+
+    monkeypatch.setattr("lapse.ui_session.save", fail)
+    assert session.set_level_strength(50) is False
+    assert session.project.level.strength == 100.0 and "disk full" in session.notice["text"]
+    assert not session.project.workflow.inputs.get(Change.LEVEL)
+
+
+def test_a_permission_refused_save_goes_browse_only_and_keeps_the_old_settings(
+    made, tmp_path, monkeypatch
+):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+
+    def fail(*args):
+        raise PermissionError(errno.EACCES, "denied")
 
     monkeypatch.setattr("lapse.ui_session.save", fail)
     assert session.set_level_strength(50) is False
@@ -2072,6 +2088,17 @@ def test_a_failed_save_keeps_the_keys_and_shows_a_notice(made, tmp_path, monkeyp
 
     def fail(*args):
         raise OSError("disk full")
+
+    monkeypatch.setattr("lapse.ui_session.save", fail)
+    assert session.add_key() is False
+    assert session.project.keyframes == {} and "disk full" in session.notice["text"]
+
+
+def test_a_permission_refused_key_save_goes_browse_only(made, tmp_path, monkeypatch):
+    session = key_session(made, tmp_path)
+
+    def fail(*args):
+        raise PermissionError(errno.EROFS, "read-only")
 
     monkeypatch.setattr("lapse.ui_session.save", fail)
     assert session.add_key() is False

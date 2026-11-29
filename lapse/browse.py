@@ -31,10 +31,14 @@ def make_browse_grid(
         return float("nan"), None
     if write_image:
         target = Path(target)
-        guard.make_dir(target.parent, parents=True, exist_ok=True)
-        guard.save_image(
-            Image.fromarray(np.ascontiguousarray(rgb8), "RGB"), target, quality=BROWSE_QUALITY
-        )
+        try:
+            guard.make_dir(target.parent, parents=True, exist_ok=True)
+            guard.save_image(
+                Image.fromarray(np.ascontiguousarray(rgb8), "RGB"), target, quality=BROWSE_QUALITY
+            )
+        except OSError as error:
+            error.metering = (lum, grid)  # the decode was done; the caller may keep it
+            raise
     return lum, grid
 
 

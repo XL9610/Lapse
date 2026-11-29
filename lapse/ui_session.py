@@ -111,14 +111,19 @@ notice `changed_notice` is shown;
 nothing in `preview/`, `render/`, `deflicker/` or `cache/browse/` is deleted.
 
 Browse-only (PRJ-R9, UI-R20 item 9): no probe file is written. The first real write that fails
-with an `OSError` (the lock acquire, a write of `meter_frames` or `save`; never `ProjectLocked`,
-`FootageWriteError` or `GuardNotInitialisedError`) is the proof that the folder cannot be written:
-`_write_failed` releases the lock, removes only an empty `.lapse` that attempt made, sets
-`browse_only` and the notice "只能浏览" (kept until the folder changes or `close`). The task then
-runs step 1 again with `store=False` (or keeps the frames it had already metered), and the
-frames, `lum` and detection stay in memory: the table is `memory_table` of them and the project is
-never saved. No lock is taken, no edit and no step 1 to 7 run is accepted, and the monitor shows the
-ARW's quick preview whatever the source. `close` and a folder change drop all of it.
+with a permission or read-only refusal (`unwritable`: errno EACCES, EPERM, EROFS; on Windows
+winerror 5 or 19; never `ProjectLocked`, `FootageWriteError` or `GuardNotInitialisedError`) is the
+proof that the folder cannot be written: `_write_failed` releases the lock, removes only the empty
+folders that attempt made, sets `browse_only` and the notice "只能浏览" (kept until the folder
+changes or `close`; loading the same folder again tries again). A full disk, a file in use or any
+other `OSError` does not: a failing save keeps the old values and shows its notice, and a failing
+write of the metering keeps the decoded frames in memory (no second decode), shows
+`unsaved_notice` and leaves step 1 未完成 and the session editable. The task runs step 1 again with
+`store=False` (or keeps the frames it had already metered), and the
+frames, `lum`, grids and detection stay in memory: the table is `memory_table` of them and the
+project is never saved. No lock is taken, no edit and no step 1 to 7 run is accepted, and the
+monitor shows the ARW's quick preview whatever the source. `close` and a folder change drop
+all of it.
 
 `reader`, `decoder` and `quick_preview` are replaceable in tests.
 """
@@ -126,6 +131,7 @@ ARW's quick preview whatever the source. `close` and a folder change drop all of
 import base64
 import copy
 import csv
+import errno
 import itertools
 import math
 import time
@@ -158,7 +164,7 @@ from lapse.core.frames import (
 )
 from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes
-from lapse.core.meter import decode_frame
+from lapse.core.meter import align_region, decode_frame, region_lum
 from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
@@ -229,6 +235,27 @@ BROWSE_ONLY_NOTICE: Notice = {
     "title": "只能浏览",
     "text": "这个文件夹不能写入，只能浏览。把照片拷到硬盘上再处理",
 }
+
+
+def unwritable(error: OSError) -> bool:
+    """Whether ``error`` says the folder cannot be written (PRJ-R9 item 2): a permission or
+    read-only refusal. A full disk, a file in use and any other `OSError` are not."""
+    winerror = getattr(error, "winerror", None)
+    if winerror is not None:  # on Windows several causes share errno EACCES
+        return winerror in (5, 19)  # access denied, write-protected
+    return error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+
+
+def unsaved_notice(error: OSError) -> Notice:
+    """The notice for a write that failed for a reason other than the folder being unwritable."""
+    winerror = getattr(error, "winerror", None)
+    if error.errno == errno.ENOSPC or winerror == 112:
+        why = "磁盘空间不足"
+    elif winerror in (32, 33):
+        why = "文件正被其他程序占用"
+    else:
+        why = "写入时出错"
+    return _notice("结果没有保存", f"{why}，测光结果没有存到文件夹里。排除原因后重新载入即可")
 
 
 def _notice(title: str, text: str) -> Notice:
@@ -580,9 +607,27 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
     return _table_base(project, order, [by_index[i]["file"] for i in order], metas, graded, shown)
 
 
-def memory_table(project: Project, frames: Sequence[FrameMeta], lum: dict[int, float]) -> TableBase:
-    """The same rows from the frames and the whole-frame `lum` of a browse-only load (no disk)."""
+def memory_table(
+    project: Project,
+    frames: Sequence[FrameMeta],
+    lum: dict[int, float],
+    grids: dict[int, np.ndarray],
+) -> TableBase:
+    """The same rows from the frames, `lum` and metering grids of a load that stored nothing
+    (no disk); `project.region` applies to the grids as `effective_lum` does."""
     shown = [lum.get(i, math.nan) for i in range(len(frames))]
+    if project.region is not None:
+        shown = [math.nan] * len(frames)
+        for i, grid in grids.items():
+            try:
+                aligned = align_region(tuple(project.region), grid.shape[1], grid.shape[2])
+            except ValueError:
+                continue
+            if all(
+                math.isclose(a, b, abs_tol=1e-9)
+                for a, b in zip(aligned, project.region, strict=True)
+            ):
+                shown[i] = region_lum(grid, aligned)
     return _table_base(
         project, list(range(len(frames))), [f.path.name for f in frames], list(frames), {}, shown
     )
@@ -714,7 +759,7 @@ class Session:
         self._run_id = 0
         self._refusal: Notice | None = None
         self.browse_only = False
-        self._memory: tuple[list[FrameMeta], dict[int, float]] | None = None
+        self._memory: tuple[list[FrameMeta], dict[int, float], dict[int, np.ndarray]] | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
         self.export_file = Path(export_file)
@@ -825,7 +870,11 @@ class Session:
                 "没有载入", f"{footage} 不是装有 ARW 照片的文件夹，请换一个文件夹"
             )
             return False
-        if self.project is not None and footage.resolve() == self.project.footage.resolve():
+        if (
+            self.project is not None
+            and not self.browse_only  # a browse-only folder is loaded again: the user may have
+            and footage.resolve() == self.project.footage.resolve()  # fixed its permission
+        ):
             self.notice = None
             return True
         if self._busy(stoppable=True) or self.scheduler is None:
@@ -872,12 +921,26 @@ class Session:
         A folder that cannot be written is metered in memory only (`browse_only`)."""
         project = job.project
         seen: list[LoadedSequence] = []
+        cache_dir = job.project_dir / "cache"
+        # the folders that exist now; a failed attempt removes only the empty ones it made
+        before = {d for d in (job.project_dir, cache_dir, cache_dir / "browse") if d.exists()}
+
+        def not_writable(error: OSError) -> bool:
+            """A write failed: the notice (browse-only or unsaved), the empty folders this attempt
+            made removed; True when the session is now browse-only."""
+            notice = self._write_failed(error, unsaved_notice(error))
+            for folder in (cache_dir / "browse", cache_dir, job.project_dir):
+                if folder not in before:
+                    self._remove_empty(folder)
+            context.publish(("refused", notice))
+            return self.browse_only
 
         def on_info(loaded: LoadedSequence) -> None:
             nonlocal project
+            first = not seen
             seen[:] = [loaded]
             context.publish(("info", loaded))
-            if self.browse_only:
+            if self.browse_only or not first:
                 return
             refused = self._lock_notice()
             if refused is not None:
@@ -890,7 +953,12 @@ class Session:
                     diff = compare_cache(job.project_dir, [f.path for f in loaded.frames])
                     if diff.baseline and diff.changed:
                         notice = reconcile_project(project, loaded.frames, diff)
-                        save(job.project_dir, project)
+                        try:
+                            save(job.project_dir, project)
+                        except OSError as error:
+                            if not_writable(error):
+                                raise _BrowseOnly from error
+                            return
                         context.publish(("project", copy.deepcopy(project)))
                         context.publish(("notice", notice))
 
@@ -909,9 +977,7 @@ class Session:
                 store=store,
             )
 
-        def not_writable(error: OSError) -> None:
-            context.publish(("refused", self._write_failed(error)))
-
+        unsaved = False  # the metering could not be stored, though the folder may be writable
         try:
             try:
                 try:
@@ -921,7 +987,7 @@ class Session:
             except OSError as error:
                 if not hasattr(error, "metered"):  # not a write of the metering
                     raise
-                not_writable(error)
+                unsaved = not not_writable(error)
                 if error.metered is None:
                     result = meter(False)
                 else:  # the frames were decoded: keep them, no second decode
@@ -935,7 +1001,9 @@ class Session:
                         suggested,
                         complete,
                     )
-            if not result.cancelled:
+            if unsaved:  # step 1 stays 未完成: nothing of it is on disk; the rows are in memory
+                context.publish(("memory", self._memory_of(result)))
+            elif not result.cancelled:
                 count = len(result.loaded.frames)
                 set_clip_range(project, project.clip_range or result.suggested, count)
                 stale = [
@@ -954,7 +1022,7 @@ class Session:
                     except OSError as error:
                         not_writable(error)
             if self.browse_only:
-                context.publish(("memory", (list(result.loaded.frames), dict(result.metered.lum))))
+                context.publish(("memory", self._memory_of(result)))
                 context.publish(("project", copy.deepcopy(project)))
         except _LoadRefused:
             pass
@@ -963,6 +1031,10 @@ class Session:
             raise
         finally:
             context.publish(("ended", None))
+
+    @staticmethod
+    def _memory_of(result: Step1Result) -> tuple:
+        return list(result.loaded.frames), dict(result.metered.lum), dict(result.metered.grids)
 
     @staticmethod
     def _arw_count(footage: Path) -> int:
@@ -1006,16 +1078,24 @@ class Session:
         except OSError as error:
             if created:  # a folder this attempt made and could not fill is not left behind
                 self._remove_empty(self.project_dir)
-            return self._write_failed(error)
+            return self._write_failed(
+                error,
+                _notice(
+                    "没有写入", f"{self.project_dir} 不能写入：{error}。请检查文件夹的权限后再试"
+                ),
+            )
         self._locked = True
         return None
 
-    def _write_failed(self, error: OSError) -> Notice:
-        """A write of this session failed: the folder cannot be written (PRJ-R9). The lock taken
-        is released, the session is browse-only and the notice says so. A refusal of the guard is
-        a bug and raises."""
+    def _write_failed(self, error: OSError, otherwise: Notice) -> Notice:
+        """A write of this session failed. A permission or read-only refusal means the folder
+        cannot be written (PRJ-R9): the lock taken is released, the session is browse-only and the
+        notice says so. Any other `OSError` is ``otherwise`` and changes nothing else. A refusal
+        of the guard is a bug and raises."""
         if isinstance(error, guard.FootageWriteError | guard.GuardNotInitialisedError):
             raise error
+        if not unwritable(error):
+            return otherwise
         if self._locked and self.project_dir is not None:
             try:
                 lock.release(self.project_dir)
@@ -1215,6 +1295,8 @@ class Session:
             self._base = None if self._memory is None else memory_table(self.project, *self._memory)
         else:
             self._base = read_table(self.project_dir, self.project)
+            if self._base is None and self._memory is not None:  # the metering was not saved
+                self._base = memory_table(self.project, *self._memory)
 
     def _refresh_scores(self, keep: bool = False) -> None:
         """Compute the scores for the advice (VIS-R4), the rendered brightness of the table, and the
@@ -1327,7 +1409,15 @@ class Session:
         try:
             save(self.project_dir, copied)
         except OSError as error:
-            return self._settle(False, self._write_failed(error))
+            return self._settle(
+                False,
+                self._write_failed(
+                    error,
+                    _notice(
+                        "设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"
+                    ),
+                ),
+            )
         self.project = copied
         if not keep_table:
             self._table = None
@@ -1388,7 +1478,13 @@ class Session:
         try:
             save(self.project_dir, copied)
         except OSError as error:
-            return self._settle(False, self._write_failed(error))
+            return self._settle(
+                False,
+                self._write_failed(
+                    error,
+                    _notice("关键帧没有保存", f"无法保存关键帧：{error}。请检查项目文件夹能否写入"),
+                ),
+            )
         self.project = copied
         self._reload_table()
         return self._settle(True)
