@@ -1208,6 +1208,60 @@ def ui_ac20() -> Path:
 RECIPES["UI-AC20"] = ui_ac20
 
 
+def _import_state(
+    metering: tuple[int, int, float | None] | None = None,
+    cancelled: dict | None = None,
+    done: bool = False,
+) -> dict:
+    """The working shell over a 285-photo folder: step 1 running with ``metering``, stopped with
+    ``cancelled``, or finished."""
+    from lapse.core.project import Project
+    from lapse.lightcraft import LightCraftConfig
+    from lapse.ui_state import build_state
+
+    project = Project(footage=Path("20260126 sample"), clip_range=(0, 284))
+    if done:
+        project.workflow.complete(1)
+    config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+    return build_state(
+        project,
+        config,
+        () if done or cancelled else (1,),
+        name="20260126 sample",
+        frame_count=285,
+        metering=metering,
+        cancelled=cancelled,
+        lightcraft_version="0.21.1",
+        ffmpeg=True,
+    )
+
+
+def ui_ac18() -> Path:
+    """Save PNGs of the workbench over a 285-photo folder at 1600x1000 and 1440x900: import start
+    (0 / 285, 正在估算), mid (87 / 285, 约 2 分钟), stopped (已完成 87 / 285 帧, orange 运行步骤 1),
+    resumed (88 / 285 counted from the measured frames) and the folder loaded again finished. The
+    states are built in memory (no photos, nothing under the home folder); the stub-driven
+    run is covered by tests/test_load_folder.py. Compare start and mid with
+    ui/previews/03-import-start.jpg and 04-import-mid.jpg: flow key small line, log label
+    (已测光 N / M), step display (title, text, bar, figure), status line and path screen caption."""
+    states = {
+        "1-start": _import_state((0, 285, None)),
+        "2-mid": _import_state((87, 285, 120.0)),
+        "3-stopped": _import_state(cancelled={1: (87, 285)}),
+        "4-resumed": _import_state((88, 285, None)),
+        "5-finished": _import_state(done=True),
+    }
+    jobs = [
+        (f"{label}-{w}x{h}", (w, h), state)
+        for label, state in states.items()
+        for w, h in ((1600, 1000), (1440, 900))
+    ]
+    return _grab_shell("lapse-ui-ac18-", jobs)
+
+
+RECIPES["UI-AC18"] = ui_ac18
+
+
 LC_AC10_FRAMES = 5
 LC_AC10_FOLDER = "lapse-lc-ac10"
 

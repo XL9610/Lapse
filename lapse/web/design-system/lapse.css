@@ -690,6 +690,7 @@ img {
   position: absolute;
   right: 0;
   top: 0;
+  white-space: nowrap;
 }
 
 .section > .followlbl {
@@ -1033,11 +1034,17 @@ img {
   font-weight: 600;
   color: var(--data-bright);
   margin-right: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .strip .text {
   font-size: 12px;
   color: var(--data);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .strip .text[data-tone="muted"] {
@@ -1055,6 +1062,7 @@ img {
 .strip .bar,
 .export .condition .bar {
   flex: 1;
+  min-width: 40px;
   height: 6px;
   margin: 0 10px;
   background: repeating-linear-gradient(90deg, #1d2a22 0 6px, transparent 6px 8px);
@@ -1076,6 +1084,8 @@ img {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--data-mid);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .fld {

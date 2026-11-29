@@ -45,6 +45,7 @@ from lapse.core.visual import apply_lut
 from lapse.core.workflow import Status
 from lapse.deflicker import load_lut
 from lapse.headless import (
+    ROOT_FILE_MCP,
     SIZES,
     STEP_NAMES,
     BadArgs,
@@ -55,13 +56,14 @@ from lapse.headless import (
     check_options,
     check_ready,
     find_project,
+    only_root_file,
     project_status,
     resolve_project,
     run_headless,
 )
 from lapse.lock import ProjectLocked, acquire, release
 from lapse.preview import score_previews, score_with_stored_luts
-from lapse.project import default_dir, read_project
+from lapse.project import default_dir, is_photo_folder, read_project
 
 MAX_SIDE = 960
 STAGES = ("preview", "deflickered", "final")
@@ -115,20 +117,23 @@ def _error(code: str, message: str) -> ToolError:
 
 def _resolve(project: str) -> Path:
     """The project folder of a `project` argument: a project folder, or a photo folder whose
-    `.lapse` is the project (the folder `run` used by default)."""
+    `.lapse` is the project (the folder `run` used by default); never the photo folder itself."""
     folder = Path(project).resolve()
     found = find_project(folder)
     if found is not None:
         return found
     data = default_dir(folder)
-    return data if data.is_dir() else folder
+    return data if data.is_dir() or is_photo_folder(folder) else folder
 
 
-def _read_project(folder: Path) -> Project:
-    """Read `project.json` without `open_project`, which re-initialises the guard."""
+def _read_project(folder: Path, given: str | None = None) -> Project:
+    """Read `project.json` without `open_project`, which re-initialises the guard. ``given`` is
+    the `project` argument ``folder`` was resolved from."""
     try:
         return read_project(folder)
     except FileNotFoundError:
+        if given is not None and only_root_file(given):
+            raise _error("not_found", ROOT_FILE_MCP) from None
         raise _error("not_found", f"项目 {folder} 不存在") from None
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise _error("not_found", f"无法读取项目 {folder}: {error}") from None
@@ -204,7 +209,7 @@ def _read_rgb(path: Path) -> np.ndarray:
 
 def _scores(project_dir: str) -> dict[str, Any]:
     folder = _resolve(project_dir)
-    project = _read_project(folder)
+    project = _read_project(folder, project_dir)
     frames = _clip_frames(folder, project)
     radius = project.deflicker.radius
     try:
@@ -230,7 +235,7 @@ def _frame(project_dir: str, index: int, stage: str) -> ImageResult:
     if stage not in STAGES:
         raise _error("bad_args", f"stage {stage!r} 必须是 {', '.join(STAGES)}")
     folder = _resolve(project_dir)
-    project = _read_project(folder)
+    project = _read_project(folder, project_dir)
     frames = _clip_frames(folder, project)
     match = [f for f in frames if f.position == index]
     if not match:
@@ -268,7 +273,7 @@ def build_server(
         with state.lock:
             starting = state.active is not None and state.active.project == folder
         try:
-            result = project_status(await anyio.to_thread.run_sync(_read_project, folder))
+            result = project_status(await anyio.to_thread.run_sync(_read_project, folder, project))
         except ToolError:
             if not starting:
                 raise

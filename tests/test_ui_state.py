@@ -71,6 +71,7 @@ def test_complete_state_for_several_situations():
         "frame_count": 100,
         "clip_range": [3, 90],
         "caption": "88 帧 · 剪辑 0003–0090",
+        "meter_label": "",
         "frame": 0,
         "keyframe_frames": [],
         "browse_only": False,

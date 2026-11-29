@@ -50,6 +50,7 @@ leaves no MP4. The summary has only the fields the executed steps produced. The 
 
 import copy
 import errno
+import inspect
 import math
 import shutil
 import threading
@@ -97,6 +98,7 @@ from lapse.project import (
     ensure_base,
     is_default_dir,
     is_inside,
+    is_photo_folder,
     open_project,
     save,
 )
@@ -221,12 +223,36 @@ def resolve_project(footage: Path, project: Path | str | None) -> Path:
 
 
 def find_project(path: Path | str) -> Path | None:
-    """The project folder at ``path`` or in its `.lapse` (the photo folder), else `None`."""
+    """The project folder of ``path``, else `None`. A photo folder (ARW files in its first level)
+    has only its `.lapse` as project data; its own `project.json` is never read. Any other folder
+    is a project folder itself (external or a `.lapse`), or holds a `.lapse` that is."""
     folder = Path(path).resolve()
+    if is_photo_folder(folder):
+        data = default_dir(folder)
+        return data if (data / PROJECT_FILE).is_file() else None
     for candidate in (folder, default_dir(folder)):
         if (candidate / PROJECT_FILE).is_file():
             return candidate
     return None
+
+
+ROOT_FILE_WHY = "这是照片文件夹，项目数据只认它里面的 .lapse，根目录的 project.json 不会被读取。"
+ROOT_FILE_CLI = (
+    ROOT_FILE_WHY + "要用根目录那份旧数据，请把它所属的素材文件夹和 --project 一起给出。"
+)
+ROOT_FILE_MCP = (
+    ROOT_FILE_WHY + "要用根目录那份旧数据，请把它所属的素材文件夹和 project 参数一起给出。"
+)
+
+
+def only_root_file(path: Path | str) -> bool:
+    """Whether ``path`` is a photo folder with a root `project.json` and no `.lapse` project."""
+    folder = Path(path).resolve()
+    return (
+        is_photo_folder(folder)
+        and (folder / PROJECT_FILE).is_file()
+        and find_project(folder) is None
+    )
 
 
 FALLBACK_DEFLICKER_WHY = (
@@ -508,6 +534,7 @@ class _Run:
     after: np.ndarray = field(init=False)
     deflicker_ran: bool = False
     export_progress: Callable[[str, int, int | None], None] | None = None
+    meter_progress: Callable[[Any], None] | None = None
     fallback_decoder: FallbackDecoder = RAW_DECODER
     grade_changes: list[GradeChange] = field(default_factory=list)
 
@@ -546,6 +573,7 @@ class _Run:
             decoder=self.decoder,
             cancelled=self.cancelled,
             on_info=check_found,
+            on_progress=self.meter_progress,
             remeter=o.remeter,
         )
         if result.cancelled:
@@ -822,6 +850,21 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     return event
 
 
+def _meter_report(progress: Callable[..., None] | None) -> Callable[[Any], None] | None:
+    """The step 1 metering report for ``progress``, None when it takes only three arguments."""
+    if progress is None:
+        return None
+    try:
+        params = inspect.signature(progress).parameters.values()
+    except (TypeError, ValueError):
+        return None
+    if not any(p.kind is p.VAR_POSITIONAL for p in params) and (
+        sum(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params) < 4
+    ):
+        return None
+    return lambda meter: progress(1, meter.done, meter.total, meter.remaining_s)
+
+
 def run_headless(
     options: RunOptions,
     *,
@@ -831,7 +874,7 @@ def run_headless(
     out: Callable[[str], None] = print,
     emit: Callable[[dict[str, Any]], None] | None = None,
     cancelled: Callable[[], bool] = lambda: False,
-    progress: Callable[[int, int, int | None], None] | None = None,
+    progress: Callable[..., None] | None = None,
     export_progress: Callable[[str, int, int | None], None] | None = None,
     fallback_decoder: FallbackDecoder = RAW_DECODER,
 ) -> RunResult:
@@ -841,6 +884,8 @@ def run_headless(
     The text lines go to `out`; with `emit` the same facts go to it as event dicts instead.
     `progress(step, frames_done, total)` is called each time a LightCraft render finishes (the
     frames already up to date are not counted); `total` is the clip-range frame count once known.
+    A `progress` that takes a fourth argument also gets `(1, done, total, remaining_s)` for every
+    metered frame of step 1 (`remaining_s` None until known).
     `export_progress(phase, done, total)` is the progress of step 7 (`export_sequence`).
     """
     started = time.monotonic()
@@ -866,6 +911,7 @@ def run_headless(
         cancellable_runner,
         cancelled,
         export_progress=export_progress,
+        meter_progress=_meter_report(progress),
         fallback_decoder=fallback_decoder,
     )
     steps = (
