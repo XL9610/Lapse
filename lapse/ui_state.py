@@ -30,6 +30,10 @@ truncated label can be read in full) and `tip_alert`, the execute key `execute.t
 the top bar (UI-R13): `{"lightcraft": {"on", "label", "tip", "tip_alert"}, "ffmpeg": {...}}`, and
 `status_line` the one-sentence status line (UI-R23).
 
+The key frame keys (KF-R2): `project.keys` is `{add, remove, reason}` from `Session.key_state`,
+whether 加关键帧 and 移除 and the shortcuts 1 and 0 can be pressed on the cursor frame; `reason` is
+the second line of their tips.
+
 Process keys (UI-R2): each step carries `state` (the seven words 可用, 运行中, 已完成, 过期, 未完成,
 不需要, 未配置), `lamp` ("green", "amber", "white" or "off"), `small` (the key's small line) and
 `small_amber`. A running step comes first, then 未配置, then 未完成 (a step in `cancelled`, the
@@ -337,6 +341,15 @@ def _phrase(entry: Mapping[str, Any]) -> tuple[str, bool]:
     return f"步骤 {n} 还没有运行", n != 6 or entry["suggested"]
 
 
+def _key_tip(keys: Mapping[str, Any], which: str) -> tuple[str, bool]:
+    """The second tip line of a key frame key: why it cannot be pressed, else the cursor frame."""
+    if keys["reason"] is None:
+        return "当前帧不能改关键帧", True
+    # a missing table or a running step is something the user can fix; "already / not a key" is not
+    needs_action = not keys["add"] and not keys["remove"]
+    return keys["reason"], needs_action
+
+
 def _fixed_tips(
     steps: Sequence[Mapping[str, Any]], info: Mapping[str, Any] | None
 ) -> dict[str, dict[str, dict[str, Any]]]:
@@ -388,8 +401,8 @@ def _fixed_tips(
             "next": frame_text,
             "play": ("正在播放" if play["playing"] else "已暂停", False),
             "speed": (f"当前 {play['fps']} 帧/秒", False),
-            "add_key": ("暂时还不能用", True),
-            "remove_key": ("暂时还不能用", True),
+            "add_key": _key_tip(info["keys"], "add"),
+            "remove_key": _key_tip(info["keys"], "remove"),
         }
         source_state = {
             s["id"]: (f"当前帧：{s['state']}", s["state"] != "正常") for s in info["sources"]
@@ -1031,6 +1044,7 @@ def build_state(
     frame_numbers: Sequence[int] | None = None,
     frame: int = 0,
     keyframe_frames: Sequence[int] | None = None,
+    keys: Mapping[str, Any] | None = None,
     table: Mapping[str, Any] | None = None,
     scope: Mapping[str, Any] | None = None,
     lightcraft_version: str | None = None,
@@ -1051,6 +1065,9 @@ def build_state(
     `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
     `frame` is the timeline cursor (UI-R18, memory only) and `keyframe_frames` the frame indices
     of the keyframes, None when unknown (no markers are drawn).
+    `keys` is `{"add", "remove", "reason"}` (`Session.key_state`): whether the keys 加关键帧 and
+    移除 (and the shortcuts 1 and 0) can be pressed on the cursor frame, and the second tip line
+    (`project.keys`); without it both are disabled.
     `frame_numbers` are their absolute frame numbers (the `position` column of `frames.csv`), the
     same length and order; without them (or with another length) there is no advice.
     `table` is a `build_table` result and `scope` a `build_scope` result; without them they are
@@ -1160,6 +1177,7 @@ def build_state(
             "caption": caption(frame_count, project.clip_range),
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
+            "keys": {"add": False, "remove": False, "reason": None} if keys is None else dict(keys),
             "table": table,
             "scope": _empty_scope() if scope is None else scope,
             "rev": rev,

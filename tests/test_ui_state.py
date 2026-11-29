@@ -56,8 +56,8 @@ def test_complete_state_for_several_situations():
     assert info.pop("table")["rows"] == 0
     assert info.pop("scope")["raw"] == []
     assert [x["id"] for x in info.pop("sources")] == ["browse", "visual", "deflick"]
-    assert {"monitor", "readout", "play", "rev", "export_output"} <= info.keys()
-    for part in ("monitor", "readout", "play", "rev", "export_output"):
+    assert {"monitor", "readout", "play", "rev", "keys", "export_output"} <= info.keys()
+    for part in ("monitor", "readout", "play", "rev", "keys", "export_output"):
         info.pop(part)
     assert info == {
         "name": "p",
@@ -1076,3 +1076,103 @@ def test_previous_and_next_clamp_at_the_ends_of_the_cached_frames():
     assert step_frame(6, 1, frames) == 9 and step_frame(6, -1, frames) == 4
     assert step_frame(0, -1, frames) == 3 and step_frame(99, 1, frames) == 20
     assert step_frame(5, 1, []) == 6
+
+
+# The key frame keys (KF-R2, UI-R6, UI-R22).
+def key_session(tmp_path, count=5):
+    from lapse import guard
+    from lapse.project import create
+    from lapse.ui_session import Session
+
+    footage = tmp_path / "footage"
+    footage.mkdir()
+    guard.init([footage])
+    create(footage / ".lapse", footage)
+    guard.reset()
+    for n in range(count):
+        (footage / f"F{n}.ARW").write_bytes(b"")
+    lines = ["index,file,capture_time,shutter_s,aperture,iso,program,model,lum_ev"]
+    lines += [
+        f"{i},F{i}.ARW,2026-01-01T10:00:{2 * i:02d}.000,0.01,8.0,100,,,-0.5" for i in range(count)
+    ]
+    (footage / ".lapse" / "cache").mkdir()
+    (footage / ".lapse" / "cache" / "frames.csv").write_text("\n".join(lines) + "\n")
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(footage / ".lapse")
+    return session
+
+
+@pytest.fixture(autouse=True)
+def _reset_guard():
+    yield
+    from lapse import guard
+
+    guard.reset()
+
+
+def keys_of(session):
+    return session.state(CONFIGURED)["project"]["keys"]
+
+
+def test_key_flags_follow_the_cursor_frame(tmp_path):
+    session = key_session(tmp_path)
+    assert keys_of(session) == {"add": True, "remove": False, "reason": "这一帧不是关键帧"}
+    assert session.add_key()
+    assert keys_of(session) == {"add": False, "remove": True, "reason": "这一帧已经是关键帧"}
+    assert session.set_frame(1)
+    assert keys_of(session)["add"] is True and keys_of(session)["remove"] is False
+
+
+def test_key_flags_are_off_without_a_folder_frames_or_while_a_step_runs(tmp_path):
+    from lapse.ui_session import Session
+
+    assert Session(tmp_path / "r.json").state(CONFIGURED)["project"] is None
+    none = build_state(project(), CONFIGURED)["project"]["keys"]
+    assert none["add"] is none["remove"] is False
+    session = key_session(tmp_path)
+    session.running = 4
+    keys = keys_of(session)
+    assert keys["add"] is keys["remove"] is False and "步骤 4" in keys["reason"]
+    session.running = None
+    session._base = None
+    keys = keys_of(session)
+    assert keys["add"] is keys["remove"] is False and keys["reason"]
+
+
+def test_key_tips_are_two_lines_and_plain(tmp_path):
+    session = key_session(tmp_path)
+    assert session.add_key()
+    state = session.state(CONFIGURED)
+    for key, shortcut in (("add_key", "（1）"), ("remove_key", "（0）")):
+        tip = state["tips"]["transport"][key]
+        assert len(tip["text"].split("\n")) == 2 and tip["text"].split("\n")[0].endswith(shortcut)
+        assert "暂时" not in tip["text"] and not any(w in tip["text"] for w in BANNED)
+    assert state["tips"]["transport"]["add_key"]["text"].endswith("这一帧已经是关键帧")
+    assert state["tips"]["transport"]["add_key"]["alert"] is False
+    session.running = 2
+    assert session.state(CONFIGURED)["tips"]["transport"]["add_key"]["alert"] is True
+
+
+def test_keyframe_frames_are_real_numbers_ascending_and_empty_when_unknown(tmp_path):
+    session = key_session(tmp_path)
+    session.project.clip_range = (1, 3)
+    for frame in (4, 0, 2):
+        assert session.set_frame(frame) and session.add_key()
+    assert session.state(CONFIGURED)["project"]["keyframe_frames"] == [0, 2, 4]
+    session._base = None
+    assert session.state(CONFIGURED)["project"]["keyframe_frames"] == []
+
+
+def test_a_key_change_sends_the_complete_state_and_a_frame_move_a_patch(tmp_path):
+    from lapse.ui_state import state_payload
+
+    session = key_session(tmp_path)
+    old = session.state(CONFIGURED)
+    assert session.add_key()
+    new = session.state(CONFIGURED)
+    assert new["project"]["rev"] != old["project"]["rev"]
+    assert "patch" not in json.loads(state_payload(old, new))
+    assert session.set_frame(2)
+    moved = session.state(CONFIGURED)
+    assert moved["project"]["rev"] == new["project"]["rev"]
+    assert "patch" in json.loads(state_payload(new, moved))

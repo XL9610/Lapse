@@ -1330,7 +1330,7 @@ def real_window(tmp_path, count=60, clip=None, size=(1600, 1000), photo_size=(30
 
     footage = tmp_path / "footage"
     footage.mkdir()
-    project_dir = tmp_path / "proj"
+    project_dir = footage / ".lapse"
     guard.init([footage])
     created = create(project_dir, footage)
     if clip is not None:
@@ -1898,4 +1898,224 @@ def test_a_mouse_click_on_a_source_or_rate_key_leaves_no_focus_and_space_plays(t
     wait(app, 0.5)
     assert window.session.playing is playing
     assert evaluate(app, window, "document.activeElement.dataset.source") == "deflick"
+    window.close()
+
+
+# The key frame keys and the shortcuts 1 and 0 (KF-R2, KF-AC6, UI-R6, UI-R22), by real key input.
+def record_keys(window) -> list[str]:
+    calls: list[str] = []
+    window.add_key = lambda: calls.append("add_key")
+    window.remove_key = lambda: calls.append("remove_key")
+    return calls
+
+
+def transport_disabled(app, window, name: str) -> str:
+    return evaluate(
+        app,
+        window,
+        f"document.querySelector('[data-transport={name}]').getAttribute('aria-disabled')",
+    )
+
+
+def center(app, window, name: str) -> tuple[float, float]:
+    box = js_json(
+        app,
+        window,
+        f"(() => {{ const r = document.querySelector('[data-transport={name}]')"
+        ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()",
+    )
+    return box[0], box[1]
+
+
+def test_real_one_and_zero_call_add_and_remove_once_and_a_held_key_once(tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = real_window(tmp_path)
+    window.session.set_frame(5)
+    wait(app, 0.4)
+    calls = record_keys(window)
+    assert transport_disabled(app, window, "add_key") == "false"
+    assert transport_disabled(app, window, "remove_key") == "true"
+    key(window, Qt.Key.Key_1)
+    wait(app, 0.4)
+    assert calls == ["add_key"]
+    key(window, Qt.Key.Key_0)  # the frame is not a key frame: 0 is disabled and sends nothing
+    wait(app, 0.4)
+    assert calls == ["add_key"]
+    assert window.session.add_key()  # now a key frame
+    window.refresh()
+    wait(app, 0.5)
+    assert transport_disabled(app, window, "remove_key") == "false"
+    assert transport_disabled(app, window, "add_key") == "true"
+    key(window, Qt.Key.Key_1)  # already a key frame: nothing
+    key(window, Qt.Key.Key_0)
+    wait(app, 0.4)
+    assert calls == ["add_key", "remove_key"]
+    # a held key: the first press counts, the auto-repeat presses after it do not
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+
+    target = window.view.focusProxy() or window.view
+    for repeat in (False, True, True, True):
+        press = QKeyEvent(
+            QEvent.Type.KeyPress,
+            Qt.Key.Key_0,
+            Qt.KeyboardModifier.NoModifier,
+            "0",
+            repeat,
+        )
+        QApplication.sendEvent(target, press)
+    QTest.keyRelease(target, Qt.Key.Key_0)
+    wait(app, 0.4)
+    assert calls == ["add_key", "remove_key", "remove_key"]
+    window.close()
+
+
+def test_real_one_and_zero_ignore_modifiers_and_text_inputs(tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = real_window(tmp_path)
+    window.session.set_frame(5)
+    assert window.session.add_key()
+    window.refresh()
+    wait(app, 0.5)
+    window.session.set_frame(6)
+    wait(app, 0.4)
+    calls = record_keys(window)
+    target = window.view.focusProxy() or window.view
+    for modifier in (
+        Qt.KeyboardModifier.ControlModifier,
+        Qt.KeyboardModifier.AltModifier,
+        Qt.KeyboardModifier.MetaModifier,
+    ):
+        QTest.keyClick(target, Qt.Key.Key_1, modifier)
+    window.session.set_frame(5)
+    wait(app, 0.4)
+    for modifier in (
+        Qt.KeyboardModifier.ControlModifier,
+        Qt.KeyboardModifier.AltModifier,
+        Qt.KeyboardModifier.MetaModifier,
+    ):
+        QTest.keyClick(target, Qt.Key.Key_0, modifier)
+    wait(app, 0.4)
+    assert calls == []
+    evaluate(
+        app,
+        window,
+        "(() => { const i = document.createElement('input'); i.id = 'probe';"
+        " document.body.appendChild(i); i.focus(); })()",
+    )
+    window.session.set_frame(6)
+    wait(app, 0.4)
+    key(window, Qt.Key.Key_1)
+    key(window, Qt.Key.Key_0)
+    wait(app, 0.4)
+    assert calls == [] and evaluate(app, window, "document.getElementById('probe').value") == "10"
+    window.close()
+
+
+def test_real_one_and_zero_work_after_a_mouse_click_on_a_key(tmp_path):
+    from PySide6.QtCore import Qt
+
+    app, window = real_window(tmp_path)
+    window.session.set_frame(5)
+    wait(app, 0.4)
+    calls = record_keys(window)
+    window.toggle_play = lambda: None  # the click only gives the key the focus
+    x, y = center(app, window, "play")
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    wait(app, 0.4)
+    key(window, Qt.Key.Key_1)
+    wait(app, 0.4)
+    assert calls == ["add_key"]
+    # clicking the enabled add key calls the slot; the disabled remove key sends nothing
+    for name in ("add_key", "remove_key"):
+        x, y = center(app, window, name)
+        pointer(app, window, "press", x, y)
+        pointer(app, window, "release", x, y)
+        wait(app, 0.4)
+    assert calls == ["add_key", "add_key"]
+    window.close()
+
+
+def test_real_one_and_zero_leave_the_log_follow_alone(tmp_path):
+    from PySide6.QtCore import Qt
+
+    app, window = real_window(tmp_path, count=2000)
+    window.session.set_frame(1000)
+    wait(app, 0.6)
+    calls = record_keys(window)
+    assert real_info(app, window)["follow"] == "on"
+    key(window, Qt.Key.Key_1)
+    key(window, Qt.Key.Key_0)
+    wait(app, 0.4)
+    assert real_info(app, window)["follow"] == "on"
+    scroll_like_a_user(app, window, f"{LOG}.scrollTop + 300")
+    assert real_info(app, window)["follow"] == "paused"
+    top = evaluate(app, window, f"{LOG}.scrollTop")
+    key(window, Qt.Key.Key_1)
+    key(window, Qt.Key.Key_0)
+    wait(app, 0.4)
+    assert real_info(app, window)["follow"] == "paused"
+    assert evaluate(app, window, f"{LOG}.scrollTop") == top
+    assert calls  # the shortcuts did reach the bridge
+    window.close()
+
+
+def test_a_disabled_key_sends_nothing_by_click_or_shortcut_and_space_still_plays(tmp_path):
+    from PySide6.QtCore import Qt
+
+    app, window = real_window(tmp_path)
+    window.session.set_frame(5)
+    window.session.running = 3  # a step is running: both keys are disabled
+    window.refresh()
+    wait(app, 0.5)
+    calls = record_keys(window)
+    assert transport_disabled(app, window, "add_key") == "true"
+    assert transport_disabled(app, window, "remove_key") == "true"
+    key(window, Qt.Key.Key_1)
+    key(window, Qt.Key.Key_0)
+    evaluate(app, window, "document.querySelector('[data-transport=add_key]').click()")
+    evaluate(app, window, "document.querySelector('[data-transport=remove_key]').click()")
+    wait(app, 0.5)
+    assert calls == []
+    window.session.running = None
+    window.refresh()
+    wait(app, 0.4)
+    key(window, Qt.Key.Key_Space)
+    wait(app, 0.4)
+    assert window.session.playing
+    window.close()
+
+
+def test_the_hovered_key_marker_scales_to_1_35_and_keeps_a_16_px_box(tmp_path):
+    app, window = real_window(tmp_path)
+    window.session.set_frame(10)
+    assert window.session.add_key()
+    window.refresh()
+    wait(app, 0.6)
+    selector = "document.querySelector('.scope .keymark')"
+    still = evaluate(app, window, f"getComputedStyle({selector}).transform")
+    assert still in ("none", "matrix(1, 0, 0, 1, 0, 0)")
+    box = js_json(
+        app,
+        window,
+        f"(() => {{ const r = {selector}.getBoundingClientRect();"
+        " return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()",
+    )
+    pointer(app, window, "hover", box["x"], box["y"])
+    wait(app, 0.4)
+    matrix = evaluate(app, window, f"getComputedStyle({selector}).transform")
+    scale = float(matrix.removeprefix("matrix(").split(",")[0])
+    assert abs(scale - 1.35) < 0.02
+    size = js_json(
+        app,
+        window,
+        f"(() => ({{ w: {selector}.offsetWidth, h: {selector}.offsetHeight }}))()",
+    )
+    assert size["w"] >= 16 and size["h"] >= 16
     window.close()
