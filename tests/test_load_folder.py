@@ -1,5 +1,6 @@
 """SEQ-R12, SEQ-AC24 (up to a running step 5 refusing the change): the folder load flow, no Qt."""
 
+import os
 import threading
 import time
 from datetime import datetime, timedelta
@@ -9,13 +10,15 @@ import numpy as np
 import pytest
 
 from lapse import guard, lock
+from lapse.core.frames import load_folder
 from lapse.core.project import Project
 from lapse.core.workflow import Status
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import PROJECT_FILE, read_project, save
-from lapse.sequence_cache import load_cache
+from lapse.sequence_cache import CacheDiff, load_cache
+from lapse.step1 import detect_step1
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
-from lapse.ui_session import Session
+from lapse.ui_session import Session, changed_notice
 from tests.test_sequence_cache import Stub
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -355,3 +358,223 @@ def test_quick_preview_until_the_browse_image_exists(tmp_path):
         hold.set()
         rig.session.close()
         rig.scheduler.shutdown()
+
+
+STAMP_NS = 10**18
+
+
+def put(folder, *ids, size=0):
+    """Photos F<id>.ARW with a fixed modification time (never the clock's)."""
+    for i in ids:
+        path = folder / f"F{i:03d}.ARW"
+        path.write_bytes(b"x" * size)
+        os.utime(path, ns=(STAMP_NS + i, STAMP_NS + i))
+
+
+def done_folder(rig, tmp_path, ids, edit=None):
+    """Load a folder of photos ``ids`` to the end, close it, apply ``edit(project)`` to it."""
+    folder = tmp_path / "a"
+    folder.mkdir()
+    put(folder, *ids)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    rig.session.close()
+    if edit is not None:
+        project = read_project(folder / ".lapse")
+        edit(project)
+        save(folder / ".lapse", project)
+    return folder
+
+
+def mark_done(project):
+    for step in (4, 5, 6):
+        project.workflow.complete(step)
+
+
+def project_files(folder):
+    return {
+        str(p.relative_to(folder)): (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes())
+        for p in sorted(folder.rglob("*"))
+        if p.is_file() and p.name != "recent.json"
+    }
+
+
+def test_added_and_removed_photos_decode_only_the_new_ones(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(6))
+    data = folder / ".lapse"
+    old_grid = np.load(data / "cache" / "meter_grid.npy")
+    calls = rig.decoder.calls
+    (folder / "F002.ARW").unlink()
+    put(folder, 6, 7)
+    assert rig.session.load_folder(folder)
+    assert rig.session.running == 1
+    rig.settle()
+    assert rig.decoder.calls == calls + 2
+    assert rig.session.notice["title"] == "照片有变化"
+    assert rig.session.notice["text"].startswith(
+        "这个文件夹里的照片和上次不一样了：多了 2 张，少了 1 张"
+    )
+    assert "F002.ARW" not in load_cache(data)
+    names = list(load_cache(data))
+    grid = np.load(data / "cache" / "meter_grid.npy")
+    assert len(names) == 7 and grid.shape[0] == 7
+    old = {f"F{i:03d}.ARW": old_grid[i] for i in range(6)}
+    for i, name in enumerate(names):
+        if name in old:
+            assert np.array_equal(grid[i], old[name])
+    assert read_project(data).workflow.status(1) is Status.DONE
+    assert (data / "cache" / "browse" / "F002.jpg").is_file()
+
+
+def test_key_frame_of_a_removed_photo_is_dropped_and_named(rig, tmp_path):
+    def edit(project):
+        project.keyframes = {"F002.ARW": {"a": 1}, "F004.ARW": {"b": [2, 3]}}
+
+    folder = done_folder(rig, tmp_path, range(6), edit)
+    (folder / "F002.ARW").unlink()
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert read_project(folder / ".lapse").keyframes == {"F004.ARW": {"b": [2, 3]}}
+    assert "关键帧 F002.ARW 的照片不在了，已移除。" in rig.session.notice["text"]
+
+
+def test_steps_4_to_6_are_stale_and_stay_so_after_a_stop_and_resume(tmp_path):
+    folder_rig = Rig(tmp_path)
+    folder = done_folder(folder_rig, tmp_path, range(6), mark_done)
+    folder_rig.scheduler.shutdown()
+    reached, hold = threading.Event(), threading.Event()
+    stub = Stub()
+
+    def block(n):
+        if n == 2:
+            reached.set()
+            assert hold.wait(10)
+
+    stub.on_call = block
+    rig = Rig(tmp_path, decoder=stub)
+    try:
+        put(folder, 6, 7, 8)
+        assert rig.session.load_folder(folder)
+        assert reached.wait(10)
+        saved = read_project(folder / ".lapse")
+        assert saved.workflow.status(1) is not Status.DONE
+        assert all(saved.workflow.is_stale(s) for s in (4, 5, 6))
+        rig.session.cancel_step(1)
+        hold.set()
+        rig.settle()
+        rig.session.close()
+        assert rig.session.load_folder(folder)
+        rig.settle()
+        project = read_project(folder / ".lapse")
+        assert project.workflow.status(1) is Status.DONE
+        assert all(project.workflow.is_stale(s) for s in (4, 5, 6))
+    finally:
+        hold.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_a_change_with_no_later_step_done_marks_nothing(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(4))
+    put(folder, 4)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    project = read_project(folder / ".lapse")
+    assert not any(project.workflow.is_stale(s) for s in (4, 5, 6))
+    assert project.workflow.status(1) is Status.DONE
+
+
+def test_the_range_follows_its_photos_by_name(rig, tmp_path):
+    folder = tmp_path / "a"
+    folder.mkdir()
+    put(folder, *range(1, 7))
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    rig.session.close()
+    project = read_project(folder / ".lapse")
+    project.clip_range = (2, 4)  # F003 and F005 of F001..F006
+    save(folder / ".lapse", project)
+    put(folder, 0)  # one photo before the in point: the indices shift by one
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert read_project(folder / ".lapse").clip_range == (3, 5)
+    assert "剪辑范围" not in rig.session.notice["text"]
+
+
+def test_a_removed_in_point_gives_the_suggested_range(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(8))
+    project = read_project(folder / ".lapse")
+    project.clip_range = (2, 5)
+    save(folder / ".lapse", project)
+    (folder / "F002.ARW").unlink()
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    stored = read_project(folder / ".lapse").clip_range
+    suggested = detect_step1(load_folder(folder, reader).frames)[2]
+    assert stored == suggested
+    assert (
+        f"原来的剪辑范围有一端的照片不在了，已改为建议范围 {stored[0]}–{stored[1]}。"
+        in rig.session.notice["text"]
+    )
+
+
+def test_a_replaced_photo_is_decoded_once_and_counted_apart(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(5), mark_done)
+    calls = rig.decoder.calls
+    put(folder, 3, size=7)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert rig.decoder.calls == calls + 1
+    assert rig.session.notice["text"].startswith(
+        "这个文件夹里的照片和上次不一样了：多了 0 张，少了 0 张，换了 1 张"
+    )
+    project = read_project(folder / ".lapse")
+    assert all(project.workflow.is_stale(s) for s in (4, 5, 6))
+    assert len(load_cache(folder / ".lapse")) == 5
+
+
+def test_an_unchanged_folder_writes_and_decodes_nothing(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(4))
+    before = project_files(folder / ".lapse")
+    calls = rig.decoder.calls
+    assert rig.session.load_folder(folder)
+    assert rig.session.running is None
+    assert rig.decoder.calls == calls
+    assert rig.session.notice is None
+    assert project_files(folder / ".lapse") == before
+
+
+def test_a_live_lock_holder_stops_a_changed_load_before_any_write(rig, tmp_path, monkeypatch):
+    folder = done_folder(rig, tmp_path, range(4), mark_done)
+    put(folder, 4)
+    before = project_files(folder / ".lapse")
+
+    def held(project_dir, opener):
+        raise lock.ProjectLocked(4242, "cli")
+
+    monkeypatch.setattr(lock, "acquire", held)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert "4242" in rig.session.notice["text"]
+    assert project_files(folder / ".lapse") == before
+
+
+@pytest.mark.parametrize(
+    ("dropped", "text"),
+    [
+        ([], ""),
+        (["F001.ARW"], "关键帧 F001.ARW 的照片不在了，已移除。"),
+        (["a", "b", "c", "d", "e"], "关键帧 a、b、c、d、e 的照片不在了，已移除。"),
+        (list("abcdefg"), "关键帧 a、b、c、d、e 等共 7 个的照片不在了，已移除。"),
+    ],
+)
+@pytest.mark.parametrize("new_range", [None, (3, 9)])
+@pytest.mark.parametrize("replaced", [0, 2])
+def test_changed_notice_wording(dropped, text, new_range, replaced):
+    diff = CacheDiff(added=["x"] * 2, removed=["y"], replaced=["z"] * replaced)
+    notice = changed_notice(diff, new_range, dropped)
+    counts = "多了 2 张，少了 1 张" + ("，换了 2 张" if replaced else "")
+    expected = f"这个文件夹里的照片和上次不一样了：{counts}。"
+    if new_range:
+        expected += "原来的剪辑范围有一端的照片不在了，已改为建议范围 3–9。"
+    assert notice == {"title": "照片有变化", "text": expected + text}
