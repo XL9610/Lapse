@@ -425,7 +425,7 @@ def test_grades_partial_is_kept_without_a_notice_and_reset(made, tmp_path, chang
     assert session.grade_changes == changes and session.notice is None
     step = session.state(CONFIG)["steps"][3]
     assert step["tip"].splitlines()[1].startswith("读回：")
-    assert "读回：" in step["display"]["text"]
+    assert "读回" in step["display"]["text"]
     assert session.run_step(4)
     assert session.grade_changes is None
     rig.settle()

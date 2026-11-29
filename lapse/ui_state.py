@@ -286,14 +286,13 @@ def _rerun_text(workflow: Workflow) -> str | None:
 
 
 def _readback(step: int, state: str, changes: list[GradeChange] | None, *, short: bool) -> str:
-    """The step 4 read-back line (LC-AC6): the full summary for the tip, the first key frame and
-    at most 40 characters for the display; empty outside a plain state."""
+    """The step 4 read-back line (LC-AC6): the full summary for the tip, only the count of changed
+    key frames for the display (the strip is narrow); empty outside a plain state."""
     if step != 4 or changes is None or state not in ("已完成", "可用"):
         return ""
     if not short:
         return f"读回：{grade_summary(changes)}"
-    text = f"读回：{grade_summary(changes, frames=1, labels=2)}"
-    return text if len(text) <= 40 else text[:39] + "…"
+    return f"读回 {len(changes)} 个关键帧有改动" if changes else "读回没有变化"
 
 
 def _tip(
