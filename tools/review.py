@@ -31,7 +31,7 @@ changed. They start no LightCraft.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
-temp folder.
+temp folder; UI-AC11 also writes the export dialog (stale steps, ready, output refused).
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -768,13 +768,52 @@ def _grab_shell(prefix: str, jobs: list[tuple[str, tuple[int, int], dict]]) -> P
     return out
 
 
+def _export_states() -> dict:
+    """Sample states with the export dialog open: steps 4 and 5 stale, everything ready, and an
+    output inside the photo folder."""
+    from lapse.core.project import Project
+    from lapse.core.workflow import Change
+    from lapse.lightcraft import LightCraftConfig
+    from lapse.ui_state import build_state
+
+    config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+    videos = Path(tempfile.gettempdir()) / "Videos"
+
+    def made(*, stale: bool, refused: bool) -> dict:
+        project = Project(footage=Path("sample"), clip_range=(17, 1061))
+        project.export.fps = 25
+        for step in (1, 2, 3, 4, 5):
+            project.workflow.complete(step)
+        if stale:
+            project.workflow.set_input(Change.KEYFRAMES, ["sample.ARW"])
+        if refused:
+            project.export.output = str(Path("sample") / "out.mp4")
+        return build_state(
+            project,
+            config,
+            name="sample",
+            frame_count=1062,
+            frame=531,
+            lightcraft_version="0.21.1",
+            ffmpeg=True,
+            export_dir=videos,
+            export_open=True,
+        )
+
+    return {
+        "export-stale": made(stale=True, refused=False),
+        "export-ready": made(stale=False, refused=False),
+        "export-refused": made(stale=False, refused=True),
+    }
+
+
 def ui_ac11() -> Path:
-    """Open the working shell and the standby screen at 1600x1000 and save a PNG of each."""
+    """Open the working shell and the standby screen at 1600x1000 and save a PNG of each, then
+    the export dialog open in three states (stale steps, ready, output refused)."""
     states = _shell_states()
-    return _grab_shell(
-        "lapse-ui-ac11-",
-        [("work", (1600, 1000), states["work"]), ("standby", (1600, 1000), states["standby"])],
-    )
+    jobs = [("work", (1600, 1000), states["work"]), ("standby", (1600, 1000), states["standby"])]
+    jobs += [(label, (1600, 1000), state) for label, state in _export_states().items()]
+    return _grab_shell("lapse-ui-ac11-", jobs)
 
 
 RECIPES["UI-AC11"] = ui_ac11
