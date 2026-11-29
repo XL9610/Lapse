@@ -231,6 +231,10 @@ FALLBACK_DEFLICKER_WHY = (
 )
 
 
+FALLBACK_CURVE_WHY = (
+    "--curve 在备用渲染下无效：备用渲染的影调曲线是固定的，请改用 LightCraft 或去掉 --curve"
+)
+
 FALLBACK_SKIPPED = "已跳过（备用渲染不需要）"
 
 
@@ -242,6 +246,12 @@ def _engine(options: RunOptions) -> str:
         return open_project(options.project).project.export.engine
     except FileNotFoundError:
         return "lightcraft"
+
+
+def _fallback_run(options: RunOptions) -> bool:
+    """A run that reaches step 7 with the fallback engine (EXP-R8). A run that stops before step 7
+    never skips a step, whatever engine the project stores."""
+    return options.to_step == 7 and _engine(options) == "fallback"
 
 
 def check_options(options: RunOptions) -> None:
@@ -265,8 +275,11 @@ def check_options(options: RunOptions) -> None:
                 f"{flag} 属于步骤 {step} {STEP_NAMES[step - 1]},不在 --from {options.from_step} "
                 f"到 --to {options.to_step} 之内",
             )
-    if options.deflicker == "on" and options.to_step == 7 and _engine(options) == "fallback":
-        raise BadArgs(7, FALLBACK_DEFLICKER_WHY)
+    if _fallback_run(options):
+        if options.deflicker == "on":
+            raise BadArgs(7, FALLBACK_DEFLICKER_WHY)
+        if options.curve is not None:
+            raise BadArgs(4, FALLBACK_CURVE_WHY)
     if options.deflicker is not None and options.to_step < 6:
         raise BadArgs(
             6,
@@ -319,10 +332,10 @@ def check_ready(options: RunOptions) -> None:
         return
     try:
         project = open_project(options.project).project
-        workflow, workflow_engine = project.workflow, project.export.engine
+        workflow = project.workflow
     except FileNotFoundError:
         raise NotReady(1, "not_run", f"需要先执行步骤 1 {STEP_NAMES[0]}: 项目还不存在") from None
-    engine = options.engine or workflow_engine
+    engine = "fallback" if _fallback_run(options) else "lightcraft"
     blocked = first_blocking_step(workflow, options.from_step, options.deflicker, engine)
     if blocked is not None:
         raise blocked
@@ -585,8 +598,7 @@ class _Run:
         first = self.options.from_step
         self.open_existing()
         self.load_sequence()
-        if (self.options.engine or self.project.export.engine) == "fallback":
-            self.frames = fallback_frames(self.project, self.names, self.lum, self.exposure)
+        if _fallback_run(self.options):
             return
         if first >= 5:
             self.frames = build_frames(
@@ -667,9 +679,7 @@ class _Run:
 
     def transition(self) -> str:
         o, project = self.options, self.project
-        if o.level is not None:
-            project.level = LevelSettings(enabled=o.level > 0, strength=float(o.level))
-        project.workflow.set_input(Change.LEVEL, (project.level.enabled, project.level.strength))
+        self.apply_level()
         project.workflow.adopt_unrecorded(Change.CURVE, project.curve)
         if o.curve is not None:
             project.curve = o.curve
@@ -683,6 +693,13 @@ class _Run:
         self.store()
         low, high = self.level_range()
         return f"{len(self.frames)} 帧,level 修正 {low:.3f} 到 {high:.3f}"
+
+    def apply_level(self) -> None:
+        """Store `--level` (else keep the stored level) and record it as the level input."""
+        o, project = self.options, self.project
+        if o.level is not None:
+            project.level = LevelSettings(enabled=o.level > 0, strength=float(o.level))
+        project.workflow.set_input(Change.LEVEL, (project.level.enabled, project.level.strength))
 
     def level_range(self) -> tuple[float, float]:
         if not self.project.level.enabled:
@@ -724,7 +741,10 @@ class _Run:
 
     def export(self) -> str:
         o = self.options
-        if o.from_step == 1 and (o.engine or self.project.export.engine) == "fallback":
+        if _fallback_run(o):
+            # step 4 is skipped: the level strength is stored here, then `corr x strength` is built
+            self.apply_level()
+            self.store()
             self.frames = fallback_frames(self.project, self.names, self.lum, self.exposure)
         given = {
             "size": SIZES[o.resolution] if o.resolution else None,
@@ -851,7 +871,7 @@ def run_headless(
     )
     skipped: list[int] = []
     restored = options.from_step == 1
-    fallback = _engine(options) == "fallback"
+    fallback = _fallback_run(options)
     for number in range(options.from_step, options.to_step + 1):
         name, step = STEP_NAMES[number - 1], steps[number - 1]
         if cancelled():
@@ -885,8 +905,6 @@ def run_headless(
             emit({"event": "done", "step": number, "name": name, "details": details})
         else:
             out(f"步骤 {number}/7 {name}: 完成 {details}")
-    if not restored:
-        state.restore()
     project = state.project
     first, last = state.first_last
     frames = getattr(state, "frames", None)

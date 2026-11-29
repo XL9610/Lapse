@@ -121,11 +121,13 @@ def test_ranges_with_steps_2_to_6_skip_them(bench, capsys):
     lines = captured.out.splitlines()
     assert sum(line.endswith(SKIPPED) for line in lines) == 4
     assert (tmp / "out.mp4").stat().st_size > 0
-    # steps 2 to 6 only (the stored engine is the fallback now): all skipped, none fails
+    # a run that stops before step 7 never skips a step, whatever engine the project stores:
+    # steps 2 to 6 start (and fail here, where LightCraft is not available)
     code = entry.main([*base, "--from", "2", "--to", "6"])
     captured = capsys.readouterr()
-    assert code == 0, captured.err
-    assert sum(line.endswith(SKIPPED) for line in captured.out.splitlines()) == 5
+    assert code != 0
+    assert SKIPPED not in captured.out
+    assert "步骤 2/7 关键帧: 开始" in captured.out.splitlines()
 
 
 def test_mcp_full_run_with_the_fallback_skips_steps_2_to_6(bench):
@@ -164,3 +166,96 @@ def test_mcp_full_run_with_the_fallback_skips_steps_2_to_6(bench):
     assert outcome["summary"]["skipped"] == [2, 3, 4, 5, 6]
     assert outcome["summary"]["deflicker_ran"] is False
     assert (tmp / "mcp.mp4").stat().st_size > 0
+
+
+@pytest.fixture
+def lightcraft(tmp_path, monkeypatch):
+    """A LightCraft rig for a project that is also exported with the fallback."""
+    footage = tmp_path / "footage"
+    footage.mkdir()
+    for i in range(FOLDER_FRAMES):
+        (footage / f"DSC{i:04d}.ARW").write_bytes(b"raw %d" % i)
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(tmp_path / "lightcraft-cli"))
+    monkeypatch.delenv("LAPSE_FFMPEG", raising=False)
+    rig = Rig(footage)
+    stand = Stand()
+    stand.exact = True
+
+    def run(**changes):
+        events = []
+        options = headless.RunOptions(
+            footage=footage, project=tmp_path / "proj", output=tmp_path / "out.mp4", **changes
+        )
+        headless.check_options(options)
+        headless.check_ready(options)
+        result = headless.run_headless(
+            options,
+            reader=rig.reader,
+            decoder=rig.decoder,
+            runner=rig,
+            out=lambda _: None,
+            emit=events.append,
+            fallback_decoder=FallbackDecoder(stand.camera_wb, stand.decode),
+        )
+        return result, events
+
+    return rig, run, tmp_path
+
+
+@pytest.mark.parametrize("first, last", [(1, 2), (3, 4), (5, 5), (6, 6)])
+def test_the_ui_step_keys_still_run_after_a_fallback_export(lightcraft, first, last):
+    rig, run, tmp = lightcraft
+    run(resolution="1080p")
+    result, _ = run(from_step=7, engine="fallback", resolution="1080p")
+    assert load_project(tmp).export.engine == "fallback"
+    calls = len(rig.calls)
+    # the exact options of `ui_session.run_job`: a step range and no engine
+    result, events = run(from_step=first, to_step=last, deflicker="on" if first == 6 else None)
+    assert result.skipped == []
+    assert [e["step"] for e in events if e["event"] == "done"] == list(range(first, last + 1))
+    assert not [e for e in events if e["event"] == "skipped"]
+    workflow = load_project(tmp).workflow
+    assert all(workflow.status(step) is Status.DONE for step in range(first, last + 1))
+    assert first != 3 or len(rig.calls) > calls
+
+
+def stamp_corrs(tmp):
+    corrs = set()
+    for path in (tmp / "proj" / "render").glob("*.stamp"):
+        corrs.add(float(path.read_text(encoding="utf-8").split("corr=")[1].split()[0]))
+    return corrs
+
+
+def test_level_strength_is_applied_stored_and_scaled_on_a_fallback_run(bench, capsys):
+    footage, tmp = bench
+    # a changing exposure gives a non-zero correction
+    results = {}
+    for strength in (100, 50, 0):
+        code, _, captured = cli(bench, capsys, "--level", str(strength))
+        assert code == 0, captured.err
+        project = load_project(tmp)
+        assert project.level.strength == strength and project.level.enabled == (strength > 0)
+        results[strength] = stamp_corrs(tmp)
+    assert results[0] == {0.0}
+    assert results[50] == {c / 2 for c in results[100]}
+    assert max(abs(c) for c in results[100]) > 0
+
+
+def test_curve_is_refused_with_the_fallback_before_any_write(bench, capsys):
+    code, out, captured = cli(bench, capsys, "--curve", "linear")
+    assert code == 2
+    assert "--curve" in captured.err and "固定" in captured.err
+    assert not out.exists() and not (bench[1] / "proj").exists()
+
+
+def test_a_stored_curve_is_not_used_and_not_an_error_with_the_fallback(bench, capsys):
+    footage, tmp = bench
+    code, _, captured = cli(bench, capsys)
+    assert code == 0, captured.err
+    path = tmp / "proj" / "project.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["curve"] = "smooth"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, out, captured = cli(bench, capsys, "--range", "0,9")
+    assert code == 0, captured.err
+    assert load_project(tmp).curve == "smooth"
