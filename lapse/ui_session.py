@@ -97,10 +97,17 @@ in `cache/`), refuses with a notice while any other step runs, then holds an in-
 runs `lapse.step1.run_step1`: its phase 1 info is handed over to `Session.loaded` (the frames, shown
 at once, with a quick preview for the cursor frame while no browse image exists); right after it the
 task takes the lock and reads `project.json` again if it exists (what `lapse run` saved meanwhile is
-kept), then meters (only the frames missing from `cache/frames.csv`), detects, sets the clip range
-and completes step 1, and saves: the first write. A live lock holder gives the notice and stops the
-task with the frames still shown. A folder whose `.lapse` has `project.json` with step 1 done is
-only restored, no task starts. `reader`, `decoder` and `quick_preview` are replaceable in tests.
+kept), then meters (only the frames missing from `cache/frames.csv`, or whose photo's size or
+modification time differs from the cached stamp), detects, sets the clip range and completes step
+1, and saves: the first write. A live lock holder gives the notice and stops the task with the
+frames still shown. A folder whose `.lapse` has `project.json` with step 1 done is only restored,
+no task starts, when `compare_cache` (file names and `stat`, no photo opened) finds no photo added,
+removed or replaced. Otherwise the same task runs and, at its first write, reconciles (SEQ-R12
+item 5): the clip range follows its in and out photos by name (the suggested range when one is
+gone), key frames of removed photos are dropped, step 1 goes to 未完成 and steps 4-6 stale (they
+stay stale after step 1 completes), all saved at once, and the notice `changed_notice` is shown;
+nothing in `preview/`, `render/`, `deflicker/` or `cache/browse/` is deleted.
+`reader`, `decoder` and `quick_preview` are replaceable in tests.
 """
 
 import base64
@@ -110,7 +117,7 @@ import itertools
 import math
 import time
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -175,8 +182,8 @@ from lapse.preview import preview_curve, score_previews
 from lapse.project import PROJECT_FILE, create, is_default_dir, open_project, read_project, save
 from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
-from lapse.sequence_cache import BROWSE_DIR, NeedsRemeter, effective_lum
-from lapse.step1 import run_step1
+from lapse.sequence_cache import BROWSE_DIR, CacheDiff, NeedsRemeter, compare_cache, effective_lum
+from lapse.step1 import detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
     DEFAULT_FPS,
@@ -219,6 +226,66 @@ def data_folder(folder: Path | str) -> Path | None:
     """
     folder = Path(folder)
     return next((c for c in (folder, folder / ".lapse") if (c / PROJECT_FILE).is_file()), None)
+
+
+KEY_NAMES_SHOWN = 5
+
+
+def changed_notice(
+    diff: CacheDiff,
+    new_range: tuple[int, int] | None,
+    dropped: Sequence[str],
+) -> Notice:
+    """The SEQ-R12 item 5 notice: the counts, the replaced range (``new_range``, else None) and
+    the dropped key frames (file names, already in the old frame order, then by name)."""
+    counts = f"多了 {len(diff.added)} 张，少了 {len(diff.removed)} 张"
+    if diff.replaced:
+        counts += f"，换了 {len(diff.replaced)} 张"
+    sentences = [f"这个文件夹里的照片和上次不一样了：{counts}"]
+    if new_range is not None:
+        sentences.append(
+            f"原来的剪辑范围有一端的照片不在了，已改为建议范围 {new_range[0]}–{new_range[1]}"
+        )
+    if dropped:
+        if len(dropped) > KEY_NAMES_SHOWN:
+            names = f"{'、'.join(dropped[:KEY_NAMES_SHOWN])} 等共 {len(dropped)} 个"
+            sentences.append(f"关键帧 {names}的照片不在了，已移除")
+        else:
+            sentences.append(f"关键帧 {'、'.join(dropped)} 的照片不在了，已移除")
+    return _notice("照片有变化", "。".join(sentences) + "。")
+
+
+def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: CacheDiff) -> Notice:
+    """Bring the in-memory ``project`` in line with the photos (SEQ-R12 item 5); returns the notice.
+
+    The clip range follows its in and out photos by file name, key frames of photos that are
+    gone are dropped, step 1 goes to 未完成 and the finished steps 4-6 stale. Writes nothing.
+    """
+    suggested = detect_step1(list(frames))[2]
+    position = {f.path.name: i for i, f in enumerate(frames)}
+    new_range, replaced = project.clip_range, False
+    if project.clip_range is None:
+        new_range = suggested
+    else:
+        ends = [diff.order.get(i) for i in project.clip_range]
+        if all(name in position for name in ends):
+            at = [position[name] for name in ends]
+            new_range = (min(at), max(at))
+        else:
+            new_range, replaced = suggested, True
+    set_clip_range(project, new_range, len(frames))
+    before = project.keyframes
+    old_at = {name: i for i, name in diff.order.items()}
+    gone = sorted(
+        (name for name in before if name not in position),
+        key=lambda name: (old_at.get(name, len(old_at)), name),
+    )
+    if gone:
+        project.workflow.adopt_unrecorded(Change.KEYFRAMES, before)
+        project.keyframes = {k: v for k, v in before.items() if k in position}
+        project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
+    project.workflow.reset_to_available(1)
+    return changed_notice(diff, new_range if replaced else None, gone)
 
 
 @dataclass(frozen=True)
@@ -734,7 +801,10 @@ class Session:
         self.project, self.project_dir = project, project_dir
         self.note_loaded(footage, count)
         self.notice = None
-        if project.workflow.status(1) is Status.DONE:
+        if (
+            project.workflow.status(1) is Status.DONE
+            and not compare_cache(project_dir, list_arw(footage)).changed
+        ):
             self._reload_table()
             self._refresh_scores()
             return True
@@ -765,6 +835,13 @@ class Session:
             if (job.project_dir / PROJECT_FILE).is_file():
                 project = open_project(job.project_dir).project
                 context.publish(("project", copy.deepcopy(project)))
+                if project.workflow.status(1) is Status.DONE:
+                    diff = compare_cache(job.project_dir, [f.path for f in loaded.frames])
+                    if diff.baseline and diff.changed:
+                        notice = reconcile_project(project, loaded.frames, diff)
+                        save(job.project_dir, project)
+                        context.publish(("project", copy.deepcopy(project)))
+                        context.publish(("notice", notice))
 
         def on_progress(progress) -> None:
             context.publish(min(100, progress.done * 100 // progress.total))
@@ -782,7 +859,16 @@ class Session:
             if not result.cancelled:
                 count = len(result.loaded.frames)
                 set_clip_range(project, project.clip_range or result.suggested, count)
+                stale = [
+                    s
+                    for s in (4, 5, 6)
+                    if project.workflow.status(s) is Status.DONE
+                    and 1 in project.workflow.steps[s].upstream
+                ]
                 project.workflow.complete(1)
+                for s in stale:  # the reconcile's marks stay until steps 4-6 run again
+                    record = project.workflow.steps[s]
+                    record.upstream = (*record.upstream, 1)
                 save(job.project_dir, project)
         except _LoadRefused:
             pass
@@ -926,7 +1012,7 @@ class Session:
             self._shown = None
         elif partial[0] == "project":
             self.project = partial[1]
-        elif partial[0] == "refused":
+        elif partial[0] in ("refused", "notice"):
             self.notice = partial[1]
         elif partial[0] == "export":
             _, phase, done, total, remaining = partial
