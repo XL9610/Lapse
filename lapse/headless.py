@@ -157,6 +157,7 @@ class RunResult:
     output: Path | None = None
     region: tuple[float, float, float, float] | None = None
     grade_changes: list[GradeChange] = field(default_factory=list)
+    skipped: list[int] = field(default_factory=list)
 
 
 class StepFailed(Exception):
@@ -228,6 +229,9 @@ FALLBACK_DEFLICKER_WHY = (
     "备用渲染（无调色）不套用视觉去闪：查找表是在 LightCraft 的预览图上拟合的，"
     "请改用 LightCraft 或不套用去闪"
 )
+
+
+FALLBACK_SKIPPED = "已跳过（备用渲染不需要）"
 
 
 def _engine(options: RunOptions) -> str:
@@ -330,10 +334,11 @@ def first_blocking_step(
     """The `NotReady` for the first step before `from_step` that is stale or not done, else None.
 
     The one prerequisite check of `run --from` (`check_ready`). Step 7 with the fallback engine
-    needs step 1 only (EXP-R8): it reads no keyframe, grading, preview or deflicker result.
+    needs step 1 only (EXP-R8): it reads no keyframe, grading, preview or deflicker result, and a
+    run with it skips steps 2 to 6.
     """
     for step in range(1, from_step):
-        if engine == "fallback" and from_step == 7 and step > 1:
+        if engine == "fallback" and step > 1:
             continue
         if step == 6 and deflicker == "off":
             continue
@@ -355,6 +360,10 @@ def first_blocking_step(
 def _top(scores: np.ndarray, frames: list[FrameResult]) -> Top:
     index = int(np.argmax(scores))
     return Top(float(scores[index]), frames[index].position)
+
+
+def _steps_text(steps: list[int]) -> str:
+    return "、".join(str(step) for step in steps)
 
 
 def _range_text(clip_range: tuple[int, int]) -> str:
@@ -576,7 +585,7 @@ class _Run:
         first = self.options.from_step
         self.open_existing()
         self.load_sequence()
-        if first == 7 and (self.options.engine or self.project.export.engine) == "fallback":
+        if (self.options.engine or self.project.export.engine) == "fallback":
             self.frames = fallback_frames(self.project, self.names, self.lum, self.exposure)
             return
         if first >= 5:
@@ -715,6 +724,8 @@ class _Run:
 
     def export(self) -> str:
         o = self.options
+        if o.from_step == 1 and (o.engine or self.project.export.engine) == "fallback":
+            self.frames = fallback_frames(self.project, self.names, self.lum, self.exposure)
         given = {
             "size": SIZES[o.resolution] if o.resolution else None,
             "fps": o.fps,
@@ -758,6 +769,8 @@ def summary_lines(result: RunResult) -> list[str]:
         else:
             after_text = f"未执行 {after.score:.4f} (帧 {after.frame})"
         lines.append(f"去闪后最高分: {after_text}")
+    if result.skipped:
+        lines.append(f"已跳过的步骤: {_steps_text(result.skipped)}（{FALLBACK_SKIPPED}）")
     if result.output is not None:
         lines.append(f"输出文件: {result.output}")
     lines.append(f"用时: {result.elapsed:.1f} 秒")
@@ -773,6 +786,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     for key in ("top_before", "top_after"):
         top = getattr(result, key)
         event[key] = None if top is None else {"score": top.score, "frame": top.frame}
+    event["skipped"] = result.skipped
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -835,17 +849,28 @@ def run_headless(
         state.deflicker,
         state.export,
     )
+    skipped: list[int] = []
+    restored = options.from_step == 1
+    fallback = _engine(options) == "fallback"
     for number in range(options.from_step, options.to_step + 1):
         name, step = STEP_NAMES[number - 1], steps[number - 1]
         if cancelled():
             raise RunCancelledError(number, name)
+        if fallback and 2 <= number <= 6:
+            skipped.append(number)
+            if emit:
+                emit({"event": "skipped", "step": number, "name": name, "reason": FALLBACK_SKIPPED})
+            else:
+                out(f"步骤 {number}/7 {name}: {FALLBACK_SKIPPED}")
+            continue
         current, rendered = number, 0
         if emit:
             emit({"event": "start", "step": number, "name": name})
         else:
             out(f"步骤 {number}/7 {name}: 开始")
         try:
-            if number == options.from_step > 1:
+            if not restored:
+                restored = True
                 state.restore()
             details = step()
         except (RunCancelled, ExportCancelled) as cancel:
@@ -860,6 +885,8 @@ def run_headless(
             emit({"event": "done", "step": number, "name": name, "details": details})
         else:
             out(f"步骤 {number}/7 {name}: 完成 {details}")
+    if not restored:
+        state.restore()
     project = state.project
     first, last = state.first_last
     frames = getattr(state, "frames", None)
@@ -883,6 +910,7 @@ def run_headless(
         output=options.output if options.to_step == 7 else None,
         region=project.region,
         grade_changes=state.grade_changes,
+        skipped=skipped,
     )
     if emit:
         emit(summary_event(result))
