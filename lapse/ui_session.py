@@ -81,6 +81,18 @@ time changed, so the push of a tick scans no folder. `play`, `pause`, `toggle_pl
 `tick` drive playback by the stepping rules of `lapse.ui_state`; the window's timer calls `tick`
 every 1000 / fps ms, and a tick that finds play stopped, or reaches the clip's last frame, stops
 it. `set_frame` while playing keeps playing.
+
+Loading a photo folder (SEQ-R12): `load_folder` is the one entry. It checks the folder (with ARW
+files), stops a running step 1 and waits until it has really stopped (the measured frames stay
+in `cache/`), refuses with a notice while any other step runs, then holds an in-memory
+`Project(footage=...)` with `project_dir` = the folder's `.lapse` and writes nothing. A heavy task
+runs `lapse.step1.run_step1`: its phase 1 info is handed over to `Session.loaded` (the frames, shown
+at once, with a quick preview for the cursor frame while no browse image exists); right after it the
+task takes the lock and reads `project.json` again if it exists (what `lapse run` saved meanwhile is
+kept), then meters (only the frames missing from `cache/frames.csv`), detects, sets the clip range
+and completes step 1, and saves: the first write. A live lock holder gives the notice and stops the
+task with the frames still shown. A folder whose `.lapse` has `project.json` with step 1 done is
+only restored, no task starts. `reader`, `decoder` and `quick_preview` are replaceable in tests.
 """
 
 import base64
@@ -99,10 +111,19 @@ import numpy as np
 from PIL import Image
 
 from lapse import guard, lock, recent
+from lapse.core.clip import set_clip_range
 from lapse.core.export_settings import update_export_settings
-from lapse.core.frames import FrameMeta, camera_exposure, list_arw, load_folder, read_tags
+from lapse.core.frames import (
+    FrameMeta,
+    LoadedSequence,
+    camera_exposure,
+    list_arw,
+    load_folder,
+    read_tags,
+)
 from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes
+from lapse.core.meter import decode_frame
 from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
@@ -129,8 +150,10 @@ from lapse.lightcraft import (
 )
 from lapse.preview import preview_curve, score_previews
 from lapse.project import PROJECT_FILE, create, is_default_dir, open_project, read_project, save
+from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
 from lapse.sequence_cache import BROWSE_DIR, NeedsRemeter, effective_lum
+from lapse.step1 import run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
     DEFAULT_FPS,
@@ -181,6 +204,19 @@ class StepJob:
     project_dir: Path
     clip_range: tuple[int, int] | None
     keyframes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LoadJob:
+    """The inputs of a folder load: the folder, its data folder and the project to carry on."""
+
+    footage: Path
+    project_dir: Path
+    project: Project
+
+
+class _LoadRefused(Exception):
+    """The lock is held by a live other process; the load stops before it writes."""
 
 
 def run_job(job: StepJob, context: TaskContext) -> None:
@@ -296,14 +332,19 @@ def _file_image(path: Path) -> tuple[str, tuple[int, int]]:
     return f"{path.as_uri()}?v={path.stat().st_mtime_ns}", size
 
 
+def _data_url(rgb: np.ndarray) -> tuple[str, tuple[int, int]]:
+    """An RGB array as a JPEG data URL and its pixel size, made in memory only."""
+    result = Image.fromarray(rgb)
+    # the encoder's own output is a whole JPEG stream; no file or stream is written
+    text = base64.b64encode(result.tobytes("jpeg", "RGB", 92)).decode("ascii")
+    return "data:image/jpeg;base64," + text, result.size
+
+
 def _deflicked(preview: Path, folder: Path, frame: int) -> tuple[str, tuple[int, int]]:
     """The preview with its stored LUT applied (as `deflick_job` does), made in memory only."""
     with Image.open(fp=preview) as image:
         rgb = np.asarray(image.convert("RGB"), np.uint8)
-    result = Image.fromarray(apply_lut(rgb, load_lut(folder, frame)))
-    # the encoder's own output is a whole JPEG stream; no file or stream is written
-    text = base64.b64encode(result.tobytes("jpeg", "RGB", 92)).decode("ascii")
-    return "data:image/jpeg;base64," + text, result.size
+    return _data_url(apply_lut(rgb, load_lut(folder, frame)))
 
 
 def _csv_rows(path: Path) -> list[dict[str, str]] | None:
@@ -433,8 +474,15 @@ class Session:
         colors_fn: Callable[[Path, list[str]], list] = colors_job,
         deflick_fn: Callable[[Path, list[str], list[int]], list[float]] = deflick_job,
         export_file: Path = DEFAULT_EXPORT_FILE,
+        reader: Callable[[Path], Any] = read_tags,
+        decoder: Callable[[Path], Any] = decode_frame,
+        quick_preview: Callable[[Path], np.ndarray | None] = read_quick_preview,
     ) -> None:
         self.scheduler = scheduler
+        self.reader = reader
+        self.decoder = decoder
+        self.quick_preview = quick_preview
+        self.loaded: LoadedSequence | None = None
         self.score_fn = score_fn
         self.rendered_fn = rendered_fn
         self.colors_fn = colors_fn
@@ -522,9 +570,10 @@ class Session:
             self.notice = refused
         return refused is None
 
-    def _busy(self) -> bool:
-        """Refuse another project while a step runs, with the notice naming the step."""
-        if self.running is None:
+    def _busy(self, stoppable: bool = False) -> bool:
+        """Refuse another project while a step runs, with the notice naming the step. With
+        ``stoppable`` a running step 1 is not refused (the caller stops it)."""
+        if self.running is None or (stoppable and self.running == 1):
             return False
         name = STEP_NAMES[self.running - 1]
         self.notice = self._refusal = _notice(
@@ -550,6 +599,98 @@ class Session:
         self._reload_table()
         self._refresh_scores()
         return True
+
+    def load_folder(self, footage: Path | str) -> bool:
+        """Load the photo folder ``footage`` (SEQ-R12): show its frames, restore its `.lapse` and
+        meter by itself. False with a notice, changing nothing, when it is not a folder with ARW
+        files, a step other than 1 runs, or its `project.json` is unreadable. A running step 1 is
+        stopped and waited for first; its measured frames stay."""
+        footage = Path(footage)
+        count = self._arw_count(footage)
+        if not footage.is_dir() or not count:
+            self.notice = _notice(
+                "没有载入", f"{footage} 不是装有 ARW 照片的文件夹，请换一个文件夹"
+            )
+            return False
+        if self.project is not None and footage.resolve() == self.project.footage.resolve():
+            self.notice = None
+            return True
+        if self._busy(stoppable=True) or self.scheduler is None:
+            return False
+        footage = footage.resolve()
+        project_dir = footage / ".lapse"
+        project = Project(footage=footage)
+        if (project_dir / PROJECT_FILE).is_file():
+            try:
+                project = read_project(project_dir)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                self.notice = _notice(
+                    "没有载入", f"{project_dir} 里的项目数据读不了：{error}。请换一个文件夹"
+                )
+                return False
+            project.footage = footage
+        self.close()
+        init([footage])
+        self.project, self.project_dir = project, project_dir
+        self.note_loaded(footage, count)
+        self.notice = None
+        if project.workflow.status(1) is Status.DONE:
+            self._reload_table()
+            self._refresh_scores()
+            return True
+        self._reload_table()
+        self.running, self.percent = 1, None
+        self._cancel_asked = False
+        self._run_id += 1
+        run_id = self._run_id
+        job = LoadJob(footage, project_dir, copy.deepcopy(project))
+        self._task = self.scheduler.submit_heavy(
+            lambda snapshot, context: self._load_body(snapshot, context),
+            job,
+            on_partial=lambda partial: self._partial(run_id, partial),
+        )
+        return True
+
+    def _load_body(self, job: LoadJob, context: TaskContext) -> None:
+        """The task of `load_folder`: step 1 over `run_step1`, the first write after its info."""
+        project = job.project
+
+        def on_info(loaded: LoadedSequence) -> None:
+            nonlocal project
+            context.publish(("info", loaded))
+            refused = self._lock_notice()
+            if refused is not None:
+                context.publish(("refused", refused))
+                raise _LoadRefused
+            if (job.project_dir / PROJECT_FILE).is_file():
+                project = open_project(job.project_dir).project
+                context.publish(("project", copy.deepcopy(project)))
+
+        def on_progress(progress) -> None:
+            context.publish(min(100, progress.done * 100 // progress.total))
+
+        try:
+            result = run_step1(
+                job.footage,
+                job.project_dir,
+                reader=self.reader,
+                decoder=self.decoder,
+                cancelled=context.cancelled,
+                on_info=on_info,
+                on_progress=on_progress,
+            )
+            if not result.cancelled:
+                count = len(result.loaded.frames)
+                set_clip_range(project, project.clip_range or result.suggested, count)
+                project.workflow.complete(1)
+                save(job.project_dir, project)
+        except _LoadRefused:
+            pass
+        except Exception as error:
+            context.publish(("failed", str(error)))
+            raise
+        finally:
+            context.publish(("ended", None))
 
     @staticmethod
     def _arw_count(footage: Path) -> int:
@@ -676,6 +817,13 @@ class Session:
             self.percent = partial
         elif partial[0] == "grades":
             self.grade_changes = partial[1]
+        elif partial[0] == "info":
+            self.loaded = partial[1]
+            self._shown = None
+        elif partial[0] == "project":
+            self.project = partial[1]
+        elif partial[0] == "refused":
+            self.notice = partial[1]
         elif partial[0] == "failed":
             self.notice = _notice(
                 "步骤没有完成", f"步骤 {self.running} 失败：{partial[1]}。可以再运行一次"
@@ -701,7 +849,7 @@ class Session:
 
     def _reread(self) -> None:
         """Read the project the run saved; the in-memory one is not the newer."""
-        if self.project_dir is not None:
+        if self.project_dir is not None and (self.project_dir / PROJECT_FILE).is_file():
             self.project = open_project(self.project_dir).project
 
     def close(self) -> None:
@@ -719,7 +867,7 @@ class Session:
         if self.project_dir is not None and self._locked:
             lock.release(self.project_dir)
         self._locked = False
-        self.project = self.project_dir = None
+        self.project = self.project_dir = self.loaded = None
         self.frame = 0
         self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
         self.grade_changes = None
@@ -1075,13 +1223,16 @@ class Session:
 
     def _find_image(self) -> MonitorInput:
         none = MonitorInput(self.source, {}, None, None)
-        base, project, project_dir = self._base, self.project, self.project_dir
-        if base is None or project is None or project_dir is None:
+        project, project_dir = self.project, self.project_dir
+        if project is None or project_dir is None:
             return none
-        at = bisect_left(base.frames, self.frame)
-        if at >= len(base.frames) or base.frames[at] != self.frame:
+        named = self._cursor_file()
+        loaded = self.loaded
+        if named is None and loaded is not None and 0 <= self.frame < len(loaded.frames):
+            named = loaded.frames[self.frame].path.name
+        if named is None:
             return none
-        stem = Path(base.files[at]).stem
+        stem = Path(named).stem
         workflow = project.workflow
         files = {
             "browse": project_dir / BROWSE_DIR / f"{stem}.jpg",
@@ -1096,7 +1247,19 @@ class Session:
             and lut.is_file(),
         }
         image, size = None, None
-        if available.get(self.source):
+        quick = None
+        if (
+            not available["browse"]
+            and self.source == "browse"
+            and loaded is not None
+            and self.frame < len(loaded.frames)
+        ):
+            # SEQ-R10: until the browse image exists, the ARW's embedded JPEG, read only
+            quick = self.quick_preview(loaded.frames[self.frame].path)
+            available["browse"] = quick is not None
+        if quick is not None:
+            image, size = _data_url(quick)
+        elif available.get(self.source):
             try:
                 if self.source == "deflick":
                     image, size = _deflicked(files["visual"], project_dir / "deflicker", self.frame)
