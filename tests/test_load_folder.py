@@ -1376,23 +1376,34 @@ def test_the_memory_table_wins_over_an_incomplete_frames_csv(rig, tmp_path, monk
     assert rig.session._base.lum == pytest.approx([expected_lum(i) for i in range(5)])
 
 
-def test_a_failed_reconcile_save_names_the_project_data(rig, tmp_path, monkeypatch):
+def reconcile_save_fails(rig, tmp_path, monkeypatch, times):
+    """A folder with one added photo whose first ``times`` saves fail with ENOSPC."""
     folder = done_folder(rig, tmp_path, range(4))
     put(folder, 4)
     calls = rig.decoder.calls
     real, failed = ui_session.save, []
 
-    def save_once_full(project_dir, project):
-        if not failed:
+    def save_full(project_dir, project):
+        if len(failed) < times:
             failed.append(1)
             raise OSError(errno.ENOSPC, "disk full")
         real(project_dir, project)
 
-    monkeypatch.setattr(ui_session, "save", save_once_full)
+    monkeypatch.setattr(ui_session, "save", save_full)
     assert rig.session.load_folder(folder)
     rig.settle()
-    text = rig.session.notice["text"]
-    assert "磁盘空间不足" in text and "project.json" in text and "剪辑范围和关键帧" in text
-    assert "测光结果没有保存" not in text and "测光结果没有存到文件夹里" not in text
     assert not rig.session.browse_only
     assert rig.decoder.calls == calls + 1  # the metering went on
+    return rig.session.notice["text"]
+
+
+def test_a_failed_reconcile_save_names_the_project_data(rig, tmp_path, monkeypatch):
+    text = reconcile_save_fails(rig, tmp_path, monkeypatch, 99)  # the final save fails too
+    assert "磁盘空间不足" in text and "project.json" in text and "剪辑范围和关键帧" in text
+    assert "测光结果没有保存" not in text and "测光结果没有存到文件夹里" not in text
+
+
+def test_the_project_data_notice_goes_when_the_final_save_works(rig, tmp_path, monkeypatch):
+    text = reconcile_save_fails(rig, tmp_path, monkeypatch, 1)
+    assert "project.json" not in text and "没有保存" not in text
+    assert rig.session.notice["title"] != "项目数据没有保存"

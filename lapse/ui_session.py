@@ -949,6 +949,7 @@ class Session:
         A folder that cannot be written is metered in memory only (`browse_only`)."""
         project = job.project
         seen: list[LoadedSequence] = []
+        unsaved_change: list[Notice] = []  # the reconcile's notice while its save has failed
         cache_dir = job.project_dir / "cache"
         # the folders that exist now; a failed attempt removes only the empty ones it made
         before = {d for d in (job.project_dir, cache_dir, cache_dir / "browse") if d.exists()}
@@ -988,6 +989,7 @@ class Session:
                         except OSError as error:
                             if not_writable(error, project_unsaved_notice(error)):
                                 raise _BrowseOnly from error
+                            unsaved_change[:] = [notice]
                             return
                         context.publish(("project", copy.deepcopy(project)))
                         context.publish(("notice", notice))
@@ -1050,7 +1052,12 @@ class Session:
                     try:
                         save(job.project_dir, project)
                     except OSError as error:
-                        not_writable(error)
+                        not_writable(
+                            error, project_unsaved_notice(error) if unsaved_change else None
+                        )
+                    else:
+                        if unsaved_change:  # the data is saved now: the notice names the change
+                            context.publish(("notice", unsaved_change[0]))
             if self.browse_only and result.loaded.frames:
                 context.publish(("memory", self._memory_of(result)))
                 context.publish(("project", copy.deepcopy(project)))
