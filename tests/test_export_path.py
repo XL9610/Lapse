@@ -329,3 +329,21 @@ def test_session_refused_output_is_stored_without_a_last_dir(made, tmp_path):  #
 def test_import_does_not_load_qt():
     code = "import sys, lapse.export, lapse.render, lapse.ui_state; assert 'PySide6' not in sys.modules"  # noqa: E501
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
+def test_no_test_touches_the_users_real_export_file(made, tmp_path, monkeypatch):  # noqa: F811
+    footage, project_dir = made
+    real = Path.home() / ".lapse" / "export.json"
+    before = real.read_bytes() if real.exists() else None
+    session = Session(tmp_path / "home" / "recent.json")  # no export file: the default resolves
+    assert session.export_file != real and export.default_export_file() != real
+    assert session.open_dir(project_dir)
+    out = tmp_path / "out"
+    out.mkdir()
+    assert session.set_export_output(str(out / "film.mp4"))
+    assert json.loads(session.export_file.read_text(encoding="utf-8")) == {"last_dir": str(out)}
+    session.close()
+    after = real.read_bytes() if real.exists() else None
+    assert after == before
+    monkeypatch.undo()  # the real default is Path.home() based
+    assert export.default_export_file() == Path.home() / ".lapse" / "export.json"

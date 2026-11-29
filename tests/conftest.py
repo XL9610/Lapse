@@ -75,6 +75,15 @@ def _temp_recent_file(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _temp_export_file(tmp_path_factory, monkeypatch):
+    """The last export folder is a per-test temp file, never the user's `~/.lapse/export.json`."""
+    from lapse import export
+
+    file = tmp_path_factory.mktemp("export_home") / "export.json"
+    monkeypatch.setattr(export, "default_export_file", lambda: file)
+
+
+@pytest.fixture(autouse=True)
 def _empty_photos_root(tmp_path_factory, monkeypatch):
     """The folder screen's root is an empty tmp folder, never the machine's Pictures folder."""
     monkeypatch.setenv("LAPSE_PHOTOS_DIR", str(tmp_path_factory.mktemp("photos_root")))

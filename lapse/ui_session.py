@@ -158,7 +158,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from lapse import guard, lock, recent
+from lapse import export, guard, lock, recent
 from lapse.core.clip import set_clip_range
 from lapse.core.export_settings import (
     CRF_HIGH_QUALITY,
@@ -185,7 +185,6 @@ from lapse.core.visual import apply_lut, mean_log_brightness
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut, lut_path
 from lapse.export import (
-    DEFAULT_EXPORT_FILE,
     FfmpegNotFoundError,
     InsufficientSpaceError,
     check_output,
@@ -797,7 +796,7 @@ class Session:
         rendered_fn: Callable[[Path, list[str]], list[float]] = rendered_job,
         colors_fn: Callable[[Path, list[str]], list] = colors_job,
         deflick_fn: Callable[[Path, list[str], list[int]], list[float]] = deflick_job,
-        export_file: Path = DEFAULT_EXPORT_FILE,
+        export_file: Path | None = None,
         reader: Callable[[Path], Any] = read_tags,
         decoder: Callable[[Path], Any] = decode_frame,
         quick_preview: Callable[[Path], np.ndarray | None] = read_quick_preview,
@@ -844,7 +843,9 @@ class Session:
         self._folder_pending: set[str] = set()
         self._dropped: set[str] = set()  # requests `close` dropped, listed again by a refresh
         self._lister: tuple[threading.Thread, queue.SimpleQueue] | None = None
-        self.export_file = Path(export_file)
+        self.export_file = Path(
+            export.default_export_file() if export_file is None else export_file
+        )
         self.last_export_dir = load_last_dir(self.export_file)
         self.project: Project | None = None
         self.project_dir: Path | None = None
