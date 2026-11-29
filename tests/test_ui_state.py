@@ -1,6 +1,8 @@
 """UI-AC9: the Qt-free UI state and the front-end files (UI-R1, UI-R1a, UI-R2, UI-R7)."""
 
+import builtins
 import hashlib
+import io
 import json
 import os
 import re
@@ -11,11 +13,12 @@ from pathlib import Path
 
 import pytest
 
+from lapse import guard
 from lapse.core.grading import GradeChange
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.workflow import Change, Status
 from lapse.lightcraft import LightCraftConfig
-from lapse.ui_state import STATES, build_state, state_json
+from lapse.ui_state import STATES, build_state, list_folders, photos_root, state_json
 
 WEB = Path(__file__).resolve().parent.parent / "lapse" / "web"
 CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
@@ -1251,6 +1254,140 @@ def test_a_key_change_sends_the_complete_state_and_a_frame_move_a_patch(tmp_path
     moved = session.state(CONFIGURED)
     assert moved["project"]["rev"] == new["project"]["rev"]
     assert "patch" in json.loads(state_payload(new, moved))
+
+
+def _tree(tmp_path):
+    root = tmp_path / "photos"
+    for name, files in {
+        "a": ["a.ARW", "b.arw", "c.Arw", "x.jpg"],
+        "b": ["one.ARW"],
+        "empty": [],
+        "photoless": ["x.jpg"],
+    }.items():
+        (root / name).mkdir(parents=True)
+        for file in files:
+            (root / name / file).write_bytes(b"fake")
+    (root / "a" / "nested").mkdir()
+    (root / "a" / "nested" / "n1.ARW").write_bytes(b"fake")
+    (root / "a" / "nested" / "n2.ARW").write_bytes(b"fake")
+    (root / "b" / ".lapse").mkdir()
+    (root / ".hidden").mkdir()
+    (root / "stray.ARW").write_bytes(b"fake")
+    return root
+
+
+def _by_name(rows):
+    return {row["name"]: row for row in rows}
+
+
+def test_list_folders_counts_first_level_arw_and_flags(tmp_path):
+    root = _tree(tmp_path)
+    rows = _by_name(list_folders(root))
+    assert set(rows) == {"a", "b", "empty", "photoless"}  # no .hidden, no files
+    assert rows["a"]["count"] == 3
+    assert rows["b"]["count"] == 1
+    assert rows["photoless"]["count"] == 0
+    assert {name for name, row in rows.items() if row["lapse"]} == {"b"}
+    assert rows["a"]["path"] == str(root / "a")
+    assert (rows["a"]["dim"], rows["b"]["dim"]) == (False, False)
+    assert rows["empty"]["dim"] is True and rows["empty"]["count"] == 0
+
+
+def test_list_folders_dim_rules(tmp_path):
+    root = tmp_path / "r"
+    (root / "only_folders" / "sub").mkdir(parents=True)
+    (root / "only_hidden" / ".lapse").mkdir(parents=True)
+    (root / "none").mkdir()
+    rows = _by_name(list_folders(root))
+    assert rows["only_folders"]["dim"] is False
+    assert rows["only_hidden"]["dim"] is True
+    assert rows["none"]["dim"] is True
+
+
+def test_list_folders_natural_order(tmp_path):
+    for name in ("d2", "d10", "d1"):
+        (tmp_path / name).mkdir()
+    assert [row["name"] for row in list_folders(tmp_path)] == ["d1", "d2", "d10"]
+
+
+def test_list_folders_opens_and_writes_nothing(tmp_path, monkeypatch):
+    root = _tree(tmp_path)
+    before = sorted(
+        (str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file()
+    )
+    calls = []
+
+    def refuse(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("opened or wrote")
+
+    monkeypatch.setattr(builtins, "open", refuse)
+    monkeypatch.setattr(io, "open", refuse)
+    monkeypatch.setattr(Path, "open", refuse)
+    for name in ("write_bytes", "write_text", "delete", "remove_dir", "make_dir", "move", "run"):
+        monkeypatch.setattr(guard, name, refuse)
+    assert len(list_folders(root)) == 4
+    monkeypatch.undo()
+    assert calls == []
+    after = sorted(
+        (str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file()
+    )
+    assert after == before
+
+
+def test_list_folders_unreadable_folder_has_no_count(tmp_path, monkeypatch):
+    root = _tree(tmp_path)
+    real = os.scandir
+
+    def scandir(path):
+        if Path(path).name == "b":
+            raise PermissionError(path)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    rows = _by_name(list_folders(root))
+    assert rows["b"]["count"] is None and rows["b"]["dim"] is False
+    assert rows["a"]["count"] == 3
+    assert list_folders(root / "b") == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="hidden attribute is Windows only")
+def test_list_folders_skips_system_hidden_folders(tmp_path):
+    (tmp_path / "shown").mkdir()
+    (tmp_path / "secret").mkdir()
+    subprocess.run(["attrib", "+h", str(tmp_path / "secret")], check=True)
+    assert [row["name"] for row in list_folders(tmp_path)] == ["shown"]
+
+
+def test_photos_root(tmp_path):
+    home = tmp_path / "home"
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    assert photos_root({"LAPSE_PHOTOS_DIR": str(photos)}, home) == photos
+    assert photos_root({}, home) == home / "Pictures"
+    assert photos_root({"LAPSE_PHOTOS_DIR": str(tmp_path / "missing")}, home) == home / "Pictures"
+    assert photos_root({"LAPSE_PHOTOS_DIR": ""}, home) == home / "Pictures"
+
+
+def test_photos_root_reads_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAPSE_PHOTOS_DIR", str(tmp_path))
+    assert photos_root() == tmp_path
+    monkeypatch.setenv("LAPSE_PHOTOS_DIR", str(tmp_path / "missing"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "h"))
+    assert photos_root() == tmp_path / "h" / "Pictures"
+
+
+def test_build_state_defaults_have_empty_folders_and_recent():
+    state = build_state(None, LightCraftConfig(cli=None, app=None, missing=()))
+    assert state["folders"] == {"root": "", "rows": {}}
+    assert state["recent"] == []
+
+
+def test_recent_entry_at_a_drive_root_is_named_by_its_path():
+    root = str(Path(Path.cwd().anchor))
+    item = {"path": root, "count": None, "loaded": False, "found": True}
+    state = build_state(None, LightCraftConfig(cli=None, app=None, missing=()), recent=[item])
+    assert state["recent"][0]["name"] == root
 
 
 def test_browse_only_state_of_the_steps_keys_and_sources():

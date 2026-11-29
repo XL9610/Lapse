@@ -63,3 +63,9 @@ def _lightcraft_guard(request):
     yield
     if initialised:
         guard.reset()
+
+
+@pytest.fixture(autouse=True)
+def _empty_photos_root(tmp_path_factory, monkeypatch):
+    """The folder screen's root is an empty tmp folder, never the machine's Pictures folder."""
+    monkeypatch.setenv("LAPSE_PHOTOS_DIR", str(tmp_path_factory.mktemp("photos_root")))

@@ -145,6 +145,8 @@ import csv
 import errno
 import itertools
 import math
+import queue
+import threading
 import time
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
@@ -242,6 +244,8 @@ from lapse.ui_state import (
     build_state,
     build_table,
     export_blocker,
+    list_folders,
+    photos_root,
     play_start,
     play_step,
     step_frame,
@@ -403,6 +407,7 @@ class _BrowseOnly(Exception):
 
 CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
 CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
+LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
 LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
 
@@ -828,6 +833,11 @@ class Session:
         self._memory: tuple[list[FrameMeta], dict[int, float], dict[int, np.ndarray]] | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
+        self.root: Path = photos_root()
+        self.folders: dict[str, list[dict]] = {}
+        self._folder_ids: dict[str, int] = {}
+        self._folder_pending: set[str] = set()
+        self._lister: tuple[threading.Thread, queue.SimpleQueue] | None = None
         self.export_file = Path(export_file)
         self.last_export_dir = load_last_dir(self.export_file)
         self.project: Project | None = None
@@ -1397,6 +1407,7 @@ class Session:
         """Cancel a running step, wait for it to end, abandon the preview task (not waited, its
         result is dropped), then release the open project's lock."""
         self._chain = None  # no later step starts
+        self._stop_lister()
         if self._task is not None:
             self._task.cancel()
             self._task.wait()
@@ -1900,7 +1911,80 @@ class Session:
                 available[self.source] = False
         return MonitorInput(self.source, available, image, size)
 
+    def list_folders(self, path: str | Path) -> None:
+        """Read the sub-folders of ``path`` for the folder screen (SEQ-R13) and cache the rows;
+        calling it again reads again. With a scheduler a plain background thread of the session
+        reads (names only, fast, never behind a step) and the commit runs on the scheduler's
+        dispatcher; without one it runs at once. A result that is not the latest for its path, or
+        arrives after `close`, is dropped."""
+        key = str(path)
+        folder_id = self._folder_ids[key] = self._folder_ids.get(key, 0) + 1
+
+        def commit(rows: list[dict]) -> None:
+            if folder_id == self._folder_ids[key]:
+                self._folder_pending.discard(key)
+                self.folders[key] = rows
+                if self.on_change is not None:
+                    self.on_change()
+
+        if self.scheduler is None:
+            commit(list_folders(path))
+            return
+        self._folder_pending.add(key)
+        if self._lister is None:
+            requests: queue.SimpleQueue = queue.SimpleQueue()
+            thread = threading.Thread(
+                target=self._list_loop,
+                args=(requests, self.scheduler._dispatcher),
+                name="lapse-folders",
+                daemon=True,
+            )
+            self._lister = thread, requests
+            thread.start()
+        self._lister[1].put((key, folder_id, Path(path), commit))
+
+    def _list_loop(self, requests: queue.SimpleQueue, dispatcher: Any) -> None:
+        """The listing thread: one request after another until the stop mark (None)."""
+        while (request := requests.get()) is not None:
+            key, folder_id, path, commit = request
+            if folder_id != self._folder_ids.get(key):
+                continue  # a newer request for this path is queued
+            rows = list_folders(path)
+            dispatcher.post(lambda rows=rows, commit=commit: commit(rows))
+
+    def _stop_lister(self) -> None:
+        """Stop the listing thread and wait for it (bounded); its pending results are dropped."""
+        for key in self._folder_ids:
+            self._folder_ids[key] += 1
+        self._folder_pending.clear()
+        if self._lister is not None:
+            thread, requests = self._lister
+            self._lister = None
+            requests.put(None)
+            thread.join(LISTING_JOIN_TIMEOUT)
+
+    def _list_root(self) -> None:
+        key = str(self.root)
+        if key in self.folders or key in self._folder_pending:
+            return
+        if self.scheduler is None:  # state is being built: no on_change from here
+            self.folders[key] = list_folders(self.root)
+        else:
+            self.list_folders(self.root)
+
+    def click_recent(self, path: str) -> bool:
+        """A click on a recent entry (PRJ-R10): the folder is loaded through `load_folder`. A
+        folder that is not found is not loaded and nothing changes; the open folder does nothing.
+        True when it was loaded."""
+        folder = Path(path)
+        if not folder.is_dir() or (
+            self.project is not None and folder.resolve() == self.project.footage.resolve()
+        ):
+            return False
+        return self.load_folder(folder)
+
     def state(self, lightcraft: LightCraftConfig) -> dict:
+        self._list_root()
         frame_count = self._frame_count()
         previews = None
         if self.project_dir is not None:
@@ -1935,6 +2019,9 @@ class Session:
             export_dir=self._export_dir(),
             export_portrait=self._export_portrait(),
             grade_changes=self.grade_changes,
+            folder_root=str(self.root),
+            folder_rows=self.folders,
+            recent=recent.listing(self.recent),
             export_open=self.export_open,
             export_task=self._export_task(),
             export_result=self.export_result,
