@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -62,7 +63,8 @@ def by_name(rows: list[dict]) -> dict[str, dict]:
 
 def click(rig, path: str) -> bool:
     """What the `load_folder` slot does: only a path the session listed reaches `load_folder`."""
-    return rig.session.allowed_folder(path) and rig.session.load_folder(path)
+    known = rig.session.allowed_folder(path)
+    return known is not None and rig.session.load_folder(known)
 
 
 def test_rows_agree_with_the_tree(world):
@@ -187,6 +189,37 @@ def test_loading_a_folder_refreshes_the_dots_by_itself(world):
     assert by_name(shown)["leaf"]["lapse"] is True
 
 
+def test_dot_shows_at_the_first_progress_not_only_at_the_end(tmp_path):
+    from tests.test_sequence_cache import Stub
+
+    hold = threading.Event()
+    rig = Rig(tmp_path, decoder=Stub(on_call=lambda n: hold.wait(10) if n >= 2 else None))
+    try:
+        rig.session.root = build_tree(tmp_path)
+        rows = by_name(listed(rig, rig.session.root))
+        assert rig.session.load_folder(rows["leaf"]["path"])
+        rig.drain_until(lambda: rig.session.percent is not None)
+        rig.drain_until(lambda: not rig.session._folder_pending)
+        shown = rig.session.state(CONFIG)["folders"]["rows"][str(rig.session.root)]
+        assert rig.session.running == 1 and by_name(shown)["leaf"]["lapse"] is True
+    finally:
+        hold.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_a_dropped_listing_is_asked_again_for_the_same_folder(world):
+    session = world.session
+    rows = by_name(listed(world, session.root))
+    inner = rows["mixed"]["path"]
+    session.list_folders(inner)  # in flight when the folder reloads (browse-only reload)
+    session._stop_lister()
+    world.dispatcher.drain()
+    assert inner not in session.folders
+    session.refresh_folders()
+    world.drain_until(lambda: inner in session.folders)
+
+
 def test_allowed_folder_accepts_only_what_the_session_listed(world, tmp_path):
     session = world.session
     rows = by_name(listed(world, session.root))
@@ -215,10 +248,15 @@ def test_allowed_folder_accepts_only_what_the_session_listed(world, tmp_path):
 def test_allowed_folder_compares_by_the_state_key(world):
     rows = by_name(listed(world, world.session.root))
     leaf = rows["leaf"]["path"]
-    assert world.session.allowed_folder(os.path.join(leaf, "."))
+    allowed = world.session.allowed_folder
+    # what comes back is the stored string, never the page's
+    assert allowed(leaf) == leaf
+    assert allowed(os.path.join(leaf, "x", "..")) == leaf
+    assert allowed(leaf + os.sep) == leaf
+    assert allowed(os.path.join(leaf, ".")) == leaf
     if os.name == "nt":  # file names match case-insensitively there
-        assert world.session.allowed_folder(leaf.upper())
-        assert world.session.allowed_folder(leaf.replace("\\", "/"))
+        assert allowed(leaf.upper()) == leaf
+        assert allowed(leaf.replace("\\", "/")) == leaf
 
 
 def test_a_patch_carries_new_rows_and_applies(world):
@@ -254,7 +292,7 @@ def test_ui_command_rejects_a_missing_folder_before_importing_qt(tmp_path):
         text=True,
         encoding="utf-8",
     )
-    assert done.stdout.split() == ["2", "False"] and done.stderr.strip()
+    assert done.stdout.split() == ["2", "False"] and "不是文件夹" in done.stderr
 
 
 # ---- the page (gui) ---------------------------------------------------------------------------
@@ -371,13 +409,27 @@ def test_slots_ignore_a_path_the_session_did_not_list(world):
         MainWindow.list_folders(window, bad)
     assert [item for item in seen if item != "refresh"] == []
     assert seen.count("refresh") == 10  # a refused call still pushes the state
-    for good in (str(session.root), rows["leaf"]["path"]):
+    leaf = rows["leaf"]["path"]
+    for good in (str(session.root), leaf):
         MainWindow.load_folder(window, good)
-    MainWindow.list_folders(window, rows["leaf"]["path"])
+    MainWindow.list_folders(window, leaf)
     assert [item for item in seen if item != "refresh"] == [
         ("load", str(session.root)),
-        ("load", rows["leaf"]["path"]),
-        ("list", rows["leaf"]["path"]),
+        ("load", leaf),
+        ("list", leaf),
+    ]
+    # a string that only names a listed row gives the Session the stored path
+    seen.clear()
+    MainWindow.load_folder(window, os.path.join(leaf, "x", ".."))
+    MainWindow.click_recent(window, leaf + os.sep)
+    MainWindow.list_folders(window, os.path.join(leaf, "x", ".."))
+    if os.name == "nt":  # file names match case-insensitively there
+        MainWindow.load_folder(window, leaf.upper())
+    assert [item for item in seen if item != "refresh"] == [
+        ("load", leaf),
+        ("recent", leaf),
+        ("list", leaf),
+        *([("load", leaf)] if os.name == "nt" else []),
     ]
 
 
@@ -525,4 +577,25 @@ def test_long_names_stay_inside_the_screen_and_the_hint_has_the_path(tmp_path, m
     wait(app, 0.7)
     shown = evaluate(app, window, "(document.querySelector('.tip') || {}).textContent")
     assert str(root / long) in shown
+    window.close()
+
+
+@gui
+def test_enter_on_a_focused_row_loads_it(tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from tests.test_ui_shell import evaluate, wait
+
+    root = tree_world(tmp_path)
+    state = folder_state(root, current=root / "leaf")
+    app, window, calls = open_folders(monkeypatch, root, state)
+    evaluate(
+        app,
+        window,
+        f"({ROW_JS})({json.dumps(str(root / 'mixed'))}, true).querySelector('.fmain').focus()",
+    )
+    QTest.keyClick(window.view.focusProxy() or window.view, Qt.Key.Key_Return)
+    wait(app, 0.3)
+    assert calls == [("load_folder", str(root / "mixed"))]
     window.close()

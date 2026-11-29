@@ -110,6 +110,12 @@ class World:
         assert self.session.open_dir(self.project_dir)
         assert self.session.set_export_output(str(self.output))
         assert self.session.open_export()
+        # the root listing lands before the run, not inside its first patch
+        self.drain_until(
+            lambda: (
+                str(self.session.root) in self.session.folders and not self.session._folder_pending
+            )
+        )
         self.states.clear()
 
     def call_headless(self, options, **kwargs):
@@ -267,7 +273,7 @@ def test_phases_progress_and_the_patch_size(world):
     encoding = [s for s in world.states if s["run"] and s["condition"]["title"] == "编码"]
     assert encoding and all(s["run"]["bar"]["percent"] is None for s in encoding)
     assert encoding[0]["condition"]["text"] == "正在编码，请稍候"
-    assert world.patches and max(world.patches) <= 2560  # the root folder row arrives once, mid-run
+    assert world.patches and max(world.patches) <= 2048
 
 
 def test_remaining_time_waits_for_three_frames(world):

@@ -837,10 +837,11 @@ class Session:
         self.recent = recent.load(self.recent_file)
         self.root: Path = photos_root()
         self.folders: dict[str, list[dict]] = {}
-        self._info_seen = -1
+        self._info_seen = self._progress_seen = -1
         self.root_row: dict | None = None  # the root's own row, read with its listing
         self._folder_ids: dict[str, int] = {}
         self._folder_pending: set[str] = set()
+        self._dropped: set[str] = set()  # requests `close` dropped, listed again by a refresh
         self._lister: tuple[threading.Thread, queue.SimpleQueue] | None = None
         self.export_file = Path(export_file)
         self.last_export_dir = load_last_dir(self.export_file)
@@ -1319,6 +1320,9 @@ class Session:
             return
         if isinstance(partial, int):
             self.percent = partial
+            if self.running == 1 and self._progress_seen != run_id:  # `.lapse` exists by now
+                self._progress_seen = run_id
+                self.refresh_folders()
         elif partial[0] == "grades":
             self.grade_changes = partial[1]
         elif partial[0] == "info":
@@ -1971,27 +1975,29 @@ class Session:
     def refresh_folders(self) -> None:
         """List again the root and every folder already listed (counts and dots), in the
         background; the page calls it when the window regains focus and the session itself when a
-        folder loads, `.lapse` appears or step 1 ends. Names only, never on a timer."""
-        for key in {str(self.root), *self.folders}:
+        folder loads, at the first progress of its step 1 and when step 1 ends; it also asks again
+        for a listing `close` dropped. Names only, never on a timer."""
+        keys = {str(self.root), *self.folders, *self._dropped}
+        self._dropped.clear()
+        for key in keys:
             self.list_folders(key)
 
-    def allowed_folder(self, path: str) -> bool:
-        """Whether ``path`` is one the session itself handed to the page: the root, a listed row
-        or a recent entry, compared by `ui_state._folder_key`. The page's string is never
-        resolved or opened."""
+    def allowed_folder(self, path: str) -> str | None:
+        """The path the session itself handed to the page that ``path`` names (the root, a listed
+        row or a recent entry, compared by `ui_state._folder_key`), else None. The caller uses the
+        returned known string, never the page's: that string is never resolved or opened."""
         if not isinstance(path, str) or not path:
-            return False
+            return None
         key = _folder_key(path)
         listed = (row["path"] for rows in self.folders.values() for row in rows)
-        return any(
-            _folder_key(known) == key
-            for known in (str(self.root), *listed, *(item["path"] for item in self.recent))
-        )
+        known = (str(self.root), *listed, *(item["path"] for item in self.recent))
+        return next((item for item in known if _folder_key(item) == key), None)
 
     def _stop_lister(self) -> None:
         """Stop the listing thread and wait for it (bounded); its pending results are dropped."""
         for key in self._folder_ids:
             self._folder_ids[key] += 1
+        self._dropped |= self._folder_pending  # asked again by the next refresh
         self._folder_pending.clear()
         if self._lister is not None:
             thread, requests = self._lister

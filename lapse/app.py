@@ -26,8 +26,9 @@ a project opens and releases the lock on window close and exit. Closing the wind
 down the scheduler it made (bounded wait), drops later results, clears `Session.on_change` and
 `deleteLater`s itself, so no worker thread outlives it. `list_folders`, `click_recent`,
 `load_folder` and `refresh_folders` are the folder screen's slots (UI-R21): the three with a path
-do nothing unless `Session.allowed_folder` accepts it, and the last two push the state whether
-or not the call was refused. `run_ui(folder)` loads a photo folder from the command line through
+do nothing unless `Session.allowed_folder` accepts it, pass on the known path it returns (never the
+page's string), and `click_recent` and `load_folder` push the state whether or not the call was
+refused. `run_ui(folder)` loads a photo folder from the command line through
 `Session.load_folder`, as a click does; without one the window starts in standby.
 After every action the whole state is built again; the page keeps no state of its own.
 """
@@ -383,18 +384,22 @@ class MainWindow(QMainWindow):
 
     # The folder slots act only on a path the session itself listed (root, a row, a recent entry);
     # any other string is ignored before it is resolved or opened (UI-R21).
+    # What reaches the session is the known path `allowed_folder` returns, never the page's string.
     def list_folders(self, path: str) -> None:
-        if self.session.allowed_folder(path):
-            self.session.list_folders(path)
+        known = self.session.allowed_folder(path)
+        if known is not None:
+            self.session.list_folders(known)
 
     def click_recent(self, path: str) -> None:
-        if self.session.allowed_folder(path):
-            self.session.click_recent(path)
+        known = self.session.allowed_folder(path)
+        if known is not None:
+            self.session.click_recent(known)
         self.refresh()
 
     def load_folder(self, path: str) -> None:
-        if self.session.allowed_folder(path):
-            self.session.load_folder(path)
+        known = self.session.allowed_folder(path)
+        if known is not None:
+            self.session.load_folder(known)
         self.refresh()
 
     def refresh_folders(self) -> None:
