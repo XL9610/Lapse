@@ -138,7 +138,7 @@ class _Lane:
 
     def __init__(self, name: str, latest_only: bool, run: Callable[[TaskHandle], None]):
         self._latest_only = latest_only
-        self._run = run
+        self._run: Callable[[TaskHandle], None] | None = run
         self._cond = threading.Condition()
         self._waiting: deque[TaskHandle] = deque()
         self._stopping = False
@@ -180,6 +180,8 @@ class _Lane:
         """Wait for the worker until the `time.monotonic()` ``deadline``; a worker still running a
         task then stays a daemon thread."""
         self._thread.join(max(0.0, deadline - time.monotonic()))
+        if not self._thread.is_alive():
+            self._run = None  # break the scheduler <-> lane cycle, so no collector frees Qt objects
 
 
 class TaskScheduler:
@@ -273,6 +275,7 @@ class TaskScheduler:
         """Runs on the dispatcher's thread: commit only if no input changed since submission and
         the scheduler is not shut down."""
         if self._shut:
+            handle._state = TaskState.DISCARDED
             return
         with handle._lock:
             current = handle.version == self.version

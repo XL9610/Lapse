@@ -2106,9 +2106,8 @@ def test_a_preview_result_after_close_changes_nothing_and_the_session_is_reusabl
         session.close()
         assert session._score_task is None
         gate.set()
-        scheduler.shutdown()
-        time.sleep(0.1)
-        dispatcher.drain()
+        time.sleep(0.2)
+        dispatcher.drain()  # the scheduler still runs: `Session.close` alone drops the result
         assert changes == []
         assert session.scores is None and session.colors is None
         assert session.rendered is None and session.deflick is None
@@ -2166,9 +2165,11 @@ def test_shutdown_under_a_running_step_ends_the_waiting_one_and_close_follows_to
     assert session.run_step(5)
     assert rig.started.wait(5)
     second = session.scheduler.submit_heavy(lambda data, ctx: ran.append(1), {})
-    threading.Timer(0.2, rig.release.set).start()
+    closer = threading.Timer(0.2, session.close)  # cancels the running step
+    closer.start()
     rig.scheduler.shutdown()
+    closer.join(5)
     assert second.state is TaskState.INCOMPLETE and ran == []
-    session.close()
     assert session.running is None and session.project is None
-    assert open_project(project_dir).project.workflow.status(4) is Status.DONE  # untouched
+    assert open_project(project_dir).project.workflow.status(4) is Status.DONE
+    assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE

@@ -2256,3 +2256,19 @@ def test_thread_an_injected_session_keeps_its_scheduler_on_close():
         scheduler.submit_preview(lambda data, ctx: None, {})  # still accepts tasks
     finally:
         scheduler.shutdown()
+
+
+def test_thread_the_dispatcher_is_destroyed_on_the_ui_thread_after_close():
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
+
+    from lapse.app import MainWindow
+
+    QApplication.instance() or QApplication([])
+    window = MainWindow()
+    OPENED.append(window)
+    dispatcher = window._dispatcher
+    window.close()
+    release_windows()
+    assert not isValid(window)
+    assert not isValid(dispatcher)

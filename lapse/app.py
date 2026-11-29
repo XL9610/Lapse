@@ -71,8 +71,8 @@ class UiDispatcher(QObject):
 
     posted = Signal(object)
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
         self._closed = False
         self.posted.connect(self._run)
 
@@ -98,63 +98,63 @@ class Bridge(QObject):
 
     @Slot()
     def dismiss_notice(self) -> None:
-        QTimer.singleShot(0, self._window.dismiss_notice)
+        QTimer.singleShot(0, self._window, self._window.dismiss_notice)
 
     @Slot(int)
     def run_step(self, step: int) -> None:
-        QTimer.singleShot(0, lambda: self._window.run_step(step))
+        QTimer.singleShot(0, self._window, lambda: self._window.run_step(step))
 
     @Slot(int)
     def cancel_step(self, step: int) -> None:
-        QTimer.singleShot(0, lambda: self._window.cancel_step(step))
+        QTimer.singleShot(0, self._window, lambda: self._window.cancel_step(step))
 
     @Slot(bool)
     def set_level_enabled(self, value: bool) -> None:
-        QTimer.singleShot(0, lambda: self._window.set_level_enabled(value))
+        QTimer.singleShot(0, self._window, lambda: self._window.set_level_enabled(value))
 
     @Slot(float)
     def set_level_strength(self, value: float) -> None:
-        QTimer.singleShot(0, lambda: self._window.set_level_strength(value))
+        QTimer.singleShot(0, self._window, lambda: self._window.set_level_strength(value))
 
     @Slot(float)
     def set_deflicker_threshold(self, value: float) -> None:
-        QTimer.singleShot(0, lambda: self._window.set_deflicker_threshold(value))
+        QTimer.singleShot(0, self._window, lambda: self._window.set_deflicker_threshold(value))
 
     @Slot(int)
     def set_deflicker_radius(self, value: int) -> None:
-        QTimer.singleShot(0, lambda: self._window.set_deflicker_radius(value))
+        QTimer.singleShot(0, self._window, lambda: self._window.set_deflicker_radius(value))
 
     @Slot(float)
     def set_deflicker_strength(self, value: float) -> None:
-        QTimer.singleShot(0, lambda: self._window.set_deflicker_strength(value))
+        QTimer.singleShot(0, self._window, lambda: self._window.set_deflicker_strength(value))
 
     @Slot(int)
     def set_frame(self, frame: int) -> None:
-        QTimer.singleShot(0, lambda: self._window.set_frame(frame))
+        QTimer.singleShot(0, self._window, lambda: self._window.set_frame(frame))
 
     @Slot(str)
     def set_source(self, source: str) -> None:
-        QTimer.singleShot(0, lambda: self._window.set_source(source))
+        QTimer.singleShot(0, self._window, lambda: self._window.set_source(source))
 
     @Slot(int)
     def set_fps(self, fps: int) -> None:
-        QTimer.singleShot(0, lambda: self._window.set_fps(fps))
+        QTimer.singleShot(0, self._window, lambda: self._window.set_fps(fps))
 
     @Slot()
     def add_key(self) -> None:
-        QTimer.singleShot(0, self._window.add_key)
+        QTimer.singleShot(0, self._window, self._window.add_key)
 
     @Slot()
     def remove_key(self) -> None:
-        QTimer.singleShot(0, self._window.remove_key)
+        QTimer.singleShot(0, self._window, self._window.remove_key)
 
     @Slot()
     def toggle_play(self) -> None:
-        QTimer.singleShot(0, self._window.toggle_play)
+        QTimer.singleShot(0, self._window, self._window.toggle_play)
 
     @Slot(int)
     def step_frame(self, delta: int) -> None:
-        QTimer.singleShot(0, lambda: self._window.step_frame(delta))
+        QTimer.singleShot(0, self._window, lambda: self._window.step_frame(delta))
 
 
 class MainWindow(QMainWindow):
@@ -162,7 +162,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, session: Session | None = None) -> None:
         super().__init__()
-        self._dispatcher = UiDispatcher()
+        self._dispatcher = UiDispatcher(self)
         self._scheduler = TaskScheduler(self._dispatcher) if session is None else None
         self.session = Session(scheduler=self._scheduler) if session is None else session
         self.session.on_change = self.refresh
