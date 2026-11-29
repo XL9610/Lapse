@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from ui_viewport import check_viewport
 
+from lapse.core.grading import GradeChange
 from lapse.core.project import Project
 from lapse.core.workflow import Change
 from lapse.lightcraft import LightCraftConfig
@@ -387,6 +388,41 @@ def test_a_window_below_1280_px_keeps_scale_point_eight_and_scrolls():
     got = layout(app, window)
     assert got["scale"] == pytest.approx(0.8)
     assert got["hscroll"]
+    window.close()
+
+
+EDGE = 0.5  # px of float noise in layout boxes at fractional display scaling
+
+
+def test_step_4_read_back_line_keeps_the_chip_and_keys_inside_the_display_row():
+    changes = [
+        GradeChange(f"DSC{n:04d}.ARW", ("color.vibrance", "light.contrast", "light.exposure"))
+        for n in (18, 40, 77)
+    ]
+    p = project(1, 2, 3, 4)
+    app, window = open_window(state_of(p, grade_changes=changes), size=(1440, 900))
+    click_on(app, window, '[data-step="4"]')
+    info = js_json(
+        app,
+        window,
+        "(() => { const box = (e) => { const r = e.getBoundingClientRect();"
+        " return {l: r.left, r: r.right, t: r.top, b: r.bottom}; };"
+        " const q = (s) => document.querySelector(s);"
+        " return {row: box(q('.stripline')), text: box(q('.strip .text')),"
+        " text_value: q('.strip .text').textContent,"
+        " chips: Array.from(document.querySelectorAll('.strip .fld')).map(box),"
+        " keys: Array.from(document.querySelectorAll('.adjust')).map(box)}; })()",
+    )
+    assert info["text_value"] == "已完成 · 读回 3 个关键帧有改动"
+    assert len(info["chips"]) == 2 and len(info["keys"]) == 2
+    row = info["row"]
+    for box in info["chips"] + info["keys"]:
+        assert row["l"] <= box["l"] + EDGE and box["r"] <= row["r"] + EDGE
+        assert row["t"] <= box["t"] + EDGE and box["b"] <= row["b"] + EDGE
+    assert info["text"]["r"] <= info["chips"][0]["l"] + EDGE
+    chips = sorted(info["chips"] + info["keys"], key=lambda b: b["l"])
+    for left, right in zip(chips, chips[1:], strict=False):
+        assert left["r"] <= right["l"] + EDGE
     window.close()
 
 
