@@ -16,9 +16,10 @@ lightcraft). `__main__` prints every line as UTF-8.
 
 Reference region (SEQ-R9): `RunOptions.region` sets (aligned to the metering grid), clears
 (`"none"`) or keeps the project's region. It is applied while the sequence is loaded, so every
-step sees the same `lum` (`sequence_cache.effective_lum`); a region without a usable grid stops
-the run with `NeedsRemeter` (step failure) before the project is saved, and `RunOptions.remeter`
-(`--remeter`) decodes the frames that lack a grid row again.
+step sees the same `lum` (`sequence_cache.effective_lum`); a too-small region is refused as a bad
+argument (`BadArgs`). A region without a usable grid stops the run with `NeedsRemeter` (step
+failure) before the project is saved, and `RunOptions.remeter` (`--remeter`) decodes the frames
+that lack a grid row again.
 
 Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
 steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
@@ -62,7 +63,8 @@ from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import PROJECT_FILE, create, ensure_base, open_project, save
 from lapse.render import build_frames, render_export_frames, render_preview, write_frames_csv
-from lapse.sequence_cache import effective_lum, set_region
+from lapse.sequence_cache import NeedsRemeter, effective_lum, set_region
+from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
 
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
@@ -186,6 +188,16 @@ def check_options(options: RunOptions) -> None:
             f"--deflicker 属于步骤 6 {STEP_NAMES[5]} 和步骤 7 {STEP_NAMES[6]},不在 "
             f"--from {options.from_step} 到 --to {options.to_step} 之内",
         )
+
+
+def check_region(options: RunOptions) -> None:
+    """Refuse a box too small for the cached grid as `BadArgs`; no usable grid, no check."""
+    if not isinstance(options.region, tuple):
+        return
+    try:
+        check_cached_region(options.project, options.region)
+    except ValueError as error:
+        raise BadArgs(4, str(error)) from error
 
 
 def step_state(workflow: Workflow, step: int) -> str:
@@ -328,7 +340,12 @@ class _Run:
         if o.region == "none":
             region = None
         elif o.region is not None:
-            region = set_region(self.folder, o.region)
+            try:
+                region = set_region(self.folder, o.region)
+            except NeedsRemeter:
+                raise
+            except ValueError as error:
+                raise BadArgs(4, str(error)) from error
         self.lum = effective_lum(self.folder, self.metas, whole, region)
         if o.region is not None:
             self.project.workflow.adopt_unrecorded(Change.REGION, self.project.region)
@@ -655,6 +672,8 @@ def run_headless(
             details = step()
         except (RunCancelled, ExportCancelled) as cancel:
             raise RunCancelledError(number, name) from cancel
+        except BadArgs:
+            raise
         except Exception as error:
             if cancelled():
                 raise RunCancelledError(number, name) from error

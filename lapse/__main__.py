@@ -54,6 +54,7 @@ from lapse.headless import (
     StepFailed,
     check_options,
     check_ready,
+    check_region,
     project_status,
     run_headless,
 )
@@ -205,6 +206,10 @@ def _run(args: argparse.Namespace, options: RunOptions) -> int:
         check_ready(options)
     except NotReady as refusal:
         return refuse(refusal.step, refusal.code, str(refusal), 2)
+    try:
+        check_region(options)
+    except BadArgs as bad:
+        return refuse(bad.step, bad.code, str(bad), 2)
     init([options.footage])
     cancel = threading.Event()
     previous = signal.signal(signal.SIGINT, lambda number, frame: cancel.set())
@@ -213,6 +218,8 @@ def _run(args: argparse.Namespace, options: RunOptions) -> int:
             run_headless(options, emit=_event_dict if args.json else None, cancelled=cancel.is_set)
     except ProjectLocked as locked:
         return refuse(None, "locked", str(locked), 2)
+    except BadArgs as bad:
+        return refuse(bad.step, bad.code, str(bad), 2)
     except StepFailed as failure:
         return refuse(failure.step, "step_failed", str(failure), 1)
     except RunCancelledError as stopped:

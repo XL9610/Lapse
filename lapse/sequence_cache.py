@@ -159,6 +159,13 @@ def set_region(project_dir: Path, region: Sequence[float]) -> tuple[float, float
     return align_region(tuple(region), grid.shape[2], grid.shape[3])
 
 
+def check_region(project_dir: Path, region: Sequence[float]) -> None:
+    """Raise `ValueError` when ``region`` is too small for the cached grid; no grid, no check."""
+    grid = _load_grid(project_dir, _cache_names(project_dir))
+    if grid is not None:
+        align_region(tuple(region), grid.shape[2], grid.shape[3])
+
+
 def effective_lum(
     project_dir: Path,
     frames: Sequence[FrameMeta],
