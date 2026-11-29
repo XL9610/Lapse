@@ -32,8 +32,11 @@ step 1 rebuilds the inputs it needs from the project folder with the same functi
 only applies when step 1 runs. With `emit` the run reports one event dict per step start and end
 and the summary, and prints no text lines (`--json`).
 
-Step 7 is `export_sequence`, the one export sequence (settings saved, `render_export_frames`, the
-LUT pass, `encode_mp4`, step 7 complete) that `lapse run`, MCP and the UI's export task all call.
+Step 7 is `export_sequence`, the one export sequence (settings saved, `render_export_frames` or,
+for the fallback engine, `render_fallback_export_frames`, the LUT pass, `encode_mp4`, step 7
+complete) that `lapse run`, MCP and the UI's export task all call. The fallback engine (EXP-R8)
+needs no LightCraft and no step but 1, and applies no deflicker LUT: asking for one with it is a
+bad argument (`BadArgs`, before any step and any write).
 
 Cancel: `cancelled` is passed to every call that takes one and checked between steps. A cancel
 raises `RunCancelledError`, apart from `StepFailed`; rendered frames stay on disk and `encode_mp4`
@@ -73,6 +76,12 @@ from lapse.export import (
     encode_mp4,
     estimate_render_bytes,
     output_size,
+)
+from lapse.fallback_render import (
+    RAW_DECODER,
+    FallbackDecoder,
+    fallback_frames,
+    render_fallback_export_frames,
 )
 from lapse.guard import RunCancelled, delete, make_dir, run, save_image
 from lapse.lightcraft import catalog_names, read_back
@@ -148,6 +157,7 @@ class RunResult:
     output: Path | None = None
     region: tuple[float, float, float, float] | None = None
     grade_changes: list[GradeChange] = field(default_factory=list)
+    skipped: list[int] = field(default_factory=list)
 
 
 class StepFailed(Exception):
@@ -215,6 +225,35 @@ def find_project(path: Path | str) -> Path | None:
     return None
 
 
+FALLBACK_DEFLICKER_WHY = (
+    "备用渲染（无调色）不套用视觉去闪：查找表是在 LightCraft 的预览图上拟合的，"
+    "请改用 LightCraft 或不套用去闪"
+)
+
+
+FALLBACK_CURVE_WHY = (
+    "--curve 在备用渲染下无效：备用渲染的影调曲线是固定的，请改用 LightCraft 或去掉 --curve"
+)
+
+FALLBACK_SKIPPED = "已跳过（备用渲染不需要）"
+
+
+def _engine(options: RunOptions) -> str:
+    """The export engine of a run: the option, else the stored one, else the default."""
+    if options.engine is not None:
+        return options.engine
+    try:
+        return open_project(options.project).project.export.engine
+    except FileNotFoundError:
+        return "lightcraft"
+
+
+def _fallback_run(options: RunOptions) -> bool:
+    """A run that reaches step 7 with the fallback engine (EXP-R8). A run that stops before step 7
+    never skips a step, whatever engine the project stores."""
+    return options.to_step == 7 and _engine(options) == "fallback"
+
+
 def check_options(options: RunOptions) -> None:
     """Refuse options that contradict the step range; raises `BadArgs`. Nothing is written."""
     if options.from_step > options.to_step:
@@ -236,6 +275,11 @@ def check_options(options: RunOptions) -> None:
                 f"{flag} 属于步骤 {step} {STEP_NAMES[step - 1]},不在 --from {options.from_step} "
                 f"到 --to {options.to_step} 之内",
             )
+    if _fallback_run(options):
+        if options.deflicker == "on":
+            raise BadArgs(7, FALLBACK_DEFLICKER_WHY)
+        if options.curve is not None:
+            raise BadArgs(4, FALLBACK_CURVE_WHY)
     if options.deflicker is not None and options.to_step < 6:
         raise BadArgs(
             6,
@@ -287,22 +331,28 @@ def check_ready(options: RunOptions) -> None:
     if options.from_step == 1:
         return
     try:
-        workflow = open_project(options.project).project.workflow
+        project = open_project(options.project).project
+        workflow = project.workflow
     except FileNotFoundError:
         raise NotReady(1, "not_run", f"需要先执行步骤 1 {STEP_NAMES[0]}: 项目还不存在") from None
-    blocked = first_blocking_step(workflow, options.from_step, options.deflicker)
+    engine = "fallback" if _fallback_run(options) else "lightcraft"
+    blocked = first_blocking_step(workflow, options.from_step, options.deflicker, engine)
     if blocked is not None:
         raise blocked
 
 
 def first_blocking_step(
-    workflow: Workflow, from_step: int, deflicker: str = "auto"
+    workflow: Workflow, from_step: int, deflicker: str = "auto", engine: str = "lightcraft"
 ) -> NotReady | None:
     """The `NotReady` for the first step before `from_step` that is stale or not done, else None.
 
-    The one prerequisite check of `run --from` (`check_ready`).
+    The one prerequisite check of `run --from` (`check_ready`). Step 7 with the fallback engine
+    needs step 1 only (EXP-R8): it reads no keyframe, grading, preview or deflicker result, and a
+    run with it skips steps 2 to 6.
     """
     for step in range(1, from_step):
+        if engine == "fallback" and step > 1:
+            continue
         if step == 6 and deflicker == "off":
             continue
         name = STEP_NAMES[step - 1]
@@ -325,6 +375,10 @@ def _top(scores: np.ndarray, frames: list[FrameResult]) -> Top:
     return Top(float(scores[index]), frames[index].position)
 
 
+def _steps_text(steps: list[int]) -> str:
+    return "、".join(str(step) for step in steps)
+
+
 def _range_text(clip_range: tuple[int, int]) -> str:
     return f"{clip_range[0]}–{clip_range[1]}"
 
@@ -340,6 +394,7 @@ def export_sequence(
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
     progress: Callable[[str, int, int | None], None] | None = None,
+    fallback_decoder: FallbackDecoder = RAW_DECODER,
 ) -> list[Path]:
     """Step 7 (EXP-R3 to R5), the one export sequence of `lapse run`, MCP and the UI: save the
     export settings (``settings`` are the ones to change; 套用 is ``deflicker``) and the
@@ -348,10 +403,13 @@ def export_sequence(
 
     `progress(phase, done, total)` reports the phases `render` (frames to render now), `deflicker`
     (frames corrected) and `encode` (no counts: done 0, total None). Raises `NotImplementedError`
-    for the fallback engine, `ExportCancelled` or `RunCancelled` on a cancel.
+    `BadArgs` for the fallback engine with ``deflicker`` (before any write), `ExportCancelled` or
+    `RunCancelled` on a cancel. The fallback engine (EXP-R8) renders with ``fallback_decoder``,
+    applies no LUT and calls no runner.
     """
-    if (settings.get("engine") or project.export.engine) == "fallback":
-        raise NotImplementedError("fallback 渲染尚未实现 (EXP-R8)")
+    fallback = (settings.get("engine") or project.export.engine) == "fallback"
+    if fallback and deflicker:
+        raise BadArgs(7, FALLBACK_DEFLICKER_WHY)
     update_export_settings(project, apply_deflicker=deflicker, output=str(output), **settings)
     save(folder, project)
     export = project.export
@@ -359,15 +417,25 @@ def export_sequence(
     # the corrected frames are written whole, whatever `render/` already holds; the one space check
     # takes them together with the frames still to render
     lut_bytes = estimate_render_bytes(len(frames), export.size) if deflicker else 0
-    render_export_frames(
-        folder,
-        project,
-        frames,
-        cancelled=cancelled,
-        runner=runner,
-        progress=lambda done, total: report("render", done, total),
-        extra_bytes=lut_bytes,
-    )
+    if fallback:
+        render_fallback_export_frames(
+            folder,
+            project,
+            frames,
+            decoder=fallback_decoder,
+            cancelled=cancelled,
+            progress=lambda done, total: report("render", done, total),
+        )
+    else:
+        render_export_frames(
+            folder,
+            project,
+            frames,
+            cancelled=cancelled,
+            runner=runner,
+            progress=lambda done, total: report("render", done, total),
+            extra_bytes=lut_bytes,
+        )
     render_dir = folder / "render"
     stems = [Path(f.file).stem for f in frames]
     files = [render_dir / f"{stem}.jpg" for stem in stems]
@@ -434,6 +502,7 @@ class _Run:
     after: np.ndarray = field(init=False)
     deflicker_ran: bool = False
     export_progress: Callable[[str, int, int | None], None] | None = None
+    fallback_decoder: FallbackDecoder = RAW_DECODER
     grade_changes: list[GradeChange] = field(default_factory=list)
 
     @property
@@ -531,6 +600,8 @@ class _Run:
         first = self.options.from_step
         self.open_existing()
         self.load_sequence()
+        if _fallback_run(self.options):
+            return
         if first >= 5:
             self.frames = build_frames(
                 self.folder,
@@ -610,9 +681,7 @@ class _Run:
 
     def transition(self) -> str:
         o, project = self.options, self.project
-        if o.level is not None:
-            project.level = LevelSettings(enabled=o.level > 0, strength=float(o.level))
-        project.workflow.set_input(Change.LEVEL, (project.level.enabled, project.level.strength))
+        self.apply_level()
         project.workflow.adopt_unrecorded(Change.CURVE, project.curve)
         if o.curve is not None:
             project.curve = o.curve
@@ -626,6 +695,13 @@ class _Run:
         self.store()
         low, high = self.level_range()
         return f"{len(self.frames)} 帧,level 修正 {low:.3f} 到 {high:.3f}"
+
+    def apply_level(self) -> None:
+        """Store `--level` (else keep the stored level) and record it as the level input."""
+        o, project = self.options, self.project
+        if o.level is not None:
+            project.level = LevelSettings(enabled=o.level > 0, strength=float(o.level))
+        project.workflow.set_input(Change.LEVEL, (project.level.enabled, project.level.strength))
 
     def level_range(self) -> tuple[float, float]:
         if not self.project.level.enabled:
@@ -667,22 +743,29 @@ class _Run:
 
     def export(self) -> str:
         o = self.options
+        if _fallback_run(o):
+            # step 4 is skipped: the level strength is stored here, then `corr x strength` is built
+            self.apply_level()
+            self.store()
+            self.frames = fallback_frames(self.project, self.names, self.lum, self.exposure)
         given = {
             "size": SIZES[o.resolution] if o.resolution else None,
             "fps": o.fps,
             "crf": o.crf,
             "engine": o.engine,
         }
+        engine = o.engine or self.project.export.engine
         files = export_sequence(
             self.folder,
             self.project,
             self.frames,
             o.output,
             {key: value for key, value in given.items() if value is not None},
-            deflicker=self.deflicker_ran,
+            deflicker=self.deflicker_ran and engine != "fallback",
             cancelled=self.cancelled,
             runner=self.runner,
             progress=self.export_progress,
+            fallback_decoder=self.fallback_decoder,
         )
         return f"{len(files)} 帧 -> {o.output}"
 
@@ -708,6 +791,8 @@ def summary_lines(result: RunResult) -> list[str]:
         else:
             after_text = f"未执行 {after.score:.4f} (帧 {after.frame})"
         lines.append(f"去闪后最高分: {after_text}")
+    if result.skipped:
+        lines.append(f"已跳过的步骤: {_steps_text(result.skipped)}（{FALLBACK_SKIPPED}）")
     if result.output is not None:
         lines.append(f"输出文件: {result.output}")
     lines.append(f"用时: {result.elapsed:.1f} 秒")
@@ -723,6 +808,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     for key in ("top_before", "top_after"):
         top = getattr(result, key)
         event[key] = None if top is None else {"score": top.score, "frame": top.frame}
+    event["skipped"] = result.skipped
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -741,6 +827,7 @@ def run_headless(
     cancelled: Callable[[], bool] = lambda: False,
     progress: Callable[[int, int, int | None], None] | None = None,
     export_progress: Callable[[str, int, int | None], None] | None = None,
+    fallback_decoder: FallbackDecoder = RAW_DECODER,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -767,7 +854,13 @@ def run_headless(
         return result
 
     state = _Run(
-        options, reader, decoder, cancellable_runner, cancelled, export_progress=export_progress
+        options,
+        reader,
+        decoder,
+        cancellable_runner,
+        cancelled,
+        export_progress=export_progress,
+        fallback_decoder=fallback_decoder,
     )
     steps = (
         state.open_folder,
@@ -778,17 +871,28 @@ def run_headless(
         state.deflicker,
         state.export,
     )
+    skipped: list[int] = []
+    restored = options.from_step == 1
+    fallback = _fallback_run(options)
     for number in range(options.from_step, options.to_step + 1):
         name, step = STEP_NAMES[number - 1], steps[number - 1]
         if cancelled():
             raise RunCancelledError(number, name)
+        if fallback and 2 <= number <= 6:
+            skipped.append(number)
+            if emit:
+                emit({"event": "skipped", "step": number, "name": name, "reason": FALLBACK_SKIPPED})
+            else:
+                out(f"步骤 {number}/7 {name}: {FALLBACK_SKIPPED}")
+            continue
         current, rendered = number, 0
         if emit:
             emit({"event": "start", "step": number, "name": name})
         else:
             out(f"步骤 {number}/7 {name}: 开始")
         try:
-            if number == options.from_step > 1:
+            if not restored:
+                restored = True
                 state.restore()
             details = step()
         except (RunCancelled, ExportCancelled) as cancel:
@@ -826,6 +930,7 @@ def run_headless(
         output=options.output if options.to_step == 7 else None,
         region=project.region,
         grade_changes=state.grade_changes,
+        skipped=skipped,
     )
     if emit:
         emit(summary_event(result))

@@ -3,6 +3,7 @@ key (EXP-R7), with a fake `Session.work`: no Qt, no display, no LightCraft."""
 
 import re
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -259,6 +260,7 @@ def test_a_blocked_key_starts_nothing(make, monkeypatch, how):
         monkeypatch.setattr(ui_session, "_ffmpeg_found", lambda: False)
     elif how == "fallback":
         assert session.set_export_engine("fallback")
+        session.project.export = replace(session.project.export, apply_deflicker=True)
     elif how == "output":
         assert session.set_export_output(str(session.project.footage / "x.mp4"))
     else:
