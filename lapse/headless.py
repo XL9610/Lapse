@@ -335,6 +335,7 @@ class _Run:
     before: np.ndarray = field(init=False)
     after: np.ndarray = field(init=False)
     deflicker_ran: bool = False
+    grade_changes: list[GradeChange] = field(default_factory=list)
 
     @property
     def folder(self) -> Path:
@@ -749,7 +750,7 @@ def run_headless(
         top_after=None if after is None else _top(after, state.frames),
         output=options.output if options.to_step == 7 else None,
         region=project.region,
-        grade_changes=getattr(state, "grade_changes", []),
+        grade_changes=state.grade_changes,
     )
     if emit:
         emit(summary_event(result))

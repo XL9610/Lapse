@@ -434,6 +434,23 @@ def test_grades_partial_is_kept_without_a_notice_and_reset(made, tmp_path, chang
     rig.scheduler.shutdown()
 
 
+def test_opening_another_folder_resets_the_grades(made, tmp_path):
+    rig = grades_rig(tmp_path, made, [])
+    session = rig.session
+    assert session.run_step(4)
+    rig.settle()
+    assert session.grade_changes == []
+    other = tmp_path / "other"
+    other.mkdir()
+    guard.init([other])
+    create(other / ".lapse", other)
+    guard.reset()
+    assert session.open_dir(other / ".lapse")
+    assert session.grade_changes is None
+    session.close()
+    rig.scheduler.shutdown()
+
+
 def test_a_failure_notice_stays_beside_the_grades(made, tmp_path):
     rig = Rig(tmp_path)
 

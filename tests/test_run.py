@@ -1592,8 +1592,9 @@ def stale_steps(tmp_path):
 
 
 def test_read_back_reports_the_changed_parameters(rig, tmp_path, capsys):
-    """LC-AC13: a differing read-back makes steps 4, 5 and 7 stale and names what changed."""
-    assert go(rig, tmp_path) == 0
+    """LC-AC13: a differing read-back makes steps 4, 5, 6 and 7 stale and names what changed."""
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
     name = sorted(load_project(tmp_path).keyframes)[0]
     graded = copy.deepcopy(BASE)
     graded["light"]["exposure"] = 1.5
@@ -1606,13 +1607,14 @@ def test_read_back_reports_the_changed_parameters(rig, tmp_path, capsys):
     line = next(x for x in capsys.readouterr().out.splitlines() if "步骤 3/7" in x and "完成" in x)
     assert Path(name).stem in line and "曝光" in line and "色温" in line
     states = stale_steps(tmp_path)
-    assert all(states[s][1] for s in (4, 5, 7))  # step 6 was not needed in this run
+    assert all(states[s][1] for s in (4, 5, 6, 7))
     assert not any(states[s][1] for s in (1, 2, 3))
-    assert Change.LC_GRADES in load_project(tmp_path).workflow.stale_causes(4)
+    assert Change.LC_GRADES in load_project(tmp_path).workflow.stale_causes(6)
 
 
 def test_read_back_without_change_changes_nothing(rig, tmp_path, capsys):
-    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
     name = sorted(load_project(tmp_path).keyframes)[0]
     rig.catalog = {name: 11}
     rig.gradings = {11: copy.deepcopy(BASE)}
