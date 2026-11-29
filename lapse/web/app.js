@@ -1360,7 +1360,7 @@
   // the panel has no text selection, image drag or context menu; a text control keeps its own selection
   const textControl = (target) => {
     const node = target instanceof Element ? target : target && target.parentElement;
-    return node ? node.closest('textarea, [contenteditable], input[type=text], input[type=search], input[type=number], input[type=email], input[type=url], input[type=tel], input[type=password], input:not([type])') !== null : false;
+    return node ? node.closest('textarea, [contenteditable]:not([contenteditable=false]), input[type=text], input[type=search], input[type=number], input[type=email], input[type=url], input[type=tel], input[type=password], input:not([type])') !== null : false;
   };
   document.addEventListener('selectstart', (e) => {
     if (!textControl(e.target)) {

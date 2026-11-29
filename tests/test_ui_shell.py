@@ -2921,9 +2921,27 @@ def select_attempts(app, window, selector: str) -> None:
     assert_no_selection(app, window, f"Ctrl+A after {selector}")
 
 
-def test_noselect_on_standby_logo_and_path_screen():
-    app, window = open_window(build_state(None, CONFIGURED, **TOOLS))
-    for selector in (".brand", "[data-screen]"):
+def folder_tree(tmp_path):
+    root = tmp_path / "tree"
+    for name in ("alpha", "beta"):
+        (root / name).mkdir(parents=True)
+    return root
+
+
+def test_noselect_on_standby_logo_and_folder_screen(tmp_path):
+    from lapse.ui_state import list_folders
+
+    root = folder_tree(tmp_path)
+    state = build_state(
+        None,
+        CONFIGURED,
+        folder_root=str(root),
+        folder_rows={str(root): list_folders(root)},
+        **TOOLS,
+    )
+    app, window = open_window(state)
+    assert evaluate(app, window, "document.querySelectorAll('[data-folder]').length") >= 1
+    for selector in (".brand", "[data-screen]", "[data-folder]"):
         select_attempts(app, window, selector)
     window.close()
 
@@ -2933,7 +2951,20 @@ def test_noselect_on_the_loaded_workbench(tmp_path):
     from PySide6.QtTest import QTest
 
     app, window = real_window(tmp_path)
-    for selector in (".lrow", "[data-display]", "[data-step] .name", "[data-status]"):
+    root = folder_tree(tmp_path)
+    window.session.root = root
+    window.session.list_folders(root)
+    wait(app, 1.0)
+    window.refresh()
+    wait(app, 0.5)
+    assert evaluate(app, window, "document.querySelectorAll('[data-folder]').length") >= 1
+    for selector in (
+        "[data-folder]",
+        ".lrow",
+        "[data-display]",
+        "[data-step] .name",
+        "[data-status]",
+    ):
         select_attempts(app, window, selector)
     click_on(app, window, ".lrow")
     for modifier_key in (Qt.Key.Key_Right, Qt.Key.Key_Left):
@@ -2953,6 +2984,7 @@ def test_noselect_on_the_loaded_workbench(tmp_path):
     )
     wait(app, 0.2)
     assert_no_selection(app, window, "Shift+click")
+    window.close()
 
 
 def QPoint_of(x: float, y: float):
@@ -2962,19 +2994,29 @@ def QPoint_of(x: float, y: float):
 
 
 def test_noselect_in_the_export_dialog_with_a_tip_and_a_notice(tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
     app, window = export_window(tmp_path, monkeypatch)
     open_export(app, window)
-    for selector in ("[role=dialog] h1, [role=dialog] [class*=title]", "[data-condition-text]"):
+    for selector in ("[data-export-title]", "[data-condition-text]", "[data-path-text]"):
         select_attempts(app, window, selector)
     x, y = center_of(app, window, "[data-choose]")
     pointer(app, window, "hover", x, y)
     wait(app, 0.7)
-    assert_no_selection(app, window, "tip")
-    select_attempts(app, window, "[data-condition-text]")
+    assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 1
+    QTest.keyClick(
+        window.view.focusProxy() or window.view, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier
+    )
+    wait(app, 0.2)
+    assert_no_selection(app, window, "Ctrl+A with a tip shown")
+    window.session.close_export()
     window.session.notice = {"title": "标题", "text": "一句话。"}
     window.refresh()
     wait(app, 0.4)
-    select_attempts(app, window, ".notice")
+    assert evaluate(app, window, "document.querySelectorAll('[data-notice-text]').length") == 1
+    select_attempts(app, window, "[data-notice-text]")
+    window.close()
 
 
 def test_noselect_blocks_image_drag_and_the_context_menu(tmp_path):
@@ -3019,6 +3061,7 @@ def test_noselect_blocks_image_drag_and_the_context_menu(tmp_path):
         wait(app, 0.3)
     assert js_json(app, window, "window.__menu") == [True, True]
     assert not [m for m in QApplication.allWidgets() if isinstance(m, QMenu) and m.isVisible()]
+    window.close()
 
 
 def test_noselect_keeps_text_inputs_selectable(tmp_path):
@@ -3058,6 +3101,7 @@ def test_noselect_keeps_text_inputs_selectable(tmp_path):
         window,
         "document.getElementById('tin').remove(); document.getElementById('tta').remove(); 1",
     )
+    window.close()
 
 
 def test_noselect_scope_drag_and_slider_still_work_with_the_real_mouse(tmp_path, monkeypatch):
@@ -3089,3 +3133,4 @@ def test_noselect_scope_drag_and_slider_still_work_with_the_real_mouse(tmp_path,
     wait(app, 0.4)
     assert window.session.project.export.crf != before
     assert_no_selection(app, window, "slider drag")
+    window.close()
