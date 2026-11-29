@@ -99,6 +99,7 @@ import numpy as np
 from PIL import Image
 
 from lapse import guard, lock, recent
+from lapse.core.export_settings import update_export_settings
 from lapse.core.frames import FrameMeta, camera_exposure, list_arw, load_folder, read_tags
 from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes
@@ -108,7 +109,16 @@ from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, mean_log_brightness
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut, lut_path
-from lapse.export import FfmpegNotFoundError, find_ffmpeg
+from lapse.export import (
+    DEFAULT_EXPORT_FILE,
+    FfmpegNotFoundError,
+    check_output,
+    default_output_dir,
+    find_ffmpeg,
+    load_last_dir,
+    save_last_dir,
+    videos_dir,
+)
 from lapse.guard import init
 from lapse.headless import RunCancelledError, RunOptions, check_options, check_ready, run_headless
 from lapse.lightcraft import (
@@ -422,6 +432,7 @@ class Session:
         rendered_fn: Callable[[Path, list[str]], list[float]] = rendered_job,
         colors_fn: Callable[[Path, list[str]], list] = colors_job,
         deflick_fn: Callable[[Path, list[str], list[int]], list[float]] = deflick_job,
+        export_file: Path = DEFAULT_EXPORT_FILE,
     ) -> None:
         self.scheduler = scheduler
         self.score_fn = score_fn
@@ -451,6 +462,8 @@ class Session:
         self._refusal: Notice | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
+        self.export_file = Path(export_file)
+        self.last_export_dir = load_last_dir(self.export_file)
         self.project: Project | None = None
         self.project_dir: Path | None = None
         self._locked = False
@@ -1124,8 +1137,57 @@ class Session:
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
             rev=self._rev,
+            export_dir=self._export_dir(),
+            export_portrait=self._export_portrait(),
             grade_changes=self.grade_changes,
         )
+
+    def _export_dir(self) -> Path | None:
+        if self.project is None:
+            return None
+        return default_output_dir(self.project.footage, self.last_export_dir, videos_dir())
+
+    def _export_portrait(self) -> bool:
+        """EXP-R4 as far as it is known before rendering: whether the first clip-range frame's
+        quick preview is taller than wide; landscape when it is not known."""
+        base, project_dir, clip = self._base, self.project_dir, self._clip()
+        if base is None or project_dir is None or clip is None or clip[0] >= len(base.files):
+            return False
+        try:
+            browse = project_dir / BROWSE_DIR / f"{Path(base.files[clip[0]]).stem}.jpg"
+            with Image.open(fp=browse) as image:
+                width, height = image.size
+        except (OSError, ValueError):
+            return False
+        return width < height
+
+    def set_export_output(self, path: str) -> bool:
+        """EXP-R2: store the chosen output path, even a refused one (the state shows the reason).
+        The path's folder becomes the last used one only when the path is allowed."""
+        ok = self._set(
+            "导出位置",
+            "一个文件路径",
+            isinstance(path, str) and bool(path),
+            lambda p: p.export.output != path and bool(update_export_settings(p, output=path)),
+            Change.EXPORT_SETTINGS,
+            lambda p: (
+                p.export.size,
+                p.export.fps,
+                p.export.crf,
+                p.export.apply_deflicker,
+                p.export.engine,
+                p.export.output,
+            ),
+        )
+        if ok and self.project is not None and check_output(path, self.project.footage) is None:
+            folder = Path(path).parent
+            if folder != self.last_export_dir:
+                try:
+                    save_last_dir(self.export_file, folder)
+                except OSError:
+                    return ok
+                self.last_export_dir = folder
+        return ok
 
     def _table_state(self) -> dict[str, Any]:
         """The cached table; built again only after `_table` was dropped by an input change."""

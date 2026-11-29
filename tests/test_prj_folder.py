@@ -18,6 +18,7 @@ from test_mcp import (  # noqa: F401  (the fixtures and helpers of the MCP tests
     drive,
     finished,
     refusal,
+    wait_until,
 )
 from test_run import listing, outside_lapse
 from test_run import rig as _rig  # noqa: F401
@@ -351,6 +352,12 @@ def mcp_bench(tmp_path):
     assert outside_lapse(listing(bench.footage)) == before
 
 
+async def settled(client, project):
+    """True once the background run has ended with the outcome done."""
+    status = (await call(client, "status", project=str(project))).structured_content
+    return not status["running"] and (status["outcome"] or {}).get("state") == "done"
+
+
 def test_mcp_run_defaults_to_dot_lapse_and_status_reads_it(mcp_bench):
     bench = mcp_bench
     arguments = {"footage": str(bench.footage), "output": str(bench.output), "range": [4, 9]}
@@ -360,6 +367,7 @@ def test_mcp_run_defaults_to_dot_lapse_and_status_reads_it(mcp_bench):
             result = (await call(client, "run", **arguments, to_step=3)).structured_content
             data = bench.footage.resolve() / ".lapse"
             assert result["project"] == str(data)
+            await wait_until(lambda: settled(client, bench.footage))
             by_folder = await finished(client, bench.footage)
             by_data = await finished(client, data)
             assert by_folder == by_data and by_folder["outcome"]["state"] == "done"
