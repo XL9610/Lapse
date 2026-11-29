@@ -34,6 +34,13 @@ EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on th
 temp project, then exports step 7 at 4K through `run_headless` (the export sequence of the dialog)
 and prints the render time of step 7, the size of `render/` and the MP4 path; a person plays the
 MP4 in Windows Media Player and on an iPhone and compares the colours with the Lapse monitor.
+EXP-AC5 (Windows, LAPSE_FOOTAGE_FUJI_SUNSET, no LightCraft) runs step 1 with the clip range 0 to 29
+on the Fuji sunset in a temp project, then exports step 7 with the fallback engine at 1080p and
+prints the MP4 path, the size of `render/`, the pixel size of the first and last frame, the frame
+count, a border check per side (each outermost 8 px strip against the 8 px strip just inside it;
+FAIL when a strip is much darker than its neighbour, a black border; a dark picture edge with no
+such jump passes) and the largest brightness step in EV between neighbouring frames (PASS when
+at most 0.02).
 UI-AC20 builds a temp photo root of empty `.ARW` folders and opens the window on it (the load part
 uses the owner's own footage).
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
@@ -904,6 +911,99 @@ def exp_ac6() -> Path:
 
 
 RECIPES["EXP-AC6"] = exp_ac6
+
+
+BORDER_DARK = 12.0  # an outer strip this much darker (0-255) than the one inside it is a border
+BORDER_RATIO = 0.5
+
+
+def black_border_sides(rgb) -> list[tuple[str, float, float]]:
+    """The sides of ``rgb`` (floats 0-1, height x width x 3) with a black border (EXP-AC5).
+
+    Each outermost 8 px strip is compared with the 8 px strip just inside it. A side counts when
+    the outer mean (0-255) is more than `BORDER_DARK` below the inner one and under
+    `BORDER_RATIO` of it, so a picture that is simply dark at an edge is not taken for a border.
+    Returns (side, outer mean, inner mean) for each such side.
+    """
+    strips = {
+        "top": (rgb[:8], rgb[8:16]),
+        "bottom": (rgb[-8:], rgb[-16:-8]),
+        "left": (rgb[:, :8], rgb[:, 8:16]),
+        "right": (rgb[:, -8:], rgb[:, -16:-8]),
+    }
+    found = []
+    for side, (outer, inner) in strips.items():
+        outer_mean, inner_mean = float(outer.mean()) * 255, float(inner.mean()) * 255
+        if inner_mean - outer_mean > BORDER_DARK and outer_mean < BORDER_RATIO * inner_mean:
+            found.append((side, outer_mean, inner_mean))
+    return found
+
+
+def exp_ac5() -> Path:
+    """Fallback export of 30 Fuji sunset frames at 1080p in a temp project: print the MP4 path,
+    the size of `render/`, the frame sizes, a PASS or FAIL for a black border on each side and for
+    the largest brightness step (EXP-AC5)."""
+    import numpy as np
+    from PIL import Image
+
+    from lapse import guard
+    from lapse.env import load_env_local
+    from lapse.export import SIZES
+    from lapse.headless import RunOptions, run_headless
+
+    load_env_local()
+    footage_text = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
+    if not footage_text:
+        raise SystemExit("EXP-AC5 needs LAPSE_FOOTAGE_FUJI_SUNSET (set it in .env.local)")
+    footage = Path(footage_text).resolve()
+    work = Path(tempfile.mkdtemp(prefix="lapse-exp-ac5-"))
+    project_dir, output = work / "project", work / "fuji-sunset-fallback.mp4"
+    guard.init([footage])
+
+    def options(first: int, last: int, **more) -> RunOptions:
+        return RunOptions(
+            footage=footage,
+            project=project_dir,
+            output=output,
+            from_step=first,
+            to_step=last,
+            **more,
+        )
+
+    run_headless(options(1, 1, clip_range=(0, 29)), out=lambda line: None)
+    run_headless(options(7, 7, engine="fallback", resolution="1080p"), out=print)
+    files = sorted((project_dir / "render").glob("*.jpg"))
+    sizes, borders, evs = [], {}, []
+    for file in files:
+        with Image.open(file) as image:
+            rgb = np.asarray(image.convert("RGB"), np.float64) / 255
+        sizes.append((rgb.shape[1], rgb.shape[0]))
+        for side, outer, inner in black_border_sides(rgb):
+            borders.setdefault(side, (file.name, outer, inner))
+        lin = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+        evs.append(math.log2(float((lin @ np.array([0.2126, 0.7152, 0.0722])).mean())))
+    step = max((abs(b - a) for a, b in zip(evs, evs[1:], strict=False)), default=0.0)
+    print(f"EXP-AC5 MP4: {output}")
+    print(f"EXP-AC5 size of render/: {_folder_size(project_dir / 'render') / 1024**2:.1f} MB")
+    print(f"EXP-AC5 frames: {len(files)}")
+    print(f"EXP-AC5 rendered frame size (long edge 1920, 3:2): first {sizes[0]}, last {sizes[-1]}")
+    print(f"EXP-AC5 film size (1080p): {SIZES[0][0]} x {SIZES[0][1]}")
+    for side in ("top", "bottom", "left", "right"):
+        if side in borders:
+            name, outer, inner = borders[side]
+            print(
+                f"EXP-AC5 border {side} FAIL: {name} outer 8 px strip {outer:.1f}, "
+                f"strip inside it {inner:.1f} (0-255)"
+            )
+        else:
+            print(f"EXP-AC5 border {side} PASS: no frame has a dark outer strip")
+    print(f"EXP-AC5 largest brightness step between neighbours: {step:.4f} EV")
+    print(f"EXP-AC5 step {'PASS' if step <= 0.02 else 'FAIL'} (limit 0.02 EV)")
+    print("Next: open the MP4 and check by eye that no black edge shows at the picture border.")
+    return output
+
+
+RECIPES["EXP-AC5"] = exp_ac5
 
 
 def ui_ac11() -> Path:

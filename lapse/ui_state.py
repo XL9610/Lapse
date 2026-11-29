@@ -308,13 +308,19 @@ def _blocker(workflow: Workflow, step: int, step_one_running: bool) -> int | Non
     return next((n for n in NEEDS[step] if not _ever_done(workflow, n)), None)
 
 
-def _rerun_text(workflow: Workflow, deflicker: bool) -> str | None:
-    """WF-R4: the steps to re-run before export by name, or None when nothing is needed;
-    `deflicker` is whether 套用 is on."""
-    check = export_check(workflow, deflicker)
-    if not check.rerun:
+def export_rerun(workflow: Workflow, settings: ExportSettings) -> tuple[int, ...]:
+    """WF-R4: the steps to re-run before export. None with the fallback engine (EXP-R8), which
+    reads no keyframe, grading, preview or deflicker result."""
+    if settings.engine == "fallback":
+        return ()
+    return export_check(workflow, settings.apply_deflicker).rerun
+
+
+def _rerun_text(rerun: tuple[int, ...]) -> str | None:
+    """WF-R4: the steps to re-run before export by name, or None when nothing is needed."""
+    if not rerun:
         return None
-    return "重跑" + "、".join(STEP_NAMES[s - 1] for s in check.rerun) + "，然后导出"
+    return "重跑" + "、".join(STEP_NAMES[s - 1] for s in rerun) + "，然后导出"
 
 
 def _readback(step: int, state: str, changes: list[GradeChange] | None, *, short: bool) -> str:
@@ -1160,7 +1166,7 @@ def _stale_reasons(workflow: Workflow, step: int) -> list[str]:
 EXPORT_PHASES = {"render": "渲染中间帧", "deflicker": "去闪", "encode": "编码"}
 EXPORT_ENCODING_TEXT = "正在编码，请稍候"
 EXPORT_CANCELLED_TEXT = "没有生成文件。已渲染的中间帧保留，下次导出不用重新渲染。"
-EXPORT_FALLBACK_WHY = "备用渲染（无调色）现在还不能导出，请改用 LightCraft"
+EXPORT_FALLBACK_DEFLICKER_WHY = "备用渲染（无调色）不套用视觉去闪：请关掉套用，或改用 LightCraft"
 
 
 def export_blocker(
@@ -1181,7 +1187,7 @@ def export_blocker(
         step = min(running)
         return f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行，等它完成后再导出"
     if project.export.engine == "fallback":
-        return EXPORT_FALLBACK_WHY
+        return EXPORT_FALLBACK_DEFLICKER_WHY if project.export.apply_deflicker else None
     if not lightcraft.configured:
         return lightcraft.status
     return None
@@ -1420,15 +1426,13 @@ def build_export_dialog(
         output["reason"] is not None,
     )
     tips["path"] = _tip_of("导出文件：成片保存到这里", output["path"])
-    check = export_check(workflow, settings.apply_deflicker)
+    rerun = export_rerun(workflow, settings)
     why = export_blocker(project, output, ffmpeg=ffmpeg, lightcraft=lightcraft, running=running)
-    steps = "、".join(str(s) for s in check.rerun)
-    label = f"重跑步骤 {steps}，然后导出" if check.rerun else "导出"
+    steps = "、".join(str(s) for s in rerun)
+    label = f"重跑步骤 {steps}，然后导出" if rerun else "导出"
     primary = {"label": label, "enabled": why is None, "reason": "可以导出" if why is None else why}
     tips["primary"] = _tip_of(
-        f"{label}：用当前设置生成视频"
-        if not check.rerun
-        else f"{label}：先重跑过期的步骤，再生成视频",
+        f"{label}：用当前设置生成视频" if not rerun else f"{label}：先重跑过期的步骤，再生成视频",
         primary["reason"],
         why is not None,
     )
@@ -1440,7 +1444,7 @@ def build_export_dialog(
         step = min(running)
         busy = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
     condition = _export_condition(
-        workflow, check.rerun, ffmpeg=ffmpeg, refused=output["reason"], busy=busy
+        workflow, rerun, ffmpeg=ffmpeg, refused=output["reason"], busy=busy
     )
     if task is not None:
         condition, run = _export_run(task)
@@ -1653,7 +1657,7 @@ def build_state(
                 "tip_alert": _needs_action(state, advice, blocker, no_project),
             }
             | (
-                {"rerun_text": _rerun_text(workflow, export_settings.apply_deflicker)}
+                {"rerun_text": _rerun_text(export_rerun(workflow, export_settings))}
                 if step == 7
                 else {}
             )

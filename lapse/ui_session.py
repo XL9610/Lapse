@@ -182,7 +182,7 @@ from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, mean_log_brightness
-from lapse.core.workflow import Change, Status, export_check
+from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut, lut_path
 from lapse.export import (
     DEFAULT_EXPORT_FILE,
@@ -245,6 +245,7 @@ from lapse.ui_state import (
     build_state,
     build_table,
     export_blocker,
+    export_rerun,
     folder_row,
     list_folders,
     photos_root,
@@ -1394,7 +1395,7 @@ class Session:
         assert chain is not None and project is not None
         if self.export_result is None and self._cancel_asked:
             self.export_result = {"kind": "cancelled", "text": "", "step": step}
-        rerun = export_check(project.workflow, project.export.apply_deflicker).rerun
+        rerun = export_rerun(project.workflow, project.export)
         if self.export_result is None and step in rerun:  # ended, yet not done: no loop
             self.export_result = {"kind": "failed", "text": CHAIN_FAILED_REASON, "step": step}
         if self.export_result is not None:
@@ -2242,7 +2243,7 @@ class Session:
             return False
         self._export_output = output["path"]
         self.export_result = self.export_cleaned = self.clean_error = None
-        rerun = export_check(project.workflow, project.export.apply_deflicker).rerun
+        rerun = export_rerun(project.workflow, project.export)
         if rerun:
             self._chain = {"position": 1, "total": len(rerun)}
             self._launch(self._step_job(rerun[0]))
