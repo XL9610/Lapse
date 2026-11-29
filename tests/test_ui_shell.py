@@ -2687,3 +2687,116 @@ def test_export_settings_work_again_after_a_result(tmp_path, monkeypatch):
     assert window.session.project.export.size == (3840, 2160)
     assert dialog_info(app, window)["dialog"] and export_state(app, window)["title"] != "导出完成"
     window.close()
+
+
+# The export chain and the 清理中间帧 key (issue #186): stand-in step bodies, real clicks.
+CLEAN_STATE = (
+    "(() => { const d = document.querySelector('[role=dialog]');"
+    " const k = d.querySelector('[data-clean]'); const s = d.querySelector('[data-cleaned]');"
+    " return { key: k === null ? null : k.textContent,"
+    " keyOff: k === null ? null : k.getAttribute('aria-disabled'),"
+    " cleaned: s === null ? null : s.textContent }; })()"
+)
+
+
+class ChainTask(ExportTask):
+    """Steps 4 and 5 hold until released or cancelled, then complete in the project; 7 as before."""
+
+    def __call__(self, job, context):
+        from lapse.headless import RunCancelledError
+        from lapse.project import open_project, save
+
+        if job.step == 7:
+            return super().__call__(job, context)
+        context.publish(40)
+        self.started.set()
+        while not self.release.is_set():
+            if context.cancelled():
+                raise RunCancelledError(job.step, "步骤")
+            time.sleep(0.01)
+        if self.fail:
+            raise RuntimeError(self.fail)
+        opened = open_project(job.project_dir).project
+        opened.workflow.complete(job.step)
+        save(job.project_dir, opened)
+
+
+def stale_chain_window(tmp_path, monkeypatch, size):
+    from lapse.core.workflow import StepRecord
+    from lapse.project import save
+
+    app, window, task, path = exporting_window(tmp_path, monkeypatch, size)
+    session = window.session
+    task.__class__ = ChainTask
+    session.project.workflow.steps[4] = StepRecord()
+    save(session.project_dir, session.project)
+    window.refresh()
+    wait(app, 0.3)
+    return app, window, task
+
+
+@pytest.mark.parametrize("size", [(1600, 1000), (1440, 900)])
+def test_export_chain_states_stay_inside_the_plate_and_the_settings_stay_dead(
+    tmp_path, monkeypatch, size
+):
+    from PySide6.QtCore import Qt
+
+    app, window, task = stale_chain_window(tmp_path, monkeypatch, size)
+    assert export_state(app, window)["primary"] == "重跑步骤 4，然后导出"
+    click_on(app, window, "[data-primary]")
+    assert task.started.wait(5)
+    wait(app, 0.5)
+    shown = export_state(app, window)
+    assert window.session.running == 4 and shown["outside"] == [] and not shown["ringed"]
+    assert shown["title"] == "步骤 4 读回并过渡 · 1 / 1" and shown["text"] == "40%"
+    assert shown["tone"] == "plain" and shown["bar"] == "40%"
+    assert shown["cancel"] == "取消导出" and shown["primary"] == "导出中"
+    assert all(shown["options"]) and shown["slider"] is True
+    size_before = window.session.project.export.size
+    click_on(app, window, '[data-option=size][data-value="4K"]')
+    key(window, Qt.Key.Key_Escape)
+    wait(app, 0.3)
+    click_on(app, window, '[data-step="5"]')  # the scrim
+    assert window.session.export_open and window.session.project.export.size == size_before
+    click_on(app, window, "[data-cancel]")
+    wait(app, 0.8)
+    shown = export_state(app, window)
+    assert shown["title"] == "已取消导出" and shown["outside"] == [] and not shown["ringed"]
+    assert shown["text"] == "停在步骤 4 读回并过渡，已取消。已完成的步骤保留，没有导出。"
+    assert not window.session.running and not shown["clipped"]
+    click_on(app, window, "[data-cancel]")  # 关闭
+    open_export(app, window)
+    task.fail = "boom"
+    task.started.clear()
+    click_on(app, window, "[data-primary]")
+    assert task.started.wait(5)
+    task.release.set()
+    wait(app, 0.8)
+    shown = export_state(app, window)
+    assert (
+        shown["text"]
+        == "停在步骤 4 读回并过渡：运行出错，可以再运行一次。已完成的步骤保留，没有导出。"
+    )
+    assert shown["tone"] == "amber" and shown["outside"] == [] and not shown["ringed"]
+    window.close()
+
+
+@pytest.mark.parametrize("size", [(1600, 1000), (1440, 900)])
+def test_export_clean_key_cleans_once_and_is_dead_while_a_task_runs(tmp_path, monkeypatch, size):
+    app, window, task = stale_chain_window(tmp_path, monkeypatch, size)
+    task.release.set()
+    render = window.session.project_dir / "render"
+    render.mkdir()
+    (render / "a.jpg").write_bytes(b"x" * 2048)
+    click_on(app, window, "[data-primary]")
+    wait(app, 1.2)
+    shown = export_state(app, window)
+    assert shown["title"] == "导出完成" and shown["outside"] == [] and not shown["ringed"]
+    clean = js_json(app, window, CLEAN_STATE)
+    assert clean["key"] == "清理中间帧" and clean["keyOff"] == "false" and clean["cleaned"] is None
+    click_on(app, window, "[data-clean]")
+    wait(app, 0.5)
+    clean = js_json(app, window, CLEAN_STATE)
+    assert clean["key"] is None and clean["cleaned"] == "已释放 2 KB"
+    assert not render.exists() and export_state(app, window)["outside"] == []
+    window.close()
