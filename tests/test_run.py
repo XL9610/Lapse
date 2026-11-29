@@ -19,6 +19,7 @@ from PIL import Image
 
 import lapse.__main__ as entry
 from lapse import guard, headless
+from lapse.core.grading import GradeChange
 from lapse.core.project import from_dict
 from lapse.core.visual import apply_lut
 from lapse.core.workflow import Change, Status
@@ -1583,3 +1584,45 @@ def test_status_states_the_region_only_when_one_is_stored(rig, tmp_path, capsys)
     assert "参考区域: 0,0,1,0.5" in capsys.readouterr().out
     assert entry.main(["status", str(tmp_path / "proj"), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["region"] == [0.0, 0.0, 1.0, 0.5]
+
+
+def stale_steps(tmp_path):
+    workflow = load_project(tmp_path).workflow
+    return {s: (workflow.status(s), workflow.is_stale(s)) for s in range(1, 8)}
+
+
+def test_read_back_reports_the_changed_parameters(rig, tmp_path, capsys):
+    """LC-AC13: a differing read-back makes steps 4, 5, 6 and 7 stale and names what changed."""
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
+    name = sorted(load_project(tmp_path).keyframes)[0]
+    graded = copy.deepcopy(BASE)
+    graded["light"]["exposure"] = 1.5
+    graded["wb"]["temp"] = 5200
+    rig.catalog = {name: 11}
+    rig.gradings = {11: graded}
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "3", "--to", "3") == 0
+    assert rig.result.grade_changes == [GradeChange(name, ("light.exposure", "wb.temp"))]
+    line = next(x for x in capsys.readouterr().out.splitlines() if "步骤 3/7" in x and "完成" in x)
+    assert Path(name).stem in line and "曝光" in line and "色温" in line
+    states = stale_steps(tmp_path)
+    assert all(states[s][1] for s in (4, 5, 6, 7))
+    assert not any(states[s][1] for s in (1, 2, 3))
+    assert Change.LC_GRADES in load_project(tmp_path).workflow.stale_causes(6)
+
+
+def test_read_back_without_change_changes_nothing(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--deflicker", "on") == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.DONE
+    name = sorted(load_project(tmp_path).keyframes)[0]
+    rig.catalog = {name: 11}
+    rig.gradings = {11: copy.deepcopy(BASE)}
+    before = load_project(tmp_path).workflow
+    states, grades = stale_steps(tmp_path), copy.deepcopy(before.inputs[Change.LC_GRADES])
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "3", "--to", "3") == 0
+    assert rig.result.grade_changes == []
+    assert "读回后有变化 0 个" in capsys.readouterr().out
+    assert stale_steps(tmp_path) == states
+    assert load_project(tmp_path).workflow.inputs[Change.LC_GRADES] == grades

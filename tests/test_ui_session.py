@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from lapse import guard, lock, recent
+from lapse.core.grading import GradeChange
 from lapse.core.workflow import Change, Status
 from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
@@ -396,6 +397,73 @@ def test_failure_becomes_the_notice_and_ends_the_run(made, tmp_path):
     rig.settle()
     assert rig.session.notice == FAILED
     assert rig.session.state(CONFIG)["steps"][0]["state"] == "可用"
+    rig.session.close()
+    rig.scheduler.shutdown()
+
+
+def grades_rig(tmp_path, made, changes):
+    rig = Rig(tmp_path)
+
+    def work(job, context):
+        context.publish(("grades", changes))
+
+    rig.session.work = work
+    assert rig.session.open_dir(made[1])
+    for step in (1, 2, 3):
+        rig.session.project.workflow.complete(step)
+    save(rig.session.project_dir, rig.session.project)
+    return rig
+
+
+@pytest.mark.parametrize("changes", [[GradeChange("DSC0004.ARW", ("light.exposure",))], []])
+def test_grades_partial_is_kept_without_a_notice_and_reset(made, tmp_path, changes):
+    rig = grades_rig(tmp_path, made, changes)
+    session = rig.session
+    assert session.grade_changes is None
+    assert session.run_step(4)
+    rig.settle()
+    assert session.grade_changes == changes and session.notice is None
+    step = session.state(CONFIG)["steps"][3]
+    assert step["tip"].splitlines()[1].startswith("读回：")
+    assert "读回" in step["display"]["text"]
+    assert session.run_step(4)
+    assert session.grade_changes is None
+    rig.settle()
+    session.close()
+    assert session.grade_changes is None
+    rig.scheduler.shutdown()
+
+
+def test_opening_another_folder_resets_the_grades(made, tmp_path):
+    rig = grades_rig(tmp_path, made, [])
+    session = rig.session
+    assert session.run_step(4)
+    rig.settle()
+    assert session.grade_changes == []
+    other = tmp_path / "other"
+    other.mkdir()
+    guard.init([other])
+    create(other / ".lapse", other)
+    guard.reset()
+    assert session.open_dir(other / ".lapse")
+    assert session.grade_changes is None
+    session.close()
+    rig.scheduler.shutdown()
+
+
+def test_a_failure_notice_stays_beside_the_grades(made, tmp_path):
+    rig = Rig(tmp_path)
+
+    def work(job, context):
+        context.publish(("grades", []))
+        raise ValueError("boom")
+
+    rig.session.work = work
+    assert rig.session.open_dir(made[1])
+    assert rig.session.run_step(4)
+    rig.settle()
+    assert rig.session.notice == {**FAILED, "text": "步骤 4 失败：boom。可以再运行一次"}
+    assert rig.session.grade_changes == []
     rig.session.close()
     rig.scheduler.shutdown()
 

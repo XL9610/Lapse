@@ -23,6 +23,11 @@ LAPSE_FOOTAGE_SKYTREE_SUNRISE): it lists the footage folder into `before.txt`, c
 a few JPEGs and three keyframes inside the clip range, and prints the steps (first
 `lapse run ... --to 2`, then LightCraft); `--after` writes `after.txt` and
 prints the differences outside `.lapse`. It starts no LightCraft.
+LC-AC6 (LAPSE_FOOTAGE_FUJI_SUNSET) and LC-AC9 (LAPSE_FOOTAGE_SKYTREE_SUNRISE) work like LC-AC10:
+without `--after` they list the footage folder into `before.txt`, make `.lapse` with three
+keyframes and print the steps (steps 3 and 4 in the window, LightCraft by hand); `--after` writes
+`after.txt` and prints the differences outside `.lapse` and every `.xmp` there that is new or
+changed. They start no LightCraft.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
@@ -1002,6 +1007,82 @@ def lc_ac10(after: bool = False) -> Path:
 
 
 RECIPES["LC-AC10"] = lc_ac10
+
+
+def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
+    """The shared recipe of LC-AC6 and LC-AC9: prepare, or with ``after`` check, a LightCraft
+    round trip on the footage in ``env_name`` (listing before and after, outside `.lapse`)."""
+    import difflib
+
+    from lapse import guard, project
+    from lapse.core.frames import load_folder
+    from lapse.env import load_env_local
+    from lapse.sequence_cache import browse_path, meter_frames
+
+    load_env_local()
+    footage_text = os.environ.get(env_name)
+    if not footage_text:
+        raise SystemExit(f"{ac} needs {env_name} (set it in .env.local)")
+    footage = Path(footage_text).resolve()
+    if not footage.is_dir():
+        raise SystemExit(f"{ac}: {footage} is not a folder")
+    work = Path(tempfile.gettempdir()) / f"lapse-{ac.lower()}"
+    before_file, after_file = work / "before.txt", work / "after.txt"
+    guard.init([footage])
+    guard.make_dir(work, parents=True, exist_ok=True)
+    if after:
+        if not before_file.is_file():
+            raise SystemExit(f"{ac}: {before_file} is missing; run without --after first")
+        old = before_file.read_text(encoding="utf-8").splitlines()
+        new = _lc_ac10_listing(footage)
+        guard.write_text(after_file, "\n".join(new) + "\n", encoding="utf-8")
+        diff = [
+            line
+            for line in difflib.unified_diff(old, new, "before", "after", lineterm="", n=0)
+            if not line.startswith(("---", "+++", "@@"))
+        ]
+        print(f"{ac} outside .lapse: " + ("\n".join(diff) if diff else "no difference"))
+        xmp = [line for line in diff if line[1:].split("\t")[0].lower().endswith(".xmp")]
+        print(f"{ac} .xmp new or changed: " + ("\n".join(xmp) if xmp else "none"))
+        return after_file
+    data_dir = project.default_dir(footage)
+    if data_dir.exists():
+        raise SystemExit(f"{ac}: {data_dir} already exists; remove it by hand and run again")
+    listing = _lc_ac10_listing(footage)
+    guard.write_text(before_file, "\n".join(listing) + "\n", encoding="utf-8")
+    frames = load_folder(footage).frames
+    if len(frames) < 3:
+        raise SystemExit(f"{ac}: {footage} has fewer than 3 ARW files")
+    opened = project.create(data_dir, footage)
+    meter_frames(data_dir, frames[:LC_AC10_FRAMES])
+    for frame in frames[:LC_AC10_FRAMES]:
+        jpeg = browse_path(data_dir, frame).read_bytes()
+        for folder in ("preview", "render"):
+            guard.make_dir(data_dir / folder, parents=True, exist_ok=True)
+            guard.write_bytes(data_dir / folder / f"{frame.path.stem}.jpg", jpeg)
+    picked = (frames[0], frames[LC_AC10_FRAMES // 2], frames[LC_AC10_FRAMES - 1])
+    opened.keyframes = {frame.path.name: {} for frame in picked}
+    project.save(data_dir, opened)
+    print(f"{ac}: wrote {data_dir} with 3 keyframes. File list before: {before_file}")
+    print(f"{ac}: first run  uv run lapse run {footage} -o {work / 'out'} --to 2")
+    print("  then open the folder (uv run lapse ui <footage folder>), run step 3, edit the key")
+    print("  frames in LightCraft, close it, run step 4, then")
+    print(f"  uv run python tools/review.py {ac} --after")
+    return before_file
+
+
+def lc_ac6(after: bool = False) -> Path:
+    """LC-AC6 on the Fuji sunset footage: steps 3 and 4 leave the footage folder untouched."""
+    return _lc_read_back_check("LC-AC6", "LAPSE_FOOTAGE_FUJI_SUNSET", after)
+
+
+def lc_ac9(after: bool = False) -> Path:
+    """LC-AC9 on the Skytree sunrise footage: key frames show the camera default in LightCraft."""
+    return _lc_read_back_check("LC-AC9", "LAPSE_FOOTAGE_SKYTREE_SUNRISE", after)
+
+
+RECIPES["LC-AC6"] = lc_ac6
+RECIPES["LC-AC9"] = lc_ac9
 
 
 def kf_ac4() -> Path:
