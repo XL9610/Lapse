@@ -376,8 +376,12 @@
     const above = !following && row >= 0 && row * ROW_HEIGHT + ROW_HEIGHT <= view.top;
     const below = !following && row >= 0 && row * ROW_HEIGHT >= view.top + view.height;
     const label = String(frame).padStart(4, '0');
+    // no label with no folder, or in a state that lacks the key (a patch over an older state)
+    const metered = project === null || !project.meter_label ? '' : project.meter_label;
     const meta =
-      rows === 0
+      metered !== ''
+        ? metered
+        : rows === 0
         ? ''
         : table.cells.key.filter((k) => k === '◆').length + ' 个关键帧';
     const aside = !following && rows > 0
