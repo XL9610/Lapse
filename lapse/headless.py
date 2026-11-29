@@ -53,6 +53,7 @@ from PIL import Image
 from lapse.core.clip import set_clip_range
 from lapse.core.export_settings import update_export_settings
 from lapse.core.frames import FrameMeta, read_tags
+from lapse.core.grading import GradeChange, diff_params, grade_summary
 from lapse.core.keyframes import resolve_keyframes, suggest_keyframes
 from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, Project
@@ -134,6 +135,7 @@ class RunResult:
     top_after: Top | None = None
     output: Path | None = None
     region: tuple[float, float, float, float] | None = None
+    grade_changes: list[GradeChange] = field(default_factory=list)
 
 
 class StepFailed(Exception):
@@ -486,20 +488,23 @@ class _Run:
         library = self.folder / "lightcraft-library"
         catalog = catalog_names(library, self.folder, runner=self.runner)
         graded = [name for name in in_range if name in catalog]
-        changed = []
+        changed: list[GradeChange] = []
         if graded:
             gradings = read_back(library, graded, self.folder, runner=self.runner).gradings
             for name in graded:
                 if gradings[name].result != project.keyframes[name]:
+                    params = diff_params(project.keyframes[name], gradings[name].result)
                     project.keyframes[name] = gradings[name].result
-                    changed.append(name)
+                    changed.append(GradeChange(name, tuple(params)))
             if changed:
                 project.workflow.set_input(
                     Change.LC_GRADES, {name: project.keyframes[name] for name in graded}
                 )
         project.workflow.complete(3)
         self.store()
-        return f"图库中有 {len(graded)} 个关键帧,读回后有变化 {len(changed)} 个"
+        self.grade_changes = changed
+        text = f"图库中有 {len(graded)} 个关键帧,读回后有变化 {len(changed)} 个"
+        return f"{text}：{grade_summary(changed)}" if changed else text
 
     def transition(self) -> str:
         o, project = self.options, self.project
@@ -744,6 +749,7 @@ def run_headless(
         top_after=None if after is None else _top(after, state.frames),
         output=options.output if options.to_step == 7 else None,
         region=project.region,
+        grade_changes=getattr(state, "grade_changes", []),
     )
     if emit:
         emit(summary_event(result))

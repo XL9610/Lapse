@@ -100,6 +100,7 @@ from PIL import Image
 
 from lapse import guard, lock, recent
 from lapse.core.frames import FrameMeta, camera_exposure, list_arw, load_folder, read_tags
+from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
@@ -206,12 +207,14 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         if total:
             context.publish(min(100, done * 100 // total))
 
-    run_headless(
+    result = run_headless(
         options,
         out=lambda line: None,
         cancelled=context.cancelled,
         progress=progress,
     )
+    if job.step == 4:
+        context.publish(("grades", result.grade_changes))
 
 
 def score_job(project_dir: Path, files: list[str], radius: int) -> list[float] | None:
@@ -456,6 +459,7 @@ class Session:
         self.source = "browse"
         self.fps = DEFAULT_FPS
         self.playing = False
+        self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
         self._counts: dict[Path, tuple[int, int]] = {}
         self._shown: tuple[tuple, MonitorInput] | None = None
@@ -606,6 +610,8 @@ class Session:
             step, project.footage, project_dir, project.clip_range, tuple(project.keyframes)
         )
         self.running, self.percent, self.notice = step, None, None
+        if step == 4:
+            self.grade_changes = None
         self.cancelled.pop(step, None)
         self._cancel_asked = False
         self._run_id += 1
@@ -655,6 +661,8 @@ class Session:
             return
         if isinstance(partial, int):
             self.percent = partial
+        elif partial[0] == "grades":
+            self.grade_changes = partial[1]
         elif partial[0] == "failed":
             self.notice = _notice(
                 "步骤没有完成", f"步骤 {self.running} 失败：{partial[1]}。可以再运行一次"
@@ -701,6 +709,7 @@ class Session:
         self.project = self.project_dir = None
         self.frame = 0
         self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
+        self.grade_changes = None
         self._counts, self._shown = {}, None
 
     def _reload_table(self) -> None:
@@ -1115,6 +1124,7 @@ class Session:
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
             rev=self._rev,
+            grade_changes=self.grade_changes,
         )
 
     def _table_state(self) -> dict[str, Any]:

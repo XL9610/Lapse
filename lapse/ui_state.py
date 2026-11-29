@@ -124,6 +124,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from lapse.core.grading import GradeChange, grade_summary
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow, export_check
@@ -284,6 +285,17 @@ def _rerun_text(workflow: Workflow) -> str | None:
     return "重跑" + "、".join(STEP_NAMES[s - 1] for s in check.rerun) + "，然后导出"
 
 
+def _readback(step: int, state: str, changes: list[GradeChange] | None, *, short: bool) -> str:
+    """The step 4 read-back line (LC-AC6): the full summary for the tip, the first key frame and
+    at most 40 characters for the display; empty outside a plain state."""
+    if step != 4 or changes is None or state not in ("已完成", "可用"):
+        return ""
+    if not short:
+        return f"读回：{grade_summary(changes)}"
+    text = f"读回：{grade_summary(changes, frames=1, labels=2)}"
+    return text if len(text) <= 40 else text[:39] + "…"
+
+
 def _tip(
     step: int,
     state: str,
@@ -293,6 +305,7 @@ def _tip(
     no_project: bool,
     advice: dict[str, Any] | None = None,
     blocker: int | None = None,
+    readback: str = "",
 ) -> str:
     """The step's tip: what it does, then why it is in this state (UI-R12)."""
     if no_project and step == 1:
@@ -301,6 +314,8 @@ def _tip(
         why = f"还不能做：需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}"
     elif state == "运行中":
         why = "运行中" if percent is None else f"运行中 {percent}%"
+    elif readback:
+        why = readback
     elif state == "已完成":
         why = state
     elif advice is not None:
@@ -575,6 +590,7 @@ def _display(
     blocker: int | None,
     scan: str,
     parameters: list[dict[str, Any]],
+    readback: str = "",
     *,
     no_project: bool,
 ) -> dict[str, Any]:
@@ -598,7 +614,7 @@ def _display(
     elif advice is not None:
         text, tone = " · ".join(part for part in (advice["text"], scan) if part), "amber"
     else:
-        text = " · ".join(part for part in (state, scan) if part)
+        text = " · ".join(part for part in (state, scan, readback) if part)
         if step == 2:
             text = scan
         tone = "muted"
@@ -1027,6 +1043,7 @@ def build_state(
     ffmpeg: bool = False,
     monitor: MonitorInput | None = None,
     rev: int = 0,
+    grade_changes: list[GradeChange] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1049,6 +1066,8 @@ def build_state(
     `lightcraft_version` and `ffmpeg` are what the top bar lamps show.
     `monitor` is what `Session` found for the cursor's frame (default: 浏览图 without an image,
     not playing); `rev` is the revision of `table` and `scope`.
+    `grade_changes` is the last step 4 read-back (`Session.grade_changes`, None when none was seen):
+    step 4's display line and tip show it.
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -1109,6 +1128,7 @@ def build_state(
                     blocker,
                     scan,
                     _parameters(step, level, deflicker),
+                    _readback(step, state, grade_changes, short=True),
                     no_project=no_project,
                 ),
                 "execute": _execute(
@@ -1128,6 +1148,7 @@ def build_state(
                     no_project=no_project,
                     advice=advice,
                     blocker=blocker,
+                    readback=_readback(step, state, grade_changes, short=False),
                 ),
                 "tip_alert": _needs_action(state, advice, blocker, no_project),
             }
