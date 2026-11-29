@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from collections import namedtuple
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -435,12 +436,17 @@ def test_stale_steps_keep_the_rerun_key_and_start_the_chain(world):
     world.settle()
 
 
-def test_the_fallback_engine_is_refused(world):
+def test_the_fallback_engine_is_refused_only_with_the_deflicker(world):
     assert world.session.set_export_engine("fallback")
     shown = world.dialog()
+    assert shown["primary"]["enabled"] is True and shown["primary"]["label"] == "导出"
+    world.session.project.export = replace(world.session.project.export, apply_deflicker=True)
+    shown = world.dialog()
     assert shown["primary"]["enabled"] is False
-    assert shown["primary"]["reason"] == "备用渲染（无调色）现在还不能导出，请改用 LightCraft"
-    assert "未实现" not in str(shown)
+    assert (
+        shown["primary"]["reason"]
+        == "备用渲染（无调色）不套用视觉去闪：请关掉套用，或改用 LightCraft"
+    )
     calls = len(world.stand.calls)
     assert world.session.start_export() is False and len(world.stand.calls) == calls
 

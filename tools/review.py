@@ -34,6 +34,11 @@ EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on th
 temp project, then exports step 7 at 4K through `run_headless` (the export sequence of the dialog)
 and prints the render time of step 7, the size of `render/` and the MP4 path; a person plays the
 MP4 in Windows Media Player and on an iPhone and compares the colours with the Lapse monitor.
+EXP-AC5 (Windows, LAPSE_FOOTAGE_FUJI_SUNSET, no LightCraft) runs step 1 with the clip range 0 to 29
+on the Fuji sunset in a temp project, then exports step 7 with the fallback engine at 1080p and
+prints the MP4 path, the size of `render/`, the pixel size of the first and last frame, the frame
+count, the largest mean of the outermost 8 px border rows and columns (near black is a pass) and
+the largest brightness step in EV between neighbouring frames (PASS when at most 0.02).
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
 temp folder; UI-AC11 also writes the export dialog (stale steps, ready, output refused, and
 exporting, done, failed and cancelled at both window sizes, a chain running and stopped at a step,
@@ -902,6 +907,63 @@ def exp_ac6() -> Path:
 
 
 RECIPES["EXP-AC6"] = exp_ac6
+
+
+def exp_ac5() -> Path:
+    """Fallback export of 30 Fuji sunset frames at 1080p in a temp project: print the MP4 path,
+    the size of `render/`, the frame sizes, the border darkness and the largest brightness step
+    (EXP-AC5)."""
+    import numpy as np
+    from PIL import Image
+
+    from lapse import guard
+    from lapse.env import load_env_local
+    from lapse.headless import RunOptions, run_headless
+
+    load_env_local()
+    footage_text = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
+    if not footage_text:
+        raise SystemExit("EXP-AC5 needs LAPSE_FOOTAGE_FUJI_SUNSET (set it in .env.local)")
+    footage = Path(footage_text).resolve()
+    work = Path(tempfile.mkdtemp(prefix="lapse-exp-ac5-"))
+    project_dir, output = work / "project", work / "fuji-sunset-fallback.mp4"
+    guard.init([footage])
+
+    def options(first: int, last: int, **more) -> RunOptions:
+        return RunOptions(
+            footage=footage,
+            project=project_dir,
+            output=output,
+            from_step=first,
+            to_step=last,
+            **more,
+        )
+
+    run_headless(options(1, 1, clip_range=(0, 29)), out=lambda line: None)
+    run_headless(options(7, 7, engine="fallback", resolution="1080p"), out=print)
+    files = sorted((project_dir / "render").glob("*.jpg"))
+    sizes, border, evs = [], 0.0, []
+    for file in files:
+        with Image.open(file) as image:
+            rgb = np.asarray(image.convert("RGB"), np.float64) / 255
+        sizes.append((rgb.shape[1], rgb.shape[0]))
+        # the four edges one by one, so a bright edge cannot hide behind dark ones
+        for part in (rgb[:8], rgb[-8:], rgb[:, :8], rgb[:, -8:]):
+            border = max(border, float(part.mean()) * 255)
+        lin = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+        evs.append(math.log2(float((lin @ np.array([0.2126, 0.7152, 0.0722])).mean())))
+    step = max((abs(b - a) for a, b in zip(evs, evs[1:], strict=False)), default=0.0)
+    print(f"EXP-AC5 MP4: {output}")
+    print(f"EXP-AC5 size of render/: {_folder_size(project_dir / 'render') / 1024**2:.1f} MB")
+    print(f"EXP-AC5 frames: {len(files)}, first {sizes[0]}, last {sizes[-1]}")
+    print(f"EXP-AC5 largest mean of an outermost 8 px border strip (0-255): {border:.2f}")
+    print(f"EXP-AC5 largest brightness step between neighbours: {step:.4f} EV")
+    print(f"EXP-AC5 step {'PASS' if step <= 0.02 else 'FAIL'} (limit 0.02 EV)")
+    print("Next: open the MP4 and check that no black edge shows at the picture border.")
+    return output
+
+
+RECIPES["EXP-AC5"] = exp_ac5
 
 
 def ui_ac11() -> Path:
