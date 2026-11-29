@@ -61,7 +61,7 @@ from lapse.headless import (
 )
 from lapse.lock import ProjectLocked, acquire, release
 from lapse.preview import score_previews, score_with_stored_luts
-from lapse.project import default_dir, read_project
+from lapse.project import default_dir, is_photo_folder, read_project
 
 MAX_SIDE = 960
 STAGES = ("preview", "deflickered", "final")
@@ -115,13 +115,13 @@ def _error(code: str, message: str) -> ToolError:
 
 def _resolve(project: str) -> Path:
     """The project folder of a `project` argument: a project folder, or a photo folder whose
-    `.lapse` is the project (the folder `run` used by default)."""
+    `.lapse` is the project (the folder `run` used by default); never the photo folder itself."""
     folder = Path(project).resolve()
     found = find_project(folder)
     if found is not None:
         return found
     data = default_dir(folder)
-    return data if data.is_dir() else folder
+    return data if data.is_dir() or is_photo_folder(folder) else folder
 
 
 def _read_project(folder: Path) -> Project:

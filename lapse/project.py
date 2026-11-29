@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from lapse import guard
+from lapse.core.frames import list_arw
 from lapse.core.project import Project, from_dict, to_dict
 from lapse.guard import init, make_dir, make_project_dir, replace, run, write_text
 from lapse.lightcraft import (
@@ -58,6 +59,15 @@ class OpenedProject:
 def default_dir(footage: Path) -> Path:
     """The default project folder of a photo folder: its first-level `.lapse` (PRJ-R1)."""
     return Path(footage) / DATA_DIR
+
+
+def is_photo_folder(path: Path | str) -> bool:
+    """Whether `path` is a photo folder: a directory with an ARW file in its first level. Its
+    project data is only its `.lapse`; a `project.json` in the folder itself never counts."""
+    try:
+        return bool(list_arw(path))
+    except OSError:
+        return False
 
 
 def _fold(path: Path) -> tuple[str, ...]:

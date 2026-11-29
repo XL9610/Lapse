@@ -457,7 +457,7 @@ def test_ui_refuses_an_external_project_folder_and_keeps_the_open_one(opened, tm
     session = Session(file)
     assert session.open_dir(data)
     assert not session.open_dir(external)
-    assert "--project" in session.notice["text"] and session.project_dir == data
+    assert "--project" not in session.notice["text"] and session.project_dir == data
     session.close()
 
 

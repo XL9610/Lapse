@@ -98,6 +98,7 @@ from lapse.project import (
     ensure_base,
     is_default_dir,
     is_inside,
+    is_photo_folder,
     open_project,
     save,
 )
@@ -222,8 +223,13 @@ def resolve_project(footage: Path, project: Path | str | None) -> Path:
 
 
 def find_project(path: Path | str) -> Path | None:
-    """The project folder at ``path`` or in its `.lapse` (the photo folder), else `None`."""
+    """The project folder of ``path``, else `None`. A photo folder (ARW files in its first level)
+    has only its `.lapse` as project data; its own `project.json` is never read. Any other folder
+    is a project folder itself (external or a `.lapse`), or holds a `.lapse` that is."""
     folder = Path(path).resolve()
+    if is_photo_folder(folder):
+        data = default_dir(folder)
+        return data if (data / PROJECT_FILE).is_file() else None
     for candidate in (folder, default_dir(folder)):
         if (candidate / PROJECT_FILE).is_file():
             return candidate
