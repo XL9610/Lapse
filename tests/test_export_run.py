@@ -6,6 +6,7 @@ import errno
 import json
 import re
 import stat
+import sys
 import threading
 import time
 from collections import namedtuple
@@ -186,6 +187,23 @@ def program(tmp_path, monkeypatch, text, name="ffmpeg"):
     return path
 
 
+def stalled_ffmpeg(tmp_path, monkeypatch):
+    """A stand-in ffmpeg that never finishes, on Windows too: the file exists so it is found,
+    and the process the guard starts for it is this Python sleeping."""
+    path = tmp_path / "ffmpeg"
+    path.write_bytes(b"")
+    monkeypatch.setenv("LAPSE_FFMPEG", str(path))
+    real_popen = guard.subprocess.Popen
+
+    def popen(args, *rest, **kwargs):
+        if str(args[0]) == str(path):
+            args = [sys.executable, "-c", "import time; time.sleep(60)"]
+        return real_popen(args, *rest, **kwargs)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", popen)
+    return path
+
+
 def test_the_export_runs_to_the_mp4(world):
     session = world.session
     assert world.dialog()["primary"] == {"label": "导出", "enabled": True, "reason": "可以导出"}
@@ -316,7 +334,7 @@ def test_cancel_while_rendering_keeps_the_frames_and_the_old_file(world):
 
 
 def test_cancel_while_encoding_leaves_no_file(world, tmp_path, monkeypatch):
-    program(tmp_path, monkeypatch, "exec sleep 60")
+    stalled_ffmpeg(tmp_path, monkeypatch)
     assert world.session.start_export()
     world.drain_until(lambda: world.dialog()["condition"]["title"] == "编码")
     time.sleep(0.3)  # ffmpeg has started
@@ -334,7 +352,7 @@ def test_a_cancelled_reexport_is_reset_like_other_steps(world, tmp_path, monkeyp
     assert world.session.start_export()
     world.settle()
     assert world.session.state(world.config)["steps"][6]["state"] == "已完成"
-    program(tmp_path, monkeypatch, "exec sleep 60")
+    stalled_ffmpeg(tmp_path, monkeypatch)
     assert world.session.set_export_fps(24)
     assert world.session.start_export()
     world.drain_until(lambda: world.dialog()["condition"]["title"] == "编码")
@@ -529,7 +547,7 @@ def test_closing_the_session_cancels_the_export_and_leaves_nothing(world):
 
 
 def test_closing_while_encoding_leaves_no_file(world, tmp_path, monkeypatch):
-    program(tmp_path, monkeypatch, "exec sleep 60")
+    stalled_ffmpeg(tmp_path, monkeypatch)
     assert world.session.start_export()
     world.drain_until(lambda: world.dialog()["condition"]["title"] == "编码")
     time.sleep(0.3)
