@@ -4,6 +4,7 @@ import copy
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,7 +21,7 @@ from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import OPENER_NAMES, Session, colors_job, data_folder, deflick_job
-from lapse.ui_state import build_state
+from lapse.ui_state import build_state, list_folders
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
 FAILED = {"title": "步骤没有完成", "text": "步骤 1 失败：boom。可以再运行一次"}
@@ -30,6 +31,14 @@ FAILED = {"title": "步骤没有完成", "text": "步骤 1 失败：boom。可�
 def _reset_guard():
     yield
     guard.reset()
+
+
+@pytest.fixture(autouse=True)
+def _photos_root(tmp_path, monkeypatch):
+    root = tmp_path / "photos"
+    root.mkdir()
+    monkeypatch.setenv("LAPSE_PHOTOS_DIR", str(root))
+    return root
 
 
 @pytest.fixture
@@ -2075,3 +2084,127 @@ def test_a_failed_save_keeps_the_keys_and_shows_a_notice(made, tmp_path, monkeyp
     monkeypatch.setattr("lapse.ui_session.save", fail)
     assert session.add_key() is False
     assert session.project.keyframes == {} and "disk full" in session.notice["text"]
+
+
+def _photo_folder(root, name, count=2):
+    folder = root / name
+    folder.mkdir()
+    for n in range(count):
+        (folder / f"F{n}.ARW").write_bytes(b"fake")
+    return folder
+
+
+def test_state_has_the_folder_rows_and_current_flags(tmp_path, _photos_root):
+    footage = _photo_folder(_photos_root, "shoot")
+    _photo_folder(_photos_root, "other", 1)
+    session = Session(tmp_path / "recent.json")
+    guard.init([footage])
+    create(footage / ".lapse", footage)
+    guard.reset()
+    assert session.open_dir(footage / ".lapse")
+    session.note_loaded(footage, 2)
+    state = session.state(CONFIG)
+    assert state["folders"]["root"] == str(_photos_root)
+    rows = {row["name"]: row for row in state["folders"]["rows"][str(_photos_root)]}
+    assert rows["shoot"]["count"] == 2 and rows["shoot"]["current"] is True
+    assert rows["other"]["current"] is False
+    assert [(e["name"], e["current"]) for e in state["recent"]] == [("shoot", True)]
+
+
+def test_recent_keeps_eight_newest_first_and_flags_missing_folders(tmp_path, _photos_root):
+    session = Session(tmp_path / "recent.json")
+    folders = [_photo_folder(_photos_root, f"f{n}") for n in range(9)]
+    for folder in folders:
+        session.note_loaded(folder, 2)
+    state = session.state(CONFIG)
+    assert [e["path"] for e in state["recent"]] == [str(f) for f in reversed(folders[1:])]
+    assert all(e["count"] == 2 and e["loaded"] and e["found"] for e in state["recent"])
+    shutil.rmtree(folders[4])
+    state = session.state(CONFIG)
+    assert len(state["recent"]) == 8
+    assert {e["name"]: e["found"] for e in state["recent"]} == {
+        f.name: f != folders[4] for f in reversed(folders[1:])
+    }
+    assert len(recent.load(tmp_path / "recent.json")) == 8
+
+
+def test_click_recent_on_a_missing_folder_changes_nothing(tmp_path, _photos_root):
+    file = tmp_path / "recent.json"
+    session = Session(file)
+    gone, kept = _photo_folder(_photos_root, "gone"), _photo_folder(_photos_root, "kept")
+    session.note_loaded(gone, 2)
+    session.note_loaded(kept, 2)
+    shutil.rmtree(gone)
+    before = (
+        session.project,
+        session.project_dir,
+        session.notice,
+        copy.deepcopy(session.recent),
+        session.state(CONFIG),
+        file.read_text(encoding="utf-8"),
+    )
+    assert session.click_recent(str(gone)) is False
+    assert session.click_recent(str(kept)) is False
+    after = (
+        session.project,
+        session.project_dir,
+        session.notice,
+        session.recent,
+        session.state(CONFIG),
+        file.read_text(encoding="utf-8"),
+    )
+    assert after == before
+
+
+def test_old_form_recent_file_gives_an_empty_recent_state(tmp_path):
+    file = tmp_path / "recent.json"
+    file.write_text(json.dumps(["some/folder", "other/folder"]), encoding="utf-8")
+    assert Session(file).state(CONFIG)["recent"] == []
+
+
+def test_folder_rows_arrive_through_the_scheduler_only(tmp_path, _photos_root, monkeypatch):
+    _photo_folder(_photos_root, "shoot")
+    calls = []
+
+    def spy(path):
+        calls.append(threading.current_thread())
+        return list_folders(path)
+
+    monkeypatch.setattr("lapse.ui_session.list_folders", spy)
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler)
+    changes = []
+    session.on_change = lambda: changes.append(1)
+    try:
+        assert session.state(CONFIG)["folders"]["rows"] == {}
+        assert session.state(CONFIG)["folders"]["rows"] == {}
+        deadline = time.monotonic() + 10
+        while not session.folders and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        assert calls and all(t is not threading.current_thread() for t in calls)
+        rows = session.state(CONFIG)["folders"]["rows"]
+        assert [r["name"] for r in rows[str(_photos_root)]] == ["shoot"]
+        assert changes
+        before = len(calls)
+        session.state(CONFIG)
+        assert len(calls) == before  # state reads the cache only
+    finally:
+        scheduler.shutdown()
+
+
+def test_folder_rows_are_present_at_once_without_a_scheduler(tmp_path, _photos_root):
+    _photo_folder(_photos_root, "shoot")
+    rows = Session(tmp_path / "recent.json").state(CONFIG)["folders"]["rows"]
+    assert [r["name"] for r in rows[str(_photos_root)]] == ["shoot"]
+
+
+def test_list_folders_again_reads_again(tmp_path, _photos_root):
+    session = Session(tmp_path / "recent.json")
+    session.state(CONFIG)
+    _photo_folder(_photos_root, "late")
+    session.list_folders(_photos_root)
+    assert [r["name"] for r in session.state(CONFIG)["folders"]["rows"][str(_photos_root)]] == [
+        "late"
+    ]

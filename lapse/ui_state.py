@@ -118,6 +118,7 @@ held state and the patch into exactly the state `build_state` made.
 import json
 import math
 import os
+import stat
 from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -125,10 +126,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from lapse.core.frames import natural_key
 from lapse.core.grading import GradeChange, grade_summary
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow, export_check
+from lapse.env import load_env_local
 from lapse.export import check_output, default_file_name
 from lapse.lightcraft import LightCraftConfig
 
@@ -1069,6 +1072,9 @@ def build_state(
     export_dir: Path | None = None,
     export_portrait: bool = False,
     grade_changes: list[GradeChange] | None = None,
+    folder_root: str = "",
+    folder_rows: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    recent: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1093,6 +1099,8 @@ def build_state(
     not playing); `rev` is the revision of `table` and `scope`.
     `grade_changes` is the last step 4 read-back (`Session.grade_changes`, None when none was seen):
     step 4's display line and tip show it.
+    `folder_root` and `folder_rows` (`list_folders` results by folder path) are the folder screen's
+    `folders`; `recent` are the `recent.listing` entries, shown as `recent` (SEQ-R13, PRJ-R10).
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -1210,8 +1218,27 @@ def build_state(
                 "fps_choices": list(FPS_CHOICES),
             },
         }
+    current = None if project is None else _folder_key(project.footage)
     return {
         "project": info,
+        "folders": {
+            "root": folder_root,
+            "rows": {
+                path: [{**row, "current": _folder_key(row["path"]) == current} for row in rows]
+                for path, rows in (folder_rows or {}).items()
+            },
+        },
+        "recent": [
+            {
+                "path": item["path"],
+                "name": Path(item["path"]).name,
+                "count": item["count"],
+                "loaded": item["loaded"],
+                "found": item["found"],
+                "current": _folder_key(item["path"]) == current,
+            }
+            for item in recent
+        ],
         "steps": steps,
         "notice": None if notice is None else {"title": notice["title"], "text": notice["text"]},
         "tips": _fixed_tips(steps, info),
@@ -1242,6 +1269,82 @@ def build_state(
         },
         "status_line": _status_line(steps),
     }
+
+
+def _folder_key(path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _hidden(entry: os.DirEntry) -> bool:
+    if entry.name.startswith("."):
+        return True
+    try:
+        attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM))
+
+
+def _entries(folder: str | Path) -> list[os.DirEntry] | None:
+    """The first-level entries of `folder` (names and kinds only), None when it cannot be read."""
+    try:
+        with os.scandir(folder) as scan:
+            return list(scan)
+    except OSError:
+        return None
+
+
+def _is_dir(entry: os.DirEntry) -> bool:
+    try:
+        return entry.is_dir()
+    except OSError:
+        return False
+
+
+def list_folders(folder: str | Path) -> list[dict[str, Any]]:
+    """The folder screen's rows (SEQ-R13) for the direct sub-folders of `folder`, in natural order:
+    `{"name", "path", "count", "lapse", "dim"}`. `count` is the number of first-level `.arw` files
+    (None when the folder cannot be read), `lapse` whether it has a `.lapse` folder, `dim` whether
+    it has no photo and no sub-folder (false when unreadable). Dot-named and system-hidden
+    folders are not listed. Only names are read: no file is opened, nothing is written and nothing
+    is listed deeper than the sub-folders themselves (and their own names, for `dim`).
+    """
+    entries = _entries(folder)
+    if entries is None:
+        return []
+    rows = []
+    for entry in sorted(entries, key=lambda e: natural_key(e.name)):
+        if not _is_dir(entry) or _hidden(entry):
+            continue
+        inner = _entries(entry.path)
+        count = lapse = None
+        dim = False
+        if inner is not None:
+            count = sum(1 for e in inner if e.name.lower().endswith(".arw") and e.is_file())
+            lapse = any(e.name == ".lapse" and _is_dir(e) for e in inner)
+            dim = count == 0 and not any(_is_dir(e) and not _hidden(e) for e in inner)
+        rows.append(
+            {
+                "name": entry.name,
+                "path": str(Path(folder) / entry.name),
+                "count": count,
+                "lapse": bool(lapse),
+                "dim": dim,
+            }
+        )
+    return rows
+
+
+def photos_root(env: Mapping[str, str] | None = None, home: Path | None = None) -> Path:
+    """The folder screen's root: `LAPSE_PHOTOS_DIR` when it is an existing folder, else the user's
+    Pictures folder. Without `env` the environment is read after `load_env_local`."""
+    if env is None:
+        load_env_local()
+        env = os.environ
+    value = env.get("LAPSE_PHOTOS_DIR", "")
+    if value and Path(value).is_dir():
+        return Path(value)
+    return (Path.home() if home is None else Path(home)) / "Pictures"
 
 
 def state_json(state: dict[str, Any]) -> str:

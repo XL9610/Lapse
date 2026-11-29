@@ -143,6 +143,8 @@ from lapse.ui_state import (
     build_scope,
     build_state,
     build_table,
+    list_folders,
+    photos_root,
     play_start,
     play_step,
     step_frame,
@@ -462,6 +464,10 @@ class Session:
         self._refusal: Notice | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
+        self.root: Path = photos_root()
+        self.folders: dict[str, list[dict]] = {}
+        self._folder_ids: dict[str, int] = {}
+        self._folder_tasks: dict[str, TaskHandle] = {}
         self.export_file = Path(export_file)
         self.last_export_dir = load_last_dir(self.export_file)
         self.project: Project | None = None
@@ -1106,7 +1112,44 @@ class Session:
                 available[self.source] = False
         return MonitorInput(self.source, available, image, size)
 
+    def list_folders(self, path: str | Path) -> None:
+        """Read the sub-folders of ``path`` for the folder screen (SEQ-R13) in the background (the
+        scheduler's heavy lane keeps every listing) and cache the rows; calling it again reads
+        again. Without a scheduler it runs at once."""
+        key = str(path)
+        folder_id = self._folder_ids[key] = self._folder_ids.get(key, 0) + 1
+
+        def commit(rows: list[dict]) -> None:
+            if folder_id == self._folder_ids[key]:
+                self.folders[key] = rows
+                if self.on_change is not None:
+                    self.on_change()
+
+        if self.scheduler is None:
+            commit(list_folders(path))
+            return
+        self._folder_tasks[key] = self.scheduler.submit_heavy(
+            lambda snapshot, context: list_folders(path), None, on_commit=commit
+        )
+
+    def _list_root(self) -> None:
+        key = str(self.root)
+        task = self._folder_tasks.get(key)
+        if key not in self.folders and (
+            task is None or task.state in (TaskState.DISCARDED, TaskState.INCOMPLETE)
+        ):
+            if self.scheduler is None:  # state is being built: no on_change from here
+                self.folders[key] = list_folders(self.root)
+            else:
+                self.list_folders(self.root)
+
+    def click_recent(self, path: str) -> bool:
+        """A click on a recent entry: nothing changes for a missing folder (PRJ-R10), and loading a
+        found one is not built yet (#170); False in both cases."""
+        return False
+
     def state(self, lightcraft: LightCraftConfig) -> dict:
+        self._list_root()
         frame_count = self._frame_count()
         previews = None
         if self.project_dir is not None:
@@ -1140,6 +1183,9 @@ class Session:
             export_dir=self._export_dir(),
             export_portrait=self._export_portrait(),
             grade_changes=self.grade_changes,
+            folder_root=str(self.root),
+            folder_rows=self.folders,
+            recent=recent.listing(self.recent),
         )
 
     def _export_dir(self) -> Path | None:
