@@ -189,8 +189,13 @@ def render_frames(
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
     disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
+    progress: Callable[[int, int], None] | None = None,
 ) -> None:
     """Write each frame's settings and render the frames that are not up to date (LC-R7).
+
+    `progress(done, total)` is called with 0 before the first render and after each rendered
+    frame, `total` being the frames that are not up to date (from any worker thread, never two
+    at once).
 
     Raises `LightCraftNotConfigured` before writing anything, `LightCraftRenderError` naming the
     frame and exit code for a failed render (frames not yet started are then not started), and
@@ -211,8 +216,14 @@ def render_frames(
     make_dir(render_dir, parents=True, exist_ok=True)
     stamp_text = f"size={size} quality={quality}"
     failed = threading.Event()
+    counted = threading.Lock()
+    done = 0
+    total = 0 if progress is None else len(_pending(project_dir, frames, size, quality, folder))
+    if progress is not None:
+        progress(0, total)
 
     def render_one(frame: FrameResult) -> None:
+        nonlocal done
         if cancelled():
             raise guard.RunCancelled("cancelled before starting a render")
         if failed.is_set():
@@ -250,6 +261,10 @@ def render_frames(
                 raise LightCraftRenderError(f"render {frame.file}: 退出码为 0 但没有输出文件")
             replace(part, out)
             write_text(stamp, stamp_text)
+            if progress is not None:
+                with counted:
+                    done += 1
+                    progress(done, total)
         except BaseException:
             if part.exists():
                 delete(part)
@@ -319,6 +334,7 @@ def render_export_frames(
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
     disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
+    progress: Callable[[int, int], None] | None = None,
 ) -> None:
     """Render the frames at the export size, JPEG quality 95 (EXP-R3).
 
@@ -348,6 +364,7 @@ def render_export_frames(
         cancelled=cancelled,
         runner=runner,
         disk_usage=disk_usage,
+        progress=progress,
     )
 
 
