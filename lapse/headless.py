@@ -236,6 +236,25 @@ def find_project(path: Path | str) -> Path | None:
     return None
 
 
+ROOT_FILE_WHY = "这是照片文件夹，项目数据只认它里面的 .lapse，根目录的 project.json 不会被读取。"
+ROOT_FILE_CLI = (
+    ROOT_FILE_WHY + "要用根目录那份旧数据，请把它所属的素材文件夹和 --project 一起给出。"
+)
+ROOT_FILE_MCP = (
+    ROOT_FILE_WHY + "要用根目录那份旧数据，请把它所属的素材文件夹和 project 参数一起给出。"
+)
+
+
+def only_root_file(path: Path | str) -> bool:
+    """Whether ``path`` is a photo folder with a root `project.json` and no `.lapse` project."""
+    folder = Path(path).resolve()
+    return (
+        is_photo_folder(folder)
+        and (folder / PROJECT_FILE).is_file()
+        and find_project(folder) is None
+    )
+
+
 FALLBACK_DEFLICKER_WHY = (
     "备用渲染（无调色）不套用视觉去闪：查找表是在 LightCraft 的预览图上拟合的，"
     "请改用 LightCraft 或不套用去闪"

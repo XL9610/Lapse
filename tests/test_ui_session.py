@@ -23,7 +23,7 @@ from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
-from lapse.ui_session import OPENER_NAMES, Session, colors_job, data_folder, deflick_job
+from lapse.ui_session import OPENER_NAMES, Session, colors_job, deflick_job
 from lapse.ui_state import build_state, list_folders
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -54,20 +54,6 @@ def made(tmp_path):
     create(project_dir, footage)
     guard.reset()
     return footage, project_dir
-
-
-def test_data_folder_finds_project_json_in_the_folder_or_its_dot_lapse(made, tmp_path):
-    footage, project_dir = made
-    assert data_folder(project_dir) == project_dir
-    assert data_folder(footage) == project_dir  # `made` keeps the data in the footage's .lapse
-    bare = tmp_path / "bare"
-    bare.mkdir()
-    assert data_folder(bare) is None
-    external = tmp_path / "external"
-    external.mkdir()
-    (external / "project.json").write_text((project_dir / "project.json").read_text("utf-8"))
-    assert data_folder(external) == external
-    assert data_folder(tmp_path / "missing") is None
 
 
 def test_ui_command_with_a_missing_folder_exits_2_and_opens_no_window(tmp_path, capsys):

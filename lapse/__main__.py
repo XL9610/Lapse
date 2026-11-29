@@ -50,6 +50,7 @@ from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINE
 from lapse.env import load_env_local
 from lapse.guard import init
 from lapse.headless import (
+    ROOT_FILE_CLI,
     SIZES,
     BadArgs,
     NotReady,
@@ -60,6 +61,7 @@ from lapse.headless import (
     check_ready,
     check_region,
     find_project,
+    only_root_file,
     project_status,
     resolve_project,
     run_headless,
@@ -180,7 +182,10 @@ def _parser() -> argparse.ArgumentParser:
 def _status(args: argparse.Namespace) -> int:
     found = find_project(args.project)
     if found is None:
-        print(f"没有找到 project.json：{args.project}（也不在它的 .lapse 里）", file=sys.stderr)
+        if only_root_file(args.project):
+            print(f"{args.project}：{ROOT_FILE_CLI}", file=sys.stderr)
+        else:
+            print(f"没有找到 project.json：{args.project}（也不在它的 .lapse 里）", file=sys.stderr)
         return 2
     folder = found
     try:

@@ -17,7 +17,13 @@ from test_run import rig as _rig  # noqa: F401
 import lapse.__main__ as entry
 from lapse.core.project import Project, to_dict
 from lapse.core.workflow import Status
-from lapse.headless import BadArgs, find_project, resolve_project
+from lapse.headless import (
+    ROOT_FILE_CLI,
+    ROOT_FILE_MCP,
+    BadArgs,
+    find_project,
+    resolve_project,
+)
 from lapse.project import default_dir, is_photo_folder
 from lapse.ui_session import Session
 from tests.test_load_folder import Rig as LoadRig
@@ -236,3 +242,58 @@ def test_open_dir_of_an_external_project_gives_a_plain_notice(photos, tmp_path):
         assert session.project_dir is None
     finally:
         session.close()
+
+
+def test_only_root_file_status_says_why_and_leaves_the_file(photos, capsys):
+    root = old_root(photos)
+    before = stamp(root)
+    for extra in ([], ["--json"]):
+        capsys.readouterr()
+        assert entry.main(["status", str(photos), *extra]) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert ROOT_FILE_CLI in captured.err
+        assert "--project" in captured.err
+        assert "没有找到 project.json" not in captured.err
+    assert stamp(root) == before
+    assert not (photos / ".lapse").exists()
+
+
+def test_status_without_any_project_json_keeps_the_old_line(photos, tmp_path, capsys):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for folder in (photos, empty, tmp_path / "missing"):
+        for extra in ([], ["--json"]):
+            capsys.readouterr()
+            assert entry.main(["status", str(folder), *extra]) == 2
+            captured = capsys.readouterr()
+            assert captured.out == ""
+            assert "没有找到 project.json：" in captured.err
+            assert "只认它里面的 .lapse" not in captured.err
+
+
+def test_mcp_status_on_only_a_root_file_says_why_and_without_it_says_missing(tmp_path):
+    bench = McpBench(tmp_path)
+    root = old_root(bench.footage)
+    before = stamp(root)
+    params = bench.params()
+    params.env = {
+        **params.env,
+        "HOME": str(tmp_path / "home"),
+        "USERPROFILE": str(tmp_path / "home"),
+    }
+    nothing = tmp_path / "nothing"
+    nothing.mkdir()
+    (nothing / "DSC0000.ARW").write_bytes(b"raw")
+
+    async def scenario():
+        async with Client(params) as client:
+            only_root = await refusal(client, "status", project=str(bench.footage))
+            none = await refusal(client, "status", project=str(nothing))
+            return only_root, none
+
+    only_root, none = drive(scenario())
+    assert "not_found" in only_root and ROOT_FILE_MCP in only_root
+    assert "--project" not in only_root and "project 参数" in only_root
+    assert "not_found" in none and "不存在" in none and "只认它里面的 .lapse" not in none
+    assert stamp(root) == before
