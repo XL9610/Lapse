@@ -1,3 +1,6 @@
 * text=auto
 *.sh text eol=lf
 factory/bin/* text eol=lf
+# Pinned files whose SHA-256 is recorded in VERSIONS.md: never convert line endings
+lapse/web/design-system/fonts/** -text
+lapse/web/vendor/** -text

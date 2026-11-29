@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -894,6 +895,27 @@ def test_font_files_and_licences_exist_and_the_table_matches_their_hashes():
     for url in re.findall(r'url\("([^"]+)"\)', css):
         assert (WEB / "design-system" / url).is_file(), url
     assert '"Doto"' in css and '"IBM Plex Mono"' in css
+
+
+def test_pinned_font_and_vendor_files_are_checked_out_byte_for_byte():
+    root = WEB.parent.parent
+    if shutil.which("git") is None:
+        pytest.skip("git is not on PATH")
+    inside = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True
+    )
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        pytest.skip("not a git work tree")
+    for folder in (WEB / "design-system" / "fonts", WEB / "vendor"):
+        table = (folder / "VERSIONS.md").read_text(encoding="utf-8")
+        names = re.findall(r"^\| `([^`]+)` \|", table, re.M) + ["VERSIONS.md"]
+        assert len(names) > 1
+        for name in names:
+            path = (folder / name).relative_to(root).as_posix()
+            out = subprocess.run(
+                ["git", "check-attr", "text", "--", path], cwd=root, capture_output=True, text=True
+            ).stdout
+            assert out.strip().endswith(": text: unset"), out
 
 
 def test_front_end_has_no_sliders_cards_or_glass():
