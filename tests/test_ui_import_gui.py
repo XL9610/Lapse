@@ -137,3 +137,17 @@ def test_the_longest_texts_stay_inside_their_rows(size):
             assert bar["w"] >= 40 - EDGE
         assert info["label"]["r"] <= info["head"]["r"] + EDGE
     window.close()
+
+
+def test_the_page_renders_standby_then_an_import_then_standby_again():
+    from tests.test_ui_shell import js_json, open_window, push
+
+    standby = build_state(None, CONFIG, lightcraft_version="0.21.1", ffmpeg=True)
+    app, window = open_window(standby)
+    assert js_json(app, window, "document.querySelectorAll('[data-step]').length") == 7
+    push(app, window, import_state(metering=(3, 285, None)))
+    assert js_json(app, window, PLACES)["label"] == "已测光 3 / 285"
+    push(app, window, standby)
+    assert js_json(app, window, "document.querySelectorAll('[data-step]').length") == 7
+    assert js_json(app, window, PLACES)["label"] in (None, "")
+    window.close()

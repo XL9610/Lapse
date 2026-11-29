@@ -332,3 +332,12 @@ def test_a_stopped_step_1_offers_to_continue_from_the_measured_frames():
     assert state["project"]["meter_label"] == ""
     stopped_early = build_state(with_steps(), CONFIGURED, (), frame_count=285, cancelled={1: None})
     assert "上次没有跑完" in stopped_early["steps"][0]["display"]["text"]
+
+
+def test_the_page_reads_the_new_project_keys_only_under_a_guard():
+    """Standby has `project: null`: a bare `project.meter_label` read blanks the window."""
+    source = (Path(__file__).parent.parent / "lapse" / "web" / "app.js").read_text("utf-8")
+    reads = [line for line in source.splitlines() if "project.meter_label" in line]
+    assert reads
+    for line in reads:
+        assert "project === null" in line or "project !== null" in line, line
