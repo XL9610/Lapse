@@ -231,6 +231,7 @@ def test_no_program_starts_off_windows_and_an_external_folder_gets_no_call(
 ):
     guard.init([footage])
     stand_in = Calls()
+    monkeypatch.setattr(guard, "WINDOWS", False)
     monkeypatch.setattr(guard, "run", stand_in)
     lock.acquire(default_dir(footage), "cli")  # the switch is off on this platform
     assert stand_in.calls == []
@@ -267,10 +268,26 @@ def test_run_with_an_external_project_leaves_the_footage_alone(rig, tmp_path):
     assert parsed["footage"] == str(rig.footage.resolve())
 
 
+def link_dir(src, link):
+    """Point `link` at `src`; a Windows junction when a symlink needs a privilege."""
+    try:
+        os.symlink(src, link, target_is_directory=True)
+        return
+    except OSError:
+        pass
+    if sys.platform == "win32":
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(src)], capture_output=True
+        )
+        if done.returncode == 0:
+            return
+    pytest.skip("cannot create symlinks or junctions here")
+
+
 def refused_projects(footage, tmp_path):
     (footage / "sub").mkdir()
     link = tmp_path / "link"
-    link.symlink_to(footage / "sub", target_is_directory=True)
+    link_dir(footage / "sub", link)
     return [
         footage / "sub",
         footage / ".lapse2",
