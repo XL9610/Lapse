@@ -341,6 +341,7 @@ class MainWindow(QMainWindow):
 
     def start_export(self) -> None:
         self.session.start_export()
+        self.refresh()
 
     def clean_export_frames(self) -> None:
         self.session.clean_export_frames()

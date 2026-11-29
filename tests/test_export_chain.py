@@ -200,7 +200,7 @@ def test_the_dialog_stays_locked_between_steps(make):
         before = chain.session.export_open
         chain.session.close_export()
         assert chain.session.export_open is before is True
-        assert chain.session.set_export_fps(24) is False or shown["locked"]
+        assert chain.session.set_export_fps(24) is False
         assert chain.session.start_export() is False
 
     chain.inside = inside
@@ -375,9 +375,11 @@ def test_step_7_cancelled_before_it_starts(make):
     gate = hold_the_lane(chain.world)
     try:
         assert chain.session.start_export()
-        assert chain.session._task.state is TaskState.WAITING
+        task = chain.session._task
+        assert task.state is TaskState.WAITING
         assert chain.dialog()["locked"] is True
         assert chain.session.cancel_step(7)
+        assert task.state is TaskState.INCOMPLETE
         assert chain.session._task is None and chain.session.running is None
         shown = chain.dialog()
         assert chain.log == [] and shown["locked"] is False
@@ -395,7 +397,9 @@ def test_a_waiting_chain_step_cancelled_before_it_starts(make):
     gate = hold_the_lane(chain.world)
     try:
         assert chain.session.start_export()
+        task = chain.session._task
         assert chain.session.cancel_step(5)
+        assert task.state is TaskState.INCOMPLETE
         shown = chain.dialog()
         assert chain.log == [] and chain.session.running is None and shown["locked"] is False
         assert shown["result"] == {"kind": "cancelled"}
@@ -404,3 +408,34 @@ def test_a_waiting_chain_step_cancelled_before_it_starts(make):
         )
     finally:
         gate.set()
+
+
+def test_a_cancel_naming_an_earlier_step_still_cancels_the_chain(make):
+    chain = make([4, 5])
+    chain.hold[5] = threading.Event()
+    assert chain.session.start_export()
+    chain.world.drain_until(chain.reached.is_set)
+    assert chain.session.running == 5
+    assert chain.session.cancel_step(4)  # the page still held step 4
+    chain.world.settle()
+    assert chain.log == [4, 5] and 5 in chain.session.cancelled
+    assert chain.dialog()["result"] == {"kind": "cancelled"}
+
+
+def test_a_clean_that_fails_says_why_and_can_be_tried_again(make, monkeypatch):
+    chain = make([])
+    chain.run()
+    render_files(chain)
+
+    def locked(project):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(ui_session, "clean_render", locked)
+    assert chain.session.clean_export_frames() is True
+    clean = chain.dialog()["clean"]
+    assert clean["kind"] == "offer" and clean["enabled"] is True
+    assert clean["text"] == "没有清理完，有文件被占用，关掉占用它的程序后再试"
+    assert not re.search("[A-Za-z]", clean["text"]) and chain.session.export_cleaned is None
+    monkeypatch.undo()
+    assert chain.session.clean_export_frames() is True
+    assert chain.dialog()["clean"]["kind"] == "cleaned"

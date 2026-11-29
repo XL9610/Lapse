@@ -2800,3 +2800,33 @@ def test_export_clean_key_cleans_once_and_is_dead_while_a_task_runs(tmp_path, mo
     assert clean["key"] is None and clean["cleaned"] == "已释放 2 KB"
     assert not render.exists() and export_state(app, window)["outside"] == []
     window.close()
+
+
+def test_the_window_start_path_pushes_the_state_without_a_manual_refresh(tmp_path, monkeypatch):
+    from lapse import lock
+
+    app, window, task, path = exporting_window(tmp_path, monkeypatch, (1600, 1000))
+    window.start_export()  # the path of the bridge slot, no window.refresh()
+    assert task.started.wait(5)
+    wait(app, 0.4)
+    shown = export_state(app, window)
+    assert shown["primary"] == "导出中" and shown["cancel"] == "取消导出"
+    task.release.set()
+    wait(app, 0.8)
+    assert export_state(app, window)["title"] == "导出完成"
+    key = "[data-cancel]"
+    click_on(app, window, key)  # 关闭
+    open_export(app, window)
+    lock.release(window.session.project_dir)
+    window.session._locked = False
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("[Errno 13] Permission denied")
+
+    monkeypatch.setattr(lock, "acquire", refuse)
+    window.start_export()
+    wait(app, 0.4)
+    shown = export_state(app, window)
+    assert shown["title"] == "导出没有完成" and "不能写入" in shown["text"]
+    assert "Errno" not in shown["text"] and shown["outside"] == []
+    window.close()

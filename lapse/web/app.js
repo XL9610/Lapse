@@ -959,6 +959,8 @@
             ${output.reason === null ? null : html`<span class="warn" data-output-reason="">${output.reason}</span>`}
           </div>
         </div>
+        ${dialog.clean === null || dialog.clean.kind !== 'offer' || dialog.clean.text === '' ? null
+          : html`<span class="clean-reason" data-clean-reason="">${dialog.clean.text}</span>`}
         <div class="foot">
           <span class="mono format" data-footer="">${dialog.footer}</span>
           ${dialog.clean === null ? null : dialog.clean.kind === 'offer'

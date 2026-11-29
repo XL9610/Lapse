@@ -1653,6 +1653,11 @@ body {
   color: #b8650f;
 }
 
+.export .clean-reason {
+  font-size: 12px;
+  color: #b8650f;
+}
+
 .export .foot {
   display: flex;
   align-items: center;

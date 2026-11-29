@@ -118,10 +118,10 @@ choices `size`, `fps`, `crf`, `engine` (each with its value, its options and the
 export runs: its steps before it, one at a time, then step 7; the condition shows the step and
 its place in the chain, or the phase and its numbers), `result` (None, or
 `{kind: done|failed|cancelled}`; the condition then shows how it ended, and which step a chain
-stopped at), `clean` (None, or `{kind: offer|cleaned, label, enabled, text}`: the 清理中间帧 key
-after a done export, then the freed size), `locked` (true while it runs, from the first step to
-the end: every setting is disabled and the dialog cannot be closed) and `tips` (`{text, alert}`
-for every key). The page only draws it.
+stopped at), `clean` (None, or `{kind: offer|cleaned, label, enabled, text}`, `text` why a clean
+stopped: the 清理中间帧 key after a done export, then the freed size), `locked` (true while it
+runs, from the first step to the end: every setting is disabled and the dialog cannot be closed)
+and `tips` (`{text, alert}` for every key). The page only draws it.
 
 What is sent (UI-R1, UI-R7): `state_payload` gives the complete state text, or, while the folder and
 `project.rev` are the same as in the state the page holds, a patch `{"patch": node}` of only what
@@ -1373,11 +1373,12 @@ def build_export_dialog(
     if clean is not None and result is not None and result["kind"] == "done":
         if clean["freed"] is None:
             can = not running
-            clean_key = {"kind": "offer", "label": "清理中间帧", "enabled": can, "text": ""}
+            error = clean.get("error") or ""
+            clean_key = {"kind": "offer", "label": "清理中间帧", "enabled": can, "text": error}
             tips["clean"] = _tip_of(
                 "清理中间帧：删除导出用的中间帧，成片不受影响",
-                "可以清理" if can else "有步骤正在运行",
-                not can,
+                error or ("可以清理" if can else "有步骤正在运行"),
+                bool(error) or not can,
             )
         else:
             text = _clean_text(clean["freed"])

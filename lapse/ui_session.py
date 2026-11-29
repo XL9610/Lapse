@@ -323,6 +323,7 @@ class _LoadRefused(Exception):
 
 
 CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
+CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
 LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
 
@@ -707,6 +708,7 @@ class Session:
         self.export_run: dict[str, Any] | None = None  # step 7 running: phase, done, total
         self.export_result: dict[str, Any] | None = None  # how the last export ended
         self.export_cleaned: int | None = None  # bytes `clean_export_frames` freed
+        self.clean_error: str | None = None  # why the last clean stopped
         self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
@@ -971,6 +973,9 @@ class Session:
         self._launch(self._step_job(step))
         return True
 
+    def _export_running(self) -> bool:
+        return self._chain is not None or (self.running == 7 and self.export_run is not None)
+
     def _step_job(self, step: int) -> StepJob:
         project, project_dir = self.project, self.project_dir
         assert project is not None and project_dir is not None
@@ -996,8 +1001,11 @@ class Session:
 
     def cancel_step(self, step: int) -> bool:
         """Ask the running step ``step`` to stop; its finished part stays on disk."""
-        if self._task is None or self.running != step:
+        # a chain's step or its export is the one task whatever step the page named: its state may
+        # be older than the hand-over to the next task
+        if self._task is None or (self.running != step and not self._export_running()):
             return False
+        step = self.running
         self._cancel_asked = True
         self._task.cancel()
         if self._task.state is TaskState.INCOMPLETE:  # it never started, so no end is posted
@@ -1144,7 +1152,7 @@ class Session:
         self.frame = 0
         self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
         self.export_open = False
-        self.export_run = self.export_result = self.export_cleaned = None
+        self.export_run = self.export_result = self.export_cleaned = self.clean_error = None
         self.grade_changes = None
         self._counts, self._shown = {}, None
 
@@ -1664,7 +1672,7 @@ class Session:
         before step 7 included)."""
         if self.running == 7 or self._chain is not None:
             return
-        self.export_result = self.export_cleaned = None
+        self.export_result = self.export_cleaned = self.clean_error = None
         if self.export_open:
             self.export_open = False
             if self.on_change is not None:
@@ -1728,7 +1736,7 @@ class Session:
 
     def _export_changed(self) -> bool:
         """A setting is being changed: the last export's result no longer applies. Always True."""
-        self.export_result = self.export_cleaned = None
+        self.export_result = self.export_cleaned = self.clean_error = None
         return True
 
     def start_export(self) -> bool:
@@ -1756,7 +1764,7 @@ class Session:
             self.export_result = {"kind": "failed", "text": refused["text"]}
             return False
         self._export_output = output["path"]
-        self.export_result = self.export_cleaned = None
+        self.export_result = self.export_cleaned = self.clean_error = None
         rerun = export_check(project.workflow, project.export.apply_deflicker).rerun
         if rerun:
             self._chain = {"position": 1, "total": len(rerun)}
@@ -1784,7 +1792,10 @@ class Session:
             or not self._ensure_lock()
         ):
             return False
-        self.export_cleaned = clean_render(self.project_dir)
+        try:
+            self.export_cleaned = clean_render(self.project_dir)
+        except OSError:
+            self.clean_error = CLEAN_FAILED_REASON
         if self.on_change is not None:
             self.on_change()
         return True
@@ -1796,7 +1807,9 @@ class Session:
             return None
         if self.export_cleaned is not None:
             return {"freed": self.export_cleaned}
-        return {"freed": None} if self._render_frames() else None
+        if self._render_frames():
+            return {"freed": None, "error": self.clean_error}
+        return None
 
     def _launch_export(self) -> None:
         """Submit step 7 for the output path chosen at the start."""

@@ -751,3 +751,26 @@ def test_with_the_program_present_a_failure_is_the_usual_one(world):
     assert world.session.start_export()
     world.settle()
     assert_failed_in_chinese(world, "渲染中间帧失败，没有生成视频")
+
+
+def test_a_program_that_is_not_there_is_reported_through_the_real_guard_run(world, monkeypatch):
+    """No injected exception: `guard.run` starts the configured program, which is absent."""
+    cli = world.tmp / "lightcraft-cli"
+    assert not cli.exists()
+
+    def call(options, **kwargs):
+        return headless.run_headless(
+            options,
+            reader=world.stand.reader,
+            decoder=world.stand.decoder,
+            runner=guard.run,
+            out=lambda line: None,
+            **{key: value for key, value in kwargs.items() if key != "out"},
+        )
+
+    monkeypatch.setattr(ui_session, "run_headless", call)
+    assert world.session.start_export()
+    world.settle()
+    shown = world.dialog()
+    assert shown["result"] == {"kind": "failed"}
+    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
