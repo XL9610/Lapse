@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from lapse.core.project import Project, from_dict, to_dict
-from lapse.core.workflow import Change
+from lapse.core.workflow import Change, Status
 from lapse.project import PROJECT_FILE, read_project, save
 from lapse.sequence_cache import CacheDiff
 from lapse.ui_session import BROWSE_ONLY_REASON, reconcile_project
@@ -143,11 +143,80 @@ def test_reload_and_rerun_keep_the_choice(rig, tmp_path):
     assert session.suggested_range() == SUGGESTED  # read back from frames.csv
     assert step1(session)["execute"]["label"] == "改为保留全部"
     assert step1(session)["display"]["choice"] is None
-    session.project.workflow.reset_to_available(1)  # a step 1 run again
     session.close()
+    stored = read_project(folder / ".lapse")  # step 1 not finished on disk: the load runs it
+    stored.workflow.reset_to_available(1)
+    base.guard.init([folder])
+    save(folder / ".lapse", stored)
+    assert session.load_folder(folder)
+    assert session.running == 1
+    rig.settle()
+    assert read_project(folder / ".lapse").workflow.status(1) is Status.DONE
+    assert session.project.range_chosen and session.project.clip_range == SUGGESTED
+    assert read_project(folder / ".lapse").range_chosen is True
+
+
+def test_a_photo_removed_while_open_offers_no_choice(rig, tmp_path):
+    folder, session = loaded(rig, tmp_path)
+    (folder / f"F{COUNT - 1:03d}.ARW").unlink()
+    session._counts.clear()  # the folder listing is read again
+    before = file_hash(folder)
+    assert session.suggested_range() is None
+    step = step1(session)
+    assert step["execute"]["label"] == "已完成" and step["display"]["choice"] is None
+    assert not session.adopt_suggested_range() and not session.keep_all_frames()
+    assert file_hash(folder) == before and session.project.clip_range == (0, COUNT - 1)
+
+
+def test_a_range_that_does_not_fit_is_a_notice_not_an_error(rig, tmp_path, monkeypatch):
+    folder, session = loaded(rig, tmp_path)
+    monkeypatch.setattr(session, "suggested_range", lambda: (3, COUNT + 4))
+    before = file_hash(folder)
+    session.notice = None
+    assert session.adopt_suggested_range() is False
+    assert session.notice["title"] == "设置没有改"
+    assert file_hash(folder) == before and session.project.range_chosen is False
+
+
+def test_a_lock_held_by_another_process_refuses_both_keys(rig, tmp_path, monkeypatch):
+    folder, session = loaded(rig, tmp_path)
+    session._locked = False
+
+    def held(project_dir, opener):
+        raise base.lock.ProjectLocked(4242, "cli")
+
+    monkeypatch.setattr(base.lock, "acquire", held)
+    before = file_hash(folder)
+    for press in (session.adopt_suggested_range, session.keep_all_frames):
+        session.notice = None
+        assert press() is False
+        assert session.notice["title"] == "没有写入" and "4242" in session.notice["text"]
+    assert file_hash(folder) == before
+    assert session.project.range_chosen is False and session.project.clip_range == (0, COUNT - 1)
+
+
+def test_after_a_reconcile_replaced_the_range_the_key_stays_and_sets_only_the_flag(rig, tmp_path):
+    folder, session = loaded(rig, tmp_path)
+    session.close()
+    stored = read_project(folder / ".lapse")
+    stored.clip_range, stored.range_chosen = (2, 5), False
+    base.guard.init([folder])
+    save(folder / ".lapse", stored)
+    (folder / "F002.ARW").unlink()  # the in point's photo is gone: the suggestion replaces it
     assert session.load_folder(folder)
     rig.settle()
-    assert session.project.range_chosen and session.project.clip_range == SUGGESTED
+    suggested = session.suggested_range()
+    assert session.project.clip_range == suggested and suggested == (2, 8)
+    assert session.project.range_chosen is False
+    step = step1(session)
+    assert step["execute"]["label"] == "采用建议范围" and step["execute"]["style"] == "orange"
+    assert step["execute"]["tip"].splitlines()[1] == "采用建议范围 · 剪辑范围保持 0002–0008（7 帧）"
+    mark_done(session, 4, 5, 6)
+    before = session.project.clip_range
+    assert session.adopt_suggested_range()
+    assert session.project.clip_range == before and session.project.range_chosen is True
+    assert stale(session) == []
+    assert read_project(folder / ".lapse").range_chosen is True
 
 
 def test_all_frames_suggested_means_no_choice(tmp_path, monkeypatch):

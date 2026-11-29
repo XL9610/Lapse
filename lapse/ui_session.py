@@ -772,6 +772,12 @@ def _as_float(value: Any, valid: bool) -> Any:
     return float(value) if valid else value
 
 
+def _same_source(old: Any, new: Any) -> bool:
+    """Whether a cached suggestion was detected from ``new``: the same loaded sequence object, or
+    the same `frames.csv` (folder and stamp)."""
+    return old is new if isinstance(new, LoadedSequence) else old == new
+
+
 class Session:
     def __init__(
         self,
@@ -841,7 +847,7 @@ class Session:
         self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
-        self._suggestion: tuple[Any, tuple[int, int] | None] | None = None
+        self._suggestion: tuple[Any, int, tuple[int, int] | None] | None = None
         self._counts: dict[Path, tuple[int, int]] = {}
         self._shown: tuple[tuple, MonitorInput] | None = None
 
@@ -1564,15 +1570,13 @@ class Session:
         if project is None or project_dir is None or project.workflow.status(1) is not Status.DONE:
             return None
         loaded = self.loaded
-        if loaded is not None:
-            key = id(loaded)
-        else:
-            stamp = file_stamp(project_dir / CACHE_FILE)
-            key = (project_dir, stamp)
-        if self._suggestion is None or self._suggestion[0] != key:
+        key = loaded if loaded is not None else (project_dir, file_stamp(project_dir / CACHE_FILE))
+        if self._suggestion is None or not _same_source(self._suggestion[0], key):
             frames = list(loaded.frames) if loaded is not None else read_metas(project_dir)
-            self._suggestion = (key, detect_step1(frames)[2] if frames else None)
-        return self._suggestion[1]
+            self._suggestion = (key, len(frames), detect_step1(frames)[2] if frames else None)
+        _, detected, suggested = self._suggestion
+        # photos added or removed since: no choice until the folder is loaded again (SEQ-R12)
+        return suggested if detected == self._frame_count() else None
 
     def _range_choice(self, adopt: bool) -> bool:
         """SEQ-R11: settle the clip range on the suggestion (``adopt``) or on all frames; False
@@ -1589,14 +1593,17 @@ class Session:
             copied.range_chosen = True
             return True
 
-        return self._set(
-            "剪辑范围",
-            "采用建议范围或保留全部",
-            True,
-            apply,
-            Change.CLIP_RANGE,
-            lambda p: p.clip_range,
-        )
+        try:
+            return self._set(
+                "剪辑范围",
+                "采用建议范围或保留全部",
+                True,
+                apply,
+                Change.CLIP_RANGE,
+                lambda p: p.clip_range,
+            )
+        except ValueError as error:  # the range does not fit: nothing was changed
+            return self._settle(False, _notice("设置没有改", f"剪辑范围没有改：{error}"))
 
     def adopt_suggested_range(self) -> bool:
         """采用建议范围: the clip range becomes the suggested one and counts as chosen."""
