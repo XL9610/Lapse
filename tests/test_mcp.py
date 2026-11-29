@@ -166,10 +166,13 @@ def test_ac16_run_returns_at_once_progress_never_goes_back_mp4_equals_cli(
 
     async def scenario():
         async with Client(bench.params(hold=True), message_handler=handler) as client:
-            started = time.monotonic()
             accepted = await client.call_tool("run", bench.args(), meta={"progress_token": "t1"})
-            assert time.monotonic() - started < 1
             assert accepted.structured_content["accepted"] is True
+            assert bench.hold.exists()
+            now = (await call(client, "status", project=str(bench.project))).structured_content
+            assert now["running"] is True
+            assert not now["outcome"]
+            assert not bench.output.exists()
             samples = []
 
             async def sample():
