@@ -2162,6 +2162,32 @@ def test_old_form_recent_file_gives_an_empty_recent_state(tmp_path):
     assert Session(file).state(CONFIG)["recent"] == []
 
 
+def test_folder_rows_arrive_while_a_heavy_task_is_blocked(tmp_path, _photos_root):
+    _photo_folder(_photos_root, "shoot")
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler)
+    started, release = threading.Event(), threading.Event()
+
+    def hold(snapshot, context):
+        started.set()
+        release.wait(10)
+
+    try:
+        scheduler.submit_heavy(hold, None)
+        assert started.wait(10)
+        session.state(CONFIG)
+        deadline = time.monotonic() + 10
+        while not session.folders and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        assert not release.is_set()
+        assert [r["name"] for r in session.folders[str(_photos_root)]] == ["shoot"]
+    finally:
+        release.set()
+        scheduler.shutdown()
+
+
 def test_folder_rows_arrive_through_the_scheduler_only(tmp_path, _photos_root, monkeypatch):
     _photo_folder(_photos_root, "shoot")
     calls = []

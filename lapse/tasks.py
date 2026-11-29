@@ -168,7 +168,7 @@ class _Lane:
 
 
 class TaskScheduler:
-    """The global version plus the heavy and preview lanes (WF-R6)."""
+    """The global version plus the heavy, preview and listing lanes (WF-R6)."""
 
     def __init__(self, dispatcher: Dispatcher):
         self._dispatcher = dispatcher
@@ -176,6 +176,7 @@ class TaskScheduler:
         self._version = 0
         self._heavy = _Lane("lapse-heavy", latest_only=False, run=self._run)
         self._preview = _Lane("lapse-preview", latest_only=True, run=self._run)
+        self._listing = _Lane("lapse-listing", latest_only=False, run=self._run)
 
     @property
     def version(self) -> int:
@@ -206,10 +207,21 @@ class TaskScheduler:
     ) -> TaskHandle:
         return self._submit(self._preview, fn, inputs, on_commit, on_partial)
 
+    def submit_listing(
+        self,
+        fn: TaskFn,
+        inputs: Any,
+        on_commit: Callback | None = None,
+        on_partial: Callback | None = None,
+    ) -> TaskHandle:
+        """Folder listings: their own first-in, first-out worker, so they never wait for a step."""
+        return self._submit(self._listing, fn, inputs, on_commit, on_partial)
+
     def shutdown(self) -> None:
-        """Stop and join both workers. Waiting tasks never start and end 未完成."""
+        """Stop and join all workers. Waiting tasks never start and end 未完成."""
         self._heavy.stop()
         self._preview.stop()
+        self._listing.stop()
 
     def _submit(
         self,

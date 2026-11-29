@@ -1114,8 +1114,8 @@ class Session:
 
     def list_folders(self, path: str | Path) -> None:
         """Read the sub-folders of ``path`` for the folder screen (SEQ-R13) in the background (the
-        scheduler's heavy lane keeps every listing) and cache the rows; calling it again reads
-        again. Without a scheduler it runs at once."""
+        scheduler's own listing lane, so never behind a step) and cache the rows; calling it again
+        reads again. Without a scheduler it runs at once."""
         key = str(path)
         folder_id = self._folder_ids[key] = self._folder_ids.get(key, 0) + 1
 
@@ -1128,7 +1128,7 @@ class Session:
         if self.scheduler is None:
             commit(list_folders(path))
             return
-        self._folder_tasks[key] = self.scheduler.submit_heavy(
+        self._folder_tasks[key] = self.scheduler.submit_listing(
             lambda snapshot, context: list_folders(path), None, on_commit=commit
         )
 

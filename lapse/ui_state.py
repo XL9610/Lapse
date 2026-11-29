@@ -1231,7 +1231,7 @@ def build_state(
         "recent": [
             {
                 "path": item["path"],
-                "name": Path(item["path"]).name,
+                "name": Path(item["path"]).name or item["path"],
                 "count": item["count"],
                 "loaded": item["loaded"],
                 "found": item["found"],
@@ -1301,6 +1301,13 @@ def _is_dir(entry: os.DirEntry) -> bool:
         return False
 
 
+def _is_file(entry: os.DirEntry) -> bool:
+    try:
+        return entry.is_file()
+    except OSError:
+        return False
+
+
 def list_folders(folder: str | Path) -> list[dict[str, Any]]:
     """The folder screen's rows (SEQ-R13) for the direct sub-folders of `folder`, in natural order:
     `{"name", "path", "count", "lapse", "dim"}`. `count` is the number of first-level `.arw` files
@@ -1320,7 +1327,7 @@ def list_folders(folder: str | Path) -> list[dict[str, Any]]:
         count = lapse = None
         dim = False
         if inner is not None:
-            count = sum(1 for e in inner if e.name.lower().endswith(".arw") and e.is_file())
+            count = sum(1 for e in inner if e.name.lower().endswith(".arw") and _is_file(e))
             lapse = any(e.name == ".lapse" and _is_dir(e) for e in inner)
             dim = count == 0 and not any(_is_dir(e) and not _hidden(e) for e in inner)
         rows.append(

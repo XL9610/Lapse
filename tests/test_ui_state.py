@@ -1358,3 +1358,10 @@ def test_build_state_defaults_have_empty_folders_and_recent():
     state = build_state(None, LightCraftConfig(cli=None, app=None, missing=()))
     assert state["folders"] == {"root": "", "rows": {}}
     assert state["recent"] == []
+
+
+def test_recent_entry_at_a_drive_root_is_named_by_its_path():
+    root = str(Path(Path.cwd().anchor))
+    item = {"path": root, "count": None, "loaded": False, "found": True}
+    state = build_state(None, LightCraftConfig(cli=None, app=None, missing=()), recent=[item])
+    assert state["recent"][0]["name"] == root
