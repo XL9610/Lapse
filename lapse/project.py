@@ -172,9 +172,11 @@ def _recover_defaults(
     """Read the camera defaults of a first frame that is already in the project library.
 
     Through a throwaway library `<project>/lightcraft-base-tmp` that is removed again; the
-    project library is not named in any call. Raises `BaseRecoveryError` for a LightCraft
-    failure (the throwaway is removed first), `guard.RunCancelled` on a cancel, and
-    `LightCraftCommandError` when the throwaway cannot be removed (nothing is stored then).
+    project library is not named in any call. The throwaway is removed first on every failure.
+    Raises `LightCraftCommandError` unwrapped for a command that failed or answered not ok, or
+    when the throwaway cannot be removed (temporary, a retry helps; nothing is stored then),
+    `BaseRecoveryError` where recovery cannot work (the import does not give exactly one id, an
+    unknown structure, autoWrite not confirmed), and `guard.RunCancelled` on a cancel.
     """
     name = Path(first_frame).name
     throwaway = project_dir / THROWAWAY_LIBRARY
@@ -189,6 +191,9 @@ def _recover_defaults(
             runner, cli, throwaway, project_dir, "develop.get", json.dumps({"id": imported[0]})
         )
         _parse_develop(result, imported[0], name)
+    except LightCraftCommandError:
+        _discard_throwaway(throwaway, project_dir)
+        raise
     except LightCraftFormatError as error:
         _discard_throwaway(throwaway, project_dir)
         raise BaseRecoveryError(f"首帧 {name} 的相机默认参数没有读出来：{error}") from error

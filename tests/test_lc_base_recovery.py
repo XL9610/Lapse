@@ -27,7 +27,8 @@ GRADED = "graded"
 class StandIn:
     """A LightCraft CLI that keeps libraries (real folders with one file) and records every call.
 
-    `fail` maps (library kind, command) to an exit code, or to an exception to raise; the kind is
+    `fail` maps (library kind, command) to an exit code, "not-ok" (exit 0, `ok` false), or to an
+    exception to raise; the kind is
     "tmp" for the throwaway library and "project" for `lightcraft-library`, the command is the
     CLI command, `xmp-write` or `xmp-read`.
     """
@@ -67,6 +68,9 @@ class StandIn:
         failure = self.fail.get((kind, name))
         if isinstance(failure, BaseException):
             raise failure
+        if failure == "not-ok":
+            out = json.dumps({"ok": False, "error": "library is locked"}) + "\n"
+            return subprocess.CompletedProcess(args, 0, out.encode(), b"")
         if failure:
             return subprocess.CompletedProcess(args, failure, b"", b"")
         lib = self.state(library)
@@ -201,20 +205,45 @@ def test_import_with_no_duplicates_keeps_the_old_error(setup):
     assert not (project_dir / "lightcraft-base-tmp").exists()
 
 
-@pytest.mark.parametrize(
-    "command", ["xmp-write", "xmp-read", "library.import", "develop.reset", "develop.get"]
-)
-def test_failure_at_each_throwaway_command_leaves_nothing(setup, command):
+COMMANDS = ["xmp-write", "xmp-read", "library.import", "develop.reset", "develop.get"]
+
+
+@pytest.mark.parametrize("failure", [1, "not-ok"])
+@pytest.mark.parametrize("command", COMMANDS)
+def test_failure_at_each_throwaway_command_leaves_nothing(setup, command, failure):
+    """A command that failed is temporary: the error stays a `LightCraftCommandError` (retry)."""
     footage, project_dir = setup
-    stand_in = StandIn(fail={("tmp", command): 1})
+    stand_in = StandIn(fail={("tmp", command): failure})
     library = stand_in.seed_project_library(project_dir, "a.ARW")
     before = listing(footage)
-    with pytest.raises(BaseRecoveryError):
+    with pytest.raises(LightCraftCommandError) as raised:
         ensure_base(project_dir, footage / "a.ARW", runner=stand_in)
+    assert not isinstance(raised.value, BaseRecoveryError)
     assert not (project_dir / "lightcraft-base-tmp").exists()
     assert not (project_dir / "base.json").exists()
     assert stand_in.state(library)["photos"] == {"a.ARW": (1, GRADED)}
     assert listing(footage) == before
+
+
+def test_a_throwaway_import_that_gives_a_duplicate_cannot_be_recovered(setup):
+    footage, project_dir = setup
+
+    class Duplicate(StandIn):
+        def __call__(self, args, **kwargs):
+            done = super().__call__(args, **kwargs)
+            if self.kind(args[3]) == "tmp" and args[4] == "library.import":
+                body = json.loads(done.stdout)
+                body["result"]["duplicates"] = [{"existing": 9, "path": args[5], "reason": "path"}]
+                body["result"]["imported"] = []
+                return subprocess.CompletedProcess(args, 0, json.dumps(body).encode(), b"")
+            return done
+
+    stand_in = Duplicate()
+    stand_in.seed_project_library(project_dir, "a.ARW")
+    with pytest.raises(BaseRecoveryError):
+        ensure_base(project_dir, footage / "a.ARW", runner=stand_in)
+    assert not (project_dir / "lightcraft-base-tmp").exists()
+    assert not (project_dir / "base.json").exists()
 
 
 def test_cancel_in_recovery_stays_a_cancel_and_leaves_nothing(setup):
@@ -443,3 +472,23 @@ def test_the_retry_sentence_only_where_a_rerun_helps():
 def test_a_stepfailed_is_unwrapped_to_its_cause():
     wrapped = ui_session.StepFailed(3, "读回", BaseRecoveryError("x"))
     assert failure_notice(wrapped, 4, None)["title"] == "读不到相机默认参数"
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_a_throwaway_that_cannot_be_deleted_gives_the_retry_notice(setup, monkeypatch, step):
+    footage, project_dir = setup
+    stand_in = StandIn()
+    stand_in.seed_project_library(project_dir, "a.ARW")
+
+    def locked(target):
+        raise PermissionError("held open by LightCraft")
+
+    monkeypatch.setattr(guard, "delete", locked)
+    with pytest.raises(LightCraftCommandError) as raised:
+        ensure_base(project_dir, footage / "a.ARW", runner=stand_in)
+    error = raised.value
+    notice = failure_notice(error, step, ui_session.known_reason(error, None, False))
+    assert notice["title"] == "LightCraft 没有完成操作"
+    assert "关掉 LightCraft" in notice["text"] and "再运行一次" in notice["text"]
+    assert "删除" not in notice["text"] and "丢失" not in notice["text"]
+    assert not (project_dir / "base.json").exists()
