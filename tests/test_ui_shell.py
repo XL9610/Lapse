@@ -2877,3 +2877,260 @@ def test_the_window_start_path_pushes_the_state_without_a_manual_refresh(tmp_pat
     assert shown["title"] == "导出没有完成" and "不能写入" in shown["text"]
     assert "Errno" not in shown["text"] and shown["outside"] == []
     window.close()
+
+
+SELECTION = (
+    "(() => { const s = window.getSelection();"
+    " return {text: s.toString(), collapsed: s.isCollapsed}; })()"
+)
+
+
+def assert_no_selection(app, window, where: str) -> None:
+    got = js_json(app, window, SELECTION)
+    assert got == {"text": "", "collapsed": True}, where
+
+
+def select_attempts(app, window, selector: str) -> None:
+    """Real drag, double click, triple click on the element's text and then Ctrl+A."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    left, top, width, height = js_json(
+        app,
+        window,
+        f"(() => {{ const r = document.querySelector({json.dumps(selector)})"
+        ".getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()",
+    )
+    target = window.view.focusProxy() or window.view
+    y = round(top + height / 2)
+    a = QPoint(round(left + 2), y)
+    b = QPoint(round(left + max(width - 2, 3)), y)
+    pointer(app, window, "press", a.x(), a.y())
+    pointer(app, window, "move", b.x(), b.y())
+    pointer(app, window, "release", b.x(), b.y())
+    assert_no_selection(app, window, f"drag on {selector}")
+    mid = QPoint(round(left + width / 2), y)
+    for clicks in (2, 3):
+        for _ in range(clicks):
+            QTest.mouseClick(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mid)
+            wait(app, 0.03)
+        wait(app, 0.2)
+        assert_no_selection(app, window, f"{clicks} clicks on {selector}")
+    QTest.keyClick(target, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    wait(app, 0.2)
+    assert_no_selection(app, window, f"Ctrl+A after {selector}")
+
+
+def folder_tree(tmp_path):
+    root = tmp_path / "tree"
+    for name in ("alpha", "beta"):
+        (root / name).mkdir(parents=True)
+    return root
+
+
+def test_noselect_on_standby_logo_and_folder_screen(tmp_path):
+    from lapse.ui_state import list_folders
+
+    root = folder_tree(tmp_path)
+    state = build_state(
+        None,
+        CONFIGURED,
+        folder_root=str(root),
+        folder_rows={str(root): list_folders(root)},
+        **TOOLS,
+    )
+    app, window = open_window(state)
+    assert evaluate(app, window, "document.querySelectorAll('[data-folder]').length") >= 1
+    for selector in (".brand", "[data-screen]", "[data-folder]"):
+        select_attempts(app, window, selector)
+    window.close()
+
+
+def test_noselect_on_the_loaded_workbench(tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = real_window(tmp_path)
+    root = folder_tree(tmp_path)
+    window.session.root = root
+    window.session.list_folders(root)
+    wait(app, 1.0)
+    window.refresh()
+    wait(app, 0.5)
+    assert evaluate(app, window, "document.querySelectorAll('[data-folder]').length") >= 1
+    for selector in (
+        "[data-folder]",
+        ".lrow",
+        "[data-display]",
+        "[data-step] .name",
+        "[data-status]",
+    ):
+        select_attempts(app, window, selector)
+    click_on(app, window, ".lrow")
+    for modifier_key in (Qt.Key.Key_Right, Qt.Key.Key_Left):
+        QTest.keyClick(
+            window.view.focusProxy() or window.view,
+            modifier_key,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+        wait(app, 0.2)
+        assert_no_selection(app, window, "Shift+arrow")
+    x, y = center_of(app, window, "[data-status]")
+    QTest.mouseClick(
+        window.view.focusProxy() or window.view,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.ShiftModifier,
+        QPoint_of(x, y),
+    )
+    wait(app, 0.2)
+    assert_no_selection(app, window, "Shift+click")
+    window.close()
+
+
+def QPoint_of(x: float, y: float):
+    from PySide6.QtCore import QPoint
+
+    return QPoint(round(x), round(y))
+
+
+def test_noselect_in_the_export_dialog_with_a_tip_and_a_notice(tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = export_window(tmp_path, monkeypatch)
+    open_export(app, window)
+    for selector in ("[data-export-title]", "[data-condition-text]", "[data-path-text]"):
+        select_attempts(app, window, selector)
+    x, y = center_of(app, window, "[data-choose]")
+    pointer(app, window, "hover", x, y)
+    wait(app, 0.7)
+    assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 1
+    QTest.keyClick(
+        window.view.focusProxy() or window.view, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier
+    )
+    wait(app, 0.2)
+    assert_no_selection(app, window, "Ctrl+A with a tip shown")
+    window.session.close_export()
+    window.session.notice = {"title": "标题", "text": "一句话。"}
+    window.refresh()
+    wait(app, 0.4)
+    assert evaluate(app, window, "document.querySelectorAll('[data-notice-text]').length") == 1
+    select_attempts(app, window, "[data-notice-text]")
+    window.close()
+
+
+def test_noselect_blocks_image_drag_and_the_context_menu(tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMenu
+
+    app, window = real_window(tmp_path)
+    assert window.view.contextMenuPolicy() == Qt.ContextMenuPolicy.NoContextMenu
+    evaluate(
+        app,
+        window,
+        "window.__drag = 0; window.__menu = [];"
+        "document.addEventListener('dragstart', () => { window.__drag += 1; }, true);"
+        "document.addEventListener('contextmenu', (e) => { window.__menu.push(e.defaultPrevented);"
+        " }, false); true",
+    )
+    before = js_json(
+        app, window, "document.querySelector('[data-image]').getBoundingClientRect().left"
+    )
+    x, y = center_of(app, window, "[data-image]")
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "move", x + 40, y)
+    pointer(app, window, "release", x + 40, y)
+    assert js_json(app, window, "window.__drag") == 0
+    assert (
+        js_json(app, window, "document.querySelector('[data-image]').getBoundingClientRect().left")
+        == before
+    )
+    assert (
+        evaluate(
+            app, window, "getComputedStyle(document.querySelector('[data-image]')).webkitUserDrag"
+        )
+        == "none"
+    )
+    target = window.view.focusProxy() or window.view
+    for selector in (".brand", "[data-image]"):
+        x, y = center_of(app, window, selector)
+        QTest.mouseClick(
+            target, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, QPoint_of(x, y)
+        )
+        wait(app, 0.3)
+    assert js_json(app, window, "window.__menu") == [True, True]
+    assert not [m for m in QApplication.allWidgets() if isinstance(m, QMenu) and m.isVisible()]
+    window.close()
+
+
+def test_noselect_keeps_text_inputs_selectable(tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window = real_window(tmp_path)
+    evaluate(
+        app,
+        window,
+        "(() => { const a = document.createElement('input'); a.type = 'text';"
+        " a.value = 'hello world'; a.id = 'tin';"
+        " const b = document.createElement('textarea'); b.value = 'one two'; b.id = 'tta';"
+        " for (const e of [a, b]) {"
+        " e.style.cssText = 'position:fixed;left:20px;width:240px;z-index:99';"
+        " document.body.appendChild(e); } a.style.top = '300px'; b.style.top = '360px';"
+        " return 1; })()",
+    )
+    wait(app, 0.2)
+    target = window.view.focusProxy() or window.view
+    for ident in ("tin", "tta"):
+        x, y = center_of(app, window, f"#{ident}")
+        QTest.mouseClick(
+            target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint_of(x, y)
+        )
+        QTest.keyClick(target, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        wait(app, 0.2)
+        assert js_json(app, window, f"document.getElementById('{ident}').selectionEnd") > 0
+        assert js_json(
+            app,
+            window,
+            f"(() => {{ const e = document.getElementById('{ident}');"
+            " return e.selectionEnd - e.selectionStart; })()",
+        ) == len(("hello world", "one two")[ident == "tta"])
+    evaluate(
+        app,
+        window,
+        "document.getElementById('tin').remove(); document.getElementById('tta').remove(); 1",
+    )
+    window.close()
+
+
+def test_noselect_scope_drag_and_slider_still_work_with_the_real_mouse(tmp_path, monkeypatch):
+    app, window = open_window(scope_state(30), (1600, 1000))
+    info = scope_info(app, window)
+    calls: list = []
+    window.set_frame = lambda n: calls.append(n)
+    x, y = scope_x(info, 40)
+    pointer(app, window, "press", x, y)
+    x, y = scope_x(info, 90)
+    pointer(app, window, "move", x, y)
+    pointer(app, window, "release", x, y)
+    assert calls == [90] and scope_info(app, window)["current"] == "90"
+    assert_no_selection(app, window, "scope drag")
+    window.close()
+
+    app, window = export_window(tmp_path, monkeypatch)
+    open_export(app, window)
+    left, top, width, height = js_json(
+        app,
+        window,
+        "(() => { const r = document.querySelector('[role=dialog] input[type=range]')"
+        ".getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()",
+    )
+    before = window.session.project.export.crf
+    pointer(app, window, "press", left + width / 2, top + height / 2)
+    pointer(app, window, "move", left + width * 0.9, top + height / 2)
+    pointer(app, window, "release", left + width * 0.9, top + height / 2)
+    wait(app, 0.4)
+    assert window.session.project.export.crf != before
+    assert_no_selection(app, window, "slider drag")
+    window.close()

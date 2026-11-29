@@ -1357,5 +1357,23 @@
     },
   };
 
+  // the panel has no text selection, image drag or context menu; a text control keeps its own selection
+  const textControl = (target) => {
+    const node = target instanceof Element ? target : target && target.parentElement;
+    return node ? node.closest('textarea, [contenteditable]:not([contenteditable=false]), input[type=text], input[type=search], input[type=number], input[type=email], input[type=url], input[type=tel], input[type=password], input:not([type])') !== null : false;
+  };
+  document.addEventListener('selectstart', (e) => {
+    if (!textControl(e.target)) {
+      e.preventDefault();
+    }
+  });
+  document.addEventListener('dragstart', (e) => e.preventDefault());
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a' && !textControl(e.target)) {
+      e.preventDefault();
+    }
+  }, true);
+
   ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
 })();
