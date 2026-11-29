@@ -1330,7 +1330,7 @@ def real_window(tmp_path, count=60, clip=None, size=(1600, 1000), photo_size=(30
 
     footage = tmp_path / "footage"
     footage.mkdir()
-    project_dir = tmp_path / "proj"
+    project_dir = footage / ".lapse"
     guard.init([footage])
     created = create(project_dir, footage)
     if clip is not None:
