@@ -1870,3 +1870,140 @@ def test_every_kind_of_notice_has_a_title_and_a_sentence_without_banned_words(ma
         assert notice["title"] and notice["text"]
         assert not any(word in notice["title"] + notice["text"] for word in banned)
         assert build_state(None, CONFIG, notice=notice)["notice"] == notice
+
+
+# Adding and removing key frames on the cursor frame (KF-R2, UI-R6).
+def key_session(made, tmp_path, count=6, **kwargs):
+    write_cache(made[1], count=count)
+    for n in range(count):  # the cursor is clamped to the photos of the folder
+        (made[0] / f"F{n}.ARW").write_bytes(b"")
+    session = Session(tmp_path / "recent.json", **kwargs)
+    assert session.open_dir(made[1])
+    return session
+
+
+def test_add_key_lists_the_file_and_saves_it(made, tmp_path):
+    session = key_session(made, tmp_path)
+    assert session.set_frame(2)
+    assert session.add_key() is True
+    assert session.project.keyframes == {"F2.ARW": {}}
+    assert open_project(session.project_dir).project.keyframes == {"F2.ARW": {}}
+    state = session.state(CONFIG)["project"]
+    assert state["keyframe_frames"] == [2]
+    assert state["table"]["cells"]["key"][2] is not None
+    assert state["keys"] == {"add": False, "remove": True, "reason": "这一帧已经是关键帧"}
+
+
+def test_repeat_add_and_remove_of_a_non_key_change_nothing(made, tmp_path):
+    session = key_session(made, tmp_path)
+    assert session.remove_key() is False  # not a key: nothing, no notice
+    assert session.notice is None
+    assert session.add_key()
+    before = listing(session.project_dir)
+    workflow = copy.deepcopy(session.project.workflow)
+    assert session.add_key() is False
+    assert session.project.keyframes == {"F0.ARW": {}}
+    assert listing(session.project_dir) == before
+    assert session.project.workflow == workflow and session.notice is None
+    assert session.set_frame(3) and session.remove_key() is False
+    assert listing(session.project_dir) == before and session.project.keyframes == {"F0.ARW": {}}
+
+
+def test_remove_deletes_the_key(made, tmp_path):
+    session = key_session(made, tmp_path)
+    assert session.add_key() and session.set_frame(4) and session.add_key()
+    assert session.remove_key()
+    assert session.project.keyframes == {"F0.ARW": {}}
+    assert open_project(session.project_dir).project.keyframes == {"F0.ARW": {}}
+    assert session.state(CONFIG)["project"]["keyframe_frames"] == [0]
+
+
+def test_a_key_outside_the_clip_range_is_kept(made, tmp_path):
+    session = key_session(made, tmp_path)
+    session.project.clip_range = (2, 4)
+    assert session.set_frame(0) and session.add_key()
+    assert session.set_frame(3) and session.add_key()
+    assert session.state(CONFIG)["project"]["keyframe_frames"] == [0, 3]
+    assert set(open_project(session.project_dir).project.keyframes) == {"F0.ARW", "F3.ARW"}
+
+
+def test_a_real_key_change_makes_four_five_six_stale_and_a_no_op_does_not(made, tmp_path):
+    session = key_session(made, tmp_path)
+    done_project(session, (1, 2, 3, 4, 5, 6))
+    assert session.remove_key() is False
+    assert step_states(session)[:6] == ["已完成"] * 6
+    assert session.add_key()
+    state = session.state(CONFIG)
+    assert step_states(session)[:3] == ["已完成"] * 3
+    assert step_states(session)[3:6] == ["过期"] * 3
+    assert all(state["steps"][n]["detail"] == "关键帧有改动" for n in (3, 4, 5))
+    assert session.add_key() is False
+    assert step_states(session)[3:6] == ["过期"] * 3
+    assert session.remove_key()
+    assert step_states(session)[3:6] == ["已完成"] * 3
+
+
+def test_a_key_change_sends_a_new_revision(made, tmp_path):
+    session = key_session(made, tmp_path)
+    before = session.state(CONFIG)["project"]["rev"]
+    assert session.set_frame(1) and session.state(CONFIG)["project"]["rev"] == before
+    assert session.add_key()
+    assert session.state(CONFIG)["project"]["rev"] != before
+
+
+def test_keys_are_refused_without_a_folder_or_frames_or_while_running(made, tmp_path, rig):
+    empty = Session(tmp_path / "recent2.json")
+    assert empty.add_key() is False and empty.remove_key() is False
+    assert empty.state(CONFIG)["project"] is None
+    session = rig.session  # no cache/frames.csv: the frame order is not known
+    before = listing(session.project_dir)
+    assert session.add_key() is False and session.project.keyframes == {}
+    assert session.state(CONFIG)["project"]["keys"]["add"] is False
+    assert listing(session.project_dir) == before
+    write_cache(made[1], count=4)
+    session._reload_table()
+    assert session.state(CONFIG)["project"]["keys"]["add"] is True
+    session.running = 2
+    assert session.add_key() is False and session.project.keyframes == {}
+    keys = session.state(CONFIG)["project"]["keys"]
+    assert keys["add"] is keys["remove"] is False and "正在运行" in keys["reason"]
+    session.running = None
+
+
+def test_a_cursor_frame_outside_the_table_changes_nothing(made, tmp_path):
+    session = key_session(made, tmp_path)
+    session.frame = 99  # the cursor can only be set within the clamped range; force it
+    before = listing(session.project_dir)
+    assert session.add_key() is False and session.remove_key() is False
+    assert listing(session.project_dir) == before
+    assert session.state(CONFIG)["project"]["keys"]["add"] is False
+
+
+def test_a_locked_folder_refuses_the_key_with_the_notice(made, tmp_path):
+    _, project_dir = made
+    other = sleeper()
+    try:
+        (project_dir / lock.LOCK_FILE).write_text(
+            json.dumps({"pid": other.pid, "opener": "cli"}), encoding="utf-8"
+        )
+        session = key_session(made, tmp_path)
+        before = listing(project_dir)
+        assert session.add_key() is False
+        assert session.notice["title"] == "没有写入"
+        assert session.project.keyframes == {}
+        assert listing(project_dir) == before
+        session.close()
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_failed_save_keeps_the_keys_and_shows_a_notice(made, tmp_path, monkeypatch):
+    session = key_session(made, tmp_path)
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("lapse.ui_session.save", fail)
+    assert session.add_key() is False
+    assert session.project.keyframes == {} and "disk full" in session.notice["text"]

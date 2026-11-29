@@ -1156,6 +1156,11 @@ body {
   display: grid;
   place-items: center;
   z-index: 3;
+  transition: transform 120ms ease-out;
+}
+
+.scope .keymark:hover {
+  transform: scale(1.35);
 }
 
 .scope .keymark span {

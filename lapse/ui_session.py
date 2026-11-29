@@ -27,6 +27,13 @@ becomes the notice. `on_change` is called
 on the dispatcher's thread after the running step, its progress or its end changes. `work` is the
 task body (`run_job`), replaceable in tests.
 
+Key frames (KF-R2): `add_key` and `remove_key` act on the cursor frame's RAW file name (from the
+table) and follow the settings flow below (copy, `adopt_unrecorded`, `Change.KEYFRAMES` input, lock,
+`save`, then `_reload_table`); a repeat add or a remove of a non-key changes nothing and shows no
+notice. `key_state` is `project.keys`: whether each key can be pressed and the reason shown in its
+tip. A folder that is read-only or locked by another process is found when the lock is taken, and
+gives that notice.
+
 Settings (UI-R8, UI-R9): `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`,
 `set_deflicker_radius` and `set_deflicker_strength` return True when the value was accepted. The
 page is not trusted, so each checks type and range (bool and non-numbers refused; strengths 0 to
@@ -812,6 +819,67 @@ class Session:
         self._table = None
         return self._settle(True)
 
+    def key_state(self) -> dict[str, Any]:
+        """Whether the keys 加关键帧 and 移除 can be pressed on the cursor frame, and why not."""
+        name = self._cursor_file()
+        if self.project is None or self.project_dir is None:
+            return {"add": False, "remove": False, "reason": None}
+        if self.running is not None:
+            step = f"步骤 {self.running} {STEP_NAMES[self.running - 1]} 正在运行"
+            return {"add": False, "remove": False, "reason": step}
+        if self._base is None:
+            return {"add": False, "remove": False, "reason": "还没有帧数据，先运行步骤 1"}
+        if name is None:
+            return {"add": False, "remove": False, "reason": "当前帧不在这批照片里"}
+        is_key = name in self.project.keyframes
+        reason = "这一帧已经是关键帧" if is_key else "这一帧不是关键帧"
+        return {"add": not is_key, "remove": is_key, "reason": reason}
+
+    def _cursor_file(self) -> str | None:
+        """The RAW file name of the frame under the cursor; None when it is not in the table."""
+        base = self._base
+        if base is None:
+            return None
+        at = bisect_left(base.frames, self.frame)
+        if at >= len(base.frames) or base.frames[at] != self.frame:
+            return None
+        return base.files[at]
+
+    def add_key(self) -> bool:
+        """Make the cursor frame a key frame (KF-R2); False when nothing changed."""
+        return self._change_key(True)
+
+    def remove_key(self) -> bool:
+        """Remove the cursor frame from the key frames (KF-R2); False when nothing changed."""
+        return self._change_key(False)
+
+    def _change_key(self, add: bool) -> bool:
+        if self.key_state()["add" if add else "remove"] is False:
+            return False
+        name = self._cursor_file()
+        assert self.project is not None and self.project_dir is not None and name is not None
+        copied = copy.deepcopy(self.project)
+        before = copied.keyframes
+        copied.workflow.adopt_unrecorded(Change.KEYFRAMES, before)
+        if add:
+            copied.keyframes = {**before, name: {}}
+        else:
+            copied.keyframes = {k: v for k, v in before.items() if k != name}
+        copied.workflow.set_input(Change.KEYFRAMES, copied.keyframes)
+        refused = self._lock_notice()
+        if refused is not None:
+            return self._settle(False, refused)
+        try:
+            save(self.project_dir, copied)
+        except OSError as error:
+            return self._settle(
+                False,
+                _notice("关键帧没有保存", f"无法保存关键帧：{error}。请检查项目文件夹能否写入"),
+            )
+        self.project = copied
+        self._reload_table()
+        return self._settle(True)
+
     def _set_level(self, setting: str, allowed: str, valid: bool, field: str, value) -> bool:
         def apply(project: Project) -> bool:
             if getattr(project.level, field) == value:
@@ -1040,6 +1108,7 @@ class Session:
             frame_numbers=self.frame_numbers,
             frame=self.frame,
             keyframe_frames=self._keyframe_frames(),
+            keys=self.key_state(),
             table=table,
             scope=self._scope_state(table),
             lightcraft_version=EXPECTED_VERSION if lightcraft.configured else None,
