@@ -6,6 +6,10 @@ mark is cleared when S or the marked step is completed again. Step 7 records the
 steps 4, 5 and 6 (6 only when it was done) it exported from (`Workflow.exported`); it is stale
 when one of them is stale, no longer done, or was completed again (`export_cause`). Without a
 record (never exported, or an older project) the second rule does not apply.
+A fallback film (EXP-R8, `complete(7, engine="fallback")`) records only step 1's run token and the
+clip range, level and region as its basis, and `film_engine` names its engine. It is also stale
+when `film_engine` differs from `chosen_engine()` (the engine in the export settings), and
+`upstream_causes(7)` counts only step 1 for it, so steps 4 to 6 never make it stale.
 """
 
 import copy

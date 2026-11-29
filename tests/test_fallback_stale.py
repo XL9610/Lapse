@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 import lapse.__main__ as entry
-from lapse import headless
 from lapse.core.export_settings import update_export_settings
 from lapse.core.project import SCHEMA_VERSION, Project, from_dict, to_dict
 from lapse.core.workflow import Change, Workflow
@@ -189,4 +188,19 @@ def test_level_with_from_7_is_allowed_for_the_fallback_only(bench, capsys):  # n
     code = entry.main([*base, "--from", "7", "--level", "20", "--engine", "lightcraft"])
     assert code == 2 and "属于步骤 4" in capsys.readouterr().err
     assert load_project(tmp).level.strength == 50
-    assert headless.STEP_NAMES
+
+
+def test_cli_status_after_a_level_change_makes_the_fallback_film_stale(bench, capsys):  # noqa: F811
+    _, tmp = bench
+    code, _, captured = cli(bench, capsys)
+    assert code == 0, captured.err
+    assert status_of(tmp, capsys)[7] == "已完成"
+    opened = open_project(tmp / "proj")
+    old = opened.project.workflow.inputs[Change.LEVEL]
+    opened.project.workflow.set_input(Change.LEVEL, {"changed": 1})
+    save(tmp / "proj", opened.project)
+    assert status_of(tmp, capsys)[7] == "已过期"
+    opened = open_project(tmp / "proj")
+    opened.project.workflow.set_input(Change.LEVEL, old)
+    save(tmp / "proj", opened.project)
+    assert status_of(tmp, capsys)[7] == "已完成"
