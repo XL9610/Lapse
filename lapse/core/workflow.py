@@ -52,6 +52,12 @@ STALE_TABLE: dict[Change, frozenset[int]] = {
 }
 
 
+FALLBACK_FILM_INPUTS = (Change.CLIP_RANGE, Change.LEVEL, Change.REGION)
+ENGINE_INDEX = (
+    4  # the engine in the EXPORT_SETTINGS tuple (size, fps, crf, apply_deflicker, engine, output)
+)
+
+
 def dependencies(step: int) -> tuple[Change, ...]:
     """The inputs a step's result is built from, in enum order."""
     return tuple(c for c in Change if step in STALE_TABLE[c])
@@ -84,6 +90,7 @@ class Workflow:
     steps: dict[int, StepRecord] = field(default_factory=lambda: {s: StepRecord() for s in STEPS})
     runs: dict[int, int] = field(default_factory=dict)  # per-step count of completions
     exported: dict[int, int] = field(default_factory=dict)  # step -> run token at the export
+    film_engine: str = "lightcraft"  # the engine that made the step 7 film
 
     def set_input(self, change: Change, value: Any) -> None:
         self.inputs[change] = _normalise(change, copy.deepcopy(value))
@@ -103,13 +110,26 @@ class Workflow:
             if record.status is Status.DONE and record.basis.get(change, 0) is None:
                 record.basis[change] = copy.deepcopy(value)
 
-    def complete(self, step: int) -> None:
-        basis = {c: copy.deepcopy(self.inputs[c]) for c in dependencies(step)}
+    def chosen_engine(self) -> str:
+        """The engine now set in the EXPORT_SETTINGS input; unset means lightcraft."""
+        settings = self.inputs[Change.EXPORT_SETTINGS]
+        if isinstance(settings, (tuple, list)) and len(settings) > ENGINE_INDEX:
+            return settings[ENGINE_INDEX]
+        return "lightcraft"
+
+    def complete(self, step: int, engine: str = "lightcraft") -> None:
+        fallback_film = step == 7 and engine == "fallback"
+        changes = FALLBACK_FILM_INPUTS if fallback_film else dependencies(step)
+        basis = {c: copy.deepcopy(self.inputs[c]) for c in changes}
         self.steps[step] = StepRecord(Status.DONE, basis)
         self.runs[step] = self.runs.get(step, 0) + 1
         for record in self.steps.values():
             record.upstream = tuple(s for s in record.upstream if s != step)
-        if step == 7:
+        if fallback_film:
+            self.exported = {1: self.runs.get(1, 0)}
+            self.film_engine = "fallback"
+        elif step == 7:
+            self.film_engine = "lightcraft"
             self.exported = {
                 s: self.runs.get(s, 0)
                 for s in (4, 5, 6)
@@ -135,17 +155,28 @@ class Workflow:
         record = self.steps[step]
         if record.status is not Status.DONE:
             return []
-        return [
+        causes = [
             c
             for c in Change
             if c in record.basis
             and not same_value(_normalise(c, record.basis[c]), _normalise(c, self.inputs[c]))
         ]
+        if (
+            step == 7
+            and self.film_engine != self.chosen_engine()
+            and Change.EXPORT_SETTINGS not in causes
+        ):
+            causes.append(Change.EXPORT_SETTINGS)
+        return causes
 
     def upstream_causes(self, step: int) -> list[int]:
         """Earlier steps whose cancelled re-run made a finished `step` stale."""
         record = self.steps[step]
-        return sorted(record.upstream) if record.status is Status.DONE else []
+        if record.status is not Status.DONE:
+            return []
+        if step == 7 and self.film_engine == "fallback":
+            return [s for s in sorted(record.upstream) if s in self.exported]
+        return sorted(record.upstream)
 
     def export_cause(self) -> tuple[int, str] | None:
         """Why the export of step 7 is out of date: the earliest of steps 4 to 6 it was built

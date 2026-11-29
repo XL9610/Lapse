@@ -149,7 +149,8 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
             },
             "runs": {str(step): count for step, count in workflow.runs.items()},
             "exported": {str(step): token for step, token in workflow.exported.items()},
-        },
+        }
+        | ({"film_engine": workflow.film_engine} if workflow.film_engine != "lightcraft" else {}),
     }
     if not with_footage:
         del data["footage"]
@@ -197,5 +198,6 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
             },
             runs={int(step): n for step, n in workflow.get("runs", {}).items()},
             exported={int(step): n for step, n in workflow.get("exported", {}).items()},
+            film_engine=workflow.get("film_engine", "lightcraft"),
         ),
     )
