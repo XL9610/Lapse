@@ -153,20 +153,26 @@ def test_nothing_is_written_before_the_first_write(rig, tmp_path, monkeypatch):
     assert (folder / ".lapse" / PROJECT_FILE).is_file()
 
 
-def test_state_works_before_anything_is_on_disk(tmp_path):
-    gate = threading.Event()
-    stub = Stub(on_call=lambda n: gate.wait(10))
-    rig = Rig(tmp_path, decoder=stub)
+def test_state_works_before_anything_is_on_disk(rig, tmp_path, monkeypatch):
+    folder = make_folder(tmp_path, "a", 3)
+    hold, reached = threading.Event(), threading.Event()
+    real = lock.acquire
+
+    def gated(project_dir, opener):
+        reached.set()
+        assert hold.wait(10)
+        real(project_dir, opener)
+
+    monkeypatch.setattr(lock, "acquire", gated)
     try:
-        folder = make_folder(tmp_path, "a", 3)
         assert rig.session.load_folder(folder)
+        assert reached.wait(10)  # the task waits before its first write
         state = rig.session.state(CONFIG)
         assert state["project"] is not None
         assert not (folder / ".lapse").exists()
     finally:
-        gate.set()
-        rig.session.close()
-        rig.scheduler.shutdown()
+        hold.set()
+    rig.settle()
 
 
 def test_project_saved_meanwhile_is_kept(rig, tmp_path, monkeypatch):
