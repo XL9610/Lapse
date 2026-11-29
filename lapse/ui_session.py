@@ -510,8 +510,12 @@ def run_job(job: StepJob, context: TaskContext) -> None:
     check_options(options)
     check_ready(options)
 
-    def progress(headless_step: int, done: int, total: int | None) -> None:
-        if total:
+    def progress(
+        headless_step: int, done: int, total: int | None, remaining: float | None = None
+    ) -> None:
+        if headless_step == 1 and total:
+            context.publish(("metering", done, total, remaining))
+        elif total:
             context.publish(min(100, done * 100 // total))
 
     result = run_headless(
@@ -826,7 +830,8 @@ class Session:
         self.on_change: Callable[[], None] | None = None
         self.running: int | None = None
         self.percent: int | None = None
-        self.cancelled: dict[int, int | None] = {}
+        self.metering: tuple[int, int, float | None] | None = None  # step 1: done, total, seconds
+        self.cancelled: dict[int, int | tuple[int, int] | None] = {}
         self._cancel_asked = False
         self._task: TaskHandle | None = None
         self._run_id = 0
@@ -992,7 +997,7 @@ class Session:
             self._refresh_scores()
             return True
         self._reload_table()
-        self.running, self.percent = 1, None
+        self.running, self.percent, self.metering = 1, None, None
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
@@ -1055,7 +1060,7 @@ class Session:
                         context.publish(("notice", notice))
 
         def on_progress(progress) -> None:
-            context.publish(min(100, progress.done * 100 // progress.total))
+            context.publish(("metering", progress.done, progress.total, progress.remaining_s))
 
         def meter(store: bool) -> Step1Result:
             return run_step1(
@@ -1257,6 +1262,7 @@ class Session:
         """Submit ``job`` as the one heavy task; its step is `running` from here on."""
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
+        self.metering = None
         if job.step == 4:
             self.grade_changes = None
         self.cancelled.pop(job.step, None)
@@ -1325,6 +1331,13 @@ class Session:
             if self.running == 1 and self._progress_seen != run_id:  # `.lapse` exists by now
                 self._progress_seen = run_id
                 self.refresh_folders()
+        elif partial[0] == "metering":
+            _, done, total, remaining = partial
+            self.metering = (done, total, remaining)
+            self.percent = min(100, done * 100 // total)
+            if self.running == 1 and self._progress_seen != run_id:  # `.lapse` exists by now
+                self._progress_seen = run_id
+                self.refresh_folders()
         elif partial[0] == "grades":
             self.grade_changes = partial[1]
         elif partial[0] == "info":
@@ -1366,7 +1379,10 @@ class Session:
         if self.notice is not None and self.notice == self._refusal:
             self.notice = None
         if self._cancel_asked:
-            self.cancelled[self.running] = self.percent
+            if self.running == 1:
+                self.cancelled[1] = None if self.metering is None else self.metering[:2]
+            else:
+                self.cancelled[self.running] = self.percent
         step = self.running
         if step == 1:
             self.refresh_folders()
@@ -1382,7 +1398,7 @@ class Session:
                 self.on_change()
             return
         self._chain = None
-        self.running = self._task = self.percent = None
+        self.running = self._task = self.percent = self.metering = None
         self._reload_table()
         self._refresh_scores()
         if self.on_change is not None:
@@ -1430,7 +1446,7 @@ class Session:
         if self._score_task is not None:
             self._score_task.cancel()
             self._score_task = None
-        self.running = self._task = self.percent = None
+        self.running = self._task = self.percent = self.metering = None
         self.cancelled = {}
         self._run_id += 1
         self._score_id += 1
@@ -2048,6 +2064,7 @@ class Session:
             notice=self.notice,
             progress=progress,
             cancelled=self.cancelled,
+            metering=self.metering,
             previews=previews,
             scores=self.scores,
             frame_numbers=self.frame_numbers,

@@ -377,7 +377,9 @@
     const below = !following && row >= 0 && row * ROW_HEIGHT >= view.top + view.height;
     const label = String(frame).padStart(4, '0');
     const meta =
-      rows === 0
+      project.meter_label !== ''
+        ? project.meter_label
+        : rows === 0
         ? ''
         : table.cells.key.filter((k) => k === '◆').length + ' 个关键帧';
     const aside = !following && rows > 0

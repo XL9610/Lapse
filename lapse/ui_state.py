@@ -511,10 +511,31 @@ def _percent_text(cancelled: Any) -> str:
     return f"{cancelled}%"
 
 
+def time_text(remaining: float | None) -> str:
+    """The remaining time of the step display's figure: 正在估算 until it is known."""
+    if remaining is None:
+        return "正在估算"
+    if int(remaining + 0.5) < 60:
+        return f"约 {max(int(remaining + 0.5), 1)} 秒"
+    minutes = int(remaining / 60 + 0.5)
+    if remaining < 3600 and minutes < 60:
+        return f"约 {minutes} 分钟"
+    hours, minutes = divmod(minutes, 60)
+    return f"约 {hours} 小时" + (f" {minutes} 分钟" if minutes else "")
+
+
 def _small(
-    step: int, state: str, percent: int | None, cancelled: Any, suggested: bool, no_project: bool
+    step: int,
+    state: str,
+    percent: int | None,
+    cancelled: Any,
+    suggested: bool,
+    no_project: bool,
+    metering: tuple[int, int, float | None] | None = None,
 ) -> tuple[str, bool]:
     """The small line of a process key (UI-R2) and whether it is amber."""
+    if state == "运行中" and step == 1 and metering is not None:
+        return f"{metering[0]} / {metering[1]}", False
     if state == "运行中":
         return ("运行中" if percent is None else f"运行中 {percent}%"), False
     if state == "未完成":
@@ -629,6 +650,7 @@ def _display(
     scan: str,
     parameters: list[dict[str, Any]],
     readback: str = "",
+    metering: tuple[int, int, float | None] | None = None,
     *,
     no_project: bool,
 ) -> dict[str, Any]:
@@ -637,6 +659,13 @@ def _display(
     tone = "plain"
     if no_project and step == 1:
         title, text, tone = "没有载入序列", "在文件夹屏里点一个带数字的文件夹", "muted"
+    elif state == "运行中" and step == 1 and metering is not None:
+        done, total, remaining = metering
+        text = "测光和生成浏览图"
+        bar = {
+            "percent": done * 100 // total if total else 0,
+            "text": f"{done} / {total} · {time_text(remaining)}",
+        }
     elif state == "运行中":
         text = "运行中"
         bar = {"percent": percent, "text": "" if percent is None else f"{percent}%"}
@@ -644,6 +673,8 @@ def _display(
         text, tone = f"需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}", "muted"
     elif state == "未配置":
         text, tone = "未配置 · 需要在 .env.local 里设置 " + detail, "amber"
+    elif state == "未完成" and step == 1 and isinstance(cancelled, tuple):
+        text, tone = f"已完成 {cancelled[0]} / {cancelled[1]} 帧，再次运行会从这里继续", "amber"
     elif state == "未完成":
         text = ("未完成 " + _percent_text(cancelled)).strip() + " · " + detail
         tone = "amber"
@@ -674,6 +705,7 @@ def _execute(
     ever_done: bool,
     advice: dict[str, Any] | None,
     blocker: int | None,
+    metering: tuple[int, int, float | None] | None = None,
     *,
     no_project: bool,
 ) -> dict[str, Any]:
@@ -708,7 +740,14 @@ def _execute(
         sub = detail if advice is None else advice["text"].removeprefix("建议 · ")
         style, action = "orange", "run"
     enabled = action is not None
-    tip = "执行键：做选中步骤现在能做的那一个动作\n" + (f"{label} · {sub}" if sub else label)
+    if state == "运行中" and step == 1:
+        kept = (
+            "已测的会保留" if not metering or not metering[0] else f"已测的 {metering[0]} 帧会保留"
+        )
+        sub_tip = f"{kept}，再次运行从这里继续"
+        tip = f"执行键：做选中步骤现在能做的那一个动作\n{label} · {sub_tip}"
+    else:
+        tip = "执行键：做选中步骤现在能做的那一个动作\n" + (f"{label} · {sub}" if sub else label)
     return {
         "label": label,
         "sub": sub,
@@ -785,10 +824,14 @@ def _range_keys(
         }
 
 
-def _status_line(steps: Sequence[Mapping[str, Any]]) -> str:
+def _status_line(
+    steps: Sequence[Mapping[str, Any]], metering: tuple[int, int, float | None] | None = None
+) -> str:
     for entry in steps:
         if entry["state"] == "运行中":
             text = RUNNING_TEXT.get(entry["step"], "正在" + entry["name"])
+            if entry["step"] == 1 and metering is not None:
+                return f"{text} · {metering[0]} / {metering[1]}"
             return text if entry["progress"] is None else f"{text} · {entry['progress']}%"
     stale = sum(1 for entry in steps if entry["state"] == "过期")
     return "就绪" if stale == 0 else f"就绪 · {stale} 个步骤需要重跑"
@@ -802,6 +845,13 @@ def caption(frame_count: int | None, clip_range: tuple[int, int] | None) -> str:
         return f"{frame_count} 帧"
     first, last = clip_range
     return f"{last - first + 1} 帧 · 剪辑 {first:04d}–{last:04d}"
+
+
+def _caption_now(frame_count: int | None, clip_range: tuple[int, int] | None, reading: bool) -> str:
+    """The path screen's right text: 正在读取 while step 1 runs (with the photo count if known)."""
+    if not reading:
+        return caption(frame_count, clip_range)
+    return "正在读取" if not frame_count else f"{frame_count} 张 · 正在读取"
 
 
 @dataclass(frozen=True)
@@ -1510,6 +1560,7 @@ def build_state(
     notice: Mapping[str, str] | None = None,
     progress: Mapping[int, int] | None = None,
     cancelled: Mapping[int, int | tuple[int, int] | None] | None = None,
+    metering: tuple[int, int, float | None] | None = None,
     previews: int | None = None,
     scores: Sequence[float] | None = None,
     frame_numbers: Sequence[int] | None = None,
@@ -1541,7 +1592,10 @@ def build_state(
     `notice` is the UI-R11 notice, `{"title", "text"}` (a short title and one sentence), or None.
     `progress` is the percent (0 to 100) of each running step; a running step without an entry has
     `progress` None. `cancelled` holds the steps whose task was cancelled, with the percent at that
-    moment (step 1 may give `(done, total)`, None when unknown);
+    moment (step 1 gives `(done, total)`, None when unknown);
+    `metering` is step 1's `(done, total, remaining seconds | None)` while it runs (None before the
+    first report: `0 / frame_count`, or no numbers when the photo count is unknown). It builds the
+    small line, the step display, the status line, the caption and `project.meter_label`;
     a step that a finished later step records as its cancelled upstream counts as cancelled too.
     `previews` is the number of preview files on disk.
     `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
@@ -1576,6 +1630,10 @@ def build_state(
     export_settings = ExportSettings() if project is None else project.export
     cancelled = {} if cancelled is None else cancelled
     no_project = project is None
+    if 1 not in running or no_project:
+        metering = None
+    elif metering is None and frame_count:  # nothing reported yet: the photos the folder lists
+        metering = (0, frame_count, None)
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
         state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
@@ -1604,7 +1662,9 @@ def build_state(
         blocked = 1 if refused else _blocker(workflow, step, 1 in running)
         # with a project open an 未配置 step shows what to configure rather than 还不能做
         blocker = None if state == "未配置" and not no_project else blocked
-        small, small_amber = _small(step, state, percent, stopped, advice is not None, no_project)
+        small, small_amber = _small(
+            step, state, percent, stopped, advice is not None, no_project, metering
+        )
         scan = _scan_text(step, project, frame_count, previews, scores)
         steps.append(
             {
@@ -1634,6 +1694,7 @@ def build_state(
                     scan,
                     _parameters(step, level, deflicker),
                     _readback(step, state, grade_changes, short=True),
+                    metering,
                     no_project=no_project,
                 ),
                 "execute": _execute(
@@ -1643,6 +1704,7 @@ def build_state(
                     _ever_done(workflow, step),
                     advice,
                     blocker,
+                    metering,
                     no_project=no_project,
                 ),
                 "tip": _tip(
@@ -1699,7 +1761,8 @@ def build_state(
             ),
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
-            "caption": caption(frame_count, project.clip_range),
+            "caption": _caption_now(frame_count, project.clip_range, 1 in running),
+            "meter_label": "" if metering is None else f"已测光 {metering[0]} / {metering[1]}",
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
             "browse_only": browse_only,
@@ -1778,7 +1841,7 @@ def build_state(
                 ),
             },
         },
-        "status_line": BROWSE_ONLY_LINE if browse_only else _status_line(steps),
+        "status_line": BROWSE_ONLY_LINE if browse_only else _status_line(steps, metering),
     }
 
 
