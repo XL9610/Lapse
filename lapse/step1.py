@@ -1,7 +1,7 @@
 """Step 1 in three phases (SEQ-R5): info of all frames, metering with progress, gap detection.
 
 Qt-free. The callbacks are plain functions; a task binds them to ``ctx.publish`` and
-``ctx.cancelled``. Writes only what `meter_frames` writes.
+``ctx.cancelled``. Writes only what `meter_frames` writes, nothing with ``store`` false.
 """
 
 from collections.abc import Callable
@@ -52,6 +52,7 @@ def run_step1(
     on_progress: Callable[[MeterProgress], None] | None = None,
     on_stage: Callable[[str], None] | None = None,
     remeter: bool = False,
+    store: bool = True,
 ) -> Step1Result:
     def stage(name: str) -> None:
         if on_stage:
@@ -70,6 +71,7 @@ def run_step1(
         cancelled,
         on_progress=on_progress,
         remeter=remeter,
+        store=store,
     )
     if cancelled():
         return Step1Result(loaded, metered, cancelled=True)

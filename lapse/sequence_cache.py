@@ -325,6 +325,7 @@ def meter_frames(
     progress: Callable[[int, float], None] | None = None,
     on_progress: Callable[[MeterProgress], None] | None = None,
     remeter: bool = False,
+    store: bool = True,
 ) -> MeterResult:
     """Meter and browse-render ``frames``; return ``lum`` by frame index and the skipped indices.
 
@@ -335,6 +336,9 @@ def meter_frames(
     complete; without it such frames are not decoded and no grid is written. ``on_progress`` gets
     one `MeterProgress` per frame, serialised: cached frames first (``done`` counts up from 1),
     then decoded ones; the estimate comes from the frames decoded in this run (SEQ-R5).
+    With ``store`` false nothing is written or deleted (no folder, cache file, grid or browse JPEG);
+    an existing cache is still read to skip decoding. An `OSError` of a write carries ``metered``,
+    the result when the decoding was done (the writes at the end failed), else None.
     """
     project_dir = Path(project_dir)
     cache = load_cache(project_dir)
@@ -402,7 +406,7 @@ def meter_frames(
             browse_path(project_dir, frames[i]),
             locked_wb,
             decoder,
-            write_image=i not in regrid,
+            write_image=store and i not in regrid,
         )
         if progress:
             progress(i, lum)
@@ -410,44 +414,54 @@ def meter_frames(
         return lum, grid
 
     decoded: dict[int, np.ndarray | None] = {}
-    if todo:
-        _make_cache_dir(project_dir)
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        for i, done in zip(todo, pool.map(work, todo), strict=True):
-            if done is None:
-                if i in regrid:  # cancelled before its grid row was made: keep the cached row
-                    gridless = True
+    try:
+        if todo and store:
+            _make_cache_dir(project_dir)
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            for i, done in zip(todo, pool.map(work, todo), strict=True):
+                if done is None:
+                    if i in regrid:  # cancelled before its grid row was made: keep the cached row
+                        gridless = True
+                    else:
+                        result.not_processed.append(i)
                 else:
-                    result.not_processed.append(i)
-            else:
-                result.lum[i], decoded[i] = done
-    order = sorted(result.lum)
-    have = {
-        i: g for i in order if (g := carried[i] if i in carried else decoded.get(i)) is not None
-    }
-    shape = next((g.shape[1:] for g in have.values()), (GRID_SHORT, GRID_LONG))
-    have = {i: g for i, g in have.items() if g.shape[1:] == shape}
-    # a frame that failed to decode has a zero row (no valid pixel); one never decoded has none
-    complete = not gridless and all(i in carried or i in decoded for i in order)
-    unchanged = (
-        complete
-        and not decoded
-        and old_grid is not None
-        and [frames[i].path.name for i in order] == old_names
-    )
-    target = project_dir / GRID_FILE
-    if not unchanged and target.exists():
-        delete(target)  # never leave rows that no longer match frames.csv
-    _make_cache_dir(project_dir)
-    _write_cache(project_dir, frames, result.lum, stamps)
-    if complete:
-        if not unchanged:
-            zero = np.zeros((2, *shape), np.float32)
-            rows = [have.get(i, zero) for i in order]
-            _write_grid(
-                project_dir, np.stack(rows) if rows else np.zeros((0, 2, *shape), np.float32)
-            )
-        _write_part(project_dir, {})
-    else:  # no full grid: keep what was decoded, by file name, for the next remeter
-        _write_part(project_dir, {frames[i].path.name: g for i, g in have.items()})
+                    result.lum[i], decoded[i] = done
+    except OSError as error:
+        error.metered = None
+        raise
+    if not store:
+        return result
+    try:
+        order = sorted(result.lum)
+        have = {
+            i: g for i in order if (g := carried[i] if i in carried else decoded.get(i)) is not None
+        }
+        shape = next((g.shape[1:] for g in have.values()), (GRID_SHORT, GRID_LONG))
+        have = {i: g for i, g in have.items() if g.shape[1:] == shape}
+        # a frame that failed to decode has a zero row (no valid pixel); one never decoded has none
+        complete = not gridless and all(i in carried or i in decoded for i in order)
+        unchanged = (
+            complete
+            and not decoded
+            and old_grid is not None
+            and [frames[i].path.name for i in order] == old_names
+        )
+        target = project_dir / GRID_FILE
+        if not unchanged and target.exists():
+            delete(target)  # never leave rows that no longer match frames.csv
+        _make_cache_dir(project_dir)
+        _write_cache(project_dir, frames, result.lum, stamps)
+        if complete:
+            if not unchanged:
+                zero = np.zeros((2, *shape), np.float32)
+                rows = [have.get(i, zero) for i in order]
+                _write_grid(
+                    project_dir, np.stack(rows) if rows else np.zeros((0, 2, *shape), np.float32)
+                )
+            _write_part(project_dir, {})
+        else:  # no full grid: keep what was decoded, by file name, for the next remeter
+            _write_part(project_dir, {frames[i].path.name: g for i, g in have.items()})
+    except OSError as error:
+        error.metered = result
+        raise
     return result
