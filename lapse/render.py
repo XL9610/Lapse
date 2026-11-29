@@ -335,6 +335,7 @@ def render_export_frames(
     runner: Callable[..., Any] = run,
     disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
     progress: Callable[[int, int], None] | None = None,
+    extra_bytes: int = 0,
 ) -> None:
     """Render the frames at the export size, JPEG quality 95 (EXP-R3).
 
@@ -344,7 +345,8 @@ def render_export_frames(
     Raises `ExportSettingsError` before any write or program run when the export settings are
     invalid, and `InsufficientSpaceError` in the same way when the drive holding `render/` cannot
     take the frames that are not up to date (the estimate uses the landscape preset's pixel count,
-    which portrait shares).
+    which portrait shares). ``extra_bytes`` are other frames the same export writes, added to that
+    one check.
     """
     validate_export_settings(project.export, project.workflow)
     project_dir = Path(project_dir).absolute()
@@ -352,7 +354,7 @@ def render_export_frames(
     pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render")
     check_render_space(
         project_dir,
-        estimate_render_bytes(len(pending), project.export.size),
+        estimate_render_bytes(len(pending), project.export.size) + extra_bytes,
         disk_usage=disk_usage,
     )
     render_frames(
