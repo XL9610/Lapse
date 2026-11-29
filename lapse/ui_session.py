@@ -304,16 +304,6 @@ def _notice(title: str, text: str) -> Notice:
     return {"title": title, "text": text}
 
 
-def data_folder(folder: Path | str) -> Path | None:
-    """Temporary (until the folder-loading flow of #151): the data folder of ``folder``.
-
-    ``folder`` itself when it holds `project.json`, else its `.lapse` sub-folder (PRJ-R1) when
-    that does, else None. `lapse ui <folder>` opens it for acceptance without a dialog.
-    """
-    folder = Path(folder)
-    return next((c for c in (folder, folder / ".lapse") if (c / PROJECT_FILE).is_file()), None)
-
-
 KEY_NAMES_SHOWN = 5
 
 
