@@ -886,7 +886,8 @@ def test_save_failure_keeps_the_old_settings(made, tmp_path, monkeypatch):
 
     monkeypatch.setattr("lapse.ui_session.save", fail)
     assert session.set_level_strength(50) is False
-    assert session.project.level.strength == 100.0 and "disk full" in session.notice["text"]
+    assert session.project.level.strength == 100.0 and session.browse_only
+    assert session.notice["title"] == "只能浏览"
     assert not session.project.workflow.inputs.get(Change.LEVEL)
 
 
@@ -2074,7 +2075,8 @@ def test_a_failed_save_keeps_the_keys_and_shows_a_notice(made, tmp_path, monkeyp
 
     monkeypatch.setattr("lapse.ui_session.save", fail)
     assert session.add_key() is False
-    assert session.project.keyframes == {} and "disk full" in session.notice["text"]
+    assert session.project.keyframes == {} and session.browse_only
+    assert session.notice["title"] == "只能浏览"
 
 
 def preview_rig(made, tmp_path):

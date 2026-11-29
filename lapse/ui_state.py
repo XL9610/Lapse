@@ -22,6 +22,14 @@ the action "open_export" (the export dialog, `project.export`, see `build_export
 
 Notice (UI-R11): `notice` is `{"title", "text"}`, a short title and one sentence, or None.
 
+Browse-only (PRJ-R9, UI-R20 item 9): `project.browse_only` is true when the session found the
+photo folder cannot be written (`Session.browse_only`), else false. Then steps 2 to 7 read 还不能做
+(`dim`, `blocked` 1, an execute key that cannot be pressed) and say
+"这个文件夹不能写入，只能浏览" in their display, tip (`tip_alert`) and execute tip; step 1 keeps
+its words (已完成 once metered in memory); `project.keys` gives the same reason with both keys
+off; the browse source is named 快速预览 and is always 正常; `status_line` is
+"只能浏览 · 结果不会保存". The notice itself comes from the session.
+
 Tip text (UI-R12) is state too, so the page computes nothing. A tip is two lines joined by "\n":
 what the thing is, then its current state; a flag says when that state needs action (the page
 shows the second line amber). Each step has `tip` (the whole status label for 过期 and 未配置, so a
@@ -237,6 +245,8 @@ COLUMNS = (
     ("flags", "标记"),
 )
 SOURCES = (("browse", "浏览图"), ("visual", "视觉预览"), ("deflick", "去闪后"))
+BROWSE_ONLY_REASON = "这个文件夹不能写入，只能浏览"
+BROWSE_ONLY_LINE = "只能浏览 · 结果不会保存"
 SOURCE_IDS = tuple(source_id for source_id, _ in SOURCES)
 FPS_CHOICES = (24, 25, 30)
 DEFAULT_FPS = 25
@@ -908,14 +918,20 @@ def step_frame(frame: int, delta: int, frames: Sequence[int]) -> int:
 
 
 def build_sources(
-    workflow: Workflow, current: str, available: Mapping[str, bool] | None
+    workflow: Workflow,
+    current: str,
+    available: Mapping[str, bool] | None,
+    browse_only: bool = False,
 ) -> list[dict[str, Any]]:
     """The three picture sources and their state for the cursor's frame (UI-R5). `available` None
-    means nothing is known and no source is marked 未生成."""
+    means nothing is known and no source is marked 未生成. In ``browse_only`` the browse source is
+    the 快速预览 and always 正常."""
     stale = {"browse": False, "visual": workflow.is_stale(5), "deflick": workflow.is_stale(6)}
     sources = []
     for source_id, name in SOURCES:
-        if available is not None and not available.get(source_id, False):
+        if browse_only and source_id == "browse":
+            name, state = "快速预览", "正常"
+        elif available is not None and not available.get(source_id, False):
             state = "未生成"
         else:
             state = "过期" if stale[source_id] else "正常"
@@ -1262,6 +1278,7 @@ def build_state(
     export_portrait: bool = False,
     grade_changes: list[GradeChange] | None = None,
     export_open: bool = False,
+    browse_only: bool = False,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1287,6 +1304,7 @@ def build_state(
     `grade_changes` is the last step 4 read-back (`Session.grade_changes`, None when none was seen):
     step 4's display line and tip show it.
     `export_open` is whether the export dialog is open (`Session.export_open`).
+    `browse_only` is `Session.browse_only` (PRJ-R9): the folder cannot be written.
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -1297,6 +1315,9 @@ def build_state(
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
         state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
+        refused = browse_only and step > 1
+        if refused:
+            state, detail = "还不能做", BROWSE_ONLY_REASON
         advice = None
         if (
             step == 6
@@ -1316,7 +1337,7 @@ def build_state(
                 state = "不需要"
         percent = None if progress is None or state != "运行中" else progress.get(step)
         stopped = cancelled.get(step) if state == "未完成" else None
-        blocked = _blocker(workflow, step, 1 in running)
+        blocked = 1 if refused else _blocker(workflow, step, 1 in running)
         # with a project open an 未配置 step shows what to configure rather than 还不能做
         blocker = None if state == "未配置" and not no_project else blocked
         small, small_amber = _small(step, state, percent, stopped, advice is not None, no_project)
@@ -1378,6 +1399,10 @@ def build_state(
                 else {}
             )
         )
+    for entry in steps[1:] if browse_only else ():
+        entry["display"]["text"] = BROWSE_ONLY_REASON
+        entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{BROWSE_ONLY_REASON}"
+        entry["execute"]["tip"] = f"执行键：做选中步骤现在能做的那一个动作\n{BROWSE_ONLY_REASON}"
     info = None
     if project is not None:
         table = _empty_table() if table is None else table
@@ -1385,7 +1410,7 @@ def build_state(
         at = bisect_left(table["frames"], frame)
         row = at if at < len(table["frames"]) and table["frames"][at] == frame else -1
         advice = steps[5]["advice"]
-        sources = build_sources(workflow, monitor.source, monitor.available)
+        sources = build_sources(workflow, monitor.source, monitor.available, browse_only)
         output = build_export_output(project, export_dir, export_portrait)
         info = {
             "name": name,
@@ -1407,6 +1432,7 @@ def build_state(
             "caption": caption(frame_count, project.clip_range),
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
+            "browse_only": browse_only,
             "keys": {"add": False, "remove": False, "reason": None} if keys is None else dict(keys),
             "table": table,
             "scope": _empty_scope() if scope is None else scope,
@@ -1450,7 +1476,7 @@ def build_state(
                 ),
             },
         },
-        "status_line": _status_line(steps),
+        "status_line": BROWSE_ONLY_LINE if browse_only else _status_line(steps),
     }
 
 
