@@ -24,7 +24,8 @@ nothing, when a step before N is not done or is stale. `run --json` prints one J
 stdout line instead of the text lines: `start` and `done` per step, an `error` line on failure or
 refusal (code `step_failed`, `not_run`, `stale_step`, `locked`, `bad_args` or `cancelled`) and a
 final `summary` on success. `python -m lapse status PATH [--json]` (PATH is a project folder, or
-a photo folder whose `.lapse` is read) lists the seven step
+a photo folder, whose only project data is its `.lapse`; a `project.json` in the photo folder
+itself is never read) lists the seven step
 states, the clip range, the keyframes and the latest output; it only reads, takes no lock and
 ignores one. `run` holds the project lock `lapse.lock` (opener `cli`, PRJ-R7) while it runs.
 Ctrl+C cancels: the running program is stopped, rendered frames stay, no MP4 is left and the
@@ -164,7 +165,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--to", dest="to_step", type=_step, default=7, metavar="1-7")
     run.add_argument("--json", action="store_true", help="one JSON object per stdout line")
     status = commands.add_parser("status", help="show the step states of a project (read-only)")
-    status.add_argument("project", help="project folder, or a photo folder with a .lapse")
+    status.add_argument("project", help="project folder, or a photo folder (its .lapse is read)")
     status.add_argument("--json", action="store_true", help="print one JSON object")
     ui = commands.add_parser("ui", help="open the workbench window")
     ui.add_argument(

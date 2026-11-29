@@ -3,7 +3,7 @@
 `Session.open_dir` reads `project.json` for the footage folder, calls `guard.init` and opens the
 project; it takes no lock (PRJ-R7), so a folder another process holds still loads. Only a data
 folder that is the photo folder's first-level `.lapse` is opened (an external project folder is
-refused with a notice: it is used with `--project`). The lock with opener `ui` is taken once, by
+refused with a notice: the UI opens the photo folder). The lock with opener `ui` is taken once, by
 `_ensure_lock`, immediately before the session's first write into the project folder (the first
 accepted setting, the first step run; later writers call it too); a live holder gives the UI-R11
 notice and nothing is written. A notice (`Session.notice`) is `{"title", "text"}`: a short title
@@ -890,7 +890,8 @@ class Session:
         if not is_default_dir(project_dir, footage):
             self.notice = _notice(
                 "没有载入",
-                f"{project_dir} 不在素材文件夹的 .lapse 里，界面不能打开，请用 --project",
+                f"{project_dir} 是另外存放的项目数据，"
+                "界面只打开照片文件夹里的 .lapse。请直接选照片文件夹",
             )
             return False
         return self._take(project_dir, footage)
