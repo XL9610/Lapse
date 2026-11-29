@@ -601,13 +601,14 @@
     <//>`;
   }
 
-  // With a folder open previous, next, play and the rates work; the two keyframe keys stay
-  // disabled (their ticket is separate).
+  // With a folder open previous, next, play and the rates work; the two keyframe keys follow
+  // `project.keys` (the state says when each can be pressed).
   function Transport({ state }) {
     const tips = state.tips.transport;
     const project = state.project;
     const play = project === null ? null : project.play;
     const open = project !== null;
+    const keys = open ? project.keys : { add: false, remove: false };
     const key = (id, tip, cls, content, enabled, pressed, onClick) => html`<button
       class=${'key ' + (enabled ? '' : 'off ') + cls + (pressed ? ' on' : '')} data-transport=${id}
       aria-disabled=${enabled ? 'false' : 'true'} aria-pressed=${pressed ? 'true' : 'false'} ...${tipOf(tip, false)}
@@ -632,10 +633,10 @@
         )}
         <span class="lbl">fps</span>
         ${key('add_key', tips.add_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
-          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>加关键帧`, false, false, null)}
+          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>加关键帧`, keys.add, false, () => call('add_key'))}
         ${key('remove_key', tips.remove_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
           aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor"
-          stroke-width="1"></path></svg>移除`, false, false, null)}
+          stroke-width="1"></path></svg>移除`, keys.remove, false, () => call('remove_key'))}
       </div>
     <//>`;
   }
@@ -892,7 +893,7 @@
     const tip = useTips();
     const latest = React.useRef(null);
     latest.current = current;
-    // Space plays or pauses, ArrowLeft/Right step one frame; not in a text control, not with
+    // Space plays or pauses, ArrowLeft/Right step one frame, 1 and 0 add and remove a key frame; not in a text control, not with
     // Ctrl/Alt/Meta, and Space on a button presses that button. A held Space toggles only once.
     React.useEffect(() => {
       const onKey = (e) => {
@@ -913,6 +914,13 @@
         } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
           e.preventDefault();
           call('step_frame', e.key === 'ArrowLeft' ? -1 : 1);
+        } else if (e.key === '1' || e.key === '0') {
+          // 1 adds and 0 removes the key frame of the cursor frame, when the state allows it
+          e.preventDefault();
+          const add = e.key === '1';
+          if (!e.repeat && (add ? shown.project.keys.add : shown.project.keys.remove)) {
+            call(add ? 'add_key' : 'remove_key');
+          }
         }
       };
       window.addEventListener('keydown', onKey, true);

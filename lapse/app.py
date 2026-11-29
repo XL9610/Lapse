@@ -13,7 +13,8 @@ The page talks back through a QWebChannel object `bridge` (`Bridge`): dismiss th
 `set_level_strength`, `set_deflicker_threshold`, `set_deflicker_radius` and
 `set_deflicker_strength` for the - / + keys of the step display (UI-R8, UI-R9). `set_frame`,
 `set_source`, `set_fps`, `toggle_play` and `step_frame` drive the monitor and the transport
-(UI-R5, UI-R22). Playback is a `QTimer` of the window (not a page timer) that calls
+(UI-R5, UI-R22); `add_key` and `remove_key` change the key frame of the cursor frame (KF-R2).
+Playback is a `QTimer` of the window (not a page timer) that calls
 `Session.tick` every 1000 / fps ms and stops with the session's play state, the window or the
 project. Each setting goes to the matching `Session` setter, which validates it; the state is
 pushed again either way, so a refused value snaps back on the page.
@@ -128,6 +129,14 @@ class Bridge(QObject):
         QTimer.singleShot(0, lambda: self._window.set_fps(fps))
 
     @Slot()
+    def add_key(self) -> None:
+        QTimer.singleShot(0, self._window.add_key)
+
+    @Slot()
+    def remove_key(self) -> None:
+        QTimer.singleShot(0, self._window.remove_key)
+
+    @Slot()
     def toggle_play(self) -> None:
         QTimer.singleShot(0, self._window.toggle_play)
 
@@ -236,6 +245,14 @@ class MainWindow(QMainWindow):
 
     def set_fps(self, fps: int) -> None:
         self.session.set_fps(fps)
+
+    def add_key(self) -> None:
+        self.session.add_key()
+        self.refresh()
+
+    def remove_key(self) -> None:
+        self.session.remove_key()
+        self.refresh()
 
     def toggle_play(self) -> None:
         self.session.toggle_play()
