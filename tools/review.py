@@ -23,6 +23,8 @@ LAPSE_FOOTAGE_SKYTREE_SUNRISE): it lists the footage folder into `before.txt`, c
 a few JPEGs and three keyframes inside the clip range, and prints the steps (first
 `lapse run ... --to 2`, then LightCraft); `--after` writes `after.txt` and
 prints the differences outside `.lapse`. It starts no LightCraft.
+KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
+writes PNGs before, after adding and after removing a key frame on one frame.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
 temp folder.
 
@@ -1000,6 +1002,66 @@ def lc_ac10(after: bool = False) -> Path:
 
 
 RECIPES["LC-AC10"] = lc_ac10
+
+
+def kf_ac4() -> Path:
+    """Open the panel on the Fuji sunset footage and save PNGs before and after adding and
+    removing a key frame on one frame (KF-AC4); the key frame is removed again at the end.
+
+    The folder needs `<footage>/.lapse` with step 1 done (`uv run lapse run <footage> --to 1`).
+    The keys `1` and `0` by hand: `uv run lapse ui <footage>`."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from lapse.env import load_env_local
+    from lapse.project import default_dir
+
+    load_env_local()
+    footage_text = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
+    if not footage_text:
+        raise SystemExit("KF-AC4 needs LAPSE_FOOTAGE_FUJI_SUNSET (set it in .env.local)")
+    footage = Path(footage_text).resolve()
+    data_dir = default_dir(footage)
+    if not (data_dir / "cache" / "frames.csv").is_file():
+        raise SystemExit(f"KF-AC4: step 1 is not done; run: uv run lapse run {footage} --to 1")
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    out = Path(tempfile.mkdtemp(prefix="lapse-kf-ac4-"))
+    window = MainWindow()
+    if not window.session.open_dir(data_dir):
+        raise SystemExit(f"KF-AC4: {data_dir} did not open: {window.session.notice}")
+    session = window.session
+    # the first frame inside the clip that is not a key frame yet
+    frames = [f for f, key in zip(session._base.frames, session._base.key, strict=True) if not key]
+    first, last = session.project.clip_range or (frames[0], frames[-1])
+    session.set_frame(next(f for f in frames if first <= f <= last))
+    steps = [
+        ("1-before", lambda: None),
+        ("2-after-add", window.add_key),
+        ("3-after-remove", window.remove_key),
+    ]
+
+    def run(index: int) -> None:
+        if index == len(steps):
+            window.close()
+            return
+        label, action = steps[index]
+        action()
+        window.refresh()
+        QTimer.singleShot(1500, lambda: save(index, label))
+
+    def save(index: int, label: str) -> None:
+        window.grab().save(str(out / f"{label}-frame-{session.frame:04d}.png"))
+        run(index + 1)
+
+    window.resize(1600, 1000)
+    window.show()
+    window.view.loadFinished.connect(lambda ok: run(0))
+    app.exec()
+    return out
+
+
+RECIPES["KF-AC4"] = kf_ac4
 
 
 def main(argv: list[str]) -> int:
