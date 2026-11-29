@@ -20,6 +20,7 @@
 | `project.json` | 剪辑范围、关键帧、level 设置、去闪参数、导出设置、各步骤的输入记录（用于判断是否过期），以及 `schema_version` |
 | `lightcraft-library/` | 本项目专用的 LightCraft 资料库（LC-R3） |
 | `base.json` | 基础参数（相机默认），建项目时写一次，之后只读（TR-R3） |
+| `lightcraft-base-tmp/` | 临时资料库，只在第一帧已经在项目资料库里而 `base.json` 还没有时出现：把第一帧导进它读出相机默认值，读完就删，不动项目资料库里那张照片的调色。正常情况下看不到它；上次没删干净的会在下次用之前先删掉 |
 | `cache/frames.csv` | 每帧的元数据和测光结果（SEQ-R2、SEQ-R3） |
 | `cache/browse/` | 浏览图（SEQ-R4） |
 | `settings/` | 每帧的 LightCraft 参数 JSON（TR-R8） |
