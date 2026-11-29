@@ -416,12 +416,167 @@
     <//>`;
   }
 
-  // The folder screen: only its frame and empty shape here; the rows come with the folder ticket
-  // (UI-R21).
-  function Folders() {
+  // The folder screen (UI-R21): 最近 on top, then the tree from the root, in one scroller. Every
+  // row, count, dot, flag and tip comes from state.folders and state.recent; the page keeps only
+  // which folders are expanded, the scroll position and which folders it already asked for. The
+  // tree is virtualised like the log.
+  const FOLDER_ROW = 26;
+  const FOLDER_GAP = 10;
+
+  const FolderRow = React.memo(function FolderRow({ row, level, open, recent, top, onLoad, onToggle }) {
+    const missing = recent && !row.found;
+    const dim = recent ? missing : row.dim;
+    const photos = row.count !== null && row.count > 0;
+    const split = !recent && photos && row.children;
+    const whole = !recent && !photos && row.children;
+    const tri = open ? '\u25be' : '\u25b8';
+    const dot = row.lapse ? '\u25cf' : '';
+    const act = () => {
+      if (recent) {
+        if (!missing && !row.current) {
+          call('click_recent', row.path);
+        }
+      } else if (whole) {
+        onToggle(row.path);
+      } else if (photos && !row.dim && !row.current) {
+        onLoad(row.path);
+      }
+    };
+    const chip = missing
+      ? html`<span class="fmiss mono">找不到</span>`
+      : photos
+        ? html`<span class="fchip mono">${row.count}</span>`
+        : null;
+    const mark = (text, cls) => html`<span class=${'fmark mono' + (cls ? ' ' + cls : '')}>${text}</span>`;
+    const name = html`<span class="fname">${row.name}</span>${chip}`;
+    const clickable = recent ? !missing && !row.current : whole || (photos && !row.dim && !row.current);
+    return html`<div class="frow" data-folder=${row.path} data-level=${level}
+      data-current=${row.current ? 'true' : 'false'} data-dim=${dim ? 'true' : 'false'}
+      data-lapse=${row.lapse ? 'true' : 'false'} data-open=${open ? 'true' : 'false'}
+      style=${{ paddingLeft: 10 + level * 12 + 'px', top: top === undefined ? undefined : top + 'px' }}
+      ...${tipOf({ text: row.tip, alert: row.tip_alert }, false)}>
+      ${split
+        ? html`${dot ? mark(dot, 'dot') : null}<button class="ftri fmark mono" aria-label="展开或收起"
+            aria-expanded=${open ? 'true' : 'false'} onClick=${() => onToggle(row.path)}>${tri}</button>
+          <button class="fmain" data-name="" onClick=${act} aria-disabled=${clickable ? 'false' : 'true'}>${name}</button>`
+        : html`<button class="fmain" data-name="" onClick=${act} aria-disabled=${clickable ? 'false' : 'true'}>
+            ${dot ? mark(dot, 'dot') : mark(whole || row.children ? tri : '')}
+            ${dot && row.children ? mark(tri) : null}${name}
+          </button>`}
+    </div>`;
+  });
+
+  function Folders({ state }) {
+    const folders = state.folders;
+    const recent = state.recent;
+    const footage = state.project === null ? null : state.project.footage;
+    const scroller = React.useRef(null);
+    const asked = React.useRef(new Set());
+    const askedFor = React.useRef(undefined);
+    const [view, setView] = React.useState({ top: 0, height: 0 });
+    // the paths the user changed; the root starts expanded
+    const [flips, setFlips] = React.useState({});
+    const isOpen = (path) => (path in flips ? flips[path] : path === folders.root);
+    const onToggle = React.useCallback((path) => {
+      setFlips((old) => ({ ...old, [path]: !(path in old ? old[path] : path === folders.root) }));
+    }, [folders.root]);
+    const onLoad = React.useCallback((path) => call('load_folder', path), []);
+
+    // the visible tree as one flat list; `missing` are expanded folders whose listing is not here
+    const { list, missing } = React.useMemo(() => {
+      const out = [];
+      const wanted = [];
+      const walk = (row, level) => {
+        const open = isOpen(row.path);
+        out.push({ row, level, open });
+        if (!open) {
+          return;
+        }
+        const children = folders.rows[row.path];
+        if (children === undefined) {
+          wanted.push(row.path);
+          out.push({ wait: row.path, level: level + 1 });
+        } else {
+          children.forEach((child) => walk(child, level + 1));
+        }
+      };
+      walk(folders.top, 0);
+      return { list: out, missing: wanted };
+    }, [folders, flips]);
+
+    // Ask for what is missing, once per path until the folder changes (a folder change drops the
+    // requests still in flight, and the page then asks again).
+    React.useEffect(() => {
+      if (askedFor.current !== footage) {
+        askedFor.current = footage;
+        asked.current.clear();
+      }
+      Array.from(asked.current).forEach((path) => {
+        if (folders.rows[path] !== undefined) {
+          asked.current.delete(path);
+        }
+      });
+      missing.forEach((path) => {
+        if (!asked.current.has(path)) {
+          asked.current.add(path);
+          call('list_folders', path);
+        }
+      });
+    }, [missing, footage, folders.rows]);
+
+    React.useEffect(() => {
+      let last = 0;
+      const onFocus = () => {
+        const now = Date.now();
+        if (now - last >= 1000) {
+          last = now;
+          call('refresh_folders');
+        }
+      };
+      window.addEventListener('focus', onFocus);
+      return () => window.removeEventListener('focus', onFocus);
+    }, []);
+
+    React.useLayoutEffect(() => {
+      const element = scroller.current;
+      const measure = () => setView({ top: element.scrollTop, height: element.clientHeight });
+      measure();
+      const observer = new ResizeObserver(measure);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }, []);
+
+    const head = recent.length === 0 ? 0 : FOLDER_ROW * (recent.length + 1) + FOLDER_GAP;
+    const first = Math.max(0, Math.floor((view.top - head) / FOLDER_ROW) - OVERSCAN);
+    const last = Math.min(list.length, Math.ceil((view.top + view.height - head) / FOLDER_ROW) + OVERSCAN);
+    const shown = [];
+    for (let i = first; i < last; i += 1) {
+      const item = list[i];
+      shown.push(
+        item.wait === undefined
+          ? html`<${FolderRow} key=${item.row.path} row=${item.row} level=${item.level} open=${item.open}
+              recent=${false} top=${i * FOLDER_ROW} onLoad=${onLoad} onToggle=${onToggle} />`
+          : html`<div class="frow wait" key=${'wait:' + item.wait} data-level=${item.level} data-wait=""
+              style=${{ paddingLeft: 10 + item.level * 12 + 'px', top: i * FOLDER_ROW + 'px' }}>
+              <span class="fmark mono"></span><span class="fname">读取中…</span></div>`
+      );
+    }
     return html`<${Section} id="folders" label="FOLDERS" name="文件夹"
       style=${{ gridColumn: 1, gridRow: '2 / 5' }}>
-      <div class="scr folders" data-folders=""></div>
+      <div class="scr folders" data-folders="">
+        <div class="fscroll" ref=${scroller} data-rows-rendered=${shown.length} data-rows=${list.length}
+          onScroll=${(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
+          ${recent.length === 0
+            ? null
+            : html`<div class="frow fhead mono" data-recent-head="">最近</div>
+              ${recent.map(
+                (item) => html`<${FolderRow} key=${'recent:' + item.path} row=${item} level=${0} open=${false}
+                  recent=${true} />`
+              )}
+              <div class="fgap"></div>`}
+          <div class="ftree" style=${{ height: list.length * FOLDER_ROW + 'px' }}>${shown}</div>
+        </div>
+      </div>
     <//>`;
   }
 
@@ -1130,7 +1285,7 @@
           </svg>
           <div style=${{ display: 'contents' }} data-workbench="" inert=${dialogOpen ? '' : undefined}>
             <${TopBar} state=${current} />
-            <${Folders} />
+            <${Folders} state=${current} />
             <${Log} state=${view} />
             <${Monitor} state=${current} />
             <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>

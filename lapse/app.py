@@ -24,8 +24,11 @@ callback to the UI thread; progress and the end of a run refresh the state throu
 (opener `ui`) and the recent list are `lapse.ui_session.Session`, which calls `guard.init` when
 a project opens and releases the lock on window close and exit. Closing the window also shuts
 down the scheduler it made (bounded wait), drops later results, clears `Session.on_change` and
-`deleteLater`s itself, so no worker thread outlives it. `run_ui(folder)` opens a data
-folder from the command line (temporary, until #151); without one the window starts in standby.
+`deleteLater`s itself, so no worker thread outlives it. `list_folders`, `click_recent`,
+`load_folder` and `refresh_folders` are the folder screen's slots (UI-R21): the three with a path
+do nothing unless `Session.allowed_folder` accepts it, and the last two push the state whether
+or not the call was refused. `run_ui(folder)` loads a photo folder from the command line through
+`Session.load_folder`, as a click does; without one the window starts in standby.
 After every action the whole state is built again; the page keeps no state of its own.
 """
 
@@ -215,6 +218,22 @@ class Bridge(QObject):
     def clean_export_frames(self) -> None:
         QTimer.singleShot(0, self._window, self._window.clean_export_frames)
 
+    @Slot(str)
+    def list_folders(self, path: str) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.list_folders(path))
+
+    @Slot(str)
+    def click_recent(self, path: str) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.click_recent(path))
+
+    @Slot(str)
+    def load_folder(self, path: str) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.load_folder(path))
+
+    @Slot()
+    def refresh_folders(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.refresh_folders)
+
 
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
@@ -362,6 +381,25 @@ class MainWindow(QMainWindow):
     def clean_export_frames(self) -> None:
         self.session.clean_export_frames()
 
+    # The folder slots act only on a path the session itself listed (root, a row, a recent entry);
+    # any other string is ignored before it is resolved or opened (UI-R21).
+    def list_folders(self, path: str) -> None:
+        if self.session.allowed_folder(path):
+            self.session.list_folders(path)
+
+    def click_recent(self, path: str) -> None:
+        if self.session.allowed_folder(path):
+            self.session.click_recent(path)
+        self.refresh()
+
+    def load_folder(self, path: str) -> None:
+        if self.session.allowed_folder(path):
+            self.session.load_folder(path)
+        self.refresh()
+
+    def refresh_folders(self) -> None:
+        self.session.refresh_folders()
+
     def closeEvent(self, event) -> None:
         """Stop the ticker, close the session, then shut down the scheduler this window made (an
         injected session keeps its own); later results are dropped and the session no longer calls
@@ -391,7 +429,7 @@ def run_ui(folder: Path | None = None) -> int:
     window = MainWindow()
     app.aboutToQuit.connect(window.session.close)
     if folder is not None:
-        window.session.open_dir(folder)
+        window.session.load_folder(folder)
     window.refresh()
     window.show()
     try:

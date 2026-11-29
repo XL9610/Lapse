@@ -604,7 +604,7 @@ def test_no_project_concept_in_the_top_bar_and_no_dialog_entry():
     window.close()
 
 
-def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
+def test_source_keys_sit_in_the_monitor_label_row():
     app, window = open_window(state_of(project(1)))
     got = js_json(
         app,
@@ -620,7 +620,6 @@ def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
         " flush: Math.abs(Math.max(...keys.map(k => k.right)) - mb.right) < 1,"
         " sizes: keys.map(k => [Math.round(k.width / scale), Math.round(k.height / scale)]),"
         " lefts: keys.map(k => Math.round(k.left / scale)),"
-        " folders: document.querySelector('[data-folders]').children.length,"
         " standalone: document.querySelector('[data-section=source]') === null}; })()",
     )
     sizes = got.pop("sizes")
@@ -632,7 +631,6 @@ def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
         "right": True,
         "row": True,
         "flush": True,
-        "folders": 0,
         "standalone": True,
     }
     # ui/previews/02-standby.jpg: 68, 79 and 68 px wide, 21 px high

@@ -267,7 +267,7 @@ def test_phases_progress_and_the_patch_size(world):
     encoding = [s for s in world.states if s["run"] and s["condition"]["title"] == "编码"]
     assert encoding and all(s["run"]["bar"]["percent"] is None for s in encoding)
     assert encoding[0]["condition"]["text"] == "正在编码，请稍候"
-    assert world.patches and max(world.patches) <= 2048
+    assert world.patches and max(world.patches) <= 2560  # the root folder row arrives once, mid-run
 
 
 def test_remaining_time_waits_for_three_frames(world):

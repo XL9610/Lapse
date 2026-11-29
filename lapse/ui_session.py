@@ -239,11 +239,13 @@ from lapse.ui_state import (
     STEP_NAMES,
     MonitorInput,
     TableBase,
+    _folder_key,
     build_export_output,
     build_scope,
     build_state,
     build_table,
     export_blocker,
+    folder_row,
     list_folders,
     photos_root,
     play_start,
@@ -835,6 +837,8 @@ class Session:
         self.recent = recent.load(self.recent_file)
         self.root: Path = photos_root()
         self.folders: dict[str, list[dict]] = {}
+        self._info_seen = -1
+        self.root_row: dict | None = None  # the root's own row, read with its listing
         self._folder_ids: dict[str, int] = {}
         self._folder_pending: set[str] = set()
         self._lister: tuple[threading.Thread, queue.SimpleQueue] | None = None
@@ -915,7 +919,7 @@ class Session:
         if not self.browse_only:
             self.notice = self._refusal = _notice(
                 "没有载入",
-                f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目",
+                f"步骤 {self.running} {name} 正在运行，先取消或等它结束",
             )
         return True
 
@@ -976,6 +980,7 @@ class Session:
         self.project, self.project_dir = project, project_dir
         self.note_loaded(footage, count)
         self.notice = None
+        self.refresh_folders()
         if (
             project.workflow.status(1) is Status.DONE
             and not compare_cache(project_dir, list_arw(footage)).changed
@@ -1319,6 +1324,9 @@ class Session:
         elif partial[0] == "info":
             self.loaded = partial[1]
             self._shown = None
+            if self._info_seen != run_id:  # the first write made `.lapse`
+                self._info_seen = run_id
+                self.refresh_folders()
         elif partial[0] == "project":
             self.project = partial[1]
         elif partial[0] in ("refused", "notice"):
@@ -1354,6 +1362,8 @@ class Session:
         if self._cancel_asked:
             self.cancelled[self.running] = self.percent
         step = self.running
+        if step == 1:
+            self.refresh_folders()
         if step == 7:
             self.export_run = None
             if self.export_result is None:  # no failure, no cancel: the task finished
@@ -1920,15 +1930,17 @@ class Session:
         key = str(path)
         folder_id = self._folder_ids[key] = self._folder_ids.get(key, 0) + 1
 
-        def commit(rows: list[dict]) -> None:
+        def commit(rows: list[dict], top: dict | None) -> None:
             if folder_id == self._folder_ids[key]:
                 self._folder_pending.discard(key)
                 self.folders[key] = rows
+                if top is not None:
+                    self.root_row = top
                 if self.on_change is not None:
                     self.on_change()
 
         if self.scheduler is None:
-            commit(list_folders(path))
+            commit(list_folders(path), self._root_row_of(key))
             return
         self._folder_pending.add(key)
         if self._lister is None:
@@ -1949,8 +1961,32 @@ class Session:
             key, folder_id, path, commit = request
             if folder_id != self._folder_ids.get(key):
                 continue  # a newer request for this path is queued
-            rows = list_folders(path)
-            dispatcher.post(lambda rows=rows, commit=commit: commit(rows))
+            rows, top = list_folders(path), self._root_row_of(key)
+            dispatcher.post(lambda rows=rows, top=top, commit=commit: commit(rows, top))
+
+    def _root_row_of(self, key: str) -> dict | None:
+        """The root's own row when ``key`` is the root, else None."""
+        return folder_row(key) if key == str(self.root) else None
+
+    def refresh_folders(self) -> None:
+        """List again the root and every folder already listed (counts and dots), in the
+        background; the page calls it when the window regains focus and the session itself when a
+        folder loads, `.lapse` appears or step 1 ends. Names only, never on a timer."""
+        for key in {str(self.root), *self.folders}:
+            self.list_folders(key)
+
+    def allowed_folder(self, path: str) -> bool:
+        """Whether ``path`` is one the session itself handed to the page: the root, a listed row
+        or a recent entry, compared by `ui_state._folder_key`. The page's string is never
+        resolved or opened."""
+        if not isinstance(path, str) or not path:
+            return False
+        key = _folder_key(path)
+        listed = (row["path"] for rows in self.folders.values() for row in rows)
+        return any(
+            _folder_key(known) == key
+            for known in (str(self.root), *listed, *(item["path"] for item in self.recent))
+        )
 
     def _stop_lister(self) -> None:
         """Stop the listing thread and wait for it (bounded); its pending results are dropped."""
@@ -1969,6 +2005,7 @@ class Session:
             return
         if self.scheduler is None:  # state is being built: no on_change from here
             self.folders[key] = list_folders(self.root)
+            self.root_row = folder_row(self.root)
         else:
             self.list_folders(self.root)
 
@@ -2020,6 +2057,7 @@ class Session:
             export_portrait=self._export_portrait(),
             grade_changes=self.grade_changes,
             folder_root=str(self.root),
+            root_row=self.root_row,
             folder_rows=self.folders,
             recent=recent.listing(self.recent),
             export_open=self.export_open,
