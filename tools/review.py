@@ -27,7 +27,10 @@ LC-AC6 (LAPSE_FOOTAGE_FUJI_SUNSET) and LC-AC9 (LAPSE_FOOTAGE_SKYTREE_SUNRISE) wo
 without `--after` they list the footage folder into `before.txt`, make `.lapse` with three
 keyframes and print the steps (steps 3 and 4 in the window, LightCraft by hand); `--after` writes
 `after.txt` and prints the differences outside `.lapse` and every `.xmp` there that is new or
-changed. They start no LightCraft.
+changed. They start no LightCraft. LC-AC6 also checks the recovery of an already affected project:
+when `.lapse` already holds `lightcraft-library` and no `base.json` (the first frame was imported
+by an older step 3), it keeps that project, lists the footage and prints the recovery steps (record
+`develop.get` of the keyframes, press step 4, expect `base.json` and no `lightcraft-base-tmp`).
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
@@ -1333,10 +1336,25 @@ def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
         print(f"{ac} .xmp new or changed: " + ("\n".join(xmp) if xmp else "none"))
         return after_file
     data_dir = project.default_dir(footage)
-    if data_dir.exists():
+    affected = (
+        ac == "LC-AC6"
+        and (data_dir / "project.json").is_file()
+        and (data_dir / "lightcraft-library").is_dir()
+        and not (data_dir / "base.json").exists()
+    )
+    if data_dir.exists() and not affected:
         raise SystemExit(f"{ac}: {data_dir} already exists; remove it by hand and run again")
     listing = _lc_ac10_listing(footage)
     guard.write_text(before_file, "\n".join(listing) + "\n", encoding="utf-8")
+    if affected:
+        print(f"{ac}: {data_dir} holds lightcraft-library and no base.json (the recovery case).")
+        print(f"{ac}: File list before: {before_file}. Before step 4, record develop.get of each")
+        print("  keyframe (lightcraft-cli run --library <data>/lightcraft-library develop.get")
+        print('  {"id":N}) outside the footage folder. Then in the window press step 4 (opened')
+        print("  with: uv run lapse ui <footage folder>): it must succeed, base.json must exist,")
+        print("  lightcraft-base-tmp must be gone and the develop.get outputs identical. Then")
+        print(f"  uv run python tools/review.py {ac} --after")
+        return before_file
     frames = load_folder(footage).frames
     if len(frames) < 3:
         raise SystemExit(f"{ac}: {footage} has fewer than 3 ARW files")
@@ -1355,6 +1373,9 @@ def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
     print("  then open the folder (uv run lapse ui <footage folder>), run step 3, edit the key")
     print("  frames in LightCraft, close it, run step 4, then")
     print(f"  uv run python tools/review.py {ac} --after")
+    if ac == "LC-AC6":
+        print("  Step 3 now writes .lapse/base.json first; after step 4 check that base.json")
+        print("  exists and .lapse/lightcraft-base-tmp does not.")
     return before_file
 
 

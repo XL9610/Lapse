@@ -21,8 +21,18 @@ from typing import Any
 
 from lapse import guard
 from lapse.core.project import Project, from_dict, to_dict
-from lapse.guard import init, make_dir, make_project_dir, replace, run, write_text
+from lapse.guard import (
+    init,
+    make_dir,
+    make_project_dir,
+    remove_tree,
+    replace,
+    run,
+    write_text,
+)
 from lapse.lightcraft import (
+    BaseRecoveryError,
+    LightCraftCommandError,
     LightCraftFormatError,
     LightCraftNotConfigured,
     _call,
@@ -34,6 +44,7 @@ from lapse.lightcraft import (
 
 PROJECT_FILE = "project.json"
 BASE_FILE = "base.json"
+THROWAWAY_LIBRARY = "lightcraft-base-tmp"
 DATA_DIR = ".lapse"
 FOLDERS = (  # the PRJ-R2 sub-folders, each made when something is first written in it
     "lightcraft-library",
@@ -141,6 +152,61 @@ def read_base(project_dir: Path) -> dict[str, Any]:
     return json.loads((Path(project_dir) / BASE_FILE).read_text(encoding="utf-8"))
 
 
+def _store_base(project_dir: Path, result: dict[str, Any]) -> None:
+    text = json.dumps(result, ensure_ascii=False, indent=2)
+    temp = write_text(project_dir / _BASE_TEMP_FILE, text, encoding="utf-8")
+    replace(temp, project_dir / BASE_FILE)
+
+
+def _remove_throwaway(throwaway: Path, project_dir: Path) -> None:
+    if throwaway.exists() or throwaway.is_symlink():
+        try:
+            remove_tree(throwaway, project_dir)
+        except OSError as error:
+            raise LightCraftCommandError(f"临时图库没有删掉 ({error})") from error
+
+
+def _recover_defaults(
+    project_dir: Path, first_frame: Path, cli: Path, runner: Callable[..., Any]
+) -> dict[str, Any]:
+    """Read the camera defaults of a first frame that is already in the project library.
+
+    Through a throwaway library `<project>/lightcraft-base-tmp` that is removed again; the
+    project library is not named in any call. Raises `BaseRecoveryError` for a LightCraft
+    failure (the throwaway is removed first), `guard.RunCancelled` on a cancel, and
+    `LightCraftCommandError` when the throwaway cannot be removed (nothing is stored then).
+    """
+    name = Path(first_frame).name
+    throwaway = project_dir / THROWAWAY_LIBRARY
+    _remove_throwaway(throwaway, project_dir)
+    try:
+        make_dir(throwaway)
+        set_autowrite_off(throwaway, project_dir, runner=runner)
+        imported = import_frames(throwaway, [first_frame], project_dir, runner=runner).imported
+        if len(imported) != 1:
+            raise LightCraftFormatError(f"首帧 {name} 没有导入临时图库")
+        result = _call(
+            runner, cli, throwaway, project_dir, "develop.get", json.dumps({"id": imported[0]})
+        )
+        _parse_develop(result, imported[0], name)
+    except LightCraftFormatError as error:
+        _discard_throwaway(throwaway, project_dir)
+        raise BaseRecoveryError(f"首帧 {name} 的相机默认参数没有读出来：{error}") from error
+    except BaseException:
+        _discard_throwaway(throwaway, project_dir)
+        raise
+    _remove_throwaway(throwaway, project_dir)
+    return result
+
+
+def _discard_throwaway(throwaway: Path, project_dir: Path) -> None:
+    """Clean up after a failure; a failure to clean up must not hide the first error."""
+    try:
+        _remove_throwaway(throwaway, project_dir)
+    except LightCraftCommandError:
+        pass
+
+
 def ensure_base(
     project_dir: Path, first_frame: Path, *, runner: Callable[..., Any] = run
 ) -> dict[str, Any]:
@@ -149,7 +215,12 @@ def ensure_base(
     An existing base.json is returned untouched, with no LightCraft call. Raises
     `LightCraftNotConfigured` without writing when the CLI path is unset, and
     `LightCraftFormatError` for an unknown `develop.get` structure or a first frame that was
-    already in the library (it was not reset, so its grading is not the camera default).
+    not imported and is not a duplicate either. The UI's step 3 and `lapse run` call it before any
+    keyframe is imported. When the import reports the first frame as a duplicate (it is already in
+    the project library, ungraded or graded, and base.json is missing), the defaults are read
+    through a throwaway library `lightcraft-base-tmp` in the project folder that is removed before
+    base.json is written; the project library is only named in the detection import and keeps its
+    entry and grading (`BaseRecoveryError` when that fails).
     """
     project_dir = Path(project_dir)
     if (project_dir / BASE_FILE).exists():
@@ -160,14 +231,20 @@ def ensure_base(
     library = project_dir / "lightcraft-library"
     make_dir(library, parents=True, exist_ok=True)
     set_autowrite_off(library, project_dir, runner=runner)
-    imported = import_frames(library, [first_frame], project_dir, runner=runner).imported
-    if not imported:
+    first = import_frames(library, [first_frame], project_dir, runner=runner)
+    if first.imported:
+        result = _call(
+            runner,
+            config.cli,
+            library,
+            project_dir,
+            "develop.get",
+            json.dumps({"id": first.imported[0]}),
+        )
+        _parse_develop(result, first.imported[0], Path(first_frame).name)
+    elif first.duplicates:
+        result = _recover_defaults(project_dir, Path(first_frame), config.cli, runner)
+    else:
         raise LightCraftFormatError(f"library.import: 首帧 {Path(first_frame).name} 已在图库中")
-    result = _call(
-        runner, config.cli, library, project_dir, "develop.get", json.dumps({"id": imported[0]})
-    )
-    _parse_develop(result, imported[0], Path(first_frame).name)
-    text = json.dumps(result, ensure_ascii=False, indent=2)
-    temp = write_text(project_dir / _BASE_TEMP_FILE, text, encoding="utf-8")
-    replace(temp, project_dir / BASE_FILE)
+    _store_base(project_dir, result)
     return result

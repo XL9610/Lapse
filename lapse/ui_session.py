@@ -16,7 +16,9 @@ Running a step (UI-R15): `run_step` starts a heavy task of the injected `TaskSch
 frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to stop. The panel's
 step 1 is headless steps 1 and 2 (it suggests keyframes only when there are none), step 4 is
 headless steps 3 and 4, 5 and 6 are the same numbers, and
-step 3 is `edit_in_lightcraft` on the in-range keyframes (it ends when LightCraft closes; cancel
+step 3 is `ensure_base` (when LightCraft is configured, so `base.json` exists before any keyframe is
+imported; it recovers a project whose first frame is already in the project library) and then
+`edit_in_lightcraft` on the in-range keyframes (it ends when LightCraft closes; cancel
 terminates it). Only one step runs at a time; step 2, step 7 (`start_export`, below) and an
 未配置 step start nothing here.
 `run_headless` writes the project after every finished step, so a cancelled or failed run keeps
@@ -24,9 +26,10 @@ what finished and marks nothing else done; when the task ends, successfully or n
 project is read again from disk (`on_ended`). A cancelled run is remembered with its percent in
 `cancelled` (the 未完成 state of UI-R2; the state ignores it for a step whose workflow status is
 done, so a done step 3 stays 已完成) until the step runs again or the project closes. A failure
-becomes the notice. `on_change` is called
-on the dispatcher's thread after the running step, its progress or its end changes. `work` is the
-task body (`run_job`), replaceable in tests.
+becomes the notice (`failure_notice`: the UI step's name, the cause in Chinese for the LightCraft
+kinds, "可以再运行一次" only where a re-run can help, no internal step numbers or command names).
+`on_change` is called on the dispatcher's thread after the running step, its progress or its end
+changes. `work` is the task body (`run_job`), replaceable in tests.
 
 Exporting (EXP-R3, WF-R6): `start_export` starts step 7 the same way (`running = 7`, `StepJob` with
 the output path and 套用), the body `export_job` calls `run_headless` from step 7, i.e. the one
@@ -206,12 +209,23 @@ from lapse.headless import (
 )
 from lapse.lightcraft import (
     EXPECTED_VERSION,
+    BaseRecoveryError,
+    LightCraftCommandError,
     LightCraftConfig,
+    LightCraftFormatError,
     edit_in_lightcraft,
     lightcraft_config,
 )
 from lapse.preview import preview_curve, score_previews
-from lapse.project import PROJECT_FILE, create, is_default_dir, open_project, read_project, save
+from lapse.project import (
+    PROJECT_FILE,
+    create,
+    ensure_base,
+    is_default_dir,
+    open_project,
+    read_project,
+    save,
+)
 from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
 from lapse.sequence_cache import (
@@ -434,6 +448,50 @@ def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> st
     return None
 
 
+LIGHTCRAFT_NOTICES = (
+    (
+        BaseRecoveryError,
+        "读不到相机默认参数",
+        "这个项目的第一张照片已经在 LightCraft 图库里，Lapse 没能另外读出它的相机默认参数。"
+        "关掉 LightCraft，删除 .lapse 文件夹里的 lightcraft-library 文件夹，"
+        "再从“LightCraft 编辑”重新开始（关键帧的调色会丢失）",
+    ),
+    (
+        LightCraftCommandError,
+        "LightCraft 没有完成操作",
+        "LightCraft 没有完成这个操作，可能还开着或图库正被占用。关掉 LightCraft 后可以再运行一次",
+    ),
+    (
+        LightCraftFormatError,
+        "LightCraft 的内容不对",
+        "图库里的内容或 LightCraft 的回应不是 Lapse 预期的，再运行一次也不会好。"
+        "请确认 LightCraft 是 0.21.1，并先点“LightCraft 编辑”",
+    ),
+)
+
+
+def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
+    """The (title, text) of a failure that LightCraft or its library caused, else None."""
+    cause = error.error if isinstance(error, StepFailed) else error
+    for kind, title, text in LIGHTCRAFT_NOTICES:
+        if isinstance(cause, kind):
+            return title, text
+    return None
+
+
+def failure_notice(error: BaseException, step: int, reason: str | None) -> Notice:
+    """The UI-R11 notice of a failed step ``step`` (the UI's step number, no internal numbers,
+    command names or English of ours); "可以再运行一次" only where a re-run can help."""
+    name = STEP_NAMES[step - 1]
+    if reason is not None:
+        return _notice("步骤没有完成", f"{name}没有完成：{reason}")
+    found = lightcraft_failure(error)
+    if found is not None:
+        return _notice(*found)
+    cause = error.error if isinstance(error, StepFailed) else error
+    return _notice("步骤没有完成", f"{name}没有完成：{cause}。可以再运行一次")
+
+
 def export_job(job: StepJob, context: TaskContext) -> None:
     """Step 7 (EXP-R3 to R5, WF-R6): `run_headless` from step 7, which runs `export_sequence`.
 
@@ -494,6 +552,8 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         def runner(args, **kwargs):
             return guard.run(args, cancelled=context.cancelled, **kwargs)
 
+        if lightcraft_config().configured:
+            ensure_base(job.project_dir, job.footage / names[0], runner=runner)
         library = job.project_dir / "lightcraft-library"
         result = edit_in_lightcraft(library, files, job.project_dir, runner=runner)
         if result.state != "ok":
@@ -1124,7 +1184,7 @@ class Session:
         except _LoadRefused:
             pass
         except Exception as error:
-            context.publish(("failed", str(error)))
+            context.publish(("failed", str(error), None, failure_notice(error, 1, None)))
             raise
         finally:
             context.publish(("ended", None))
@@ -1295,11 +1355,14 @@ class Session:
                 if job.step == 7 or self._chain is not None:
                     context.publish(("cancelled", None))
                 raise
+            reason = known_reason(error, self.lightcraft().cli, job.step in LIGHTCRAFT_STEPS)
+            found = lightcraft_failure(error)
             context.publish(
                 (
                     "failed",
                     str(error),
-                    known_reason(error, self.lightcraft().cli, job.step in LIGHTCRAFT_STEPS),
+                    reason or (found[1] if found else None),
+                    failure_notice(error, job.step, reason),
                 )
             )
             raise
@@ -1353,9 +1416,7 @@ class Session:
             reason = partial[2] or CHAIN_FAILED_REASON
             self.export_result = {"kind": "failed", "text": reason, "step": self.running}
         elif partial[0] == "failed":
-            self.notice = _notice(
-                "步骤没有完成", f"步骤 {self.running} 失败：{partial[1]}。可以再运行一次"
-            )
+            self.notice = partial[3]
         else:
             self._end()
             return

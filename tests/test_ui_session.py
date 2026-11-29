@@ -27,7 +27,7 @@ from lapse.ui_session import OPENER_NAMES, Session, colors_job, data_folder, def
 from lapse.ui_state import build_state, list_folders
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
-FAILED = {"title": "步骤没有完成", "text": "步骤 1 失败：boom。可以再运行一次"}
+FAILED = {"title": "步骤没有完成", "text": "打开文件夹没有完成：boom。可以再运行一次"}
 
 
 @pytest.fixture(autouse=True)
@@ -474,7 +474,7 @@ def test_a_failure_notice_stays_beside_the_grades(made, tmp_path):
     assert rig.session.open_dir(made[1])
     assert rig.session.run_step(4)
     rig.settle()
-    assert rig.session.notice == {**FAILED, "text": "步骤 4 失败：boom。可以再运行一次"}
+    assert rig.session.notice == {**FAILED, "text": "读回并过渡没有完成：boom。可以再运行一次"}
     assert rig.session.grade_changes == []
     rig.session.close()
     rig.scheduler.shutdown()
@@ -682,6 +682,8 @@ def test_step_three_opens_the_same_project_twice(made, tmp_path, monkeypatch):
     context = type(
         "Context", (), {"cancelled": lambda self: False, "publish": lambda self, p: None}
     )()
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "base.json").write_text("{}", encoding="utf-8")  # step 3 reads it first
     job = ui_session.StepJob(3, footage, tmp_path / "proj", None, ("a.ARW", "b.ARW"))
     ui_session.run_job(job, context)
     first = list(calls)
