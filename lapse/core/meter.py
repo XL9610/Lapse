@@ -18,11 +18,11 @@ _WEIGHTS = np.array([0.2126, 0.7152, 0.0722], np.float32)
 _UNITY_WB = [1.0, 1.0, 1.0, 1.0]
 
 
-def _params(has_camera_wb: bool) -> rawpy.Params:
-    """Fixed half-size decode; camera WB when recorded, else unity, never LibRaw auto WB."""
+def _params(has_camera_wb: bool, half_size: bool = True) -> rawpy.Params:
+    """Fixed decode (half size or full); camera WB when recorded, else unity, never auto WB."""
     return rawpy.Params(
         demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD,
-        half_size=True,
+        half_size=half_size,
         four_color_rgb=False,
         fbdd_noise_reduction=rawpy.FBDDNoiseReductionMode.Off,
         output_color=rawpy.ColorSpace.sRGB,
@@ -40,8 +40,8 @@ def _params(has_camera_wb: bool) -> rawpy.Params:
     )
 
 
-def decode_linear_half(raw) -> np.ndarray:
-    """Half-size float32 linear sRGB in [0, 1], cropped to the active sensor area."""
+def decode_linear(raw, half_size: bool = True) -> np.ndarray:
+    """Float32 linear sRGB in [0, 1], cropped to the active sensor area; half size or full."""
     has_camera_wb = bool(raw.camera_whitebalance[0] > 0.00001)
     sizes = raw.sizes
     left = int(sizes.crop_left_margin)
@@ -51,7 +51,7 @@ def decode_linear_half(raw) -> np.ndarray:
     raw_width = int(sizes.width)
     raw_height = int(sizes.height)
     flip = int(sizes.flip)
-    rgb16 = raw.postprocess(_params(has_camera_wb))
+    rgb16 = raw.postprocess(_params(has_camera_wb, half_size))
     # crop_* is the active rectangle before LibRaw applies the flip.
     if flip == 3:
         left, top = raw_width - left - width, raw_height - top - height
@@ -63,12 +63,18 @@ def decode_linear_half(raw) -> np.ndarray:
         left = raw_width - left - width
     elif flip == 4:
         top = raw_height - top - height
-    left, top, width, height = left // 2, top // 2, width // 2, height // 2
+    if half_size:
+        left, top, width, height = left // 2, top // 2, width // 2, height // 2
     if width > 0 and height > 0:
         right = min(rgb16.shape[1], left + width)
         bottom = min(rgb16.shape[0], top + height)
         rgb16 = rgb16[top:bottom, left:right]
     return rgb16.astype(np.float32) / 65535.0
+
+
+def decode_linear_half(raw) -> np.ndarray:
+    """Half-size float32 linear sRGB in [0, 1], cropped to the active sensor area."""
+    return decode_linear(raw, True)
 
 
 def _resize_linear(lin: np.ndarray, max_side: int) -> np.ndarray:
@@ -78,7 +84,22 @@ def _resize_linear(lin: np.ndarray, max_side: int) -> np.ndarray:
     scale = min(1.0, float(max_side) / max(h, w, 1))
     if scale >= 1.0:
         return lin
-    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    return _resize_to(lin, (max(1, round(w * scale)), max(1, round(h * scale))))
+
+
+def resize_to_long_edge(lin: np.ndarray, long_edge: int) -> np.ndarray:
+    """Per-channel Lanczos in linear light to exactly ``long_edge`` on the long side, aspect kept;
+    a smaller image is upscaled."""
+    lin = np.asarray(lin, dtype=np.float32)
+    h, w = lin.shape[:2]
+    scale = float(long_edge) / max(h, w, 1)
+    size = (
+        (long_edge, max(1, round(h * scale))) if w >= h else (max(1, round(w * scale)), long_edge)
+    )
+    return lin if size == (w, h) else _resize_to(lin, size)
+
+
+def _resize_to(lin: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     channels = [
         np.asarray(
             Image.fromarray(np.ascontiguousarray(lin[..., c]), mode="F").resize(

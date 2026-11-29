@@ -13,6 +13,7 @@ up to date when its image exists, its settings file is byte-identical to the new
 makes any folder it checks that the drive holding `render/` has room for the frames that are not up
 to date (`lapse.export.check_render_space`, `InsufficientSpaceError`); a disk that fills while
 rendering raises the same error naming the drive.
+The fallback engine's frames (EXP-R8) are written by `lapse.fallback_render` with a different stamp.
 Every write goes through `lapse.guard`.
 """
 
