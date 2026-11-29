@@ -1565,7 +1565,7 @@ class Session:
             return {"add": False, "remove": False, "reason": "还没有帧数据，先运行步骤 1"}
         if name is None:
             return {"add": False, "remove": False, "reason": "当前帧不在这批照片里"}
-        is_key = name in self.project.keyframes
+        is_key = name_key(name) in {name_key(k) for k in self.project.keyframes}
         reason = "这一帧已经是关键帧" if is_key else "这一帧不是关键帧"
         return {"add": not is_key, "remove": is_key, "reason": reason}
 
@@ -1598,7 +1598,7 @@ class Session:
         if add:
             copied.keyframes = {**before, name: {}}
         else:
-            copied.keyframes = {k: v for k, v in before.items() if k != name}
+            copied.keyframes = {k: v for k, v in before.items() if name_key(k) != name_key(name)}
         copied.workflow.set_input(Change.KEYFRAMES, copied.keyframes)
         refused = self._lock_notice()
         if refused is not None:
