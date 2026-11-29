@@ -114,8 +114,9 @@ settings, the workflow and `project.export_output`: `open` (`Session.export_open
 choices `size`, `fps`, `crf`, `engine` (each with its value, its options and the texts beside them),
 `deflicker` (`on`, `enabled`, `reason`), `footer`, `condition` (`{title, text, tone}`), `primary`
 (`{label, enabled, reason}`), `cancel` (`{label, enabled, action, step}`, the footer's left key,
-`step` the argument of `cancel_step`), `run` (None, or `{bar: {percent, text}, stopping}` while step 7 exports; the condition then shows the
-phase and its numbers), `result` (None, or `{kind: done|failed|cancelled}`; the condition then
+`step` the argument of `cancel_step`), `run` (None, or
+`{bar: {percent, text}, stopping}` while step 7 exports; the condition then shows the phase and
+its numbers), `result` (None, or `{kind: done|failed|cancelled}`; the condition then
 shows how it ended), `locked` (true while it exports: every setting is disabled and the dialog
 cannot be closed) and `tips` (`{text, alert}` for every key). The page only draws it.
 
