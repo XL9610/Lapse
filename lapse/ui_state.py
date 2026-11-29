@@ -16,8 +16,9 @@ the earliest of steps 4 to 6 that is "<步骤名>已过期", "没有跑完" or "
 With no project open the workflow is an empty `Workflow()`, so step 1, 2, 6 and 7 are 可用 and
 steps 3 to 5 are 可用 or 未配置 by the same rules.
 
-Step 7 has `rerun_text` (WF-R4), None when steps 4, 5 (and 6 while it is done) are done and not
-stale, else e.g. "重跑读回并过渡、视觉预览，然后导出": step names, no numbers.
+Step 7 has `rerun_text` (WF-R4), None when steps 4, 5 (and 6 while 套用 is on) are done and not
+stale, else e.g. "重跑读回并过渡、视觉预览，然后导出": step names, no numbers. Its execute key has
+the action "open_export" (the export dialog, `project.export`, see `build_export_dialog`).
 
 Notice (UI-R11): `notice` is `{"title", "text"}`, a short title and one sentence, or None.
 
@@ -53,11 +54,11 @@ for the selected step ("编号 名称", the one-line status with its reason or t
 tone "plain", "muted" or "amber", the progress bar `{"percent", "text"}` of a running step or
 None, and the parameters of steps 4 and 6). `execute` is `{"label", "sub", "enabled", "style",
 "action", "tip"}` per the UI-R15 table: style "orange" (the one key to press now) or "plain",
-action "run", "cancel" or None. A parameter (UI-R8, UI-R9) is `{"key", "label",
-"text", "value", "minus", "plus"}`: `minus` and `plus` are the values the - and + keys send (5% for
-strengths, 0.005 for the threshold, one frame for the radius, the toggle for smooth exposure),
-clamped to the range, so at an end they equal the current value. Steps 4 and 6 list none while
-running, unconfigured or blocked.
+action "run", "cancel", "open_export" (step 7) or None. A parameter (UI-R8, UI-R9) is `{"key",
+"label", "text", "value", "minus", "plus"}`: `minus` and `plus` are the values the - and + keys
+send (5% for strengths, 0.005 for the threshold, one frame for the radius, the toggle for smooth
+exposure), clamped to the range, so at an end they equal the current value. Steps 4 and 6 list
+none while running, unconfigured or blocked.
 
 Advice (UI-R19, VIS-R4): `scores` are the VIS-R3 scores of the clip-range frames, None when
 unknown. With step 5 done and a step 6 that is 可用 or 不需要, `lapse.core.visual.flagged` against
@@ -108,6 +109,12 @@ label. `project.play` is `{"playing", "fps", "fps_choices"}`. `play_start`, `pla
 `step_frame` are the stepping rules (frame numbers in table order, no frame skipped); the timer
 that calls them lives in the window. `project.rev` changes when the table and scope were rebuilt.
 
+The export dialog (EXP-R2, EXP-AC9): `project.export` is built by `build_export_dialog` from the
+settings, the workflow and `project.export_output`: `open` (`Session.export_open`), `title`, the
+choices `size`, `fps`, `crf`, `engine` (each with its value, its options and the texts beside them),
+`deflicker` (`on`, `enabled`, `reason`), `footer`, `condition` (`{title, text, tone}`), `primary`
+(`{label, enabled, reason}`) and `tips` (`{text, alert}` for every key). The page only draws it.
+
 What is sent (UI-R1, UI-R7): `state_payload` gives the complete state text, or, while the folder and
 `project.rev` are the same as in the state the page holds, a patch `{"patch": node}` of only what
 changed, so a progress tick or a played frame sends the percent or the cursor and not the curves,
@@ -125,8 +132,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY
 from lapse.core.grading import GradeChange, grade_summary
-from lapse.core.project import DeflickerSettings, LevelSettings, Project
+from lapse.core.project import DeflickerSettings, ExportSettings, LevelSettings, Project
 from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow, export_check
 from lapse.export import check_output, default_file_name
@@ -279,9 +287,10 @@ def _blocker(workflow: Workflow, step: int, step_one_running: bool) -> int | Non
     return next((n for n in NEEDS[step] if not _ever_done(workflow, n)), None)
 
 
-def _rerun_text(workflow: Workflow) -> str | None:
-    """WF-R4: the steps to re-run before export by name, or None when nothing is needed."""
-    check = export_check(workflow, workflow.status(6) is Status.DONE)
+def _rerun_text(workflow: Workflow, deflicker: bool) -> str | None:
+    """WF-R4: the steps to re-run before export by name, or None when nothing is needed;
+    `deflicker` is whether 套用 is on."""
+    check = export_check(workflow, deflicker)
     if not check.rerun:
         return None
     return "重跑" + "、".join(STEP_NAMES[s - 1] for s in check.rerun) + "，然后导出"
@@ -650,7 +659,7 @@ def _execute(
     elif state == "不需要":
         label, sub = "不需要运行", NOT_NEEDED_WHY.get(step, "当前没有需要处理的内容")
     elif step == 7:
-        label, sub, action = "打开导出…", "步骤 7", "run"
+        label, sub, action = "打开导出…", "步骤 7", "open_export"
         style = "orange" if state in ("可用", "过期") else "plain"
     elif step == 3:
         label, action = "在 LightCraft 中打开", "run"
@@ -1044,6 +1053,188 @@ def build_export_output(
     }
 
 
+def _stale_reasons(workflow: Workflow, step: int) -> list[str]:
+    reasons = [STALE_REASONS[cause] for cause in workflow.stale_causes(step)]
+    return reasons + [STEP_NAMES[s - 1] + "没有跑完" for s in workflow.upstream_causes(step)]
+
+
+def _export_condition(workflow: Workflow, rerun: Sequence[int], *, ffmpeg: bool) -> dict[str, str]:
+    """EXP-AC9: the block at the top of the dialog: ffmpeg missing, steps to re-run (WF-R4) or
+    ready, in that order."""
+    if not ffmpeg:
+        return {
+            "title": "找不到 ffmpeg",
+            "text": "导出视频需要 ffmpeg。请安装 ffmpeg 并加入 PATH，"
+            "或把 LAPSE_FFMPEG 设为它的路径。",
+            "tone": "amber",
+        }
+    if rerun:
+        stale = [s for s in rerun if workflow.is_stale(s)]
+        parts = []
+        if stale:
+            reasons = "、".join(
+                dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s))
+            )
+            names = "、".join(STEP_NAMES[s - 1] for s in stale)
+            parts.append(f"{names}已过期：{reasons}。直接导出会用旧的每帧参数。")
+        unfinished = [s for s in rerun if s not in stale]
+        if unfinished:
+            names = "、".join(STEP_NAMES[s - 1] for s in unfinished)
+            parts.append(f"{names}还没有跑完。")
+        return {
+            "title": f"需要先重跑 {len(rerun)} 个步骤",
+            "text": "".join(parts),
+            "tone": "amber",
+        }
+    return {"title": "可以导出", "text": "所有步骤的结果都是最新的。", "tone": "ok"}
+
+
+def _export_deflicker(project: Project) -> dict[str, Any]:
+    """EXP-R2: 套用 can be turned on only while step 6 is done and fresh; a stored "on" that went
+    stale stays on and can be turned off."""
+    workflow, on = project.workflow, project.export.apply_deflicker
+    fresh = workflow.status(6) is Status.DONE and not workflow.is_stale(6)
+    if on or fresh:
+        reason = ""
+    elif workflow.status(6) is Status.NOT_NEEDED:
+        reason = "步骤 6 当前不需要，没有可套用的结果"
+    elif workflow.status(6) is Status.DONE:
+        reason = "步骤 6 已过期，没有可套用的结果"
+    else:
+        reason = "步骤 6 还没有跑，没有可套用的结果"
+    return {"on": on, "enabled": on or fresh, "reason": reason}
+
+
+def _tip_of(what: str, state: str, alert: bool = False) -> dict[str, Any]:
+    return {"text": f"{what}\n{state}", "alert": alert}
+
+
+def build_export_dialog(
+    project: Project,
+    output: Mapping[str, Any],
+    *,
+    name: str,
+    frame_count: int | None,
+    ffmpeg: bool,
+    running: Collection[int],
+    portrait: bool,
+    is_open: bool,
+) -> dict[str, Any]:
+    """EXP-R2, EXP-AC9: everything the export dialog draws, from the settings, the workflow and
+    the output (`build_export_output`). `portrait` swaps the sizes (EXP-R4); `running` are the
+    steps with a task."""
+    settings, workflow = project.export, project.workflow
+    clip = project.clip_range
+    count = frame_count if clip is None or frame_count is None else clip[1] - clip[0] + 1
+    title = name
+    if count is not None:
+        title += f" · {count:,} 帧"
+    if clip is not None:
+        title += f" · {clip[0]:04d}–{clip[1]:04d}"
+    tips: dict[str, dict[str, Any]] = {}
+
+    def choices(
+        key: str,
+        label: str,
+        values: Sequence[Any],
+        current: Any,
+        texts: Sequence[str],
+        about: Mapping[Any, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        options = []
+        for value, text in zip(values, texts, strict=True):
+            chosen = value == current
+            what = f"{label} {text}" + (about[value] if about else "")
+            tips[f"{key}_{value}"] = _tip_of(what, "已选中" if chosen else "点一下选用")
+            options.append({"value": value, "label": text, "selected": chosen})
+        return options
+
+    wide, high = (1920, 1080), (3840, 2160)
+    sizes = {"1080p": wide, "4K": high}
+    chosen_size = "4K" if settings.size == high else "1080p"
+    fit = (lambda size: size[::-1]) if portrait else (lambda size: size)
+    px = {label: " × ".join(str(n) for n in fit(size)) for label, size in sizes.items()}
+    size = {
+        "value": chosen_size,
+        "text": px[chosen_size],
+        "options": choices(
+            "size",
+            "分辨率",
+            list(sizes),
+            chosen_size,
+            list(sizes),
+            {label: f"：成片 {text}" for label, text in px.items()},
+        ),
+    }
+    fps = {
+        "value": settings.fps,
+        "text": "fps" if count is None else f"fps · 成片 {count / settings.fps:.1f} s",
+        "options": choices("fps", "帧率", FPS_CHOICES, settings.fps, [str(n) for n in FPS_CHOICES]),
+    }
+    values = list(range(CRF_LOW_QUALITY, CRF_HIGH_QUALITY - 1, -1))
+    crf = {
+        "value": settings.crf,
+        "text": f"CRF {settings.crf}",
+        "values": values,
+        "index": values.index(settings.crf),
+        "low": "低",
+        "high": "高",
+    }
+    tips["crf"] = _tip_of("质量（CRF）：数字越小画质越高，文件越大", f"现在是 CRF {settings.crf}")
+    engines = {"lightcraft": "LightCraft", "fallback": "备用渲染（无调色）"}
+    engine = {
+        "value": settings.engine,
+        "options": choices(
+            "engine", "渲染引擎", list(engines), settings.engine, list(engines.values())
+        ),
+    }
+    deflicker = _export_deflicker(project)
+    tips["deflicker"] = _tip_of(
+        "视觉去闪：把步骤 6 的去闪结果套用到导出",
+        ("已套用" if deflicker["on"] else "没有套用")
+        + ("" if deflicker["enabled"] else "：" + deflicker["reason"]),
+    )
+    tips["choose"] = _tip_of(
+        "选择位置：换一个保存导出文件的位置",
+        output["reason"] or "现在是 " + os.path.basename(output["path"]),
+        output["reason"] is not None,
+    )
+    tips["cancel"] = _tip_of("取消：关上导出窗口，不导出", "设置已经保存")
+    check = export_check(workflow, settings.apply_deflicker)
+    if not ffmpeg:
+        why = "找不到 ffmpeg：请安装它并加入 PATH，或设置 LAPSE_FFMPEG"
+    elif not output["allowed"]:
+        why = output["reason"]
+    elif running:
+        step = min(running)
+        why = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行，等它完成后再导出"
+    else:
+        why = None
+    steps = "、".join(str(s) for s in check.rerun)
+    label = f"重跑步骤 {steps}，然后导出" if check.rerun else "导出"
+    primary = {"label": label, "enabled": why is None, "reason": "可以导出" if why is None else why}
+    tips["primary"] = _tip_of(
+        f"{label}：用当前设置生成视频"
+        if not check.rerun
+        else f"{label}：先重跑过期的步骤，再生成视频",
+        primary["reason"],
+        why is not None,
+    )
+    return {
+        "open": is_open,
+        "title": title,
+        "size": size,
+        "fps": fps,
+        "crf": crf,
+        "engine": engine,
+        "deflicker": deflicker,
+        "footer": f"H.264 · yuv420p · BT.709 · 中心裁成 {'9:16' if portrait else '16:9'}",
+        "condition": _export_condition(workflow, check.rerun, ffmpeg=ffmpeg),
+        "primary": primary,
+        "tips": tips,
+    }
+
+
 def build_state(
     project: Project | None,
     lightcraft: LightCraftConfig,
@@ -1069,6 +1260,7 @@ def build_state(
     export_dir: Path | None = None,
     export_portrait: bool = False,
     grade_changes: list[GradeChange] | None = None,
+    export_open: bool = False,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1093,10 +1285,12 @@ def build_state(
     not playing); `rev` is the revision of `table` and `scope`.
     `grade_changes` is the last step 4 read-back (`Session.grade_changes`, None when none was seen):
     step 4's display line and tip show it.
+    `export_open` is whether the export dialog is open (`Session.export_open`).
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
     deflicker = DeflickerSettings() if project is None else project.deflicker
+    export_settings = ExportSettings() if project is None else project.export
     cancelled = {} if cancelled is None else cancelled
     no_project = project is None
     steps = []
@@ -1177,7 +1371,11 @@ def build_state(
                 ),
                 "tip_alert": _needs_action(state, advice, blocker, no_project),
             }
-            | ({"rerun_text": _rerun_text(workflow)} if step == 7 else {})
+            | (
+                {"rerun_text": _rerun_text(workflow, export_settings.apply_deflicker)}
+                if step == 7
+                else {}
+            )
         )
     info = None
     if project is not None:
@@ -1187,11 +1385,22 @@ def build_state(
         row = at if at < len(table["frames"]) and table["frames"][at] == frame else -1
         advice = steps[5]["advice"]
         sources = build_sources(workflow, monitor.source, monitor.available)
+        output = build_export_output(project, export_dir, export_portrait)
         info = {
             "name": name,
             "parent": os.path.dirname(os.path.abspath(project.footage)).rstrip(os.sep) + os.sep,
             "footage": str(project.footage),
-            "export_output": build_export_output(project, export_dir, export_portrait),
+            "export_output": output,
+            "export": build_export_dialog(
+                project,
+                output,
+                name=name,
+                frame_count=frame_count,
+                ffmpeg=ffmpeg,
+                running=running,
+                portrait=export_portrait,
+                is_open=export_open,
+            ),
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
             "caption": caption(frame_count, project.clip_range),

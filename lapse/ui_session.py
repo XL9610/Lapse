@@ -99,7 +99,13 @@ import numpy as np
 from PIL import Image
 
 from lapse import guard, lock, recent
-from lapse.core.export_settings import update_export_settings
+from lapse.core.export_settings import (
+    CRF_HIGH_QUALITY,
+    CRF_LOW_QUALITY,
+    ENGINES,
+    FRAME_RATES,
+    update_export_settings,
+)
 from lapse.core.frames import FrameMeta, camera_exposure, list_arw, load_folder, read_tags
 from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes
@@ -405,6 +411,22 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
     return base
 
 
+EXPORT_SIZES = {"1080p": (1920, 1080), "4K": (3840, 2160)}
+
+
+def _export_inputs(project: Project) -> tuple:
+    """The EXPORT_SETTINGS input of the workflow (EXP-R2): every export setting."""
+    settings = project.export
+    return (
+        settings.size,
+        settings.fps,
+        settings.crf,
+        settings.apply_deflicker,
+        settings.engine,
+        settings.output,
+    )
+
+
 def _ffmpeg_found() -> bool:
     try:
         find_ffmpeg()
@@ -472,6 +494,7 @@ class Session:
         self.source = "browse"
         self.fps = DEFAULT_FPS
         self.playing = False
+        self.export_open = False
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
         self._counts: dict[Path, tuple[int, int]] = {}
@@ -726,6 +749,7 @@ class Session:
         self.project = self.project_dir = None
         self.frame = 0
         self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
+        self.export_open = False
         self.grade_changes = None
         self._counts, self._shown = {}, None
 
@@ -811,8 +835,12 @@ class Session:
             self.on_change()
         return ok
 
-    def _set(self, setting: str, allowed: str, valid: bool, apply, change, inputs) -> bool:
-        """Validate, then set one value on a copy, save it and take the copy (UI-R8, UI-R9)."""
+    def _set(
+        self, setting: str, allowed: str, valid: bool, apply, change, inputs, keep_table=False
+    ) -> bool:
+        """Validate, then set one value on a copy, save it and take the copy (UI-R8, UI-R9).
+        `keep_table` leaves the table and curves (and `project.rev`) alone, for a setting they do
+        not show."""
         if self.project is None or self.project_dir is None:
             return self._settle(False, _notice("设置没有改", "没有打开的项目，请先打开一个文件夹"))
         if self.running is not None:
@@ -842,7 +870,8 @@ class Session:
                 _notice("设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"),
             )
         self.project = copied
-        self._table = None
+        if not keep_table:
+            self._table = None
         return self._settle(True)
 
     def key_state(self) -> dict[str, Any]:
@@ -1144,6 +1173,7 @@ class Session:
             export_dir=self._export_dir(),
             export_portrait=self._export_portrait(),
             grade_changes=self.grade_changes,
+            export_open=self.export_open,
         )
 
     def _export_dir(self) -> Path | None:
@@ -1174,14 +1204,8 @@ class Session:
             isinstance(path, str) and bool(path),
             lambda p: p.export.output != path and bool(update_export_settings(p, output=path)),
             Change.EXPORT_SETTINGS,
-            lambda p: (
-                p.export.size,
-                p.export.fps,
-                p.export.crf,
-                p.export.apply_deflicker,
-                p.export.engine,
-                p.export.output,
-            ),
+            _export_inputs,
+            keep_table=True,
         )
         if ok and self.project is not None and check_output(path, self.project.footage) is None:
             folder = Path(path).parent
@@ -1192,6 +1216,82 @@ class Session:
                     return ok
                 self.last_export_dir = folder
         return ok
+
+    # --- the export dialog (EXP-R2, EXP-AC9): open flag, settings, the placeholder start ---
+
+    def open_export(self) -> bool:
+        """Open the export dialog; it needs an open project whose step 1 is done (EXP-R1)."""
+        if self.project is None or self.project.workflow.status(1) is not Status.DONE:
+            return False
+        if not self.export_open:
+            self.export_open = True
+            if self.on_change is not None:
+                self.on_change()
+        return True
+
+    def close_export(self) -> None:
+        if self.export_open:
+            self.export_open = False
+            if self.on_change is not None:
+                self.on_change()
+
+    def _set_export(self, setting: str, allowed: str, valid: bool, **change: Any) -> bool:
+        """One export setting through `_set`: ``change`` is the one field and its new value."""
+        ((field, value),) = change.items()
+        return self._set(
+            setting,
+            allowed,
+            valid,
+            lambda p: (
+                getattr(p.export, field) != value and bool(update_export_settings(p, **change))
+            ),
+            Change.EXPORT_SETTINGS,
+            _export_inputs,
+            keep_table=True,
+        )
+
+    def set_export_size(self, size: Any) -> bool:
+        valid = isinstance(size, str) and size in EXPORT_SIZES
+        return self._set_export(
+            "导出分辨率", "1080p 或 4K", valid, size=EXPORT_SIZES.get(size) if valid else None
+        )
+
+    def set_export_fps(self, fps: Any) -> bool:
+        valid = isinstance(fps, int) and not isinstance(fps, bool) and fps in FRAME_RATES
+        return self._set_export("导出帧率", "24、25 或 30", valid, fps=fps)
+
+    def set_export_crf(self, crf: Any) -> bool:
+        valid = (
+            isinstance(crf, int)
+            and not isinstance(crf, bool)
+            and CRF_HIGH_QUALITY <= crf <= CRF_LOW_QUALITY
+        )
+        return self._set_export(
+            "导出质量", f"{CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 的整数", valid, crf=crf
+        )
+
+    def set_export_engine(self, engine: Any) -> bool:
+        valid = isinstance(engine, str) and engine in ENGINES
+        return self._set_export("渲染引擎", "lightcraft 或 fallback", valid, engine=engine)
+
+    def set_export_deflicker(self, on: Any) -> bool:
+        """EXP-R2: 套用 turns on only while step 6 is done and fresh; turning off always works."""
+        project = self.project
+        fresh = (
+            project is not None
+            and project.workflow.status(6) is Status.DONE
+            and not project.workflow.is_stale(6)
+        )
+        valid = isinstance(on, bool) and (
+            not on or fresh or (project is not None and project.export.apply_deflicker)
+        )
+        return self._set_export(
+            "视觉去闪套用", "开或关，打开前步骤 6 要已完成且没有过期", valid, apply_deflicker=on
+        )
+
+    def start_export(self) -> bool:
+        """The primary key of the dialog; starting the export is not here yet, nothing changes."""
+        return False
 
     def _table_state(self) -> dict[str, Any]:
         """The cached table; built again only after `_table` was dropped by an input change."""

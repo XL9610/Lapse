@@ -58,8 +58,8 @@ def test_complete_state_for_several_situations():
     assert info.pop("table")["rows"] == 0
     assert info.pop("scope")["raw"] == []
     assert [x["id"] for x in info.pop("sources")] == ["browse", "visual", "deflick"]
-    assert {"monitor", "readout", "play", "rev", "keys", "export_output"} <= info.keys()
-    for part in ("monitor", "readout", "play", "rev", "keys", "export_output"):
+    assert {"monitor", "readout", "play", "rev", "keys", "export_output", "export"} <= info.keys()
+    for part in ("monitor", "readout", "play", "rev", "keys", "export_output", "export"):
         info.pop(part)
     assert info == {
         "name": "p",
@@ -500,6 +500,7 @@ def test_step_7_rerun_of_5_with_same_inputs_is_stale():
 
 def test_step_7_and_step_6_deflicker_record():
     p = exported(deflicker=True)
+    p.export.apply_deflicker = True
     assert step7(p)["state"] == "已完成"
     p.workflow.set_input(Change.DEFLICKER_PARAMS, "b")
     assert step7(p)["detail"] == "视觉去闪已过期"
@@ -528,8 +529,12 @@ def test_step_7_rerun_text_names_steps_and_the_button_stays_enabled():
     assert entry["rerun_text"] == "重跑读回并过渡、视觉预览，然后导出"
     assert not re.search(r"\d", entry["rerun_text"])
     p = exported(deflicker=True)
+    p.export.apply_deflicker = True
     p.workflow.set_input(Change.LEVEL, "b")
     assert step7(p)["rerun_text"] == "重跑读回并过渡、视觉预览、视觉去闪，然后导出"
+    q = exported(deflicker=True)
+    q.workflow.set_input(Change.LEVEL, "b")
+    assert step7(q)["rerun_text"] == "重跑读回并过渡、视觉预览，然后导出"
 
 
 def test_project_carries_the_frame_cursor_and_the_keyframe_marker_list():
@@ -778,7 +783,7 @@ def test_execute_key_table_rows():
         "步骤 7",
         True,
         "orange",
-        "run",
+        "open_export",
     )
     # 不需要, 未配置, 还不能做
     nothing = opened(1, 3, 4, 5)
@@ -921,7 +926,8 @@ def test_pinned_font_and_vendor_files_are_checked_out_byte_for_byte():
 def test_front_end_has_no_sliders_cards_or_glass():
     js = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "design-system" / "lapse.css").read_text(encoding="utf-8")
-    assert 'type="range"' not in js and "stale_pill" not in js and ".card" not in css
+    # the one slider is the export dialog's quality control (EXP-R2)
+    assert js.count('type="range"') == 1 and "stale_pill" not in js and ".card" not in css
     assert "backdrop-filter" not in css and "blur(" not in css
 
 
