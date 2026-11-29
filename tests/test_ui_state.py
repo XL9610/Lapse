@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from lapse.core.grading import GradeChange
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.workflow import Change, Status
 from lapse.lightcraft import LightCraftConfig
@@ -311,6 +312,36 @@ def test_tip_second_line_has_detail_percent_and_missing_variables():
     running = build_state(p, CONFIGURED, {2, 5}, progress={2: 35})["steps"]
     assert running[1]["tip"].endswith("\n运行中 35%")
     assert running[4]["tip"].endswith("\n运行中")
+
+
+def test_step_4_shows_the_read_back_only_in_a_plain_state():
+    p = done_through(1, 2, 3, 4)
+    changes = [
+        GradeChange(
+            "DSC0004.ARW", ("light.exposure", "wb.temp", "light.contrast", "color.vibrance")
+        ),
+        GradeChange("DSC0010.ARW", ("light.shadows",)),
+    ]
+    step = build_state(p, CONFIGURED, grade_changes=changes)["steps"][3]
+    assert step["tip"].splitlines()[1].startswith("读回：DSC0004的")
+    assert step["tip"].splitlines()[1].endswith("DSC0010的阴影")
+    text = step["display"]["text"]
+    assert text.startswith("已完成 · 读回：DSC0004的") and len(text) <= len("已完成 · ") + 40
+    assert text.endswith("共 2 个关键帧有改动") or text.endswith("…")
+    none = build_state(p, CONFIGURED, grade_changes=[])["steps"][3]
+    assert none["display"]["text"].endswith("读回：没有变化")
+    assert none["tip"].splitlines()[1] == "读回：没有变化"
+    plain = build_state(p, CONFIGURED)["steps"][3]
+    assert "读回：" not in plain["tip"] + plain["display"]["text"]
+    stale = done_through(1, 2, 3, 4)
+    stale.workflow.set_input(Change.LC_GRADES, {"a": 1})
+    for running, state in (((4,), "运行中"), ((), "过期")):
+        shown = build_state(stale, CONFIGURED, running, grade_changes=changes)["steps"][3]
+        assert shown["state"] == state
+        assert "读回：" not in shown["tip"] + shown["display"]["text"]
+    for text in (step["tip"], step["display"]["text"]):
+        assert not re.search(r"[A-Za-z_]+\.[a-z_]+|exposure|light|wb", text)
+        assert not any(word in text for word in BANNED)
 
 
 def test_fixed_tips_are_complete_and_free_of_banned_words():
