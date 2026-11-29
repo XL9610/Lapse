@@ -8,7 +8,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from lapse.core.frames import FrameMeta, LoadedSequence, load_folder, read_tags
+from lapse.core.frames import (
+    FrameMeta,
+    LoadCancelled,
+    LoadedSequence,
+    LoadSummary,
+    load_folder,
+    read_tags,
+)
 from lapse.core.meter import decode_frame
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.sequence_cache import MeterProgress, MeterResult, meter_frames
@@ -59,9 +66,14 @@ def run_step1(
             on_stage(name)
 
     stage(STAGE_INFO)
-    loaded = load_folder(footage, reader)
+    try:
+        loaded = load_folder(footage, reader, cancelled)
+    except LoadCancelled:  # nothing was read through: no info, no metering, nothing written
+        return Step1Result(LoadedSequence([], LoadSummary(0, "", 0)), MeterResult(), cancelled=True)
     if on_info:
         on_info(loaded)
+    if cancelled():  # stopped by the info consumer: not even the cache folders are made
+        return Step1Result(loaded, MeterResult(), cancelled=True)
     stage(STAGE_METER)
     metered = meter_frames(
         project_dir,
