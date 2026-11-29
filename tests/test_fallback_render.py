@@ -624,3 +624,36 @@ def test_the_review_recipe_names_the_variable(monkeypatch):
     monkeypatch.setattr("lapse.env.load_env_local", lambda: None)
     with pytest.raises(SystemExit, match="LAPSE_FOOTAGE_FUJI_SUNSET"):
         review.RECIPES["EXP-AC5"]()
+
+
+def _review_tool():
+    import importlib.util
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("lapse_review_tool", root / "tools" / "review.py")
+    review = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(review)
+    return review
+
+
+def _picture():
+    ramp = np.linspace(0.3, 0.7, 64, dtype=np.float64)[None, :, None]
+    return np.broadcast_to(ramp, (48, 64, 3)).copy()
+
+
+@pytest.mark.parametrize("side", ["top", "bottom", "left", "right"])
+def test_the_border_check_reports_a_black_border_on_one_side(side):
+    rgb = _picture()
+    {"top": rgb[:8], "bottom": rgb[-8:], "left": rgb[:, :8], "right": rgb[:, -8:]}[side][:] = 0
+    found = _review_tool().black_border_sides(rgb)
+    assert [item[0] for item in found] == [side]
+    assert found[0][1] < 1 and found[0][2] > 50
+
+
+def test_the_border_check_passes_a_picture_that_is_dark_at_the_bottom():
+    rgb = _picture()
+    rgb[-24:] *= 0.15  # a dark silhouette: the dark part is wider than the strip
+    assert _review_tool().black_border_sides(rgb) == []
+    rgb = _picture()
+    rgb[-16:] = np.linspace(0.12, 0.1, 16)[:, None, None]  # a gradient into the dark
+    assert _review_tool().black_border_sides(rgb) == []
