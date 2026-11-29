@@ -439,3 +439,17 @@ def test_a_clean_that_fails_says_why_and_can_be_tried_again(make, monkeypatch):
     monkeypatch.undo()
     assert chain.session.clean_export_frames() is True
     assert chain.dialog()["clean"]["kind"] == "cleaned"
+
+
+def test_a_clean_does_not_hide_the_guards_own_refusal(make, monkeypatch):
+    chain = make([])
+    chain.run()
+    render_files(chain)
+
+    def refused(project):
+        raise guard.FootageWriteError("refused")
+
+    monkeypatch.setattr(ui_session, "clean_render", refused)
+    with pytest.raises(guard.FootageWriteError):
+        chain.session.clean_export_frames()
+    assert chain.session.clean_error is None

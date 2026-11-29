@@ -5,7 +5,6 @@ no display."""
 import errno
 import json
 import re
-import stat
 import sys
 import threading
 import time
@@ -178,12 +177,23 @@ def world(tmp_path, monkeypatch):
     made.close()
 
 
-def program(tmp_path, monkeypatch, text, name="ffmpeg"):
-    """A stand-in ffmpeg: a script that `text` makes behave."""
-    path = tmp_path / name
-    path.write_text("#!/bin/sh\n" + text + "\n", encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+def ffmpeg_program(tmp_path, monkeypatch, code=None):
+    """A stand-in ffmpeg that works on Windows too: the file exists so it is found, and the
+    process the guard starts for it is this Python running ``code``, or, with no code, the start
+    itself fails with an `OSError`."""
+    path = tmp_path / "ffmpeg"
+    path.write_bytes(b"")
     monkeypatch.setenv("LAPSE_FFMPEG", str(path))
+    real_popen = guard.subprocess.Popen
+
+    def popen(args, *rest, **kwargs):
+        if str(args[0]) == str(path):
+            if code is None:
+                raise OSError(5, "cannot start")
+            args = [sys.executable, "-c", code]
+        return real_popen(args, *rest, **kwargs)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", popen)
     return path
 
 
@@ -503,10 +513,32 @@ def test_a_failed_render_is_a_chinese_reason(world):
 
 
 def test_a_failed_encoder_is_a_chinese_reason(world, tmp_path, monkeypatch):
-    program(tmp_path, monkeypatch, "echo boom >&2\nexit 1")
+    ffmpeg_program(tmp_path, monkeypatch, "import sys; sys.stderr.write('boom'); sys.exit(1)")
     assert world.session.start_export()
     world.settle()
     assert_failed_in_chinese(world, "编码失败，没有生成视频")
+
+
+def test_an_encoder_that_cannot_start_is_not_a_missing_lightcraft(world, tmp_path, monkeypatch):
+    assert not (world.tmp / "lightcraft-cli").exists()
+    ffmpeg_program(tmp_path, monkeypatch)
+    assert world.session.start_export()
+    world.settle()
+    assert_failed_in_chinese(world, "编码失败，没有生成视频")
+
+
+def test_nothing_is_written_or_deleted_in_the_browse_only_state(world):
+    render = world.project_dir / "render"
+    assert world.session.start_export()
+    world.settle()
+    assert world.session.export_result["kind"] == "done" and any(render.iterdir())
+    before = sorted(str(p) for p in world.project_dir.rglob("*"))
+    world.session.browse_only = True
+    assert world.session.clean_export_frames() is False
+    world.session.export_result = None
+    assert world.session.start_export() is False
+    assert world.session.running is None
+    assert sorted(str(p) for p in world.project_dir.rglob("*")) == before
 
 
 def test_the_settings_are_locked_while_it_runs(world):

@@ -377,14 +377,22 @@ EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
 LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
 
 
-def known_reason(error: BaseException, cli: Path | None) -> str | None:
-    """The Chinese reason of a failure the user can act on (a full disk, the configured LightCraft
-    program missing), else None. The program is checked as a file, not through the error's
-    `filename`, which Windows may leave empty."""
+def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> str | None:
+    """The Chinese reason of a failure the user can act on (a full disk; the configured LightCraft
+    program missing, only when ``lightcraft``: the failing phase or step runs it), else None. The
+    program is checked as a file, not through the error's `filename`, which Windows may leave
+    empty. The guard's own refusals are not a missing program."""
     cause = error.error if isinstance(error, StepFailed) else error
     if isinstance(cause, InsufficientSpaceError):
         return str(cause)
-    if isinstance(cause, OSError) and cli is not None and not Path(cli).is_file():
+    refused = isinstance(cause, guard.FootageWriteError | guard.GuardNotInitialisedError)
+    if (
+        lightcraft
+        and isinstance(cause, OSError)
+        and not refused
+        and cli is not None
+        and not Path(cli).is_file()
+    ):
         return LIGHTCRAFT_MISSING
     return None
 
@@ -425,7 +433,7 @@ def export_job(job: StepJob, context: TaskContext) -> None:
     except RunCancelledError:
         raise
     except Exception as error:
-        reason = known_reason(error, lightcraft_config().cli)
+        reason = known_reason(error, lightcraft_config().cli, phase in (None, "render"))
         if reason is not None:
             raise RuntimeError(reason) from error
         what = "导出" if phase is None else EXPORT_PHASES[phase]
@@ -1221,7 +1229,13 @@ class Session:
                 if job.step == 7 or self._chain is not None:
                     context.publish(("cancelled", None))
                 raise
-            context.publish(("failed", str(error), known_reason(error, self.lightcraft().cli)))
+            context.publish(
+                (
+                    "failed",
+                    str(error),
+                    known_reason(error, self.lightcraft().cli, job.step in LIGHTCRAFT_STEPS),
+                )
+            )
             raise
         finally:
             context.publish(("ended", None))
@@ -1979,6 +1993,7 @@ class Session:
             or project_dir is None
             or project.workflow.status(1) is not Status.DONE
             or self.running is not None
+            or self.browse_only
         ):
             return False
         output = build_export_output(project, self._export_dir(), self._export_portrait())
@@ -2013,6 +2028,7 @@ class Session:
         if (
             self.running is not None
             or self.project_dir is None
+            or self.browse_only
             or self.export_result is None
             or self.export_result["kind"] != "done"
             or self.export_cleaned is not None
@@ -2022,6 +2038,8 @@ class Session:
             return False
         try:
             self.export_cleaned = clean_render(self.project_dir)
+        except (guard.FootageWriteError, guard.GuardNotInitialisedError):
+            raise
         except OSError:
             self.clean_error = CLEAN_FAILED_REASON
         if self.on_change is not None:
