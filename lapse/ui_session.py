@@ -17,7 +17,8 @@ frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to s
 step 1 is headless steps 1 and 2 (it suggests keyframes only when there are none), step 4 is
 headless steps 3 and 4, 5 and 6 are the same numbers, and
 step 3 is `edit_in_lightcraft` on the in-range keyframes (it ends when LightCraft closes; cancel
-terminates it). Only one step runs at a time; step 2, step 7 and an 未配置 step start nothing.
+terminates it). Only one step runs at a time; step 2, step 7 (`start_export`, below) and an
+未配置 step start nothing here.
 `run_headless` writes the project after every finished step, so a cancelled or failed run keeps
 what finished and marks nothing else done; when the task ends, successfully or not, the open
 project is read again from disk (`on_ended`). A cancelled run is remembered with its percent in
@@ -27,12 +28,26 @@ becomes the notice. `on_change` is called
 on the dispatcher's thread after the running step, its progress or its end changes. `work` is the
 task body (`run_job`), replaceable in tests.
 
+Exporting (EXP-R3, WF-R6): `start_export` starts step 7 the same way (`running = 7`, `StepJob` with
+the output path and 套用), the body `export_job` calls `run_headless` from step 7, i.e. the one
+`headless.export_sequence`. It publishes `("export", phase, done, total, remaining)` into
+`export_run`; the end sets `export_result` (`done` with the output path, `failed` with the Chinese
+reason, `cancelled`), both memory only. `close_export` and the `set_export_*` setters do nothing
+while step 7 runs.
+
+The chain (#186): when `export_check` lists steps to re-run, `start_export` runs them first as
+ordinary step tasks (`_launch`, one at a time): `_end` of each step reads the project it saved,
+recomputes the list and submits the next task before `running` goes None (so there is no gap), then
+submits step 7. A failure, a cancel or a step still listed stops the chain (`_follow_chain`) and
+`export_result` carries `step`; `close` drops the chain first. `clean_export_frames` (EXP-R7) calls
+`clean_render` once after a `done` result and keeps the bytes in `export_cleaned`.
+
 Key frames (KF-R2): `add_key` and `remove_key` act on the cursor frame's RAW file name (from the
 table) and follow the settings flow below (copy, `adopt_unrecorded`, `Change.KEYFRAMES` input, lock,
 `save`, then `_reload_table`); a repeat add or a remove of a non-key changes nothing and shows no
 notice. `key_state` is `project.keys`: whether each key can be pressed and the reason shown in its
-tip. A folder that is read-only or locked by another process is found when the lock is taken, and
-gives that notice.
+tip. A folder locked by another process is found when the lock is taken and gives its notice; one
+that cannot be written makes the session browse-only (below) and the edit is refused.
 
 Settings (UI-R8, UI-R9): `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`,
 `set_deflicker_radius` and `set_deflicker_strength` return True when the value was accepted. The
@@ -41,7 +56,8 @@ page is not trusted, so each checks type and range (bool and non-numbers refused
 sets a notice. An accepted value is set on a copy of the project with the matching WF-R3 input
 (`Change.LEVEL`, `Change.DEFLICKER_PARAMS`), saved, and only then taken. While a step runs, or
 with no project, every setter is refused with a notice that clears when the task ends, so the
-end-of-task reread cannot drop an edit. A finished step that never recorded the input (a
+end-of-task reread cannot drop an edit. In browse-only every setter is refused with no state
+change. A finished step that never recorded the input (a
 project from before it was recorded) takes the value before the change as its basis, so setting it
 back returns the step to 已完成 (WF-R2). `on_change` runs after every call.
 
@@ -81,15 +97,59 @@ time changed, so the push of a tick scans no folder. `play`, `pause`, `toggle_pl
 `tick` drive playback by the stepping rules of `lapse.ui_state`; the window's timer calls `tick`
 every 1000 / fps ms, and a tick that finds play stopped, or reaches the clip's last frame, stops
 it. `set_frame` while playing keeps playing.
+
+Loading a photo folder (SEQ-R12): `load_folder` is the one entry. It checks the folder (with ARW
+files), stops a running step 1 and waits until it has really stopped (the measured frames stay
+in `cache/`), refuses with a notice while any other step runs, then holds an in-memory
+`Project(footage=...)` with `project_dir` = the folder's `.lapse` and writes nothing. A heavy task
+runs `lapse.step1.run_step1`: its phase 1 info is handed over to `Session.loaded` (the frames, shown
+at once, with a quick preview for the cursor frame while no browse image exists); right after it the
+task takes the lock and reads `project.json` again if it exists (what `lapse run` saved meanwhile is
+kept), then meters (only the frames missing from `cache/frames.csv`, or whose photo's size
+differs from the cached stamp or whose modification time differs by more than 2 s; on Windows
+names match case-insensitively, `sequence_cache.name_key`), detects, sets the clip range and
+completes step 1, and saves: the first write. A live lock holder gives the notice and stops the
+task with the frames still shown. A task cancelled while the info is read (`run_step1` checks
+before each photo) or right after it takes no lock and writes nothing. A folder whose `.lapse` has
+`project.json` with step 1 done is only restored, no task starts, when `compare_cache` (file
+names and `stat`, no photo opened) finds no photo added, removed or replaced. Otherwise the
+same task runs and, at its first write, reconciles (SEQ-R12 item 5): the clip range follows its
+in and out photos by name (the suggested range when one is gone), key frames of removed photos
+are dropped, step 1 goes to
+未完成 and steps 4-6 stale (they stay stale after step 1 completes), all saved at once, and the
+notice `changed_notice` is shown;
+nothing in `preview/`, `render/`, `deflicker/` or `cache/browse/` is deleted.
+
+Browse-only (PRJ-R9, UI-R20 item 9): no probe file is written. The first real write that fails
+with a permission or read-only refusal (`unwritable`: errno EACCES, EPERM, EROFS; on Windows
+winerror 5 or 19; never `ProjectLocked`, `FootageWriteError` or `GuardNotInitialisedError`) is the
+proof that the folder cannot be written: `_write_failed` releases the lock, removes only the empty
+folders that attempt made, sets `browse_only` and the notice "只能浏览" (kept until the folder
+changes or `close`; loading the same folder again tries again). A full disk, a file in use or any
+other `OSError` does not: a failing save keeps the old values and shows its notice, and a failing
+write of the metering keeps the decoded frames in memory (no second decode), shows
+`unsaved_notice` and leaves step 1 未完成 and the session editable. The task runs step 1 again with
+`store=False` (or keeps the frames it had already metered), and the
+frames, `lum`, grids and detection stay in memory: the table is `memory_table` of them (also when
+the metering could not be stored, over any incomplete `frames.csv`) and the project is never saved.
+A failing save of the reconcile has its own notice, `project_unsaved_notice`. No lock is taken,
+no edit and no step 1 to 7 run is accepted, and the monitor shows the ARW's quick preview
+whatever the source. `close` and a folder change drop all of it.
+
+`reader`, `decoder` and `quick_preview` are replaceable in tests.
 """
 
 import base64
 import copy
 import csv
+import errno
 import itertools
 import math
+import queue
+import threading
+import time
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -99,20 +159,37 @@ import numpy as np
 from PIL import Image
 
 from lapse import guard, lock, recent
-from lapse.core.export_settings import update_export_settings
-from lapse.core.frames import FrameMeta, camera_exposure, list_arw, load_folder, read_tags
+from lapse.core.clip import set_clip_range
+from lapse.core.export_settings import (
+    CRF_HIGH_QUALITY,
+    CRF_LOW_QUALITY,
+    ENGINES,
+    FRAME_RATES,
+    update_export_settings,
+)
+from lapse.core.frames import (
+    FrameMeta,
+    LoadedSequence,
+    camera_exposure,
+    list_arw,
+    load_folder,
+    read_tags,
+)
 from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes
+from lapse.core.meter import decode_frame
 from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, mean_log_brightness
-from lapse.core.workflow import Change, Status
+from lapse.core.workflow import Change, Status, export_check
 from lapse.deflicker import load_lut, lut_path
 from lapse.export import (
     DEFAULT_EXPORT_FILE,
     FfmpegNotFoundError,
+    InsufficientSpaceError,
     check_output,
+    clean_render,
     default_output_dir,
     find_ffmpeg,
     load_last_dir,
@@ -120,7 +197,14 @@ from lapse.export import (
     videos_dir,
 )
 from lapse.guard import init
-from lapse.headless import RunCancelledError, RunOptions, check_options, check_ready, run_headless
+from lapse.headless import (
+    RunCancelledError,
+    RunOptions,
+    StepFailed,
+    check_options,
+    check_ready,
+    run_headless,
+)
 from lapse.lightcraft import (
     EXPECTED_VERSION,
     LightCraftConfig,
@@ -129,20 +213,34 @@ from lapse.lightcraft import (
 )
 from lapse.preview import preview_curve, score_previews
 from lapse.project import PROJECT_FILE, create, is_default_dir, open_project, read_project, save
+from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
-from lapse.sequence_cache import BROWSE_DIR, NeedsRemeter, effective_lum
+from lapse.sequence_cache import (
+    BROWSE_DIR,
+    CacheDiff,
+    NeedsRemeter,
+    compare_cache,
+    effective_lum,
+    grids_lum,
+    name_key,
+)
+from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
+    BROWSE_ONLY_REASON,
     DEFAULT_FPS,
+    EXPORT_PHASES,
     FPS_CHOICES,
     HEADLESS_STEPS,
     SOURCE_IDS,
     STEP_NAMES,
     MonitorInput,
     TableBase,
+    build_export_output,
     build_scope,
     build_state,
     build_table,
+    export_blocker,
     list_folders,
     photos_root,
     play_start,
@@ -157,6 +255,43 @@ LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
 Notice = dict[str, str]
+BROWSE_ONLY_NOTICE: Notice = {
+    "title": "只能浏览",
+    "text": "这个文件夹不能写入，只能浏览。把照片拷到硬盘上再处理",
+}
+
+
+def unwritable(error: OSError) -> bool:
+    """Whether ``error`` says the folder cannot be written (PRJ-R9 item 2): a permission or
+    read-only refusal. A full disk, a file in use and any other `OSError` are not."""
+    winerror = getattr(error, "winerror", None)
+    if winerror is not None:  # on Windows several causes share errno EACCES
+        return winerror in (5, 19)  # access denied, write-protected
+    return error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+
+
+def _why_not_written(error: OSError) -> str:
+    winerror = getattr(error, "winerror", None)
+    if error.errno == errno.ENOSPC or winerror == 112:
+        return "磁盘空间不足"
+    if winerror in (32, 33):
+        return "文件正被其他程序占用"
+    return "写入时出错"
+
+
+def unsaved_notice(error: OSError) -> Notice:
+    """The notice for a write that failed for a reason other than the folder being unwritable."""
+    why = _why_not_written(error)
+    return _notice("结果没有保存", f"{why}，测光结果没有存到文件夹里。排除原因后重新载入即可")
+
+
+def project_unsaved_notice(error: OSError) -> Notice:
+    """The same for the save of the project data the reconcile changed (the metering goes on)."""
+    why = _why_not_written(error)
+    return _notice(
+        "项目数据没有保存",
+        f"{why}，按新照片调整过的剪辑范围和关键帧没有存进 project.json。排除原因后重新载入即可",
+    )
 
 
 def _notice(title: str, text: str) -> Notice:
@@ -174,6 +309,68 @@ def data_folder(folder: Path | str) -> Path | None:
     return next((c for c in (folder, folder / ".lapse") if (c / PROJECT_FILE).is_file()), None)
 
 
+KEY_NAMES_SHOWN = 5
+
+
+def changed_notice(
+    diff: CacheDiff,
+    new_range: tuple[int, int] | None,
+    dropped: Sequence[str],
+) -> Notice:
+    """The SEQ-R12 item 5 notice: the counts, the replaced range (``new_range``, else None) and
+    the dropped key frames (file names, already in the old frame order, then by name)."""
+    counts = f"多了 {len(diff.added)} 张，少了 {len(diff.removed)} 张"
+    if diff.replaced:
+        counts += f"，换了 {len(diff.replaced)} 张"
+    sentences = [f"这个文件夹里的照片和上次不一样了：{counts}"]
+    if new_range is not None:
+        sentences.append(
+            f"原来的剪辑范围有一端的照片不在了，已改为建议范围 {new_range[0]}–{new_range[1]}"
+        )
+    if dropped:
+        if len(dropped) > KEY_NAMES_SHOWN:
+            names = f"{'、'.join(dropped[:KEY_NAMES_SHOWN])} 等共 {len(dropped)} 个"
+            sentences.append(f"关键帧 {names}的照片不在了，已移除")
+        else:
+            sentences.append(f"关键帧 {'、'.join(dropped)} 的照片不在了，已移除")
+    return _notice("照片有变化", "。".join(sentences) + "。")
+
+
+def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: CacheDiff) -> Notice:
+    """Bring the in-memory ``project`` in line with the photos (SEQ-R12 item 5); returns the notice.
+
+    The clip range follows its in and out photos by file name, key frames of photos that are
+    gone are dropped, step 1 goes to 未完成 and the finished steps 4-6 stale. Writes nothing.
+    """
+    suggested = detect_step1(list(frames))[2]
+    position = {name_key(f.path.name): i for i, f in enumerate(frames)}
+    spelling = {name_key(f.path.name): f.path.name for f in frames}
+    new_range, replaced = project.clip_range, False
+    if project.clip_range is None:
+        new_range = suggested
+    else:
+        ends = [diff.order.get(i) for i in project.clip_range]
+        if all(name is not None and name_key(name) in position for name in ends):
+            at = [position[name_key(name)] for name in ends]
+            new_range = (min(at), max(at))
+        else:
+            new_range, replaced = suggested, True
+    set_clip_range(project, new_range, len(frames))
+    before = project.keyframes
+    old_at = {name: i for i, name in diff.order.items()}
+    gone = sorted(
+        (name for name in before if name_key(name) not in position),
+        key=lambda name: (old_at.get(name, len(old_at)), name),
+    )
+    kept = {spelling[name_key(k)]: v for k, v in before.items() if name_key(k) in position}
+    if kept != before:  # photos gone, or a name now spelled in another case (written with it)
+        project.workflow.adopt_unrecorded(Change.KEYFRAMES, before)
+        project.keyframes = kept
+        project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
+    project.workflow.reset_to_available(1)
+    return changed_notice(diff, new_range if replaced else None, gone)
+
+
 @dataclass(frozen=True)
 class StepJob:
     """The inputs of one run, copied when it is submitted (UI-R1b)."""
@@ -183,10 +380,102 @@ class StepJob:
     project_dir: Path
     clip_range: tuple[int, int] | None
     keyframes: tuple[str, ...]
+    output: Path | None = None  # step 7: the MP4
+    deflicker: bool = False  # step 7: 套用 is on
+
+
+@dataclass(frozen=True)
+class LoadJob:
+    """The inputs of a folder load: the folder, its data folder and the project to carry on."""
+
+    footage: Path
+    project_dir: Path
+    project: Project
+
+
+class _LoadRefused(Exception):
+    """The lock is held by a live other process; the load stops before it writes."""
+
+
+class _BrowseOnly(Exception):
+    """The folder cannot be written; the load starts again without storing anything."""
+
+
+CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
+CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
+LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
+EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
+LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+
+
+def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> str | None:
+    """The Chinese reason of a failure the user can act on (a full disk; the configured LightCraft
+    program missing, only when ``lightcraft``: the failing phase or step runs it), else None. The
+    program is checked as a file, not through the error's `filename`, which Windows may leave
+    empty. The guard's own refusals are not a missing program."""
+    cause = error.error if isinstance(error, StepFailed) else error
+    if isinstance(cause, InsufficientSpaceError):
+        return str(cause)
+    refused = isinstance(cause, guard.FootageWriteError | guard.GuardNotInitialisedError)
+    if (
+        lightcraft
+        and isinstance(cause, OSError)
+        and not refused
+        and cli is not None
+        and not Path(cli).is_file()
+    ):
+        return LIGHTCRAFT_MISSING
+    return None
+
+
+def export_job(job: StepJob, context: TaskContext) -> None:
+    """Step 7 (EXP-R3 to R5, WF-R6): `run_headless` from step 7, which runs `export_sequence`.
+
+    Publishes `("export", phase, done, total, remaining seconds or None)`. Raises
+    `RunCancelledError` on a cancel, else a `RuntimeError` whose text is the reason shown in the
+    dialog: the exception's own text for a full disk, else the phase and that it failed.
+    """
+    assert job.output is not None
+    options = RunOptions(
+        footage=job.footage.resolve(),
+        project=job.project_dir,
+        output=job.output,
+        from_step=7,
+        to_step=7,
+        deflicker="on" if job.deflicker else "off",
+    )
+    phase, began = None, 0.0
+
+    def report(name: str, done: int, total: int | None) -> None:
+        nonlocal phase, began
+        if name != phase:
+            phase, began = name, time.monotonic()
+        remaining = None
+        if total and EXPORT_ESTIMATE_AFTER <= done <= total:
+            remaining = (time.monotonic() - began) / done * (total - done)
+        context.publish(("export", name, done, total, remaining))
+
+    try:
+        check_options(options)
+        check_ready(options)
+        run_headless(
+            options, out=lambda line: None, cancelled=context.cancelled, export_progress=report
+        )
+    except RunCancelledError:
+        raise
+    except Exception as error:
+        reason = known_reason(error, lightcraft_config().cli, phase in (None, "render"))
+        if reason is not None:
+            raise RuntimeError(reason) from error
+        what = "导出" if phase is None else EXPORT_PHASES[phase]
+        raise RuntimeError(f"{what}失败，没有生成视频") from error
 
 
 def run_job(job: StepJob, context: TaskContext) -> None:
     """The task body: raises `RunCancelledError` or the step's own error."""
+    if job.step == 7:
+        export_job(job, context)
+        return
     if job.step == 3:
         names = [m.path.name for m in load_folder(job.footage, read_tags).frames]
         first, last = job.clip_range or (0, len(names) - 1)
@@ -298,14 +587,19 @@ def _file_image(path: Path) -> tuple[str, tuple[int, int]]:
     return f"{path.as_uri()}?v={path.stat().st_mtime_ns}", size
 
 
+def _data_url(rgb: np.ndarray) -> tuple[str, tuple[int, int]]:
+    """An RGB array as a JPEG data URL and its pixel size, made in memory only."""
+    result = Image.fromarray(rgb)
+    # the encoder's own output is a whole JPEG stream; no file or stream is written
+    text = base64.b64encode(result.tobytes("jpeg", "RGB", 92)).decode("ascii")
+    return "data:image/jpeg;base64," + text, result.size
+
+
 def _deflicked(preview: Path, folder: Path, frame: int) -> tuple[str, tuple[int, int]]:
     """The preview with its stored LUT applied (as `deflick_job` does), made in memory only."""
     with Image.open(fp=preview) as image:
         rgb = np.asarray(image.convert("RGB"), np.uint8)
-    result = Image.fromarray(apply_lut(rgb, load_lut(folder, frame)))
-    # the encoder's own output is a whole JPEG stream; no file or stream is written
-    text = base64.b64encode(result.tobytes("jpeg", "RGB", 92)).decode("ascii")
-    return "data:image/jpeg;base64," + text, result.size
+    return _data_url(apply_lut(rgb, load_lut(folder, frame)))
 
 
 def _csv_rows(path: Path) -> list[dict[str, str]] | None:
@@ -354,24 +648,12 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
         )
         for i in order
     ]
-    exposure = camera_exposure(metas)
-    stray: set[int] = set()
-    after_gap: set[int] = set()
-    # SEQ-R7 detection has finished with step 1; before that there are no flags
-    detected = project.workflow.status(1) is Status.DONE
-    if detected and order == list(range(len(order))) and all(m.capture_time for m in metas):
-        report = detect_gaps([FrameExposure(m.capture_time, 0.0, 0.0, 0.0) for m in metas])
-        stray, after_gap = set(report.stray), {i + 1 for i in report.gaps}
     graded: dict[int, tuple[float | None, float | None]] = {}
     for row in _csv_rows(project_dir / "frames.csv") or []:
         try:
             graded[int(row["position"])] = (_float(row.get("lum")), _float(row.get("corr")))
         except (KeyError, ValueError):
             continue
-    names = [by_index[i]["file"] for i in order]
-    keys = {k.name for k in resolve_keyframes(project.keyframes, names, 0, len(names) - 1)}
-    first, last = project.clip_range or (order[0], order[-1])
-    base = TableBase([], [], [], [], [], [], [], [], [], [], [])
     whole = []
     for i in order:
         value = graded.get(i, (None, None))[0]
@@ -381,8 +663,60 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
         shown = effective_lum(project_dir, metas, whole, project.region)
     except NeedsRemeter:
         shown = [math.nan] * len(whole)
+    return _table_base(project, order, [by_index[i]["file"] for i in order], metas, graded, shown)
+
+
+def memory_table(
+    project: Project,
+    frames: Sequence[FrameMeta],
+    lum: dict[int, float],
+    grids: dict[int, np.ndarray],
+) -> TableBase:
+    """The same rows from the frames, `lum` and metering grids of a load that stored nothing
+    (no disk); `project.region` applies to the grids through `grids_lum`, like `effective_lum`."""
+    shown = [lum.get(i, math.nan) for i in range(len(frames))]
+    if project.region is not None:
+        found = [grids.get(i) for i in range(len(frames))]
+        shape = next((g.shape[1:] for g in found if g is not None), None)
+        try:
+            shown = (
+                [math.nan] * len(frames)
+                if shape is None
+                else grids_lum(found, shape, project.region)
+            )
+        except NeedsRemeter:  # no usable grid: no value, as in the disk table
+            shown = [math.nan] * len(frames)
+    return _table_base(
+        project, list(range(len(frames))), [f.path.name for f in frames], list(frames), {}, shown
+    )
+
+
+def _table_base(
+    project: Project,
+    order: list[int],
+    names: list[str],
+    metas: list[FrameMeta],
+    graded: dict[int, tuple[float | None, float | None]],
+    shown: list[float],
+) -> TableBase:
+    """The table rows of frames ``order`` (file ``names``, their ``metas``, ``shown`` brightness);
+    the one place that builds the columns, from `cache/frames.csv` or from memory."""
+    exposure = camera_exposure(metas)
+    stray: set[int] = set()
+    after_gap: set[int] = set()
+    # SEQ-R7 detection has finished with step 1; before that there are no flags
+    detected = project.workflow.status(1) is Status.DONE
+    if detected and order == list(range(len(order))) and all(m.capture_time for m in metas):
+        report = detect_gaps([FrameExposure(m.capture_time, 0.0, 0.0, 0.0) for m in metas])
+        stray, after_gap = set(report.stray), {i + 1 for i in report.gaps}
+    keyed = {name_key(k): v for k, v in project.keyframes.items()}
+    keys = {
+        k.name for k in resolve_keyframes(keyed, [name_key(n) for n in names], 0, len(names) - 1)
+    }
+    first, last = project.clip_range or (order[0], order[-1])
+    base = TableBase([], [], [], [], [], [], [], [], [], [], [])
     for n, i in enumerate(order):
-        row, meta = by_index[i], metas[n]
+        meta = metas[n]
         corr = graded.get(i, (None, None))[1]
         lum = shown[n]
         marks = []
@@ -394,17 +728,33 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
             if lum is None or not math.isfinite(lum) or not math.isfinite(exposure[n]):
                 marks.append("补值")
         base.frames.append(i)
-        base.files.append(row["file"])
+        base.files.append(names[n])
         base.times.append(meta.capture_time)
         base.shutter.append(meta.shutter_s)
         base.aperture.append(meta.aperture)
         base.iso.append(meta.iso)
         base.lum.append(lum)
         base.corr.append(corr)
-        base.key.append(row["file"] in keys)
+        base.key.append(name_key(names[n]) in keys)
         base.marks.append(marks)
         base.inside.append(first <= i <= last)
     return base
+
+
+EXPORT_SIZES = {"1080p": (1920, 1080), "4K": (3840, 2160)}
+
+
+def _export_inputs(project: Project) -> tuple:
+    """The EXPORT_SETTINGS input of the workflow (EXP-R2): every export setting."""
+    settings = project.export
+    return (
+        settings.size,
+        settings.fps,
+        settings.crf,
+        settings.apply_deflicker,
+        settings.engine,
+        settings.output,
+    )
 
 
 def _ffmpeg_found() -> bool:
@@ -435,8 +785,15 @@ class Session:
         colors_fn: Callable[[Path, list[str]], list] = colors_job,
         deflick_fn: Callable[[Path, list[str], list[int]], list[float]] = deflick_job,
         export_file: Path = DEFAULT_EXPORT_FILE,
+        reader: Callable[[Path], Any] = read_tags,
+        decoder: Callable[[Path], Any] = decode_frame,
+        quick_preview: Callable[[Path], np.ndarray | None] = read_quick_preview,
     ) -> None:
         self.scheduler = scheduler
+        self.reader = reader
+        self.decoder = decoder
+        self.quick_preview = quick_preview
+        self.loaded: LoadedSequence | None = None
         self.score_fn = score_fn
         self.rendered_fn = rendered_fn
         self.colors_fn = colors_fn
@@ -462,12 +819,15 @@ class Session:
         self._task: TaskHandle | None = None
         self._run_id = 0
         self._refusal: Notice | None = None
+        self.browse_only = False
+        self._memory: tuple[list[FrameMeta], dict[int, float], dict[int, np.ndarray]] | None = None
         self.recent_file = Path(recent_file)
         self.recent = recent.load(self.recent_file)
         self.root: Path = photos_root()
         self.folders: dict[str, list[dict]] = {}
         self._folder_ids: dict[str, int] = {}
-        self._folder_tasks: dict[str, TaskHandle] = {}
+        self._folder_pending: set[str] = set()
+        self._lister: tuple[threading.Thread, queue.SimpleQueue] | None = None
         self.export_file = Path(export_file)
         self.last_export_dir = load_last_dir(self.export_file)
         self.project: Project | None = None
@@ -478,6 +838,13 @@ class Session:
         self.source = "browse"
         self.fps = DEFAULT_FPS
         self.playing = False
+        self.export_open = False
+        self._export_output = ""
+        self.export_run: dict[str, Any] | None = None  # step 7 running: phase, done, total
+        self.export_result: dict[str, Any] | None = None  # how the last export ended
+        self.export_cleaned: int | None = None  # bytes `clean_export_frames` freed
+        self.clean_error: str | None = None  # why the last clean stopped
+        self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
         self._counts: dict[Path, tuple[int, int]] = {}
@@ -528,14 +895,17 @@ class Session:
             self.notice = refused
         return refused is None
 
-    def _busy(self) -> bool:
-        """Refuse another project while a step runs, with the notice naming the step."""
-        if self.running is None:
+    def _busy(self, stoppable: bool = False) -> bool:
+        """Refuse another project while a step runs, with the notice naming the step. With
+        ``stoppable`` a running step 1 is not refused (the caller stops it)."""
+        if self.running is None or (stoppable and self.running == 1):
             return False
         name = STEP_NAMES[self.running - 1]
-        self.notice = self._refusal = _notice(
-            "没有载入", f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目"
-        )
+        if not self.browse_only:
+            self.notice = self._refusal = _notice(
+                "没有载入",
+                f"步骤 {self.running} {name} 正在运行，请等它完成或先取消，再打开其他项目",
+            )
         return True
 
     def _take(self, project_dir: Path, footage: Path) -> bool:
@@ -556,6 +926,193 @@ class Session:
         self._reload_table()
         self._refresh_scores()
         return True
+
+    def load_folder(self, footage: Path | str) -> bool:
+        """Load the photo folder ``footage`` (SEQ-R12): show its frames, restore its `.lapse` and
+        meter by itself. False with a notice, changing nothing, when it is not a folder with ARW
+        files, a step other than 1 runs, or its `project.json` is unreadable. A running step 1 is
+        stopped and waited for first; its measured frames stay."""
+        footage = Path(footage)
+        count = self._arw_count(footage)
+        if not footage.is_dir() or not count:
+            self.notice = _notice(
+                "没有载入", f"{footage} 不是装有 ARW 照片的文件夹，请换一个文件夹"
+            )
+            return False
+        if (
+            self.project is not None
+            and not self.browse_only  # a browse-only folder is loaded again: the user may have
+            and footage.resolve() == self.project.footage.resolve()  # fixed its permission
+        ):
+            self.notice = None
+            return True
+        if self._busy(stoppable=True) or self.scheduler is None:
+            return False
+        footage = footage.resolve()
+        project_dir = footage / ".lapse"
+        project = Project(footage=footage)
+        if (project_dir / PROJECT_FILE).is_file():
+            try:
+                project = read_project(project_dir)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                self.notice = _notice(
+                    "没有载入", f"{project_dir} 里的项目数据读不了：{error}。请换一个文件夹"
+                )
+                return False
+            project.footage = footage
+        self.close()
+        init([footage])
+        self.project, self.project_dir = project, project_dir
+        self.note_loaded(footage, count)
+        self.notice = None
+        if (
+            project.workflow.status(1) is Status.DONE
+            and not compare_cache(project_dir, list_arw(footage)).changed
+        ):
+            self._reload_table()
+            self._refresh_scores()
+            return True
+        self._reload_table()
+        self.running, self.percent = 1, None
+        self._cancel_asked = False
+        self._run_id += 1
+        run_id = self._run_id
+        job = LoadJob(footage, project_dir, copy.deepcopy(project))
+        self._task = self.scheduler.submit_heavy(
+            lambda snapshot, context: self._load_body(snapshot, context),
+            job,
+            on_partial=lambda partial: self._partial(run_id, partial),
+        )
+        return True
+
+    def _load_body(self, job: LoadJob, context: TaskContext) -> None:
+        """The task of `load_folder`: step 1 over `run_step1`, the first write after its info.
+        A folder that cannot be written is metered in memory only (`browse_only`)."""
+        project = job.project
+        seen: list[LoadedSequence] = []
+        unsaved_change: list[Notice] = []  # the reconcile's notice while its save has failed
+        cache_dir = job.project_dir / "cache"
+        # the folders that exist now; a failed attempt removes only the empty ones it made
+        before = {d for d in (job.project_dir, cache_dir, cache_dir / "browse") if d.exists()}
+
+        def not_writable(error: OSError, otherwise: Notice | None = None) -> bool:
+            """A write failed: the notice (browse-only, else ``otherwise`` or unsaved), the empty
+            folders this attempt made removed; True when the session is now browse-only."""
+            notice = self._write_failed(error, otherwise or unsaved_notice(error))
+            for folder in (cache_dir / "browse", cache_dir, job.project_dir):
+                if folder not in before:
+                    self._remove_empty(folder)
+            context.publish(("refused", notice))
+            return self.browse_only
+
+        def on_info(loaded: LoadedSequence) -> None:
+            nonlocal project
+            first = not seen
+            seen[:] = [loaded]
+            context.publish(("info", loaded))
+            if self.browse_only or not first:
+                return
+            if context.cancelled():  # stopped: nothing is written into the folder being left
+                return
+            refused = self._lock_notice()
+            if refused is not None:
+                context.publish(("refused", refused))
+                raise _BrowseOnly if self.browse_only else _LoadRefused
+            if (job.project_dir / PROJECT_FILE).is_file():
+                project = open_project(job.project_dir).project
+                context.publish(("project", copy.deepcopy(project)))
+                if project.workflow.status(1) is Status.DONE:
+                    diff = compare_cache(job.project_dir, [f.path for f in loaded.frames])
+                    if diff.baseline and diff.changed:
+                        notice = reconcile_project(project, loaded.frames, diff)
+                        try:
+                            save(job.project_dir, project)
+                        except OSError as error:
+                            if not_writable(error, project_unsaved_notice(error)):
+                                raise _BrowseOnly from error
+                            unsaved_change[:] = [notice]
+                            return
+                        context.publish(("project", copy.deepcopy(project)))
+                        context.publish(("notice", notice))
+
+        def on_progress(progress) -> None:
+            context.publish(min(100, progress.done * 100 // progress.total))
+
+        def meter(store: bool) -> Step1Result:
+            return run_step1(
+                job.footage,
+                job.project_dir,
+                reader=self.reader,
+                decoder=self.decoder,
+                cancelled=context.cancelled,
+                on_info=on_info,
+                on_progress=on_progress,
+                store=store,
+            )
+
+        unsaved = False  # the metering could not be stored, though the folder may be writable
+        try:
+            try:
+                try:
+                    result = meter(True)
+                except _BrowseOnly:
+                    result = meter(False)
+            except OSError as error:
+                if not hasattr(error, "metered"):  # not a write of the metering
+                    raise
+                unsaved = not not_writable(error)
+                if error.metered is None:
+                    result = meter(False)
+                else:  # the frames were decoded: keep them, no second decode
+                    gaps, stray, suggested, complete = detect_step1(seen[0].frames)
+                    result = Step1Result(
+                        seen[0],
+                        error.metered,
+                        context.cancelled(),
+                        gaps,
+                        stray,
+                        suggested,
+                        complete,
+                    )
+            if unsaved:  # step 1 stays 未完成: nothing of it is on disk; the rows are in memory
+                context.publish(("memory", self._memory_of(result)))
+            elif not result.cancelled:
+                count = len(result.loaded.frames)
+                set_clip_range(project, project.clip_range or result.suggested, count)
+                stale = [
+                    s
+                    for s in (4, 5, 6)
+                    if project.workflow.status(s) is Status.DONE
+                    and 1 in project.workflow.steps[s].upstream
+                ]
+                project.workflow.complete(1)
+                for s in stale:  # the reconcile's marks stay until steps 4-6 run again
+                    record = project.workflow.steps[s]
+                    record.upstream = (*record.upstream, 1)
+                if not self.browse_only:
+                    try:
+                        save(job.project_dir, project)
+                    except OSError as error:
+                        not_writable(
+                            error, project_unsaved_notice(error) if unsaved_change else None
+                        )
+                    else:
+                        if unsaved_change:  # the data is saved now: the notice names the change
+                            context.publish(("notice", unsaved_change[0]))
+            if self.browse_only and result.loaded.frames:
+                context.publish(("memory", self._memory_of(result)))
+                context.publish(("project", copy.deepcopy(project)))
+        except _LoadRefused:
+            pass
+        except Exception as error:
+            context.publish(("failed", str(error)))
+            raise
+        finally:
+            context.publish(("ended", None))
+
+    @staticmethod
+    def _memory_of(result: Step1Result) -> tuple:
+        return list(result.loaded.frames), dict(result.metered.lum), dict(result.metered.grids)
 
     @staticmethod
     def _arw_count(footage: Path) -> int:
@@ -580,11 +1137,15 @@ class Session:
         """Take the project lock once (opener `ui`) before the first write into the project.
 
         Returns None when it is held by this session, else the refusal notice (a live holder, or
-        the folder could not be written); nothing has been written then.
+        the folder cannot be written and the session is browse-only); nothing has been written
+        then. No file is written to find out: the first real write failing decides (PRJ-R9).
         """
         if self._locked:
             return None
+        if self.browse_only:
+            return dict(BROWSE_ONLY_NOTICE)
         assert self.project_dir is not None
+        created = not self.project_dir.exists()
         try:
             lock.acquire(self.project_dir, "ui")
         except lock.ProjectLocked as error:
@@ -593,11 +1154,45 @@ class Session:
                 "没有写入", f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再改"
             )
         except OSError as error:
-            return _notice(
-                "没有写入", f"{self.project_dir} 不能写入：{error}。请检查文件夹的权限后再试"
+            if created:  # a folder this attempt made and could not fill is not left behind
+                self._remove_empty(self.project_dir)
+            return self._write_failed(
+                error,
+                _notice(
+                    "没有写入",
+                    f"{self.project_dir} 不能写入。请检查文件夹的权限，或关掉占用它的程序后再试",
+                ),
             )
         self._locked = True
         return None
+
+    def _write_failed(self, error: OSError, otherwise: Notice) -> Notice:
+        """A write of this session failed. A permission or read-only refusal means the folder
+        cannot be written (PRJ-R9): the lock taken is released, the session is browse-only and the
+        notice says so. Any other `OSError` is ``otherwise`` and changes nothing else. A refusal
+        of the guard is a bug and raises."""
+        if isinstance(error, guard.FootageWriteError | guard.GuardNotInitialisedError):
+            raise error
+        if not unwritable(error):
+            return otherwise
+        if self._locked and self.project_dir is not None:
+            try:
+                lock.release(self.project_dir)
+            except OSError:
+                pass
+        self._locked = False
+        self.browse_only = True
+        self._shown = None
+        self.notice = dict(BROWSE_ONLY_NOTICE)
+        return dict(BROWSE_ONLY_NOTICE)
+
+    @staticmethod
+    def _remove_empty(folder: Path) -> None:
+        try:
+            if folder.is_dir() and not any(folder.iterdir()):
+                guard.remove_dir(folder)
+        except OSError:
+            pass
 
     def _ensure_lock(self) -> bool:
         """`_lock_notice` that also sets the notice; True when the session may write."""
@@ -619,19 +1214,33 @@ class Session:
             or project is None
             or project_dir is None
             or self.running is not None
+            or self.browse_only
             or step not in RUNNABLE_STEPS
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
         ):
             return False
         if not self._ensure_lock():
             return False
-        job = StepJob(
+        self._launch(self._step_job(step))
+        return True
+
+    def _export_running(self) -> bool:
+        return self._chain is not None or (self.running == 7 and self.export_run is not None)
+
+    def _step_job(self, step: int) -> StepJob:
+        project, project_dir = self.project, self.project_dir
+        assert project is not None and project_dir is not None
+        return StepJob(
             step, project.footage, project_dir, project.clip_range, tuple(project.keyframes)
         )
-        self.running, self.percent, self.notice = step, None, None
-        if step == 4:
+
+    def _launch(self, job: StepJob) -> None:
+        """Submit ``job`` as the one heavy task; its step is `running` from here on."""
+        assert self.scheduler is not None
+        self.running, self.percent, self.notice = job.step, None, None
+        if job.step == 4:
             self.grade_changes = None
-        self.cancelled.pop(step, None)
+        self.cancelled.pop(job.step, None)
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
@@ -640,15 +1249,21 @@ class Session:
             job,
             on_partial=lambda partial: self._partial(run_id, partial),
         )
-        return True
 
     def cancel_step(self, step: int) -> bool:
         """Ask the running step ``step`` to stop; its finished part stays on disk."""
-        if self._task is None or self.running != step:
+        # a chain's step or its export is the one task whatever step the page named: its state may
+        # be older than the hand-over to the next task
+        if self._task is None or (self.running != step and not self._export_running()):
             return False
+        step = self.running
         self._cancel_asked = True
         self._task.cancel()
         if self._task.state is TaskState.INCOMPLETE:  # it never started, so no end is posted
+            if step == 7:
+                self.export_result = {"kind": "cancelled", "text": ""}
+            elif self._chain is not None:
+                self.export_result = {"kind": "cancelled", "text": "", "step": step}
             self._end()
         return True
 
@@ -658,8 +1273,16 @@ class Session:
         except Exception as error:
             if context.cancelled() or isinstance(error, RunCancelledError | guard.RunCancelled):
                 self._reset_cancelled(job)
+                if job.step == 7 or self._chain is not None:
+                    context.publish(("cancelled", None))
                 raise
-            context.publish(("failed", str(error)))
+            context.publish(
+                (
+                    "failed",
+                    str(error),
+                    known_reason(error, self.lightcraft().cli, job.step in LIGHTCRAFT_STEPS),
+                )
+            )
             raise
         finally:
             context.publish(("ended", None))
@@ -682,6 +1305,28 @@ class Session:
             self.percent = partial
         elif partial[0] == "grades":
             self.grade_changes = partial[1]
+        elif partial[0] == "info":
+            self.loaded = partial[1]
+            self._shown = None
+        elif partial[0] == "project":
+            self.project = partial[1]
+        elif partial[0] in ("refused", "notice"):
+            self.notice = partial[1]
+            self._shown = None
+        elif partial[0] == "export":
+            _, phase, done, total, remaining = partial
+            self.export_run = {"phase": phase, "done": done, "total": total, "remaining": remaining}
+        elif partial[0] == "memory":
+            self._memory = partial[1]
+        elif partial[0] == "cancelled" and self.running == 7:
+            self.export_result = {"kind": "cancelled", "text": ""}
+        elif partial[0] == "cancelled":
+            self.export_result = {"kind": "cancelled", "text": "", "step": self.running}
+        elif partial[0] == "failed" and self.running == 7:
+            self.export_result = {"kind": "failed", "text": partial[1]}
+        elif partial[0] == "failed" and self._chain is not None:
+            reason = partial[2] or CHAIN_FAILED_REASON
+            self.export_result = {"kind": "failed", "text": reason, "step": self.running}
         elif partial[0] == "failed":
             self.notice = _notice(
                 "步骤没有完成", f"步骤 {self.running} 失败：{partial[1]}。可以再运行一次"
@@ -697,24 +1342,67 @@ class Session:
             self.notice = None
         if self._cancel_asked:
             self.cancelled[self.running] = self.percent
-        self.running = self._task = self.percent = None
+        step = self.running
+        if step == 7:
+            self.export_run = None
+            if self.export_result is None:  # no failure, no cancel: the task finished
+                self.export_result = {"kind": "done", "text": self._export_output}
         self._run_id += 1
         self._reread()
+        if self._chain is not None and step != 7 and self._follow_chain(step):
+            self._reload_table()
+            if self.on_change is not None:
+                self.on_change()
+            return
+        self._chain = None
+        self.running = self._task = self.percent = None
         self._reload_table()
         self._refresh_scores()
         if self.on_change is not None:
             self.on_change()
 
+    def _follow_chain(self, step: int) -> bool:
+        """The chain step ``step`` has ended and the project it saved is read. True when the next
+        task is submitted (`running` never goes None between two), else the chain stops here and
+        `export_result` says why."""
+        chain, project = self._chain, self.project
+        assert chain is not None and project is not None
+        if self.export_result is None and self._cancel_asked:
+            self.export_result = {"kind": "cancelled", "text": "", "step": step}
+        rerun = export_check(project.workflow, project.export.apply_deflicker).rerun
+        if self.export_result is None and step in rerun:  # ended, yet not done: no loop
+            self.export_result = {"kind": "failed", "text": CHAIN_FAILED_REASON, "step": step}
+        if self.export_result is not None:
+            return False
+        if not rerun:
+            self._chain = None
+            self._launch_export()
+            return True
+        done = chain["position"]
+        self._chain = {"position": done + 1, "total": done + len(rerun)}
+        self._launch(self._step_job(rerun[0]))
+        return True
+
     def _reread(self) -> None:
         """Read the project the run saved; the in-memory one is not the newer."""
-        if self.project_dir is not None:
+        if (
+            not self.browse_only
+            and self.project_dir is not None
+            and (self.project_dir / PROJECT_FILE).is_file()
+        ):
             self.project = open_project(self.project_dir).project
 
     def close(self) -> None:
-        """Cancel a running step, wait for it to end, then release the open project's lock."""
+        """Cancel a running step, wait for it to end, abandon the preview task (not waited, its
+        result is dropped), then release the open project's lock."""
+        self._chain = None  # no later step starts
+        self._stop_lister()
         if self._task is not None:
             self._task.cancel()
             self._task.wait()
+        if self._score_task is not None:
+            self._score_task.cancel()
+            self._score_task = None
         self.running = self._task = self.percent = None
         self.cancelled = {}
         self._run_id += 1
@@ -722,12 +1410,17 @@ class Session:
         self.scores = self.frame_numbers = self.rendered = None
         self.colors = self.deflick = None
         self._base = self._table = self._scope = None
+        self.browse_only, self._memory = False, None
+        if self.notice == BROWSE_ONLY_NOTICE:
+            self.notice = None
         if self.project_dir is not None and self._locked:
             lock.release(self.project_dir)
         self._locked = False
-        self.project = self.project_dir = None
+        self.project = self.project_dir = self.loaded = None
         self.frame = 0
         self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
+        self.export_open = False
+        self.export_run = self.export_result = self.export_cleaned = self.clean_error = None
         self.grade_changes = None
         self._counts, self._shown = {}, None
 
@@ -736,8 +1429,13 @@ class Session:
         self._table = self._shown = None
         if self.project is None or self.project_dir is None:
             self._base = None
+        elif self.browse_only:  # nothing was stored: the rows come from the metering in memory
+            self._base = None if self._memory is None else memory_table(self.project, *self._memory)
         else:
-            self._base = read_table(self.project_dir, self.project)
+            if self._memory is not None:  # the metering was not saved: newer than any `frames.csv`
+                self._base = memory_table(self.project, *self._memory)
+            else:
+                self._base = read_table(self.project_dir, self.project)
 
     def _refresh_scores(self, keep: bool = False) -> None:
         """Compute the scores for the advice (VIS-R4), the rendered brightness of the table, and the
@@ -750,7 +1448,7 @@ class Session:
         self.colors, self.rendered = kept_colors, kept_rendered
         self._table = None
         project, project_dir = self.project, self.project_dir
-        if project is None or project_dir is None:
+        if project is None or project_dir is None or self.browse_only:
             return
         files = None if self._base is None else list(self._base.files)
         names = rows = None
@@ -807,16 +1505,27 @@ class Session:
     def _settle(self, ok: bool, notice: Notice | None = None) -> bool:
         if notice is not None:
             self.notice = self._rejection = notice
-        elif ok and self.notice is not None and self.notice == self._rejection:
+        elif (
+            ok
+            and not self.browse_only
+            and self.notice is not None
+            and self.notice == self._rejection
+        ):
             self.notice = None
         if self.on_change is not None:
             self.on_change()
         return ok
 
-    def _set(self, setting: str, allowed: str, valid: bool, apply, change, inputs) -> bool:
-        """Validate, then set one value on a copy, save it and take the copy (UI-R8, UI-R9)."""
+    def _set(
+        self, setting: str, allowed: str, valid: bool, apply, change, inputs, keep_table=False
+    ) -> bool:
+        """Validate, then set one value on a copy, save it and take the copy (UI-R8, UI-R9).
+        `keep_table` leaves the table and curves (and `project.rev`) alone, for a setting they do
+        not show."""
         if self.project is None or self.project_dir is None:
             return self._settle(False, _notice("设置没有改", "没有打开的项目，请先打开一个文件夹"))
+        if self.browse_only:
+            return False
         if self.running is not None:
             name = STEP_NAMES[self.running - 1]
             self.notice = self._refusal = _notice(
@@ -841,10 +1550,16 @@ class Session:
         except OSError as error:
             return self._settle(
                 False,
-                _notice("设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"),
+                self._write_failed(
+                    error,
+                    _notice(
+                        "设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"
+                    ),
+                ),
             )
         self.project = copied
-        self._table = None
+        if not keep_table:
+            self._table = None
         return self._settle(True)
 
     def key_state(self) -> dict[str, Any]:
@@ -852,6 +1567,8 @@ class Session:
         name = self._cursor_file()
         if self.project is None or self.project_dir is None:
             return {"add": False, "remove": False, "reason": None}
+        if self.browse_only:
+            return {"add": False, "remove": False, "reason": BROWSE_ONLY_REASON}
         if self.running is not None:
             step = f"步骤 {self.running} {STEP_NAMES[self.running - 1]} 正在运行"
             return {"add": False, "remove": False, "reason": step}
@@ -859,7 +1576,7 @@ class Session:
             return {"add": False, "remove": False, "reason": "还没有帧数据，先运行步骤 1"}
         if name is None:
             return {"add": False, "remove": False, "reason": "当前帧不在这批照片里"}
-        is_key = name in self.project.keyframes
+        is_key = name_key(name) in {name_key(k) for k in self.project.keyframes}
         reason = "这一帧已经是关键帧" if is_key else "这一帧不是关键帧"
         return {"add": not is_key, "remove": is_key, "reason": reason}
 
@@ -892,7 +1609,7 @@ class Session:
         if add:
             copied.keyframes = {**before, name: {}}
         else:
-            copied.keyframes = {k: v for k, v in before.items() if k != name}
+            copied.keyframes = {k: v for k, v in before.items() if name_key(k) != name_key(name)}
         copied.workflow.set_input(Change.KEYFRAMES, copied.keyframes)
         refused = self._lock_notice()
         if refused is not None:
@@ -902,7 +1619,10 @@ class Session:
         except OSError as error:
             return self._settle(
                 False,
-                _notice("关键帧没有保存", f"无法保存关键帧：{error}。请检查项目文件夹能否写入"),
+                self._write_failed(
+                    error,
+                    _notice("关键帧没有保存", f"无法保存关键帧：{error}。请检查项目文件夹能否写入"),
+                ),
             )
         self.project = copied
         self._reload_table()
@@ -1081,13 +1801,16 @@ class Session:
 
     def _find_image(self) -> MonitorInput:
         none = MonitorInput(self.source, {}, None, None)
-        base, project, project_dir = self._base, self.project, self.project_dir
-        if base is None or project is None or project_dir is None:
+        project, project_dir = self.project, self.project_dir
+        if project is None or project_dir is None:
             return none
-        at = bisect_left(base.frames, self.frame)
-        if at >= len(base.frames) or base.frames[at] != self.frame:
+        named = self._cursor_file()
+        loaded = self.loaded
+        if named is None and loaded is not None and 0 <= self.frame < len(loaded.frames):
+            named = loaded.frames[self.frame].path.name
+        if named is None:
             return none
-        stem = Path(base.files[at]).stem
+        stem = Path(named).stem
         workflow = project.workflow
         files = {
             "browse": project_dir / BROWSE_DIR / f"{stem}.jpg",
@@ -1095,14 +1818,26 @@ class Session:
         }
         lut = lut_path(project_dir / "deflicker", self.frame)
         available = {
-            "browse": files["browse"].is_file(),
+            "browse": not self.browse_only and files["browse"].is_file(),
             "visual": workflow.status(5) is Status.DONE and files["visual"].is_file(),
             "deflick": workflow.status(6) is Status.DONE
             and files["visual"].is_file()
             and lut.is_file(),
         }
         image, size = None, None
-        if available.get(self.source):
+        quick = None
+        if (
+            not available["browse"]  # browse-only: never a browse file, always the quick preview
+            and self.source == "browse"
+            and loaded is not None
+            and self.frame < len(loaded.frames)
+        ):
+            # SEQ-R10: until the browse image exists, the ARW's embedded JPEG, read only
+            quick = self.quick_preview(loaded.frames[self.frame].path)
+            available["browse"] = quick is not None
+        if quick is not None:
+            image, size = _data_url(quick)
+        elif available.get(self.source):
             try:
                 if self.source == "deflick":
                     image, size = _deflicked(files["visual"], project_dir / "deflicker", self.frame)
@@ -1113,14 +1848,17 @@ class Session:
         return MonitorInput(self.source, available, image, size)
 
     def list_folders(self, path: str | Path) -> None:
-        """Read the sub-folders of ``path`` for the folder screen (SEQ-R13) in the background (the
-        scheduler's own listing lane, so never behind a step) and cache the rows; calling it again
-        reads again. Without a scheduler it runs at once."""
+        """Read the sub-folders of ``path`` for the folder screen (SEQ-R13) and cache the rows;
+        calling it again reads again. With a scheduler a plain background thread of the session
+        reads (names only, fast, never behind a step) and the commit runs on the scheduler's
+        dispatcher; without one it runs at once. A result that is not the latest for its path, or
+        arrives after `close`, is dropped."""
         key = str(path)
         folder_id = self._folder_ids[key] = self._folder_ids.get(key, 0) + 1
 
         def commit(rows: list[dict]) -> None:
             if folder_id == self._folder_ids[key]:
+                self._folder_pending.discard(key)
                 self.folders[key] = rows
                 if self.on_change is not None:
                     self.on_change()
@@ -1128,25 +1866,58 @@ class Session:
         if self.scheduler is None:
             commit(list_folders(path))
             return
-        self._folder_tasks[key] = self.scheduler.submit_listing(
-            lambda snapshot, context: list_folders(path), None, on_commit=commit
-        )
+        self._folder_pending.add(key)
+        if self._lister is None:
+            requests: queue.SimpleQueue = queue.SimpleQueue()
+            thread = threading.Thread(
+                target=self._list_loop,
+                args=(requests, self.scheduler._dispatcher),
+                name="lapse-folders",
+                daemon=True,
+            )
+            self._lister = thread, requests
+            thread.start()
+        self._lister[1].put((key, folder_id, Path(path), commit))
+
+    def _list_loop(self, requests: queue.SimpleQueue, dispatcher: Any) -> None:
+        """The listing thread: one request after another until the stop mark (None)."""
+        while (request := requests.get()) is not None:
+            key, folder_id, path, commit = request
+            if folder_id != self._folder_ids.get(key):
+                continue  # a newer request for this path is queued
+            rows = list_folders(path)
+            dispatcher.post(lambda rows=rows, commit=commit: commit(rows))
+
+    def _stop_lister(self) -> None:
+        """Stop the listing thread and wait for it (bounded); its pending results are dropped."""
+        for key in self._folder_ids:
+            self._folder_ids[key] += 1
+        self._folder_pending.clear()
+        if self._lister is not None:
+            thread, requests = self._lister
+            self._lister = None
+            requests.put(None)
+            thread.join(LISTING_JOIN_TIMEOUT)
 
     def _list_root(self) -> None:
         key = str(self.root)
-        task = self._folder_tasks.get(key)
-        if key not in self.folders and (
-            task is None or task.state in (TaskState.DISCARDED, TaskState.INCOMPLETE)
-        ):
-            if self.scheduler is None:  # state is being built: no on_change from here
-                self.folders[key] = list_folders(self.root)
-            else:
-                self.list_folders(self.root)
+        if key in self.folders or key in self._folder_pending:
+            return
+        if self.scheduler is None:  # state is being built: no on_change from here
+            self.folders[key] = list_folders(self.root)
+        else:
+            self.list_folders(self.root)
 
     def click_recent(self, path: str) -> bool:
-        """A click on a recent entry: nothing changes for a missing folder (PRJ-R10), and loading a
-        found one is not built yet (#170); False in both cases."""
-        return False
+        """A click on a recent entry (PRJ-R10): the folder is loaded through `load_folder`. A
+        folder that is not found is not loaded and nothing changes; the open folder does nothing.
+        True when it was loaded."""
+        folder = Path(path)
+        if not folder.is_dir() or (
+            self.project is not None and folder.resolve() == self.project.footage.resolve()
+        ):
+            return False
+        return self.load_folder(folder)
 
     def state(self, lightcraft: LightCraftConfig) -> dict:
         self._list_root()
@@ -1179,6 +1950,7 @@ class Session:
             lightcraft_version=EXPECTED_VERSION if lightcraft.configured else None,
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
+            browse_only=self.browse_only,
             rev=self._rev,
             export_dir=self._export_dir(),
             export_portrait=self._export_portrait(),
@@ -1186,7 +1958,24 @@ class Session:
             folder_root=str(self.root),
             folder_rows=self.folders,
             recent=recent.listing(self.recent),
+            export_open=self.export_open,
+            export_task=self._export_task(),
+            export_result=self.export_result,
+            export_clean=self._export_clean(),
         )
+
+    def _export_task(self) -> dict[str, Any] | None:
+        """The running export for the state: its phase, numbers and whether a cancel was asked."""
+        if self._chain is not None and self.running is not None:
+            return {
+                "step": self.running,
+                **self._chain,
+                "percent": self.percent,
+                "stopping": self._cancel_asked,
+            }
+        if self.running != 7 or self.export_run is None:
+            return None
+        return {**self.export_run, "stopping": self._cancel_asked}
 
     def _export_dir(self) -> Path | None:
         if self.project is None:
@@ -1214,16 +2003,14 @@ class Session:
             "导出位置",
             "一个文件路径",
             isinstance(path, str) and bool(path),
-            lambda p: p.export.output != path and bool(update_export_settings(p, output=path)),
-            Change.EXPORT_SETTINGS,
             lambda p: (
-                p.export.size,
-                p.export.fps,
-                p.export.crf,
-                p.export.apply_deflicker,
-                p.export.engine,
-                p.export.output,
+                self._export_changed()
+                and p.export.output != path
+                and bool(update_export_settings(p, output=path))
             ),
+            Change.EXPORT_SETTINGS,
+            _export_inputs,
+            keep_table=True,
         )
         if ok and self.project is not None and check_output(path, self.project.footage) is None:
             folder = Path(path).parent
@@ -1234,6 +2021,178 @@ class Session:
                     return ok
                 self.last_export_dir = folder
         return ok
+
+    # --- the export dialog (EXP-R2, EXP-AC9): open flag, settings, the start ---
+
+    def open_export(self) -> bool:
+        """Open the export dialog; it needs an open project whose step 1 is done (EXP-R1)."""
+        if self.project is None or self.project.workflow.status(1) is not Status.DONE:
+            return False
+        if not self.export_open:
+            self.export_open = True
+            if self.on_change is not None:
+                self.on_change()
+        return True
+
+    def close_export(self) -> None:
+        """Close the dialog and forget how the last export ended; not while it exports (its steps
+        before step 7 included)."""
+        if self.running == 7 or self._chain is not None:
+            return
+        self.export_result = self.export_cleaned = self.clean_error = None
+        if self.export_open:
+            self.export_open = False
+            if self.on_change is not None:
+                self.on_change()
+
+    def _set_export(self, setting: str, allowed: str, valid: bool, **change: Any) -> bool:
+        """One export setting through `_set`: ``change`` is the one field and its new value."""
+        ((field, value),) = change.items()
+        return self._set(
+            setting,
+            allowed,
+            valid,
+            lambda p: (
+                self._export_changed()
+                and getattr(p.export, field) != value
+                and bool(update_export_settings(p, **change))
+            ),
+            Change.EXPORT_SETTINGS,
+            _export_inputs,
+            keep_table=True,
+        )
+
+    def set_export_size(self, size: Any) -> bool:
+        valid = isinstance(size, str) and size in EXPORT_SIZES
+        return self._set_export(
+            "导出分辨率", "1080p 或 4K", valid, size=EXPORT_SIZES.get(size) if valid else None
+        )
+
+    def set_export_fps(self, fps: Any) -> bool:
+        valid = isinstance(fps, int) and not isinstance(fps, bool) and fps in FRAME_RATES
+        return self._set_export("导出帧率", "24、25 或 30", valid, fps=fps)
+
+    def set_export_crf(self, crf: Any) -> bool:
+        valid = (
+            isinstance(crf, int)
+            and not isinstance(crf, bool)
+            and CRF_HIGH_QUALITY <= crf <= CRF_LOW_QUALITY
+        )
+        return self._set_export(
+            "导出质量", f"{CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 的整数", valid, crf=crf
+        )
+
+    def set_export_engine(self, engine: Any) -> bool:
+        valid = isinstance(engine, str) and engine in ENGINES
+        return self._set_export("渲染引擎", "lightcraft 或 fallback", valid, engine=engine)
+
+    def set_export_deflicker(self, on: Any) -> bool:
+        """EXP-R2: 套用 turns on only while step 6 is done and fresh; turning off always works."""
+        project = self.project
+        fresh = (
+            project is not None
+            and project.workflow.status(6) is Status.DONE
+            and not project.workflow.is_stale(6)
+        )
+        valid = isinstance(on, bool) and (
+            not on or fresh or (project is not None and project.export.apply_deflicker)
+        )
+        return self._set_export(
+            "视觉去闪套用", "开或关，打开前步骤 6 要已完成且没有过期", valid, apply_deflicker=on
+        )
+
+    def _export_changed(self) -> bool:
+        """A setting is being changed: the last export's result no longer applies. Always True."""
+        self.export_result = self.export_cleaned = self.clean_error = None
+        return True
+
+    def start_export(self) -> bool:
+        """The primary key of the dialog (EXP-R3): run the export as the one heavy task (WF-R6),
+        after the steps `export_check` lists, each as an ordinary step task, one at a time (see
+        `_follow_chain`). False, with nothing written or started, when the dialog's key could not
+        be pressed."""
+        project, project_dir = self.project, self.project_dir
+        if (
+            self.scheduler is None
+            or project is None
+            or project_dir is None
+            or project.workflow.status(1) is not Status.DONE
+            or self.running is not None
+            or self.browse_only
+        ):
+            return False
+        output = build_export_output(project, self._export_dir(), self._export_portrait())
+        if export_blocker(
+            project, output, ffmpeg=_ffmpeg_found(), lightcraft=self.lightcraft(), running=()
+        ):
+            return False
+        refused = self._lock_notice()
+        if refused is not None:  # shown in the dialog too: the workbench under it is inert
+            self.notice = refused
+            self.export_result = {"kind": "failed", "text": refused["text"]}
+            return False
+        self._export_output = output["path"]
+        self.export_result = self.export_cleaned = self.clean_error = None
+        rerun = export_check(project.workflow, project.export.apply_deflicker).rerun
+        if rerun:
+            self._chain = {"position": 1, "total": len(rerun)}
+            self._launch(self._step_job(rerun[0]))
+        else:
+            self._launch_export()
+        return True
+
+    def _render_frames(self) -> bool:
+        """Whether `render/` holds anything to clean."""
+        folder = None if self.project_dir is None else self.project_dir / "render"
+        return folder is not None and folder.is_dir() and any(folder.iterdir())
+
+    def clean_export_frames(self) -> bool:
+        """EXP-R7: delete the intermediate frames (`render/`) after a successful export, once;
+        False, with nothing changed, while a task runs or when the dialog is not showing a done
+        result or there is nothing to clean."""
+        if (
+            self.running is not None
+            or self.project_dir is None
+            or self.browse_only
+            or self.export_result is None
+            or self.export_result["kind"] != "done"
+            or self.export_cleaned is not None
+            or not self._render_frames()
+            or not self._ensure_lock()
+        ):
+            return False
+        try:
+            self.export_cleaned = clean_render(self.project_dir)
+        except (guard.FootageWriteError, guard.GuardNotInitialisedError):
+            raise
+        except OSError:
+            self.clean_error = CLEAN_FAILED_REASON
+        if self.on_change is not None:
+            self.on_change()
+        return True
+
+    def _export_clean(self) -> dict[str, Any] | None:
+        """The clean key for the state: None unless a done result shows and `render/` has frames
+        (or was just cleaned)."""
+        if self.export_result is None or self.export_result["kind"] != "done":
+            return None
+        if self.export_cleaned is not None:
+            return {"freed": self.export_cleaned}
+        if self._render_frames():
+            return {"freed": None, "error": self.clean_error}
+        return None
+
+    def _launch_export(self) -> None:
+        """Submit step 7 for the output path chosen at the start."""
+        project, project_dir = self.project, self.project_dir
+        assert project is not None and project_dir is not None
+        job = replace(
+            self._step_job(7),
+            output=Path(self._export_output),
+            deflicker=project.export.apply_deflicker,
+        )
+        self.export_run = {"phase": "render", "done": 0, "total": None, "remaining": None}
+        self._launch(job)
 
     def _table_state(self) -> dict[str, Any]:
         """The cached table; built again only after `_table` was dropped by an input change."""

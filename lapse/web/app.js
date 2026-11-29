@@ -268,6 +268,9 @@
   function Log({ state }) {
     const tips = state.tips.columns;
     const project = state.project;
+    const dialog = project !== null && project.export.open;
+    const dialogOpen = React.useRef(false);
+    dialogOpen.current = dialog;
     const table = project === null ? null : project.table;
     const rows = table === null ? 0 : table.rows;
     const frame = project === null ? 0 : project.frame;
@@ -309,7 +312,7 @@
       const onKey = (e) => {
         // typed on a control (Space presses a focused button) a key does not scroll the log
         const control = e.target.closest ? e.target.closest('button, input, select, textarea, [contenteditable]') : null;
-        if (control === null && !e.ctrlKey && !e.altKey && !e.metaKey && keys.includes(e.key)) {
+        if (!dialogOpen.current && control === null && !e.ctrlKey && !e.altKey && !e.metaKey && keys.includes(e.key)) {
           touch(false);
         }
       };
@@ -540,6 +543,8 @@
       }
       if (execute.action === 'cancel') {
         call('cancel_step', step.step);
+      } else if (execute.action === 'open_export') {
+        call('open_export');
       } else {
         call('run_step', step.step);
       }
@@ -875,6 +880,104 @@
     <//>`;
   }
 
+  // The export dialog (EXP-R2): drawn only from project.export; every text, state and tip comes
+  // from there. It lies over the whole panel behind a scrim; the workbench under it is inert.
+  function ExportDialog({ state }) {
+    const project = state.project;
+    const dialog = project.export;
+    const output = project.export_output;
+    const tips = dialog.tips;
+    const crf = dialog.crf;
+    const fraction = crf.index / (crf.values.length - 1);
+    const locked = dialog.locked;
+    const choice = (kind, option, tip, setter, cls) => html`<button
+      class=${(locked ? 'key off ' : option.selected ? 'key on ' : 'key ') + cls} key=${option.value} data-option=${kind}
+      data-value=${option.value} aria-pressed=${option.selected} aria-disabled=${locked ? 'true' : 'false'}
+      ...${tipOf(tip, false)} onClick=${() => !locked && call(setter, option.value)}>${option.label}</button>`;
+    const result = dialog.result === null ? null : dialog.result.kind;
+    return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => !locked && call('close_export')}></div>
+      <div class="plate export" role="dialog" aria-label="渲染导出" data-export="" tabindex="-1">
+        <div class="head">
+          <span class="lbl">EXPORT <b>渲染导出</b></span><span class="grow"></span>
+          <span class="mono caption" data-export-title="">${dialog.title}</span>
+        </div>
+        <div class="scr condition" data-tone=${dialog.condition.tone} data-condition="">
+          <span class="title">${dialog.condition.title}</span>
+          ${dialog.run === null
+            ? null
+            : html`<span class="progress"><span class="bar" data-bar=""><span
+                  style=${{ width: (dialog.run.bar.percent === null ? 0 : dialog.run.bar.percent) + '%' }}></span></span>
+                <span class="figure">${dialog.run.bar.text}</span></span>`}
+          <span class=${result === 'done' ? 'wrap text elide' : 'wrap text'} data-condition-text="">${result === 'done' ? '\u200e' + dialog.condition.text + '\u200e' : dialog.condition.text}</span>
+        </div>
+        <div class="settings">
+          <span class="name">分辨率</span>
+          <div class="opts">
+            ${dialog.size.options.map((o) => choice('size', o, tips['size_' + o.value], 'set_export_size', 'mono'))}
+            <span class="mono note" data-note="size">${dialog.size.text}</span>
+          </div>
+          <span class="name">帧率</span>
+          <div class="opts">
+            ${dialog.fps.options.map((o) => choice('fps', o, tips['fps_' + o.value], 'set_export_fps', 'fps'))}
+            <span class="mono note" data-note="fps">${dialog.fps.text}</span>
+          </div>
+          <span class="name">质量</span>
+          <div class="quality" ...${tipOf(tips.crf, false)}>
+            <span class="mono end">${crf.low}</span>
+            <div class=${locked ? 'groove8 off' : 'groove8'} data-groove="">
+              <div class="fill" style=${{ width: fraction * 100 + '%' }}></div>
+              <input type="range" min="0" max=${crf.values.length - 1} step="1" value=${crf.index}
+                aria-label="质量" aria-valuetext=${crf.text} data-crf=${crf.value} disabled=${locked}
+                onChange=${(e) => call('set_export_crf', crf.values[Number(e.target.value)])} />
+              <div class="thumb" style=${{ left: fraction * 100 + '%' }}></div>
+            </div>
+            <span class="mono end">${crf.high}</span>
+            <span class="mono figure" data-crf-text="">${crf.text}</span>
+          </div>
+          <span class="name">渲染引擎</span>
+          <div class="opts">
+            ${dialog.engine.options.map((o) => choice('engine', o, tips['engine_' + o.value], 'set_export_engine', ''))}
+          </div>
+          <span class="name">视觉去闪</span>
+          <div class="opts center">
+            <button class=${dialog.deflicker.enabled && !locked ? (dialog.deflicker.on ? 'key on' : 'key') : 'key off'}
+              data-deflicker="" aria-pressed=${dialog.deflicker.on}
+              aria-disabled=${dialog.deflicker.enabled && !locked ? 'false' : 'true'} ...${tipOf(tips.deflicker, false)}
+              onClick=${() => dialog.deflicker.enabled && !locked && call('set_export_deflicker', !dialog.deflicker.on)}>套用</button>
+            ${dialog.deflicker.reason === '' ? null : html`<span class="reason" data-reason="deflicker">${dialog.deflicker.reason}</span>`}
+          </div>
+          <span class="name" style=${{ alignSelf: 'start', marginTop: '9px' }}>输出文件</span>
+          <div class="output">
+            <div class="opts">
+              <div class="scr mono path" data-path="" ...${tipOf(tips.path, true)} data-allowed=${output.allowed ? 'true' : 'false'}>
+                <span class="text" data-path-text="">${'‎' + output.path + '‎'}</span>
+              </div>
+              <button class=${locked ? 'key off' : 'key'} data-choose="" aria-disabled=${locked ? 'true' : 'false'}
+                ...${tipOf(tips.choose, false)}
+                onClick=${() => !locked && call('choose_export_output')}>选择位置…</button>
+            </div>
+            ${output.reason === null ? null : html`<span class="warn" data-output-reason="">${output.reason}</span>`}
+          </div>
+        </div>
+        ${dialog.clean === null || dialog.clean.kind !== 'offer' || dialog.clean.text === '' ? null
+          : html`<span class="clean-reason" data-clean-reason="">${dialog.clean.text}</span>`}
+        <div class="foot">
+          <span class="mono format" data-footer="">${dialog.footer}</span>
+          ${dialog.clean === null ? null : dialog.clean.kind === 'offer'
+            ? html`<button class=${dialog.clean.enabled ? 'key' : 'key off'} data-clean=""
+                aria-disabled=${dialog.clean.enabled ? 'false' : 'true'} ...${tipOf(tips.clean, false)}
+                onClick=${() => dialog.clean.enabled && call('clean_export_frames')}>${dialog.clean.label}</button>`
+            : html`<span class="mono cleaned" data-cleaned="" ...${tipOf(tips.clean, false)}>${dialog.clean.text}</span>`}
+          <button class=${dialog.cancel.enabled ? 'key' : 'key off'} data-cancel=""
+            aria-disabled=${dialog.cancel.enabled ? 'false' : 'true'} ...${tipOf(tips.cancel, false)}
+            onClick=${() => dialog.cancel.enabled && (dialog.cancel.step === null ? call(dialog.cancel.action) : call(dialog.cancel.action, dialog.cancel.step))}>${dialog.cancel.label}</button>
+          <button class=${dialog.primary.enabled ? 'key go' : 'key off'} data-primary=""
+            aria-disabled=${dialog.primary.enabled ? 'false' : 'true'} ...${tipOf({ text: tips.primary.text, alert: tips.primary.alert }, false)}
+            onClick=${() => dialog.primary.enabled && call('start_export')}>${dialog.primary.label}</button>
+        </div>
+      </div><//>`;
+  }
+
   function Footer({ state }) {
     return html`<div class="footer">
       <span class="lbl" data-status=""><b>${state.status_line}</b></span>
@@ -900,6 +1003,25 @@
         const target = e.target;
         const typing = target.closest ? target.closest('input, textarea, select, [contenteditable]') : null;
         const shown = latest.current;
+        if (shown !== null && shown.project !== null && shown.project.export.open) {
+          // the dialog owns the keys: Esc closes, Tab stays inside, the rest goes to its controls
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            if (!shown.project.export.locked) {
+              call('close_export');
+            }
+          } else if (e.key === 'Tab') {
+            const box = document.querySelector('[data-export]');
+            const items = Array.from(box.querySelectorAll('button, input')).filter((n) => !n.disabled);
+            const at = items.indexOf(document.activeElement);
+            const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
+            if (at < 0 || (e.shiftKey ? at === 0 : at === items.length - 1)) {
+              e.preventDefault();
+              items[next].focus();
+            }
+          }
+          return;
+        }
         if (shown === null || shown.project === null || typing !== null || e.ctrlKey || e.altKey || e.metaKey) {
           return;
         }
@@ -953,6 +1075,23 @@
         apply = null;
       };
     }, []);
+    // focus goes into the dialog when it opens and back to the execute key when it closes
+    const dialogOpen = current !== null && current.project !== null && current.project.export.open;
+    const wasOpen = React.useRef(false);
+    React.useEffect(() => {
+      if (dialogOpen && !wasOpen.current) {
+        const plate = document.querySelector('[data-export]');
+        if (plate !== null) {
+          plate.focus();
+        }
+      } else if (!dialogOpen && wasOpen.current) {
+        const run = document.querySelector('[data-execute]');
+        if (run !== null) {
+          run.focus();
+        }
+      }
+      wasOpen.current = dialogOpen;
+    }, [dialogOpen]);
     if (current === null) {
       return null;
     }
@@ -979,18 +1118,21 @@
               values="0 0 0 0 0.45  0 0 0 0 0.45  0 0 0 0 0.45  0 0 0 0.5 0"></feColorMatrix></filter>
             <rect width="100%" height="100%" filter="url(#pn)"></rect>
           </svg>
-          <${TopBar} state=${current} />
-          <${Folders} />
-          <${Log} state=${view} />
-          <${Monitor} state=${current} />
-          <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>
-          <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param}
-            setParam=${setParam} />
-          <${FrameReadout} state=${view} />
-          <${Transport} state=${current} />
-          <div class="groove" style=${{ gridRow: 5 }}></div>
-          <${Scope} state=${view} setDrag=${setDrag} />
-          <${Footer} state=${current} />
+          <div style=${{ display: 'contents' }} data-workbench="" inert=${dialogOpen ? '' : undefined}>
+            <${TopBar} state=${current} />
+            <${Folders} />
+            <${Log} state=${view} />
+            <${Monitor} state=${current} />
+            <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>
+            <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param}
+              setParam=${setParam} />
+            <${FrameReadout} state=${view} />
+            <${Transport} state=${current} />
+            <div class="groove" style=${{ gridRow: 5 }}></div>
+            <${Scope} state=${view} setDrag=${setDrag} />
+            <${Footer} state=${current} />
+          </div>
+          ${dialogOpen ? html`<${ExportDialog} state=${current} />` : null}
         </div>
       </div>
       ${tip === null ? null : html`<${Tip} tip=${tip} />`}

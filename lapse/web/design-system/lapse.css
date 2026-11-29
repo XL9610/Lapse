@@ -873,7 +873,8 @@ body {
   flex: 1;
 }
 
-.strip .bar {
+.strip .bar,
+.export .condition .bar {
   flex: 1;
   height: 6px;
   margin: 0 10px;
@@ -882,7 +883,8 @@ body {
   overflow: hidden;
 }
 
-.strip .bar span {
+.strip .bar span,
+.export .condition .bar span {
   position: absolute;
   left: 0;
   top: 0;
@@ -890,7 +892,8 @@ body {
   background: repeating-linear-gradient(90deg, #c9f7d6 0 6px, #0a0d0b 6px 8px);
 }
 
-.strip .figure {
+.strip .figure,
+.export .condition .figure {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--data-mid);
@@ -1373,4 +1376,318 @@ body {
   from {
     opacity: 0;
   }
+}
+
+/* The export dialog (EXP-R2): a dark scrim over the whole panel and a raised plate of the same
+   material, 600 px wide, centred, 150 px from the top of the 1600 x 1000 panel. The workbench
+   behind it is inert. */
+.scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(24, 24, 22, 0.5);
+}
+
+.plate {
+  background: linear-gradient(160deg, #eceae5 0%, #dedcd6 100%);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 #ffffff, inset 0 0 0 1px rgba(0, 0, 0, 0.08),
+    0 30px 60px -18px rgba(0, 0, 0, 0.6), 0 8px 16px -6px rgba(0, 0, 0, 0.35);
+}
+
+.export {
+  position: absolute;
+  left: calc(50% - 300px);
+  top: 150px;
+  width: 600px;
+  box-sizing: border-box;
+  padding: 22px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.export .head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.export .head .grow,
+.export .foot .grow {
+  flex: 1;
+}
+
+.export .caption {
+  font-size: 11px;
+  color: var(--label);
+}
+
+.export .condition {
+  border-radius: 6px;
+  padding: 10px 14px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.export .condition .title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--amber-text);
+}
+
+.export .condition[data-tone="ok"] .title,
+.export .condition[data-tone="plain"] .title {
+  color: var(--data-bright);
+}
+
+.export .condition .text {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--data);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.export .condition .progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 3px 0;
+}
+
+.export .condition .progress .bar {
+  margin: 0;
+}
+
+.export .condition .progress .figure {
+  flex-shrink: 0;
+  width: 36px;
+  text-align: right;
+}
+
+/* a path is cut at its left end, so the file name stays visible */
+.export .condition .text.elide {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+.export .settings {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  row-gap: 14px;
+  column-gap: 12px;
+  align-items: center;
+}
+
+.export .settings > .name {
+  font-size: 12px;
+  color: var(--label-strong);
+}
+
+.export .opts {
+  display: flex;
+  gap: 10px;
+}
+
+.export .opts.center {
+  align-items: center;
+}
+
+.export .opts .key {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.export .opts .key.fps {
+  width: 52px;
+  padding: 0;
+  font-family: var(--mono);
+}
+
+.export .opts .note {
+  align-self: center;
+  font-size: 11px;
+  color: var(--label);
+  margin-left: 4px;
+}
+
+.export .opts .reason {
+  font-size: 12px;
+  color: var(--label);
+}
+
+.export .quality {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.export .quality .end {
+  font-size: 11px;
+  color: var(--label);
+}
+
+.export .quality .figure {
+  flex-shrink: 0;
+  font-size: 12px;
+  width: 52px;
+  text-align: right;
+}
+
+.export .groove8 {
+  flex: 1;
+  min-width: 0;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--screen);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.9), 0 1px 0 #ffffff;
+  position: relative;
+}
+
+.export .groove8.off {
+  opacity: 0.45;
+}
+
+.export .groove8 .fill {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 2px;
+  background: #c9f7d6;
+}
+
+.export .groove8 .thumb {
+  position: absolute;
+  top: -7px;
+  width: 14px;
+  height: 22px;
+  margin-left: -7px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #f8f7f3, #dcdbd5);
+  box-shadow: 0 2px 0 #a3a29b, 0 3px 5px rgba(0, 0, 0, 0.35);
+}
+
+/* the native range input lies over the groove, invisible, and gives the pointer and the arrows;
+   it is 14 px wider than the groove so its thumb travels the same distance as the drawn one */
+.export .groove8 input {
+  position: absolute;
+  left: -7px;
+  top: -7px;
+  width: calc(100% + 14px);
+  height: 22px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.export .groove8 input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 22px;
+}
+
+.export .groove8 input:focus-visible + .thumb {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.export .plate:focus,
+.export:focus {
+  outline: none;
+}
+
+.export .path {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--data);
+}
+
+.export .path .text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+.export .output {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.export .output .opts {
+  gap: 12px;
+}
+
+.export .output .opts .key {
+  font-weight: 500;
+}
+
+.export .output .warn {
+  font-size: 12px;
+  color: #b8650f;
+}
+
+.export .clean-reason {
+  font-size: 12px;
+  color: #b8650f;
+}
+
+.export .foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.export .foot .format {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--label);
+  letter-spacing: 0.04em;
+}
+
+.export .foot .cleaned {
+  font-size: 12px;
+  color: var(--label);
+}
+
+.export .foot .key {
+  height: 40px;
+  padding: 0 20px;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+}
+
+.export .foot .key.go {
+  padding: 0 22px;
+  font-weight: 700;
 }

@@ -71,11 +71,25 @@ def resolve_keyframes(
 ) -> list[ResolvedKeyframe]:
     """One entry per keyframe: resolved ones by ascending position, then missing ones by name.
 
-    Keyframes keyed by RAW file name; ``first..last`` is inclusive. Nothing is dropped.
+    Keyframes keyed by RAW file name; ``first..last`` is inclusive. Nothing is dropped. A name
+    matches exactly first; only without one does it match ignoring case, and only when exactly one
+    photo does (a file renamed in case only on Windows keeps its stored spelling). ``name`` stays
+    the stored spelling.
     """
     index = _index(names, first, last)
-    resolved = sorted((index[n], n) for n in keyframes if n in index)
-    missing = sorted(n for n in keyframes if n not in index)
+    folded: dict[str, list[int]] = {}
+    for name, i in index.items():
+        folded.setdefault(name.casefold(), []).append(i)
+
+    def find(name: str) -> int | None:
+        if name in index:
+            return index[name]
+        same = folded.get(name.casefold(), [])
+        return same[0] if len(same) == 1 else None  # a case-only match needs exactly one photo
+
+    found = {n: find(n) for n in keyframes}
+    resolved = sorted((p, n) for n, p in found.items() if p is not None)
+    missing = sorted(n for n, p in found.items() if p is None)
     return [ResolvedKeyframe(n, p, first <= p <= last) for p, n in resolved] + [
         ResolvedKeyframe(n, None, False) for n in missing
     ]

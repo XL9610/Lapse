@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import lapse.core.keyframes as keyframes_module
+from lapse import guard
 from lapse.core.keyframes import (
     frame_params,
     resolve_keyframes,
@@ -14,6 +15,7 @@ from lapse.core.keyframes import (
     transition_keys,
 )
 from lapse.core.transition import interpolate
+from lapse.core.transition_frames import transition_frames
 
 
 def test_kf_ac1_linear_ramp():
@@ -242,3 +244,38 @@ def test_model_invalid_input(func, names, first, last, keyframes, base):
     args = (keyframes, names, first, last) + ((base,) if func is frame_params else ())
     with pytest.raises(ValueError):
         func(*args)
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_case_only_rename_keeps_the_keyframe(keyframes, monkeypatch, windows):
+    monkeypatch.setattr(guard, "WINDOWS", windows)  # the match does not depend on the platform
+    names = [n.replace("ARW", "arw") if n == "F05.ARW" else n for n in NAMES]
+    found = {k.name: k for k in resolve_keyframes(keyframes, names, 2, 8)}
+    assert found["F05.ARW"].position == 5 and found["F05.ARW"].in_range
+    assert found["F05.ARW"].name == "F05.ARW"  # the stored spelling, so keyframes[k.name] works
+    # step 3's file list: the stored names of the in-range keyframes
+    listed = resolve_keyframes(dict.fromkeys(keyframes, {}), names, 2, 8)
+    assert [k.name for k in listed if k.in_range] == ["F02.ARW", "F05.ARW", "F08.ARW"]
+    keys = transition_keys(keyframes, names, 2, 8)
+    assert [p for p, _ in keys] == [2, 5, 8]
+
+
+def test_a_case_only_rename_keeps_the_keyframe_in_the_transition_frames(keyframes, monkeypatch):
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    names = [n.replace("ARW", "arw") if n == "F05.ARW" else n for n in NAMES]
+    frames = transition_frames(keyframes, names, [0.0] * 10, [0.0] * 10, 0, 9, keyframes["F02.ARW"])
+    assert [f.is_keyframe for f in frames] == [i in (2, 5, 8) for i in range(10)]
+    assert frames[5].params["light"]["exposure"] == 1.0
+
+
+def test_an_exact_name_wins_and_an_ambiguous_case_match_is_none(keyframes, monkeypatch):
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    names = [*NAMES[:5], "F05.arw", "F05.Arw", *NAMES[7:]]
+    found = {k.name: k for k in resolve_keyframes(keyframes, names, 0, 9)}
+    assert found["F05.ARW"].position is None and not found["F05.ARW"].in_range  # two candidates
+    assert found["F02.ARW"].position == 2
+    exact = [*NAMES[:5], "F05.ARW", "F05.arw", *NAMES[7:]]
+    found = {k.name: k for k in resolve_keyframes(keyframes, exact, 0, 9)}
+    assert found["F05.ARW"].position == 5
+    frames = transition_frames(keyframes, names, [0.0] * 10, [0.0] * 10, 0, 9, {})
+    assert [f.is_keyframe for f in frames] == [i in (2, 8) for i in range(10)]  # nothing guessed

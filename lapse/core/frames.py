@@ -158,9 +158,29 @@ def _load_frame(path: Path, reader: Callable[[Path], Mapping[str, str]]) -> Fram
         return parse_tags(path, {})
 
 
-def load_folder(folder, reader: Callable[[Path], Mapping[str, str]] = read_tags) -> LoadedSequence:
-    """List, read, parse, sort and compute E for the ARW files in ``folder``."""
-    ordered, basis = sort_frames([_load_frame(path, reader) for path in list_arw(folder)])
+class LoadCancelled(Exception):
+    """`load_folder` stopped reading because its ``cancelled`` check turned true."""
+
+
+def _no_cancel() -> bool:
+    return False
+
+
+def load_folder(
+    folder,
+    reader: Callable[[Path], Mapping[str, str]] = read_tags,
+    cancelled: Callable[[], bool] = _no_cancel,
+) -> LoadedSequence:
+    """List, read, parse, sort and compute E for the ARW files in ``folder``.
+
+    ``cancelled`` is tested before each photo's tags are read; once true `LoadCancelled` is raised.
+    """
+    loaded = []
+    for path in list_arw(folder):
+        if cancelled():
+            raise LoadCancelled
+        loaded.append(_load_frame(path, reader))
+    ordered, basis = sort_frames(loaded)
     frames = [
         replace(f, camera_ev=e) for f, e in zip(ordered, camera_exposure(ordered), strict=True)
     ]

@@ -61,8 +61,8 @@ def test_complete_state_for_several_situations():
     assert info.pop("table")["rows"] == 0
     assert info.pop("scope")["raw"] == []
     assert [x["id"] for x in info.pop("sources")] == ["browse", "visual", "deflick"]
-    assert {"monitor", "readout", "play", "rev", "keys", "export_output"} <= info.keys()
-    for part in ("monitor", "readout", "play", "rev", "keys", "export_output"):
+    assert {"monitor", "readout", "play", "rev", "keys", "export_output", "export"} <= info.keys()
+    for part in ("monitor", "readout", "play", "rev", "keys", "export_output", "export"):
         info.pop(part)
     assert info == {
         "name": "p",
@@ -73,6 +73,7 @@ def test_complete_state_for_several_situations():
         "caption": "88 帧 · 剪辑 0003–0090",
         "frame": 0,
         "keyframe_frames": [],
+        "browse_only": False,
     }
 
 
@@ -503,6 +504,7 @@ def test_step_7_rerun_of_5_with_same_inputs_is_stale():
 
 def test_step_7_and_step_6_deflicker_record():
     p = exported(deflicker=True)
+    p.export.apply_deflicker = True
     assert step7(p)["state"] == "已完成"
     p.workflow.set_input(Change.DEFLICKER_PARAMS, "b")
     assert step7(p)["detail"] == "视觉去闪已过期"
@@ -531,8 +533,12 @@ def test_step_7_rerun_text_names_steps_and_the_button_stays_enabled():
     assert entry["rerun_text"] == "重跑读回并过渡、视觉预览，然后导出"
     assert not re.search(r"\d", entry["rerun_text"])
     p = exported(deflicker=True)
+    p.export.apply_deflicker = True
     p.workflow.set_input(Change.LEVEL, "b")
     assert step7(p)["rerun_text"] == "重跑读回并过渡、视觉预览、视觉去闪，然后导出"
+    q = exported(deflicker=True)
+    q.workflow.set_input(Change.LEVEL, "b")
+    assert step7(q)["rerun_text"] == "重跑读回并过渡、视觉预览，然后导出"
 
 
 def test_project_carries_the_frame_cursor_and_the_keyframe_marker_list():
@@ -781,7 +787,7 @@ def test_execute_key_table_rows():
         "步骤 7",
         True,
         "orange",
-        "run",
+        "open_export",
     )
     # 不需要, 未配置, 还不能做
     nothing = opened(1, 3, 4, 5)
@@ -924,7 +930,8 @@ def test_pinned_font_and_vendor_files_are_checked_out_byte_for_byte():
 def test_front_end_has_no_sliders_cards_or_glass():
     js = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "design-system" / "lapse.css").read_text(encoding="utf-8")
-    assert 'type="range"' not in js and "stale_pill" not in js and ".card" not in css
+    # the one slider is the export dialog's quality control (EXP-R2)
+    assert js.count('type="range"') == 1 and "stale_pill" not in js and ".card" not in css
     assert "backdrop-filter" not in css and "blur(" not in css
 
 
@@ -1178,6 +1185,22 @@ def test_key_flags_follow_the_cursor_frame(tmp_path):
     assert keys_of(session)["add"] is True and keys_of(session)["remove"] is False
 
 
+def test_key_flags_and_remove_follow_a_case_only_rename_on_windows(tmp_path, monkeypatch):
+    from lapse import guard
+
+    session = key_session(tmp_path)
+    assert session.add_key()
+    (stored,) = session.project.keyframes
+    session.project.keyframes = {stored.swapcase(): {}}
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    assert keys_of(session) == {"add": False, "remove": True, "reason": "这一帧已经是关键帧"}
+    assert session.remove_key()
+    assert session.project.keyframes == {}
+    monkeypatch.setattr(guard, "WINDOWS", False)
+    session.project.keyframes = {stored.swapcase(): {}}
+    assert keys_of(session)["add"] is True
+
+
 def test_key_flags_are_off_without_a_folder_frames_or_while_a_step_runs(tmp_path):
     from lapse.ui_session import Session
 
@@ -1365,3 +1388,21 @@ def test_recent_entry_at_a_drive_root_is_named_by_its_path():
     item = {"path": root, "count": None, "loaded": False, "found": True}
     state = build_state(None, LightCraftConfig(cli=None, app=None, missing=()), recent=[item])
     assert state["recent"][0]["name"] == root
+
+
+def test_browse_only_state_of_the_steps_keys_and_sources():
+    done = project()
+    done.workflow.complete(1)
+    state = build_state(done, CONFIGURED, name="p", frame_count=3, browse_only=True)
+    reason = "这个文件夹不能写入，只能浏览"
+    assert state["project"]["browse_only"] is True
+    assert states(state) == ["已完成"] + ["还不能做"] * 6
+    assert all(reason in s["tip"] and s["tip_alert"] and s["dim"] for s in state["steps"][1:])
+    assert not any(s["execute"]["enabled"] for s in state["steps"][1:])
+    browse = state["project"]["sources"][0]
+    assert (browse["name"], browse["state"]) == ("快速预览", "正常")
+    assert state["status_line"] == "只能浏览 · 结果不会保存"
+    state_json(state)
+    plain = build_state(done, CONFIGURED, name="p", frame_count=3)
+    assert plain["project"]["browse_only"] is False
+    assert states(plain)[0] == "已完成" and "还不能做" not in states(plain)

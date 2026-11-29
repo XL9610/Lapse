@@ -351,3 +351,38 @@ def test_as_shot_resolved_sequentially_before_renders(env):
         Path(c[0][c[0].index("-o") + 1]).name == "_wb_probe.jpg" for c in runner.calls[:first_final]
     )
     assert frames[0].params["wb"]["mode"] == "custom"
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_case_renamed_keyframe_is_resolved_and_checked(env, monkeypatch, windows):
+    """A keyframe stored as `S0.ARW` on a photo now named `s0.arw` is still in range."""
+    from lapse import render
+    from lapse.lightcraft import WhiteBalance
+
+    footage, proj = env
+    monkeypatch.setattr(guard, "WINDOWS", windows)
+    names = ["s0.arw", "s1.ARW", "s2.ARW"]
+    stored = "S0.ARW"
+    seen = []
+
+    def fake(path, grading, make, work):
+        seen.append(Path(path).name)
+        return WhiteBalance("custom", 5000.0, 7.0)
+
+    monkeypatch.setattr(render, "resolve_white_balance", fake)
+    keys = {stored: make_params(0.0, mode="asShot", temp=6500, tint=0), "s2.ARW": make_params(1.0)}
+    project = Project(footage=footage, clip_range=(0, 2), keyframes=keys)
+    frames = build_frames(proj, project, names, [0.0] * 3, [0.0] * 3, runner=Runner())
+    assert seen == [stored]
+    assert frames[0].params["wb"]["mode"] == "custom"
+    broken = copy.deepcopy(keys)
+    del broken[stored]["wb"]
+    with pytest.raises(LightCraftFormatError, match=stored):
+        build_frames(
+            proj,
+            Project(footage=footage, clip_range=(0, 2), keyframes=broken),
+            names,
+            [0.0] * 3,
+            [0.0] * 3,
+            runner=Runner(),
+        )

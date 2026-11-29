@@ -32,6 +32,9 @@ step 1 rebuilds the inputs it needs from the project folder with the same functi
 only applies when step 1 runs. With `emit` the run reports one event dict per step start and end
 and the summary, and prints no text lines (`--json`).
 
+Step 7 is `export_sequence`, the one export sequence (settings saved, `render_export_frames`, the
+LUT pass, `encode_mp4`, step 7 complete) that `lapse run`, MCP and the UI's export task all call.
+
 Cancel: `cancelled` is passed to every call that takes one and checked between steps. A cancel
 raises `RunCancelledError`, apart from `StepFailed`; rendered frames stay on disk and `encode_mp4`
 leaves no MP4. The summary has only the fields the executed steps produced. The project lock
@@ -39,7 +42,9 @@ leaves no MP4. The summary has only the fields the executed steps produced. The 
 """
 
 import copy
+import errno
 import math
+import shutil
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -61,8 +66,15 @@ from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.workflow import Change, Status, Workflow
 from lapse.deflicker import load_lut
-from lapse.export import ExportCancelled, encode_mp4, output_size
-from lapse.guard import RunCancelled, make_dir, run, save_image
+from lapse.export import (
+    ExportCancelled,
+    InsufficientSpaceError,
+    drive_label,
+    encode_mp4,
+    estimate_render_bytes,
+    output_size,
+)
+from lapse.guard import RunCancelled, delete, make_dir, run, save_image
 from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import (
@@ -317,6 +329,92 @@ def _range_text(clip_range: tuple[int, int]) -> str:
     return f"{clip_range[0]}–{clip_range[1]}"
 
 
+def export_sequence(
+    folder: Path,
+    project: Project,
+    frames: list[FrameResult],
+    output: Path,
+    settings: Mapping[str, Any],
+    *,
+    deflicker: bool,
+    cancelled: Callable[[], bool] = lambda: False,
+    runner: Callable[..., Any] = run,
+    progress: Callable[[str, int, int | None], None] | None = None,
+) -> list[Path]:
+    """Step 7 (EXP-R3 to R5), the one export sequence of `lapse run`, MCP and the UI: save the
+    export settings (``settings`` are the ones to change; 套用 is ``deflicker``) and the
+    ``output`` path, render the frames, apply the LUTs into `render/lut/` when ``deflicker``,
+    encode the MP4, complete step 7. Returns the files that were encoded.
+
+    `progress(phase, done, total)` reports the phases `render` (frames to render now), `deflicker`
+    (frames corrected) and `encode` (no counts: done 0, total None). Raises `NotImplementedError`
+    for the fallback engine, `ExportCancelled` or `RunCancelled` on a cancel.
+    """
+    if (settings.get("engine") or project.export.engine) == "fallback":
+        raise NotImplementedError("fallback 渲染尚未实现 (EXP-R8)")
+    update_export_settings(project, apply_deflicker=deflicker, output=str(output), **settings)
+    save(folder, project)
+    export = project.export
+    report = progress or (lambda phase, done, total: None)
+    # the corrected frames are written whole, whatever `render/` already holds; the one space check
+    # takes them together with the frames still to render
+    lut_bytes = estimate_render_bytes(len(frames), export.size) if deflicker else 0
+    render_export_frames(
+        folder,
+        project,
+        frames,
+        cancelled=cancelled,
+        runner=runner,
+        progress=lambda done, total: report("render", done, total),
+        extra_bytes=lut_bytes,
+    )
+    render_dir = folder / "render"
+    stems = [Path(f.file).stem for f in frames]
+    files = [render_dir / f"{stem}.jpg" for stem in stems]
+    if deflicker:
+        lut_dir = render_dir / "lut"
+        make_dir(lut_dir, parents=True, exist_ok=True)
+        corrected = []
+        report("deflicker", 0, len(frames))
+        for n, (frame, stem, file) in enumerate(zip(frames, stems, files, strict=True), start=1):
+            if cancelled():
+                raise RunCancelled("cancelled while applying the deflicker")
+            with Image.open(fp=file) as image:
+                rgb = np.asarray(image.convert("RGB"), np.uint8)
+            lut = load_lut(folder / "deflicker", frame.position)
+            target = lut_dir / f"{stem}.jpg"
+            try:
+                save_image(Image.fromarray(apply_lut(rgb, lut), "RGB"), target, quality=95)
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                if target.exists():
+                    delete(target)
+                drive = drive_label(folder)
+                needed = estimate_render_bytes(1, export.size)
+                missing = max(needed - shutil.disk_usage(folder).free, 0)
+                raise InsufficientSpaceError(
+                    f"{drive}空间写满了，导出中断", drive, needed, missing
+                ) from error
+            corrected.append(target)
+            report("deflicker", n, len(frames))
+        files = corrected
+    width, height = output_size(files[0], export.size)
+    report("encode", 0, None)
+    encode_mp4(
+        files,
+        output,
+        width=width,
+        height=height,
+        fps=export.fps,
+        crf=export.crf,
+        cancelled=cancelled,
+    )
+    project.workflow.complete(7)
+    save(folder, project)
+    return files
+
+
 @dataclass
 class _Run:
     options: RunOptions
@@ -335,6 +433,7 @@ class _Run:
     before: np.ndarray = field(init=False)
     after: np.ndarray = field(init=False)
     deflicker_ran: bool = False
+    export_progress: Callable[[str, int, int | None], None] | None = None
     grade_changes: list[GradeChange] = field(default_factory=list)
 
     @property
@@ -565,54 +664,24 @@ class _Run:
         )
 
     def export(self) -> str:
-        o, project = self.options, self.project
-        if (o.engine or project.export.engine) == "fallback":
-            raise NotImplementedError("fallback 渲染尚未实现 (EXP-R8)")
+        o = self.options
         given = {
             "size": SIZES[o.resolution] if o.resolution else None,
             "fps": o.fps,
             "crf": o.crf,
             "engine": o.engine,
         }
-        update_export_settings(
-            project,
-            apply_deflicker=self.deflicker_ran,
-            output=str(o.output),
-            **{key: value for key, value in given.items() if value is not None},
-        )
-        self.store()
-        export = project.export
-        size = export.size
-        render_export_frames(
-            self.folder, project, self.frames, cancelled=self.cancelled, runner=self.runner
-        )
-        render_dir = self.folder / "render"
-        stems = [Path(f.file).stem for f in self.frames]
-        files = [render_dir / f"{stem}.jpg" for stem in stems]
-        if self.deflicker_ran:
-            lut_dir = render_dir / "lut"
-            make_dir(lut_dir, parents=True, exist_ok=True)
-            corrected = []
-            for frame, stem, file in zip(self.frames, stems, files, strict=True):
-                with Image.open(fp=file) as image:
-                    rgb = np.asarray(image.convert("RGB"), np.uint8)
-                lut = load_lut(self.folder / "deflicker", frame.position)
-                target = lut_dir / f"{stem}.jpg"
-                save_image(Image.fromarray(apply_lut(rgb, lut), "RGB"), target, quality=95)
-                corrected.append(target)
-            files = corrected
-        width, height = output_size(files[0], size)
-        encode_mp4(
-            files,
+        files = export_sequence(
+            self.folder,
+            self.project,
+            self.frames,
             o.output,
-            width=width,
-            height=height,
-            fps=export.fps,
-            crf=export.crf,
+            {key: value for key, value in given.items() if value is not None},
+            deflicker=self.deflicker_ran,
             cancelled=self.cancelled,
+            runner=self.runner,
+            progress=self.export_progress,
         )
-        project.workflow.complete(7)
-        self.store()
         return f"{len(files)} 帧 -> {o.output}"
 
 
@@ -669,6 +738,7 @@ def run_headless(
     emit: Callable[[dict[str, Any]], None] | None = None,
     cancelled: Callable[[], bool] = lambda: False,
     progress: Callable[[int, int, int | None], None] | None = None,
+    export_progress: Callable[[str, int, int | None], None] | None = None,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -676,6 +746,7 @@ def run_headless(
     The text lines go to `out`; with `emit` the same facts go to it as event dicts instead.
     `progress(step, frames_done, total)` is called each time a LightCraft render finishes (the
     frames already up to date are not counted); `total` is the clip-range frame count once known.
+    `export_progress(phase, done, total)` is the progress of step 7 (`export_sequence`).
     """
     started = time.monotonic()
     current = 0
@@ -693,7 +764,9 @@ def run_headless(
                 progress(current, rendered, len(frames) if frames else None)
         return result
 
-    state = _Run(options, reader, decoder, cancellable_runner, cancelled)
+    state = _Run(
+        options, reader, decoder, cancellable_runner, cancelled, export_progress=export_progress
+    )
     steps = (
         state.open_folder,
         state.choose_keyframes,

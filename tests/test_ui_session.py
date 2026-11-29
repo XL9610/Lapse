@@ -1,9 +1,11 @@
 """UI-R11, UI-R13, PRJ-R7: the recent list and the open flow, with no Qt."""
 
 import copy
+import errno
 import json
 import math
 import os
+import queue
 import shutil
 import subprocess
 import sys
@@ -13,13 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from lapse import guard, lock, recent
+from lapse import guard, lock, recent, ui_session
 from lapse.core.grading import GradeChange
+from lapse.core.project import Project
 from lapse.core.workflow import Change, Status
 from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
-from lapse.tasks import QueueDispatcher, TaskScheduler
+from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
 from lapse.ui_session import OPENER_NAMES, Session, colors_job, data_folder, deflick_job
 from lapse.ui_state import build_state, list_folders
 
@@ -896,6 +899,22 @@ def test_save_failure_keeps_the_old_settings(made, tmp_path, monkeypatch):
     monkeypatch.setattr("lapse.ui_session.save", fail)
     assert session.set_level_strength(50) is False
     assert session.project.level.strength == 100.0 and "disk full" in session.notice["text"]
+    assert not session.project.workflow.inputs.get(Change.LEVEL)
+
+
+def test_a_permission_refused_save_goes_browse_only_and_keeps_the_old_settings(
+    made, tmp_path, monkeypatch
+):
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+
+    def fail(*args):
+        raise PermissionError(errno.EACCES, "denied")
+
+    monkeypatch.setattr("lapse.ui_session.save", fail)
+    assert session.set_level_strength(50) is False
+    assert session.project.level.strength == 100.0 and session.browse_only
+    assert session.notice["title"] == "只能浏览"
     assert not session.project.workflow.inputs.get(Change.LEVEL)
 
 
@@ -2128,13 +2147,15 @@ def test_recent_keeps_eight_newest_first_and_flags_missing_folders(tmp_path, _ph
     assert len(recent.load(tmp_path / "recent.json")) == 8
 
 
-def test_click_recent_on_a_missing_folder_changes_nothing(tmp_path, _photos_root):
+def test_click_recent_on_a_missing_folder_changes_nothing(tmp_path, _photos_root, monkeypatch):
     file = tmp_path / "recent.json"
     session = Session(file)
     gone, kept = _photo_folder(_photos_root, "gone"), _photo_folder(_photos_root, "kept")
     session.note_loaded(gone, 2)
     session.note_loaded(kept, 2)
     shutil.rmtree(gone)
+    loaded = []
+    monkeypatch.setattr(session, "load_folder", lambda folder: loaded.append(folder) or True)
     before = (
         session.project,
         session.project_dir,
@@ -2144,7 +2165,6 @@ def test_click_recent_on_a_missing_folder_changes_nothing(tmp_path, _photos_root
         file.read_text(encoding="utf-8"),
     )
     assert session.click_recent(str(gone)) is False
-    assert session.click_recent(str(kept)) is False
     after = (
         session.project,
         session.project_dir,
@@ -2154,6 +2174,21 @@ def test_click_recent_on_a_missing_folder_changes_nothing(tmp_path, _photos_root
         file.read_text(encoding="utf-8"),
     )
     assert after == before
+    assert loaded == []
+
+
+def test_click_recent_loads_a_found_folder_and_ignores_the_open_one(
+    tmp_path, _photos_root, monkeypatch
+):
+    session = Session(tmp_path / "recent.json")
+    kept = _photo_folder(_photos_root, "kept")
+    loaded = []
+    monkeypatch.setattr(session, "load_folder", lambda folder: loaded.append(folder) or True)
+    assert session.click_recent(str(kept)) is True
+    assert loaded == [kept]
+    session.project = Project(footage=kept)
+    assert session.click_recent(str(kept)) is False
+    assert loaded == [kept]
 
 
 def test_old_form_recent_file_gives_an_empty_recent_state(tmp_path):
@@ -2162,9 +2197,41 @@ def test_old_form_recent_file_gives_an_empty_recent_state(tmp_path):
     assert Session(file).state(CONFIG)["recent"] == []
 
 
+class BlockingDispatcher:
+    """`post` queues; `run_next` waits for the next posted callable and runs it on the caller."""
+
+    def __init__(self):
+        self._queue = queue.Queue()
+
+    def post(self, fn):
+        self._queue.put(fn)
+
+    def run_next(self):
+        self._queue.get(timeout=10)()
+
+    def pending(self):
+        return self._queue.qsize()
+
+
+def _held_lister(monkeypatch):
+    """Replace the session's lister with one that signals `entered` and waits for `release`."""
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def hold(path):
+        rows = list_folders(path)
+        calls.append(path)
+        entered.set()
+        assert release.wait(10)
+        return rows
+
+    monkeypatch.setattr("lapse.ui_session.list_folders", hold)
+    return entered, release, calls
+
+
 def test_folder_rows_arrive_while_a_heavy_task_is_blocked(tmp_path, _photos_root):
     _photo_folder(_photos_root, "shoot")
-    dispatcher = QueueDispatcher()
+    dispatcher = BlockingDispatcher()
     scheduler = TaskScheduler(dispatcher)
     session = Session(tmp_path / "recent.json", scheduler)
     started, release = threading.Event(), threading.Event()
@@ -2177,18 +2244,16 @@ def test_folder_rows_arrive_while_a_heavy_task_is_blocked(tmp_path, _photos_root
         scheduler.submit_heavy(hold, None)
         assert started.wait(10)
         session.state(CONFIG)
-        deadline = time.monotonic() + 10
-        while not session.folders and time.monotonic() < deadline:
-            dispatcher.drain()
-            time.sleep(0.01)
+        dispatcher.run_next()  # the listing commit; the heavy task is still held
         assert not release.is_set()
         assert [r["name"] for r in session.folders[str(_photos_root)]] == ["shoot"]
     finally:
         release.set()
+        session.close()
         scheduler.shutdown()
 
 
-def test_folder_rows_arrive_through_the_scheduler_only(tmp_path, _photos_root, monkeypatch):
+def test_folder_rows_arrive_through_the_listing_thread_only(tmp_path, _photos_root, monkeypatch):
     _photo_folder(_photos_root, "shoot")
     calls = []
 
@@ -2197,7 +2262,7 @@ def test_folder_rows_arrive_through_the_scheduler_only(tmp_path, _photos_root, m
         return list_folders(path)
 
     monkeypatch.setattr("lapse.ui_session.list_folders", spy)
-    dispatcher = QueueDispatcher()
+    dispatcher = BlockingDispatcher()
     scheduler = TaskScheduler(dispatcher)
     session = Session(tmp_path / "recent.json", scheduler)
     changes = []
@@ -2205,18 +2270,80 @@ def test_folder_rows_arrive_through_the_scheduler_only(tmp_path, _photos_root, m
     try:
         assert session.state(CONFIG)["folders"]["rows"] == {}
         assert session.state(CONFIG)["folders"]["rows"] == {}
-        deadline = time.monotonic() + 10
-        while not session.folders and time.monotonic() < deadline:
-            dispatcher.drain()
-            time.sleep(0.01)
-        assert calls and all(t is not threading.current_thread() for t in calls)
+        dispatcher.run_next()
+        assert len(calls) == 1 and calls[0] is not threading.current_thread()
         rows = session.state(CONFIG)["folders"]["rows"]
         assert [r["name"] for r in rows[str(_photos_root)]] == ["shoot"]
         assert changes
-        before = len(calls)
         session.state(CONFIG)
-        assert len(calls) == before  # state reads the cache only
+        assert len(calls) == 1  # state reads the cache only
     finally:
+        session.close()
+        scheduler.shutdown()
+
+
+def test_only_the_latest_listing_of_a_path_is_kept(tmp_path, _photos_root, monkeypatch):
+    entered, release, calls = _held_lister(monkeypatch)
+    dispatcher = BlockingDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler)
+    try:
+        session.list_folders(_photos_root)
+        assert entered.wait(10)
+        _photo_folder(_photos_root, "late")
+        session.list_folders(_photos_root)  # queued behind the held first read
+        release.set()
+        dispatcher.run_next()  # the first read: stale, dropped
+        assert session.folders == {}
+        dispatcher.run_next()
+        assert [r["name"] for r in session.folders[str(_photos_root)]] == ["late"]
+        assert len(calls) == 2
+    finally:
+        release.set()
+        session.close()
+        scheduler.shutdown()
+
+
+def test_close_stops_and_joins_the_listing_thread(tmp_path, _photos_root):
+    dispatcher = BlockingDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler)
+    try:
+        session.state(CONFIG)
+        thread = session._lister[0]
+        dispatcher.run_next()
+        assert thread.is_alive()
+        session.close()
+        assert not thread.is_alive()
+        assert session._lister is None
+        session.list_folders(_photos_root)  # a new listing starts the thread again
+        assert session._lister is not None
+        dispatcher.run_next()
+    finally:
+        session.close()
+        scheduler.shutdown()
+
+
+def test_a_listing_that_ends_after_close_writes_nothing(tmp_path, _photos_root, monkeypatch):
+    entered, release, calls = _held_lister(monkeypatch)
+    monkeypatch.setattr(ui_session, "LISTING_JOIN_TIMEOUT", 0.05)
+    dispatcher = BlockingDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler)
+    try:
+        session.state(CONFIG)
+        assert entered.wait(10)
+        thread = session._lister[0]
+        session.close()  # the join times out: the thread is still held in the read
+        assert thread.is_alive()
+        release.set()
+        thread.join(10)
+        assert not thread.is_alive()
+        dispatcher.run_next()  # the late commit is dropped
+        assert session.folders == {}
+    finally:
+        release.set()
+        session.close()
         scheduler.shutdown()
 
 
@@ -2234,3 +2361,113 @@ def test_list_folders_again_reads_again(tmp_path, _photos_root):
     assert [r["name"] for r in session.state(CONFIG)["folders"]["rows"][str(_photos_root)]] == [
         "late"
     ]
+
+
+def test_a_permission_refused_key_save_goes_browse_only(made, tmp_path, monkeypatch):
+    session = key_session(made, tmp_path)
+
+    def fail(*args):
+        raise PermissionError(errno.EROFS, "read-only")
+
+    monkeypatch.setattr("lapse.ui_session.save", fail)
+    assert session.add_key() is False
+    assert session.project.keyframes == {} and session.browse_only
+    assert session.notice["title"] == "只能浏览"
+
+
+def preview_rig(made, tmp_path):
+    """A session on a real scheduler whose score task blocks on `gate`, with step 5 done."""
+    write_frames(made[1], ["F0.ARW"])
+    gate, started = threading.Event(), threading.Event()
+
+    def score_fn(project_dir, files, radius):
+        started.set()
+        assert gate.wait(5)
+        return [0.5]
+
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler, score_fn=score_fn)
+    changes = []
+    session.on_change = lambda: changes.append(1)
+    return session, scheduler, dispatcher, gate, started, changes
+
+
+def test_a_preview_result_after_close_changes_nothing_and_the_session_is_reusable(made, tmp_path):
+    session, scheduler, dispatcher, gate, started, changes = preview_rig(made, tmp_path)
+    try:
+        assert session.open_dir(made[1])
+        session.project.workflow.complete(5)
+        session._refresh_scores()
+        assert started.wait(5)
+        changes.clear()
+        session.close()
+        assert session._score_task is None
+        gate.set()
+        time.sleep(0.2)
+        dispatcher.drain()  # the scheduler still runs: `Session.close` alone drops the result
+        assert changes == []
+        assert session.scores is None and session.colors is None
+        assert session.rendered is None and session.deflick is None
+    finally:
+        gate.set()
+        scheduler.shutdown()
+    again = Session(tmp_path / "recent2.json", TaskScheduler(QueueDispatcher()))
+    assert again.open_dir(made[1])
+    again.close()
+    assert again.open_dir(made[1])
+    again.close()
+    again.scheduler.shutdown()
+
+
+def test_a_late_step_partial_after_close_calls_nothing(rig):
+    session = rig.session
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    session.close()
+    rig.changes = 0
+    session._partial(session._run_id - 1, 55)
+    rig.dispatcher.drain()
+    assert rig.changes == 0 and session.percent is None and session.running is None
+
+
+def test_opening_another_folder_discards_a_running_preview_result(made, tmp_path):
+    session, scheduler, dispatcher, gate, started, changes = preview_rig(made, tmp_path)
+    try:
+        assert session.open_dir(made[1])
+        session.project.workflow.complete(5)
+        session._refresh_scores()
+        assert started.wait(5)
+        other = tmp_path / "other"
+        (other / ".lapse").mkdir(parents=True)
+        create(other / ".lapse", other)
+        assert session.open_dir(other / ".lapse")
+        changes.clear()
+        gate.set()
+        time.sleep(0.2)
+        dispatcher.drain()
+        assert session.scores is None and changes == []
+    finally:
+        gate.set()
+        session.close()
+        scheduler.shutdown()
+
+
+def test_shutdown_under_a_running_step_ends_the_waiting_one_and_close_follows_today_rules(rig):
+    session = rig.session
+    project_dir = session.project_dir
+    for step in (1, 2, 3, 4, 5):
+        session.project.workflow.complete(step)
+    save(project_dir, session.project)
+    ran = []
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    second = session.scheduler.submit_heavy(lambda data, ctx: ran.append(1), {})
+    closer = threading.Timer(0.2, session.close)  # cancels the running step
+    closer.start()
+    rig.scheduler.shutdown()
+    closer.join(5)
+    assert second.state is TaskState.INCOMPLETE and ran == []
+    assert session.running is None and session.project is None
+    assert open_project(project_dir).project.workflow.status(4) is Status.DONE
+    assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE

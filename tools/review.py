@@ -30,8 +30,14 @@ keyframes and print the steps (steps 3 and 4 in the window, LightCraft by hand);
 changed. They start no LightCraft.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
+EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
+temp project, then exports step 7 at 4K through `run_headless` (the export sequence of the dialog)
+and prints the render time of step 7, the size of `render/` and the MP4 path; a person plays the
+MP4 in Windows Media Player and on an iPhone and compares the colours with the Lapse monitor.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
-temp folder.
+temp folder; UI-AC11 also writes the export dialog (stale steps, ready, output refused, and
+exporting, done, failed and cancelled at both window sizes, a chain running and stopped at a step,
+and the 清理中间帧 key offered and cleaned).
 
 Run on Windows after `gh pr checkout <PR>`. Each ticket that owns a [人工]
 item registers a function in RECIPES that writes its video or screenshot and
@@ -768,13 +774,149 @@ def _grab_shell(prefix: str, jobs: list[tuple[str, tuple[int, int], dict]]) -> P
     return out
 
 
-def ui_ac11() -> Path:
-    """Open the working shell and the standby screen at 1600x1000 and save a PNG of each."""
-    states = _shell_states()
-    return _grab_shell(
-        "lapse-ui-ac11-",
-        [("work", (1600, 1000), states["work"]), ("standby", (1600, 1000), states["standby"])],
+def _export_states() -> dict:
+    """Sample states with the export dialog open: steps 4 and 5 stale, everything ready, and an
+    output inside the photo folder."""
+    from lapse.core.project import Project
+    from lapse.core.workflow import Change
+    from lapse.lightcraft import LightCraftConfig
+    from lapse.ui_state import build_state
+
+    config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+    videos = Path(tempfile.gettempdir()) / "Videos"
+
+    def made(
+        *, stale: bool, refused: bool, running=(), task=None, result=None, output=None, clean=None
+    ) -> dict:
+        project = Project(footage=Path("sample"), clip_range=(17, 1061))
+        project.export.fps = 25
+        for step in (1, 2, 3, 4, 5):
+            project.workflow.complete(step)
+        if stale:
+            project.workflow.set_input(Change.KEYFRAMES, ["sample.ARW"])
+        if refused:
+            project.export.output = str(Path("sample") / "out.mp4")
+        if output is not None:
+            project.export.output = output
+        return build_state(
+            project,
+            config,
+            running,
+            name="sample",
+            frame_count=1062,
+            frame=531,
+            lightcraft_version="0.21.1",
+            ffmpeg=True,
+            export_dir=videos,
+            export_open=True,
+            export_task=task,
+            export_result=result,
+            export_clean=clean,
+        )
+
+    long_path = str(
+        videos / "a-long-folder-name" / "another-long-folder" / ("film-" * 20 + "x.mp4")
     )
+    task = {"phase": "render", "done": 412, "total": 1045, "remaining": 340.0, "stopping": False}
+    chain = {"step": 5, "position": 2, "total": 3, "percent": 40, "stopping": False}
+    quiet = {"stale": False, "refused": False}
+    done = {"kind": "done", "text": long_path}
+    return {
+        "export-stale": made(stale=True, refused=False),
+        "export-ready": made(stale=False, refused=False),
+        "export-refused": made(stale=False, refused=True),
+        "export-exporting": made(**quiet, running=(7,), task=task, output=long_path),
+        "export-done": made(**quiet, result={"kind": "done", "text": long_path}, output=long_path),
+        "export-failed": made(
+            **quiet, result={"kind": "failed", "text": "编码失败，没有生成视频"}, output=long_path
+        ),
+        "export-cancelled": made(**quiet, result={"kind": "cancelled", "text": ""}),
+        "export-chain": made(**quiet, running=(5,), task=chain, output=long_path),
+        "export-chain-failed": made(
+            **quiet, result={"kind": "failed", "text": "运行出错，可以再运行一次", "step": 5}
+        ),
+        "export-chain-cancelled": made(
+            **quiet, result={"kind": "cancelled", "text": "", "step": 4}
+        ),
+        "export-clean-offer": made(**quiet, result=done, output=long_path, clean={"freed": None}),
+        "export-clean-cleaned": made(
+            **quiet, result=done, output=long_path, clean={"freed": int(3.2 * 1024**3)}
+        ),
+    }
+
+
+TWO_SIZES = (
+    "export-exporting",
+    "export-done",
+    "export-failed",
+    "export-cancelled",
+    "export-chain",
+    "export-chain-failed",
+    "export-chain-cancelled",
+    "export-clean-offer",
+    "export-clean-cleaned",
+)
+
+
+def _folder_size(folder: Path) -> int:
+    return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
+
+
+def exp_ac6() -> Path:
+    """Export the Fuji sunset at 4K in a temp project and print the render time, the size of
+    `render/` and the MP4 path (EXP-AC6)."""
+    from lapse import guard
+    from lapse.env import load_env_local
+    from lapse.headless import RunOptions, run_headless
+
+    load_env_local()
+    footage_text = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
+    if not footage_text:
+        raise SystemExit("EXP-AC6 needs LAPSE_FOOTAGE_FUJI_SUNSET (set it in .env.local)")
+    footage = Path(footage_text).resolve()
+    work = Path(tempfile.mkdtemp(prefix="lapse-exp-ac6-"))
+    project_dir, output = work / "project", work / "fuji-sunset-4k.mp4"
+    guard.init([footage])
+
+    def options(first: int, last: int, **more) -> RunOptions:
+        return RunOptions(
+            footage=footage,
+            project=project_dir,
+            output=output,
+            from_step=first,
+            to_step=last,
+            **more,
+        )
+
+    run_headless(options(1, 6), out=lambda line: None)
+    start = time.perf_counter()
+    run_headless(options(7, 7, resolution="4k"), out=print)
+    elapsed = time.perf_counter() - start
+    size = _folder_size(project_dir / "render") / 1024**3
+    print(f"EXP-AC6 render time of step 7: {elapsed:.0f} s ({elapsed / 60:.1f} min)")
+    print(f"EXP-AC6 size of render/: {size:.2f} GB")
+    print(f"EXP-AC6 MP4: {output}")
+    print("Next: play it in Windows Media Player and on an iPhone, compare the colours with the")
+    print("Lapse monitor, and note the render time and the size of render/ in build.md.")
+    return output
+
+
+RECIPES["EXP-AC6"] = exp_ac6
+
+
+def ui_ac11() -> Path:
+    """Open the working shell and the standby screen at 1600x1000 and save a PNG of each, then
+    the export dialog open in three states (stale steps, ready, output refused) and, at 1600x1000
+    and 1440x900, exporting, done, failed and cancelled, a chain running step 5 of 3, a chain
+    stopped (failed at step 5, cancelled at step 4) and the 清理中间帧 key offered and cleaned."""
+    states = _shell_states()
+    jobs = [("work", (1600, 1000), states["work"]), ("standby", (1600, 1000), states["standby"])]
+    for label, state in _export_states().items():
+        sizes = ((1600, 1000), (1440, 900)) if label in TWO_SIZES else ((1600, 1000),)
+        jobs += [
+            (label if len(sizes) == 1 else f"{label}-{w}x{h}", (w, h), state) for w, h in sizes
+        ]
+    return _grab_shell("lapse-ui-ac11-", jobs)
 
 
 RECIPES["UI-AC11"] = ui_ac11

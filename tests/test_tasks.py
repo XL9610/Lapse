@@ -1,12 +1,18 @@
 """UI-AC5 and WF-AC5: the background task layer checked with stand-in tasks (UI-R1b, WF-R6)."""
 
 import threading
+import time
 
 import pytest
 
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
 
 TIMEOUT = 5
+LANES = {"lapse-heavy", "lapse-preview"}
+
+
+def lane_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name in LANES]
 
 
 @pytest.fixture
@@ -292,3 +298,71 @@ def test_shutdown_waiting_tasks_never_start(dispatcher):
     assert b.state is TaskState.INCOMPLETE
     with pytest.raises(RuntimeError):
         sched.submit_preview(lambda d, ctx: None, None)
+
+
+def test_shutdown_ends_both_lane_threads_even_with_a_running_heavy_task():
+    scheduler = TaskScheduler(QueueDispatcher())
+    assert {t.name for t in lane_threads()} >= LANES
+    own = [t for t in lane_threads()]
+    started, release = threading.Event(), threading.Event()
+    scheduler.submit_heavy(held(started, release), {})
+    assert started.wait(TIMEOUT)
+    threading.Timer(0.2, release.set).start()
+    scheduler.shutdown()
+    assert all(not t.is_alive() for t in own)
+    scheduler.shutdown()  # repeating is harmless
+
+
+def test_a_result_finishing_after_shutdown_is_dropped_and_submitting_raises():
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    started, release = threading.Event(), threading.Event()
+    committed, partials = [], []
+
+    def fn(data, ctx):
+        started.set()
+        assert release.wait(TIMEOUT)
+        ctx.publish("late")
+        return "late"
+
+    handle = scheduler.submit_preview(
+        fn, {}, on_commit=committed.append, on_partial=partials.append
+    )
+    assert started.wait(TIMEOUT)
+    scheduler.shutdown(timeout=0.1)
+    dispatcher.close()
+    release.set()
+    assert handle.wait(TIMEOUT)
+    dispatcher.drain()
+    assert committed == [] and partials == []
+    with pytest.raises(RuntimeError):
+        scheduler.submit_heavy(lambda data, ctx: None, {})
+    with pytest.raises(RuntimeError):
+        scheduler.submit_preview(lambda data, ctx: None, {})
+
+
+def test_a_commit_posted_before_shutdown_does_not_run_after_it():
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    committed = []
+    handle = scheduler.submit_preview(lambda data, ctx: 1, {}, on_commit=committed.append)
+    assert handle.wait(TIMEOUT)
+    scheduler.shutdown()
+    dispatcher.drain()
+    assert committed == []
+
+
+def test_shutdown_is_bounded_by_its_timeout_and_the_thread_ends_once_released():
+    scheduler = TaskScheduler(QueueDispatcher())
+    started, release = threading.Event(), threading.Event()
+    preview = [t for t in lane_threads() if t.name == "lapse-preview"][-1]
+    scheduler.submit_preview(held(started, release), {})
+    assert started.wait(TIMEOUT)
+    begin = time.monotonic()
+    scheduler.shutdown(timeout=0.5)
+    elapsed = time.monotonic() - begin
+    assert 0.4 <= elapsed < 2.5
+    assert preview.is_alive()
+    release.set()
+    preview.join(TIMEOUT)
+    assert not preview.is_alive()
