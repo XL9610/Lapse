@@ -174,7 +174,10 @@ def test_a_range_that_does_not_fit_is_a_notice_not_an_error(rig, tmp_path, monke
     before = file_hash(folder)
     session.notice = None
     assert session.adopt_suggested_range() is False
-    assert session.notice["title"] == "设置没有改"
+    assert session.notice == {
+        "title": "设置没有改",
+        "text": "剪辑范围和文件夹里的照片对不上，请重新载入这个文件夹",
+    }
     assert file_hash(folder) == before and session.project.range_chosen is False
 
 

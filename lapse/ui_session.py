@@ -1602,8 +1602,10 @@ class Session:
                 Change.CLIP_RANGE,
                 lambda p: p.clip_range,
             )
-        except ValueError as error:  # the range does not fit: nothing was changed
-            return self._settle(False, _notice("设置没有改", f"剪辑范围没有改：{error}"))
+        except ValueError:  # the range does not fit: nothing was changed
+            return self._settle(
+                False, _notice("设置没有改", "剪辑范围和文件夹里的照片对不上，请重新载入这个文件夹")
+            )
 
     def adopt_suggested_range(self) -> bool:
         """采用建议范围: the clip range becomes the suggested one and counts as chosen."""
