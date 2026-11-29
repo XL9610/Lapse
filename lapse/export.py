@@ -51,7 +51,13 @@ from lapse.guard import _within as _inside
 
 SIZES = ((1920, 1080), (3840, 2160))
 _ACCEPTED = SIZES + tuple((h, w) for w, h in SIZES)
-DEFAULT_EXPORT_FILE = Path.home() / ".lapse" / "export.json"
+
+
+def default_export_file() -> Path:
+    """The per-user file that stores the last export folder, resolved at call time."""
+    return Path.home() / ".lapse" / "export.json"
+
+
 # A conservative guess of a JPEG quality 95 frame's bytes per pixel (real ones are smaller).
 JPEG_Q95_BYTES_PER_PIXEL = 1.0
 GB = 1024**3
@@ -97,8 +103,9 @@ def default_output_dir(photo_folder: Path, last_used: Path | None, videos: Path)
     return Path(videos)
 
 
-def load_last_dir(file: Path = DEFAULT_EXPORT_FILE) -> Path | None:
+def load_last_dir(file: Path | None = None) -> Path | None:
     """The last used export folder, None for a missing or corrupt file."""
+    file = default_export_file() if file is None else file
     try:
         data = json.loads(Path(file).read_text(encoding="utf-8"))
     except (OSError, ValueError):

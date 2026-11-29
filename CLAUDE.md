@@ -22,6 +22,7 @@
 - Project state is persisted only through `lapse/project.py`: call its `save` after every state change. The model and its `project.json` codec are in `lapse/core/project.py`.
 - No hard-coded drive letters or local paths (OV-R4). Paths come from `.env.local` (spec 92 §1); `lapse/env.py` `load_env_local` is the only loader of it, and the LightCraft paths are read through `lapse/lightcraft.py`.
 - Test markers: `footage`, `lightcraft`, `gui` (spec 00 §3.2). Unmarked tests must pass on Ubuntu without footage, LightCraft or a display.
+- Tests never read or write real files under the user's home directory (`~/.lapse/recent.json`, `~/.lapse/export.json`, ...): a fixture points each default at a temp file, and a test that starts a child process points `HOME` and `USERPROFILE` at a temp folder.
 - Before finishing: `uv run ruff check`, `uv run ruff format --check`, `uv run pytest` all pass.
 - An issue that has a [人工] acceptance item: register its artifact in `tools/review.py` and write the exact Windows steps in `build.md` (spec 00 §6 rule 3).
 
