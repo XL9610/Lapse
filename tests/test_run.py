@@ -1626,3 +1626,19 @@ def test_read_back_without_change_changes_nothing(rig, tmp_path, capsys):
     assert "读回后有变化 0 个" in capsys.readouterr().out
     assert stale_steps(tmp_path) == states
     assert load_project(tmp_path).workflow.inputs[Change.LC_GRADES] == grades
+
+
+def test_run_marks_the_range_chosen_only_when_it_sets_it(rig, tmp_path):
+    assert go(rig, tmp_path, "--to", "1") == 0
+    first = load_project(tmp_path)
+    assert first.clip_range == SUGGESTED and first.range_chosen is True
+    stored = tmp_path / "proj" / "project.json"
+    data = json.loads(stored.read_text(encoding="utf-8"))
+    data["clip_range"], data["range_chosen"] = [0, FOLDER_FRAMES - 1], False  # the UI's state
+    stored.write_text(json.dumps(data), encoding="utf-8")
+    assert go(rig, tmp_path, "--to", "1") == 0
+    kept = load_project(tmp_path)
+    assert kept.clip_range == (0, FOLDER_FRAMES - 1) and kept.range_chosen is False
+    assert go(rig, tmp_path, "--to", "1", "--range", "5,20") == 0
+    given = load_project(tmp_path)
+    assert given.clip_range == (5, 20) and given.range_chosen is True

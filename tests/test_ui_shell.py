@@ -502,6 +502,55 @@ def test_parameters_and_adjust_keys_send_the_states_values():
     window.close()
 
 
+RECT = (
+    "(() => { const e = document.querySelector('%s'); const r = e.getBoundingClientRect();"
+    " const c = getComputedStyle(e); return {x: r.x, y: r.y, w: r.width, h: r.height,"
+    " size: c.fontSize, weight: c.fontWeight, text: e.textContent}; })()"
+)
+
+
+def test_range_choice_keys_sit_where_the_scene_puts_them_and_call_their_slots():
+    p = project(1)
+    p.clip_range = (0, 1061)
+    shown = state_of(p, suggested=(12, 284))
+    app, window = open_window(shown)
+    calls: list = []
+    window.adopt_suggested_range = lambda: calls.append("adopt")
+    window.keep_all_frames = lambda: calls.append("keep")
+    assert int(evaluate(app, window, ORANGE)) == 1
+    go = js_json(app, window, RECT % "[data-execute]")
+    assert go["text"] == "采用建议范围0012–0284 · 273 帧"
+    keep = js_json(app, window, RECT % "[data-choice]")
+    assert keep["text"] == "保留全部"
+    assert (keep["w"], keep["h"], keep["size"], keep["weight"]) == (
+        pytest.approx(92, abs=0.5),
+        pytest.approx(40, abs=0.5),
+        "12px",
+        "600",
+    )
+    click = "document.querySelector('%s').click()"
+    evaluate(app, window, click % "[data-choice]")
+    evaluate(app, window, click % "[data-execute]")
+    wait(app, 0.4)
+    assert calls == ["keep", "adopt"]
+    p.range_chosen = True
+    push(app, window, state_of(p, suggested=(12, 284)))
+    assert int(evaluate(app, window, ORANGE)) == 0
+    assert evaluate(app, window, "document.querySelector('[data-choice]') === null")
+    assert js_json(app, window, RECT % "[data-execute] .label")["text"] == "改回建议范围"
+    # the - and + keys of a step with parameters stand where 保留全部 stood
+    evaluate(app, window, click % '[data-step="4"]')
+    wait(app, 0.3)
+    p4 = project(1, 4)
+    push(app, window, state_of(p4))
+    minus = js_json(app, window, RECT % '[data-adjust="minus"]')
+    plus = js_json(app, window, RECT % '[data-adjust="plus"]')
+    assert minus["x"] == pytest.approx(keep["x"], abs=0.5)
+    assert minus["y"] == pytest.approx(keep["y"], abs=0.5)
+    assert plus["x"] + plus["w"] == pytest.approx(keep["x"] + keep["w"], abs=0.5)
+    window.close()
+
+
 HOVER = (
     "(() => { const e = document.querySelector('%s');"
     " e.dispatchEvent(new PointerEvent('pointerover', {bubbles: true})); })()"

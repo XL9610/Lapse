@@ -137,6 +137,31 @@ def _read_rows(project_dir: Path) -> list[dict[str, str]]:
         return []
 
 
+def read_metas(project_dir: Path) -> list[FrameMeta]:
+    """The shooting info of every row of ``cache/frames.csv`` as `FrameMeta` (path is the file
+    name; what the cache does not hold stays empty), for the SEQ-R7 detection without the photos."""
+
+    def number(text: str) -> float | None:
+        return float(text) if text else None
+
+    return [
+        FrameMeta(
+            path=Path(row["file"]),
+            capture_time=datetime.fromisoformat(row["capture_time"])
+            if row["capture_time"]
+            else None,
+            shutter_s=number(row["shutter_s"]),
+            aperture=number(row["aperture"]),
+            iso=number(row["iso"]),
+            exposure_mode=row["program"] or None,
+            camera_model=row["model"] or None,
+            metadata_missing=False,
+            camera_ev=0.0,
+        )
+        for row in _read_rows(project_dir)
+    ]
+
+
 def cache_stamps(project_dir: Path) -> dict[str, Stamp | None]:
     """File name to the stamp cached in ``cache/frames.csv``; None for a row without one."""
     stamps: dict[str, Stamp | None] = {}
