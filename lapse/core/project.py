@@ -62,6 +62,7 @@ class Project:
     workflow: Workflow = field(default_factory=Workflow)
     curve: str = "linear"  # TR-R9: "linear" or "smooth"
     region: tuple[float, float, float, float] | None = None  # SEQ-R9, grid-aligned, 0..1
+    range_chosen: bool = False  # SEQ-R11: the user has settled the clip range; state only
 
 
 def _encode(value: Any) -> Any:
@@ -136,6 +137,7 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
         "level": _encode(asdict(project.level)),
         "curve": project.curve,
         "region": _encode(project.region),
+        "range_chosen": project.range_chosen,
         "deflicker": _encode(asdict(project.deflicker)),
         "export": _encode(asdict(project.export)),
         "workflow": {
@@ -178,6 +180,7 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
         level=LevelSettings(**_decode(data["level"])),
         curve=data.get("curve", "linear"),
         region=_region(data.get("region")),
+        range_chosen=data.get("range_chosen", data["clip_range"] is not None),
         deflicker=DeflickerSettings(**_decode(data["deflicker"])),
         export=ExportSettings(**_decode(data["export"])),
         workflow=Workflow(
