@@ -1199,6 +1199,7 @@ def build_export_dialog(
         output["reason"] or "现在是 " + os.path.basename(output["path"]),
         output["reason"] is not None,
     )
+    tips["path"] = _tip_of("导出文件：成片保存到这里", output["path"])
     tips["cancel"] = _tip_of("取消：关上导出窗口，不导出", "设置已经保存")
     check = export_check(workflow, settings.apply_deflicker)
     if not ffmpeg:

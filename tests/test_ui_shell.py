@@ -2296,12 +2296,12 @@ DIALOG_INFO = (
 )
 
 
-def export_window(tmp_path, monkeypatch):
+def export_window(tmp_path, monkeypatch, size=(1600, 1000)):
     """A real window on a project whose step 1 is done, ffmpeg found and no native dialog."""
     from lapse import ui_session
 
     monkeypatch.setattr(ui_session, "_ffmpeg_found", lambda: True)
-    app, window = real_window(tmp_path)
+    app, window = real_window(tmp_path, size=size)
     window.session.project.workflow.complete(1)
     window.refresh()
     window.export_chooser = lambda start: ""
@@ -2381,8 +2381,12 @@ def test_export_tab_stays_inside_the_dialog(tmp_path, monkeypatch):
     count = evaluate(
         app, window, "document.querySelectorAll('[role=dialog] button, [role=dialog] input').length"
     )
-    assert count and count > 5
+    count = int(count)
+    assert count > 5
+    key(window, Qt.Key.Key_Tab)
+    wait(app, 0.1)
     first = evaluate(app, window, "document.activeElement.outerHTML")
+    assert "data-option" in first  # from the plate, Tab goes to the first key
     for _ in range(count + 2):
         key(window, Qt.Key.Key_Tab)
         wait(app, 0.05)
@@ -2488,6 +2492,40 @@ def test_opening_another_folder_closes_the_export_dialog(tmp_path, monkeypatch):
     guard.init([other])
     create(other / ".lapse", other)
     assert window.session.open_dir(other / ".lapse")
+    window.refresh()  # as run_ui does after opening a folder
     wait(app, 0.5)
     assert not dialog_info(app, window)["dialog"] and not window.session.export_open
     window.close()
+
+
+def test_export_dialog_children_stay_inside_the_plate_with_a_long_output_path(
+    tmp_path, monkeypatch
+):
+    for size in ((1600, 1000), (1440, 900)):
+        home = tmp_path / f"w{size[0]}"
+        home.mkdir()
+        app, window = export_window(home, monkeypatch, size)
+        out = home / "out"
+        window.session.set_export_output(str(out / ("a" * 200 + "film.mp4")))
+        open_export(app, window)
+        info = js_json(
+            app,
+            window,
+            "(() => { const p = document.querySelector('[role=dialog]').getBoundingClientRect();"
+            " const out = [];"
+            " document.querySelectorAll('[role=dialog] *').forEach(e => {"
+            " const r = e.getBoundingClientRect();"
+            " if (r.width > 0 && (r.left < p.left - 0.5 || r.right > p.right + 0.5"
+            " || r.top < p.top - 0.5 || r.bottom > p.bottom + 0.5))"
+            " out.push(e.outerHTML.slice(0, 80)); });"
+            " const t = document.querySelector('[data-path-text]'); const cs = getComputedStyle(t);"
+            " const label = document.querySelector('[data-choose]').getBoundingClientRect();"
+            " return {outside: out, dir: cs.direction, ellipsis: cs.textOverflow,"
+            " ends: t.textContent.endsWith('film.mp4\u200e'),"
+            " clipped: t.scrollWidth > t.clientWidth,"
+            " choose: label.right, plate: p.right, inner: p.right - 24 * (p.width / 600)}; })()",
+        )
+        assert info["outside"] == []
+        assert info["dir"] == "rtl" and info["ellipsis"] == "ellipsis" and info["ends"]
+        assert info["clipped"] and info["choose"] == pytest.approx(info["inner"], abs=0.5)
+        window.close()

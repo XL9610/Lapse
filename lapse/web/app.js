@@ -894,7 +894,7 @@
       data-value=${option.value} aria-pressed=${option.selected} ...${tipOf(tip, false)}
       onClick=${() => call(setter, option.value)}>${option.label}</button>`;
     return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => call('close_export')}></div>
-      <div class="plate export" role="dialog" aria-label="渲染导出" data-export="">
+      <div class="plate export" role="dialog" aria-label="渲染导出" data-export="" tabindex="-1">
         <div class="head">
           <span class="lbl">EXPORT <b>渲染导出</b></span><span class="grow"></span>
           <span class="mono caption" data-export-title="">${dialog.title}</span>
@@ -939,10 +939,10 @@
               onClick=${() => dialog.deflicker.enabled && call('set_export_deflicker', !dialog.deflicker.on)}>套用</button>
             ${dialog.deflicker.reason === '' ? null : html`<span class="reason" data-reason="deflicker">${dialog.deflicker.reason}</span>`}
           </div>
-          <span class="name">输出文件</span>
+          <span class="name" style=${{ alignSelf: 'start', marginTop: '9px' }}>输出文件</span>
           <div class="output">
             <div class="opts">
-              <div class="scr mono path" data-path="" data-allowed=${output.allowed ? 'true' : 'false'}>
+              <div class="scr mono path" data-path="" ...${tipOf(tips.path, true)} data-allowed=${output.allowed ? 'true' : 'false'}>
                 <span class="text" data-path-text="">${'‎' + output.path + '‎'}</span>
               </div>
               <button class="key" data-choose="" ...${tipOf(tips.choose, false)}
@@ -1062,9 +1062,9 @@
     const wasOpen = React.useRef(false);
     React.useEffect(() => {
       if (dialogOpen && !wasOpen.current) {
-        const first = document.querySelector('[data-export] button');
-        if (first !== null) {
-          first.focus();
+        const plate = document.querySelector('[data-export]');
+        if (plate !== null) {
+          plate.focus();
         }
       } else if (!dialogOpen && wasOpen.current) {
         const run = document.querySelector('[data-execute]');
