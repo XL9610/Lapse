@@ -1305,15 +1305,70 @@ def test_too_small_region_on_an_existing_project_is_refused_and_changes_nothing(
 ):
     _two_tone(rig)
     assert go(rig, tmp_path, "--to", "4") == 0
-    saved = (tmp_path / "proj" / "project.json").read_bytes()
+    before = listing(tmp_path / "proj")
     capsys.readouterr()
-    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01") == 1
-    assert "不足 2 x 2 个格子" in capsys.readouterr().err
-    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01", "--json") == 1
-    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    touched = []
+    rig.reader = rig.decoder = lambda path: touched.append(path)
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01") == 2
+    seen = capsys.readouterr()
+    assert "不足 2 x 2 个格子" in seen.err
+    for text in (seen.err, seen.out):
+        assert "步骤 1 失败" not in text and "步骤 1/7" not in text
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01", "--json") == 2
+    lines = capsys.readouterr().out.strip().splitlines()
+    event = json.loads(lines[-1])
+    assert event["event"] == "error" and event["code"] == "bad_args" and event["step"] == 4
     assert "不足 2 x 2 个格子" in event["message"]
-    assert (tmp_path / "proj" / "project.json").read_bytes() == saved
+    assert not any('"start"' in line for line in lines)
+    assert listing(tmp_path / "proj") == before
     assert load_project(tmp_path).region is None
+    assert touched == []
+
+
+def test_too_small_region_on_a_fresh_project_is_a_bad_argument(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01") == 2
+    seen = capsys.readouterr()
+    assert "不足 2 x 2 个格子" in seen.err
+    assert "步骤 1 失败" not in seen.err + seen.out and "打开文件夹: " not in seen.err
+    other = tmp_path / "other"
+    assert go(rig, tmp_path, "--to", "4", "--region", "0,0,0.01,0.01", "--json", project=other) == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and event["step"] == 4
+    assert "不足 2 x 2 个格子" in event["message"]
+    assert "打开文件夹" not in event["message"] and "步骤 1 失败" not in event["message"]
+    for name in ("proj", "other"):
+        if (tmp_path / name / "project.json").exists():
+            assert load_project(tmp_path, name).region is None
+
+
+def test_run_headless_raises_bad_args_for_a_too_small_region(rig, tmp_path):
+    options = headless.RunOptions(
+        footage=rig.footage,
+        project=tmp_path / "proj",
+        output=tmp_path / "out" / "x.mp4",
+        to_step=4,
+        region=(0.0, 0.0, 0.01, 0.01),
+    )
+    guard.init([rig.footage])
+    with pytest.raises(headless.BadArgs) as raised:
+        headless.run_headless(options, reader=rig.reader, decoder=rig.decoder, runner=rig)
+    assert "不足 2 x 2 个格子" in str(raised.value)
+
+
+def test_mcp_work_reports_bad_args_without_a_step_label(tmp_path, monkeypatch):
+    from lapse import mcp_server
+
+    def refuse(options, **kwargs):
+        raise headless.BadArgs(4, "参考区域太小,不足 2 x 2 个格子")
+
+    monkeypatch.setattr(mcp_server, "run_headless", refuse)
+    monkeypatch.setattr(mcp_server, "release", lambda project: None)
+    options = headless.RunOptions(footage=tmp_path, project=tmp_path, output=tmp_path / "x.mp4")
+    state, active = mcp_server._State(), mcp_server._Active(project=tmp_path)
+    state.active = active
+    mcp_server._work(state, active, options, (None, None, None), (None, None, None))
+    assert state.last["state"] == "failed"
+    assert state.last["message"] == "参考区域太小,不足 2 x 2 个格子"
 
 
 def test_region_two_rows_high_is_accepted_on_portrait_footage_only(rig, tmp_path, capsys):
@@ -1329,7 +1384,7 @@ def test_region_two_rows_high_is_accepted_on_portrait_footage_only(rig, tmp_path
     assert go(rig, tmp_path, "--to", "4") == 0
     saved = (tmp_path / "proj" / "project.json").read_bytes()
     capsys.readouterr()
-    assert go(rig, tmp_path, "--to", "4", "--region", box) == 1
+    assert go(rig, tmp_path, "--to", "4", "--region", box) == 2
     assert "不足 2 x 2 个格子" in capsys.readouterr().err
     assert (tmp_path / "proj" / "project.json").read_bytes() == saved
 

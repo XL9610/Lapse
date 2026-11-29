@@ -19,13 +19,16 @@ steps 3 to 5 are 可用 or 未配置 by the same rules.
 Step 7 has `rerun_text` (WF-R4), None when steps 4, 5 (and 6 while it is done) are done and not
 stale, else e.g. "重跑读回并过渡、视觉预览，然后导出": step names, no numbers.
 
-Tip text (UI-R12) is state too, so the page computes nothing. Each step has `tip`: two lines joined
-by "\n", what the step does and then why it is in its state (the whole status label for 过期 and
-未配置, so a truncated label can be read in full). The top-level `tips` holds the fixed texts for
-table headers, curve legend items, transport buttons and icon-only controls; the page shows only
-the `controls` ones so far. The top-level `tools` has the two lamps of the top bar (UI-R13):
-`{"lightcraft": {"on", "label", "tip"}, "ffmpeg": {"on", "label", "tip"}}`, and `status_line` the
-one-sentence status line (UI-R23).
+Notice (UI-R11): `notice` is `{"title", "text"}`, a short title and one sentence, or None.
+
+Tip text (UI-R12) is state too, so the page computes nothing. A tip is two lines joined by "\n":
+what the thing is, then its current state; a flag says when that state needs action (the page
+shows the second line amber). Each step has `tip` (the whole status label for 过期 and 未配置, so a
+truncated label can be read in full) and `tip_alert`, the execute key `execute.tip` and
+`execute.tip_alert`. The top-level `tips` has the groups `columns`, `legend`, `transport`,
+`sources` and `controls`, each key `{"text", "alert"}`. The top-level `tools` has the two lamps of
+the top bar (UI-R13): `{"lightcraft": {"on", "label", "tip", "tip_alert"}, "ffmpeg": {...}}`, and
+`status_line` the one-sentence status line (UI-R23).
 
 Process keys (UI-R2): each step carries `state` (the seven words 可用, 运行中, 已完成, 过期, 未完成,
 不需要, 未配置), `lamp` ("green", "amber", "white" or "off"), `small` (the key's small line) and
@@ -99,11 +102,15 @@ source's image). `Session` finds the files and passes a `MonitorInput`; this mod
 `frame` ("帧 0017 / 1061"), `exposure` ("曝光 1/100 · f/8 · ISO 100") and their values without the
 label. `project.play` is `{"playing", "fps", "fps_choices"}`. `play_start`, `play_step` and
 `step_frame` are the stepping rules (frame numbers in table order, no frame skipped); the timer
-that calls them lives in the window. `project.rev` changes when the table and scope were rebuilt, so
-the page can keep the old ones while the cursor moves.
+that calls them lives in the window. `project.rev` changes when the table and scope were rebuilt.
+
+What is sent (UI-R1, UI-R7): `state_payload` gives the complete state text, or, while the folder and
+`project.rev` are the same as in the state the page holds, a patch `{"patch": node}` of only what
+changed, so a progress tick or a played frame sends the percent or the cursor and not the curves,
+the colour bar or the table rows. `apply_patch` (and the page's merge, the same rules) turns the
+held state and the patch into exactly the state `build_state` made.
 """
 
-import copy
 import json
 import math
 import os
@@ -197,6 +204,7 @@ TIPS = {
         "close_notice": "关闭提示",
         "decrease": "减小屏上反白的参数",
         "increase": "增大屏上反白的参数",
+        "keyframe": "关键帧标记",
     },
 }
 COLUMNS = (
@@ -219,6 +227,7 @@ FPS_CHOICES = (24, 25, 30)
 DEFAULT_FPS = 25
 OUTPUT_RATIOS = {"16:9 输出": 16 / 9, "9:16 输出": 9 / 16}
 STATES = ("可用", "运行中", "已完成", "过期", "未完成", "不需要", "未配置")
+ACTION_STATES = ("过期", "未完成", "未配置")
 
 
 def _step_state(
@@ -299,6 +308,133 @@ def _tip(
     else:
         why = f"{state} · {detail}"
     return f"{ABOUT[step - 1]}\n{why}"
+
+
+def _needs_action(state: str, advice: Any, blocker: int | None, no_project: bool) -> bool:
+    """UI-R12: the tip's state line is amber when the key is stale, unconfigured, unfinished,
+    advised or cannot be used yet."""
+    return no_project or blocker is not None or advice is not None or state in ACTION_STATES
+
+
+def _phrase(entry: Mapping[str, Any]) -> tuple[str, bool]:
+    """A step's state as the second tip line of the things that depend on it, and whether it needs
+    action."""
+    n, state = entry["step"], entry["state"]
+    if state == "已完成":
+        return f"步骤 {n} 已完成", False
+    if state == "过期":
+        return f"步骤 {n} 已过期，需要重跑", True
+    if state == "未配置":
+        return f"步骤 {n} 没有配置", True
+    if state == "运行中":
+        return f"步骤 {n} 正在运行", False
+    if state == "不需要":
+        return f"步骤 {n} 不需要运行", False
+    if entry["blocked"] is not None:
+        return f"步骤 {n} 还不能做", True
+    return f"步骤 {n} 还没有运行", n != 6 or entry["suggested"]
+
+
+def _fixed_tips(
+    steps: Sequence[Mapping[str, Any]], info: Mapping[str, Any] | None
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """The fixed tips (UI-R12), each `{"text", "alert"}`: `text` is two lines, the `TIPS` text and
+    the state of the open project, `alert` is true when that state needs action."""
+    none = ("没有打开的项目", True)
+    if info is None:
+        have = raw = target = rendered = score = keys = suspect = clip = marks = correction = none
+        transport_state = {key: none for key in TIPS["transport"]}
+        source_state = {key: none for key in SOURCE_IDS}
+    else:
+        table, scope, play = info["table"], info["scope"], info["play"]
+        rows = table["rows"]
+        have = (f"共 {rows} 帧", False) if rows else ("还没有数据，先运行步骤 1", True)
+        raw = ("已测光", False) if rows else have
+        advice = steps[5]["advice"]
+        score = _phrase(steps[4])
+        if steps[4]["state"] == "已完成":
+            score = (
+                (f"{len(advice['frames'])} 帧超过阈值", True)
+                if advice
+                else ("没有帧超过阈值", False)
+            )
+        count = len(info["keyframe_frames"])
+        keys = (f"{count} 个关键帧", False) if count else ("还没有关键帧", False)
+        marked = sum(1 for m in table["marks"] if m)
+        marks = (f"{marked} 帧有标记", False) if marked else ("没有标记", False)
+        correction = _phrase(steps[3])
+        rendered = _phrase(steps[4])
+        target = (
+            ("自动平滑曝光已关，曲线画成虚线", False)
+            if scope["target_dashed"]
+            else ("自动平滑曝光已开", False)
+        )
+        suspect = (
+            (f"{len(scope['suspect'])} 帧疑似乱帧或断档", False)
+            if scope["suspect"]
+            else ("没有疑似乱帧", False)
+        )
+        clip_range = info["clip_range"]
+        clip = (
+            (f"剪辑范围 {clip_range[0]:04d}–{clip_range[1]:04d}", False)
+            if clip_range
+            else ("没有设置剪辑范围，导出全部帧", False)
+        )
+        frame_text = (f"当前帧 {info['frame']:04d}", False)
+        transport_state = {
+            "previous": frame_text,
+            "next": frame_text,
+            "play": ("正在播放" if play["playing"] else "已暂停", False),
+            "speed": (f"当前 {play['fps']} 帧/秒", False),
+            "add_key": ("暂时还不能用", True),
+            "remove_key": ("暂时还不能用", True),
+        }
+        source_state = {
+            s["id"]: (f"当前帧：{s['state']}", s["state"] != "正常") for s in info["sources"]
+        }
+    column_state = {
+        "index": have,
+        "file": have,
+        "time": have,
+        "shutter": have,
+        "aperture": have,
+        "iso": have,
+        "key": keys,
+        "raw": raw,
+        "correction": correction,
+        "rendered": rendered,
+        "score": score,
+        "flags": marks,
+    }
+    legend_state = {
+        "raw": raw,
+        "target": target,
+        "rendered": rendered,
+        "deflick": none if info is None else _phrase(steps[5]),
+        "keys": keys,
+        "suspect": suspect,
+        "range": clip,
+    }
+    controls = {
+        "close_notice": ("这条提示不会自动消失", False),
+        "decrease": ("只有步骤 4 和 6 有参数可调", False),
+        "increase": ("只有步骤 4 和 6 有参数可调", False),
+        "keyframe": ("点一下，当前帧跳到这里", False),
+    }
+    states = {
+        "columns": column_state,
+        "legend": legend_state,
+        "transport": transport_state,
+        "sources": source_state,
+        "controls": controls,
+    }
+    return {
+        group: {
+            key: {"text": f"{first}\n{states[group][key][0]}", "alert": states[group][key][1]}
+            for key, first in TIPS[group].items()
+        }
+        for group in TIPS
+    }
 
 
 def _percent_text(cancelled: Any) -> str:
@@ -506,6 +642,7 @@ def _execute(
         "style": style,
         "action": action,
         "tip": tip,
+        "tip_alert": _needs_action(state, advice, blocker, no_project),
     }
 
 
@@ -862,7 +999,7 @@ def build_state(
     *,
     name: str = "",
     frame_count: int | None = None,
-    notice: str | None = None,
+    notice: Mapping[str, str] | None = None,
     progress: Mapping[int, int] | None = None,
     cancelled: Mapping[int, int | tuple[int, int] | None] | None = None,
     previews: int | None = None,
@@ -879,10 +1016,10 @@ def build_state(
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
-    `notice` is the text
-    of a refused open (UI-R11), or None. `progress` is the percent (0 to 100) of each running step;
-    a running step without an entry has `progress` None. `cancelled` holds the steps whose task was
-    cancelled, with the percent at that moment (step 1 may give `(done, total)`, None when unknown);
+    `notice` is the UI-R11 notice, `{"title", "text"}` (a short title and one sentence), or None.
+    `progress` is the percent (0 to 100) of each running step; a running step without an entry has
+    `progress` None. `cancelled` holds the steps whose task was cancelled, with the percent at that
+    moment (step 1 may give `(done, total)`, None when unknown);
     a step that a finished later step records as its cancelled upstream counts as cancelled too.
     `previews` is the number of preview files on disk.
     `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
@@ -975,6 +1112,7 @@ def build_state(
                     advice=advice,
                     blocker=blocker,
                 ),
+                "tip_alert": _needs_action(state, advice, blocker, no_project),
             }
             | ({"rerun_text": _rerun_text(workflow)} if step == 7 else {})
         )
@@ -988,7 +1126,7 @@ def build_state(
         sources = build_sources(workflow, monitor.source, monitor.available)
         info = {
             "name": name,
-            "parent": str(project.footage.parent).rstrip(os.sep) + os.sep,
+            "parent": os.path.dirname(os.path.abspath(project.footage)).rstrip(os.sep) + os.sep,
             "footage": str(project.footage),
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
@@ -1010,23 +1148,31 @@ def build_state(
     return {
         "project": info,
         "steps": steps,
-        "notice": notice,
-        "tips": copy.deepcopy(TIPS),
+        "notice": None if notice is None else {"title": notice["title"], "text": notice["text"]},
+        "tips": _fixed_tips(steps, info),
         "tools": {
             "lightcraft": {
                 "on": lightcraft.configured,
                 "label": "LIGHTCRAFT"
                 + ("" if lightcraft_version is None else f" {lightcraft_version}"),
-                "tip": "LightCraft 可用"
-                if lightcraft.configured
-                else "LightCraft 未配置\n需要在 .env.local 里设置 " + "、".join(lightcraft.missing),
+                "tip_alert": not lightcraft.configured,
+                "tip": "LightCraft：给关键帧调色的程序\n"
+                + (
+                    "可用"
+                    if lightcraft.configured
+                    else "未配置：需要在 .env.local 里设置 " + "、".join(lightcraft.missing)
+                ),
             },
             "ffmpeg": {
                 "on": ffmpeg,
                 "label": "FFMPEG",
-                "tip": "ffmpeg 可用"
-                if ffmpeg
-                else "找不到 ffmpeg\n请安装 ffmpeg 并加入 PATH，或把 LAPSE_FFMPEG 设为它的路径",
+                "tip_alert": not ffmpeg,
+                "tip": "ffmpeg：导出视频用的程序\n"
+                + (
+                    "可用"
+                    if ffmpeg
+                    else "找不到：请安装 ffmpeg 并加入 PATH，或把 LAPSE_FFMPEG 设为它的路径"
+                ),
             },
         },
         "status_line": _status_line(steps),
@@ -1035,3 +1181,53 @@ def build_state(
 
 def state_json(state: dict[str, Any]) -> str:
     return json.dumps(state, sort_keys=True, ensure_ascii=False)
+
+
+def _diff(old: Any, new: Any) -> dict[str, Any] | None:
+    """The change from `old` to `new` as a node, None when equal: `{"s": value}` replaces,
+    `{"d": {key: node}}` changes the listed keys of a dict with the same keys and `{"l": {index:
+    node}}` the listed items of a list of dicts of the same length."""
+    if old is new or (type(old) is type(new) and old == new):
+        return None
+    if isinstance(old, dict) and isinstance(new, dict) and old.keys() == new.keys():
+        changes = {key: _diff(old[key], new[key]) for key in new}
+        return {"d": {key: node for key, node in changes.items() if node is not None}}
+    if (
+        isinstance(old, list)
+        and isinstance(new, list)
+        and len(old) == len(new)
+        and all(isinstance(item, dict) for item in new)
+    ):
+        changes = {str(i): _diff(a, b) for i, (a, b) in enumerate(zip(old, new, strict=True))}
+        return {"l": {key: node for key, node in changes.items() if node is not None}}
+    return {"s": new}
+
+
+def _apply(old: Any, node: Mapping[str, Any]) -> Any:
+    """`old` with the changes of `node`; what it does not change is shared, not copied."""
+    if "s" in node:
+        return node["s"]
+    if "d" in node:
+        return {**old, **{key: _apply(old[key], change) for key, change in node["d"].items()}}
+    items = list(old)
+    for key, change in node["l"].items():
+        items[int(key)] = _apply(items[int(key)], change)
+    return items
+
+
+def apply_patch(state: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
+    """The state a page holds after it merges `patch` (the `patch` value of `state_payload`)."""
+    return _apply(state, patch)
+
+
+def state_payload(sent: dict[str, Any] | None, state: dict[str, Any]) -> str:
+    """The text to send the page, which holds `sent` (None: nothing yet). The complete state text
+    when a project opens or closes, its folder or its table and curves (`project.rev`) change;
+    otherwise `{"patch": node}` with only what differs from `sent` (a progress tick, a played
+    frame); an empty patch when nothing differs, which still tells the page a state arrived (a
+    dragged frame of the scope ends with the first state after it)."""
+    old, new = None if sent is None else sent["project"], state["project"]
+    if old is None or new is None or old["footage"] != new["footage"] or old["rev"] != new["rev"]:
+        return state_json(state)
+    node = _diff(sent, state) or {"d": {}}
+    return json.dumps({"patch": node}, sort_keys=True, ensure_ascii=False)

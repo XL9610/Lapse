@@ -412,7 +412,8 @@ def test_ui_write_is_refused_while_another_process_holds_the_project(opened):
             assert session.open_dir(data)  # loading still works
             before = (data / "project.json").read_bytes()
             assert not session.set_level_strength(50)
-            assert session.notice == lock.refusal_message(holder.pid, OPENER_NAMES[opener])
+            opener_name = OPENER_NAMES[opener]
+            assert f"正被 {opener_name} 使用（进程 {holder.pid}）" in session.notice["text"]
             assert (data / "project.json").read_bytes() == before
             assert (data / lock.LOCK_FILE).read_text(encoding="utf-8") == held
             session.close()
@@ -431,7 +432,7 @@ def test_ui_refuses_an_external_project_folder_and_keeps_the_open_one(opened, tm
     session = Session(file)
     assert session.open_dir(data)
     assert not session.open_dir(external)
-    assert "--project" in session.notice and session.project_dir == data
+    assert "--project" in session.notice["text"] and session.project_dir == data
     session.close()
 
 

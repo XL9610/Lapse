@@ -22,6 +22,7 @@ from lapse.ui_session import OPENER_NAMES, Session, colors_job, data_folder, def
 from lapse.ui_state import build_state
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
+FAILED = {"title": "步骤没有完成", "text": "步骤 1 失败：boom。可以再运行一次"}
 
 
 @pytest.fixture(autouse=True)
@@ -124,7 +125,12 @@ def test_locked_folder_loads_and_the_first_write_is_refused_with_the_notice(made
             assert session.open_dir(project_dir)  # PRJ-R7: loading takes no lock
             assert not session.set_level_strength(50)
             state = session.state(CONFIG)
-            assert state["notice"] == f"该项目正被 {OPENER_NAMES[opener]} 使用（进程 {other.pid}）"
+            assert state["project"] is not None  # PRJ-R7: loading takes no lock
+            assert state["notice"] == {
+                "title": "没有写入",
+                "text": f"这个文件夹正被 {OPENER_NAMES[opener]} 使用（进程 {other.pid}），"
+                "请先关掉它再改",
+            }
             assert listing(project_dir) == before
             session.close()
             assert (project_dir / lock.LOCK_FILE).exists()  # the other process's lock stays
@@ -388,7 +394,7 @@ def test_failure_becomes_the_notice_and_ends_the_run(made, tmp_path):
     assert rig.session.open_dir(made[1])
     assert rig.session.run_step(1)
     rig.settle()
-    assert rig.session.notice == "步骤 1 失败：boom"
+    assert rig.session.notice == FAILED
     assert rig.session.state(CONFIG)["steps"][0]["state"] == "可用"
     rig.session.close()
     rig.scheduler.shutdown()
@@ -403,7 +409,7 @@ def test_open_and_create_are_refused_while_a_step_runs(made, tmp_path, rig):
     assert session.run_step(5)
     assert rig.started.wait(5)
     assert not session.open_dir(other)
-    assert "步骤 5" in session.notice and "正在运行" in session.notice
+    assert "步骤 5" in session.notice["text"] and "正在运行" in session.notice["text"]
     assert not session.create(made[0], tmp_path / "new")
     assert not (tmp_path / "new").exists()
     assert session.project_dir == first and session.running == 5
@@ -629,7 +635,7 @@ def test_running_refusal_notice_clears_when_the_task_ends_but_a_failure_stays(ma
     assert session.run_step(5)
     assert rig.started.wait(5)
     assert not session.open_dir(tmp_path / "elsewhere")
-    assert "正在运行" in session.notice
+    assert "正在运行" in session.notice["text"]
     assert session.cancel_step(5)
     rig.settle()
     assert session.notice is None
@@ -647,7 +653,7 @@ def test_running_refusal_notice_clears_when_the_task_ends_but_a_failure_stays(ma
     session.work = failing
     assert session.run_step(1)
     rig.settle()
-    assert session.notice == "步骤 1 失败：boom"
+    assert session.notice == FAILED
 
 
 def test_a_failed_run_keeps_its_own_notice_over_a_refusal(made, tmp_path):
@@ -667,7 +673,7 @@ def test_a_failed_run_keeps_its_own_notice_over_a_refusal(made, tmp_path):
     assert not rig.session.open_dir(tmp_path / "elsewhere")
     rig.release.set()
     rig.settle()
-    assert rig.session.notice == "步骤 1 失败：boom"
+    assert rig.session.notice == FAILED
     rig.session.close()
     rig.scheduler.shutdown()
 
@@ -812,7 +818,7 @@ def test_save_failure_keeps_the_old_settings(made, tmp_path, monkeypatch):
 
     monkeypatch.setattr("lapse.ui_session.save", fail)
     assert session.set_level_strength(50) is False
-    assert session.project.level.strength == 100.0 and "disk full" in session.notice
+    assert session.project.level.strength == 100.0 and "disk full" in session.notice["text"]
     assert not session.project.workflow.inputs.get(Change.LEVEL)
 
 
@@ -834,7 +840,7 @@ def test_controls_lock_while_a_step_runs_and_an_edit_after_it_survives(rig):
     ]:
         assert setter(value) is False
     assert without_lock(listing(session.project_dir)) == before  # PRJ-R7: the run took the lock
-    assert "步骤 5" in session.notice
+    assert "步骤 5" in session.notice["text"]
     state = session.state(CONFIG)
     assert all(state["steps"][n]["display"]["parameters"] == [] for n in (3, 5))
     rig.release.set()
@@ -947,7 +953,7 @@ def test_threshold_accepts_the_bounds_up_to_point_two(made, tmp_path):
     before = (session.project_dir / "project.json").read_bytes()
     for value in (0.21, 0.004, True, "0.1"):
         assert session.set_deflicker_threshold(value) is False
-        assert "0.005 到 0.2 之间的数" in session.notice
+        assert "0.005 到 0.2 之间的数" in session.notice["text"]
     assert (session.project_dir / "project.json").read_bytes() == before
     done_project(session, (1, 4, 5))
     first = session.state(CONFIG)["steps"][5]["display"]["parameters"][0]
@@ -1717,3 +1723,150 @@ def test_play_needs_cached_frames(made, tmp_path):
     assert session.open_dir(made[1])  # before step 1 there is no table
     assert not session.play() and not session.playing
     session.close()
+
+
+def write_grid(project_dir, count):
+    """A metering grid whose top half of frame i has lum 2 + i and bottom half -1."""
+    import numpy as np
+
+    grid = np.ones((count, 2, 32, 48), np.float32)
+    for i in range(count):
+        grid[i, 0, :16, :] = 2.0 + i
+        grid[i, 0, 16:, :] = -1.0
+    np.save(project_dir / "cache" / "meter_grid.npy", grid)
+
+
+def test_table_and_curve_screen_use_effective_lum_with_the_region(made, tmp_path):
+    session = scope_session(made, tmp_path)
+    whole = [0.0, 0.5, 1.0, 1.5]  # frames.csv lum, as before
+    assert table_of(session)["cells"]["raw"] == [f"{v:+.2f}" for v in whole]
+    assert scope_of(session)["raw"] == whole
+    write_grid(made[1], 4)
+    session.project.region = (0.0, 0.0, 1.0, 0.5)
+    session._reload_table()
+    session._table = None
+    expected = [2.0, 3.0, 4.0, 5.0]
+    assert table_of(session)["cells"]["raw"] == [f"{v:+.2f}" for v in expected]
+    assert scope_of(session)["raw"] == expected
+    assert scope_of(session)["target"] == [v + 0.25 for v in expected]
+    session.project.region = None
+    session._reload_table()
+    assert scope_of(session)["raw"] == whole
+
+
+def test_a_region_without_a_usable_grid_shows_no_value_not_the_whole_frame_one(made, tmp_path):
+    session = scope_session(made, tmp_path)
+    session.project.region = (0.0, 0.0, 1.0, 0.5)
+    session.project.workflow.complete(1)
+    session._reload_table()
+    table = table_of(session)
+    assert table["cells"]["raw"] == [None] * 4
+    assert all("补值" in marks for marks in table["marks"])
+    assert scope_of(session)["raw"] == [None] * 4
+
+
+def test_radius_change_keeps_the_colours_and_measures_scores_and_deflicked_again(made, tmp_path):
+    write_browse(made[1], "F1", (200, 100, 50))
+    calls = []
+    write_cache(made[1], count=4)
+    write_frames(made[1], [f"F{i}.ARW" for i in range(4)])
+    session = Session(
+        tmp_path / "recent.json",
+        score_fn=lambda d, files, radius: calls.append(("scores", radius)) or [0.01] * 4,
+        colors_fn=lambda d, files: calls.append(("colors",)) or [(1, 2, 3)] * 4,
+        deflick_fn=lambda d, files, positions: calls.append(("deflick",)) or [2.0] * 4,
+        rendered_fn=lambda d, files: calls.append(("rendered",)) or [1.0] * 4,
+    )
+    assert session.open_dir(made[1])
+    done_project(session, (4, 5, 6))
+    session.close()
+    assert session.open_dir(made[1])
+    assert ("scores", 7) in calls
+    before = scope_of(session)["color"]
+    assert before == [[1, 2, 3]] * 4
+    calls.clear()
+    assert session.set_deflicker_radius(9)
+    assert sorted(calls) == [("deflick",), ("scores", 9)]  # no colour job, no rendered measurement
+    after = scope_of(session)
+    assert after["color"] == before and all(c is not None for c in after["color"])
+    assert after["rendered"] == [1.0] * 4  # the other cached curves stay
+    assert after["deflick"] == [None] * 4  # step 6 is stale now, so it is not drawn
+    session.close()
+
+
+def test_the_state_between_a_radius_change_and_its_result_keeps_the_colour_bar(made, tmp_path):
+    write_cache(made[1], count=2)
+    write_frames(made[1], ["F0.ARW", "F1.ARW"])
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    calls = []
+    session = Session(
+        tmp_path / "recent.json",
+        scheduler,
+        score_fn=lambda *a: [0.01, 0.01],
+        rendered_fn=lambda d, files: [1.0, 1.0],
+        colors_fn=lambda d, files: calls.append("colors") or [(1, 2, 3), (4, 5, 6)],
+        deflick_fn=lambda d, files, positions: [2.0, 2.0],
+    )
+    try:
+        assert session.open_dir(made[1])
+        done_project(session, (4, 5))
+        session.close()
+        dispatcher.drain()
+        assert session.open_dir(made[1])
+        deadline = time.monotonic() + 5
+        while session.colors is None and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        assert scope_of(session)["color"] == [[1, 2, 3], [4, 5, 6]]
+        calls.clear()
+        assert session.set_deflicker_radius(9)
+        assert scope_of(session)["color"] == [[1, 2, 3], [4, 5, 6]]  # while the scores are measured
+        deadline = time.monotonic() + 5
+        while session.scores is None and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        assert scope_of(session)["color"] == [[1, 2, 3], [4, 5, 6]] and calls == []
+    finally:
+        session.close()
+        scheduler.shutdown()
+
+
+def test_every_kind_of_notice_has_a_title_and_a_sentence_without_banned_words(made, tmp_path):
+    banned = ("源亮度", "视觉层", "圣杯", "未实现")
+    other = sleeper()
+    seen = []
+    try:
+        session = Session(tmp_path / "recent.json")
+        assert not session.open_dir(tmp_path / "missing")  # no project data
+        seen.append(session.notice)
+        assert not session.create(tmp_path / "nowhere" / "x", tmp_path / "proj" / "x")  # not made
+        seen.append(session.notice)
+        (made[1] / lock.LOCK_FILE).write_text(
+            json.dumps({"pid": other.pid, "opener": "cli"}), encoding="utf-8"
+        )
+        assert session.open_dir(made[1])  # PRJ-R7: loading takes no lock
+        assert not session.set_level_strength(50)  # in use at the first write
+        seen.append(session.notice)
+        session.close()
+        (made[1] / lock.LOCK_FILE).unlink()
+        assert session.open_dir(made[1])
+        assert not session.set_level_strength(500)  # rejected setting
+        seen.append(session.notice)
+        session.close()
+        assert not session.set_level_strength(50)  # no project
+        seen.append(session.notice)
+        session.running = 5
+        session.project = None
+        assert not session.open_dir(made[1])  # a step runs
+        seen.append(session.notice)
+        session.running = None
+    finally:
+        other.kill()
+        other.wait()
+    assert len(seen) == 6
+    for notice in seen:
+        assert set(notice) == {"title", "text"}
+        assert notice["title"] and notice["text"]
+        assert not any(word in notice["title"] + notice["text"] for word in banned)
+        assert build_state(None, CONFIG, notice=notice)["notice"] == notice

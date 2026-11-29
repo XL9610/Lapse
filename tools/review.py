@@ -20,7 +20,8 @@ VIS-AC14 reads a finished project (`--project` required) and writes `comparison/
 `--frames first,last` is its inclusive position range (default 225,297).
 LC-AC10 prepares the check that LightCraft does not scan the photo folder's `.lapse` (Windows,
 LAPSE_FOOTAGE_SKYTREE_SUNRISE): it lists the footage folder into `before.txt`, creates `.lapse` with
-a few JPEGs and three keyframes, and prints the LightCraft steps; `--after` writes `after.txt` and
+a few JPEGs and three keyframes inside the clip range, and prints the steps (first
+`lapse run ... --to 2`, then LightCraft); `--after` writes `after.txt` and
 prints the differences outside `.lapse`. It starts no LightCraft.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
 temp folder.
@@ -982,15 +983,18 @@ def lc_ac10(after: bool = False) -> Path:
         for folder in ("preview", "render"):
             guard.make_dir(data_dir / folder, parents=True, exist_ok=True)
             guard.write_bytes(data_dir / folder / f"{frame.path.stem}.jpg", jpeg)
-    picked = (frames[0], frames[len(frames) // 2], frames[-1])
+    # Among the frames made above: the sunrise clip range starts at 0, the stray frames are at
+    # the end, so these stay inside the range and LC-R4 imports all three.
+    picked = (frames[0], frames[LC_AC10_FRAMES // 2], frames[LC_AC10_FRAMES - 1])
     opened.keyframes = {frame.path.name: {} for frame in picked}
     project.save(data_dir, opened)
     print(f"LC-AC10: wrote {data_dir} with browse, preview and render JPEGs and 3 keyframes.")
     print(f"LC-AC10: file list of the footage folder before: {before_file}")
-    print("LC-AC10: now open the folder in Lapse (uv run lapse ui <footage folder>), click")
-    print(
-        "  步骤 3 在 LightCraft 中打开, look at the LightCraft library, close LightCraft, then run"
-    )
+    print("LC-AC10: steps 3 and 4 stay locked until steps 1 and 2 are done. Run first:")
+    print(f"  uv run lapse run {footage} -o {work / 'out'} --to 2")
+    print("  then open the folder in Lapse (uv run lapse ui <footage folder>), click")
+    print("  步骤 3 在 LightCraft 中打开 (the 3 keyframes lie inside the clip range, so LightCraft")
+    print("  imports 3), look at the LightCraft library, close LightCraft, then run")
     print("  uv run python tools/review.py LC-AC10 --after")
     return before_file
 

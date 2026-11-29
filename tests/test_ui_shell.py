@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
+from ui_viewport import check_viewport
 
 from lapse.core.project import Project
 from lapse.core.workflow import Change
@@ -314,15 +315,16 @@ def overlaps(a: dict, b: dict) -> bool:
     )
 
 
-def viewport_or_skip(app, window, size: tuple[int, int], *, always: bool) -> tuple[int, int]:
-    """The page's real size. A size the screen cannot hold (2560x1440 logical on a 2560x1440 screen
-    at 150% scaling is 1707x960) skips the test; the 1440 and 1600 sizes must always be honoured."""
+def viewport_or_skip(app, window, size: tuple[int, int]) -> tuple[int, int]:
+    """The page's real size. A size the screen's available area cannot hold (2560x1440 logical on a
+    2560x1440 screen at 150% scaling is 1707x960) skips the test; a different size on a screen
+    that could hold it fails."""
     got = (evaluate(app, window, "window.innerWidth"), evaluate(app, window, "window.innerHeight"))
-    if got != size:
-        if always:
-            raise AssertionError(f"asked for {size}, the page got {got}")
+    room = window.screen().availableGeometry()
+    reason = check_viewport(got, size, (room.width(), room.height()))
+    if reason is not None:
         window.close()
-        pytest.skip(f"the screen cannot hold a {size[0]}x{size[1]} window (got {got[0]}x{got[1]})")
+        pytest.skip(reason)
     return got
 
 
@@ -331,7 +333,7 @@ def viewport_or_skip(app, window, size: tuple[int, int], *, always: bool) -> tup
 )
 def test_layout_scale_and_fixed_sizes(size, scale):
     app, window = open_window(state_of(project(1)), size)
-    size = viewport_or_skip(app, window, size, always=size != (2560, 1440))
+    size = viewport_or_skip(app, window, size)
     got = layout(app, window)
     assert got["scale"] == pytest.approx(scale)
     sections = got["sections"]
@@ -370,7 +372,7 @@ def test_monitor_and_log_rows_grow_with_the_window():
     small = layout(app, window)["sections"]
     window.resize(2560, 1440)
     wait(app, 0.6)
-    viewport_or_skip(app, window, (2560, 1440), always=False)
+    viewport_or_skip(app, window, (2560, 1440))
     large = layout(app, window)["sections"]
     assert large["monitor"]["w"] > small["monitor"]["w"] + 900
     assert large["log"]["h"] > small["log"]["h"] + 400
@@ -522,7 +524,9 @@ def test_source_keys_sit_in_the_monitor_label_row_and_folder_screen_is_empty():
 
 
 def test_notice_sits_in_the_monitor_and_its_key_dismisses_it():
-    state = state_of(project(1), notice="该项目正被 命令行 使用（进程 4242）")
+    state = state_of(
+        project(1), notice={"title": "没有载入", "text": "这个文件夹正被 命令行 使用（进程 4242）"}
+    )
     app, window = open_window(state)
     calls: list = []
     window.dismiss_notice = lambda: calls.append("dismiss")
@@ -1534,4 +1538,364 @@ def test_real_source_key_press_moves_the_pressed_key_and_the_frame_follows_the_l
     state = real_info(app, window)
     assert state["current"] == "7" and "帧 0007" in state["tag"]
     assert state["clock"] == "10:00:07"
+    window.close()
+
+
+# The notice bar and the hover tips (UI-R11, UI-R12, UI-AC13, UI-AC21).
+AMBER = "rgb(255, 184, 77)"
+NOTICE = {"title": "没有载入", "text": "这个文件夹正被 命令行 使用（进程 4242）"}
+
+
+def center_of(app, window, selector: str) -> tuple[float, float]:
+    left, top, width, height = js_json(
+        app,
+        window,
+        f"(() => {{ const e = document.querySelector({json.dumps(selector)});"
+        " const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()",
+    )
+    return left + width / 2, top + height / 2
+
+
+def move_to(app, window, selector: str) -> None:
+    x, y = center_of(app, window, selector)
+    pointer(app, window, "hover", x - 3, y)
+    pointer(app, window, "hover", x, y)
+
+
+def click_on(app, window, selector: str) -> None:
+    x, y = center_of(app, window, selector)
+    pointer(app, window, "press", x, y)
+    pointer(app, window, "release", x, y)
+    wait(app, 0.3)
+
+
+NOTICE_INFO = (
+    "(() => { const all = document.querySelectorAll('.notice'); const n = all[0];"
+    " if (n === undefined) return {count: 0};"
+    " const box = (e) => { const r = e.getBoundingClientRect();"
+    " return {l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height}; };"
+    " const title = n.querySelector('.title'); const text = n.querySelector('.text');"
+    " const screen = document.querySelector('[data-screen]');"
+    " const cs = getComputedStyle(n);"
+    " return { count: all.length, inMonitor: n.closest('[data-section=monitor]') !== null,"
+    " inLog: document.querySelector('[data-section=log] .notice') !== null,"
+    " inScope: document.querySelector('[data-section=scope] .notice') !== null,"
+    " inScreen: n.parentElement === screen, notice: box(n), screen: box(screen),"
+    " title: title.textContent, titleColor: getComputedStyle(title).color,"
+    " titleSize: getComputedStyle(title).fontSize, titleWeight: getComputedStyle(title).fontWeight,"
+    " text: text.textContent, textColor: getComputedStyle(text).color,"
+    " background: cs.backgroundColor, shadow: cs.boxShadow,"
+    " overflows: n.scrollWidth > n.clientWidth + 1, textBox: box(text),"
+    " close: box(n.querySelector('.close')), closeText: n.querySelector('.close').textContent,"
+    " role: n.getAttribute('role'),"
+    " standby: document.querySelector('.standby') !== null,"
+    " photo: document.querySelector('[data-image]') !== null }; })()"
+)
+
+
+def test_notice_is_one_component_in_the_monitor_over_standby_and_over_the_photo(tmp_path):
+    app, window = open_window(build_state(None, CONFIGURED, notice=NOTICE, **TOOLS))
+    info = js_json(app, window, NOTICE_INFO)
+    assert info["count"] == 1 and info["inMonitor"] and info["inScreen"] and info["standby"]
+    assert not info["inLog"] and not info["inScope"] and info["role"] == "alert"
+    assert info["title"] == "没有载入" and info["text"] == NOTICE["text"]
+    assert (
+        info["titleColor"] == AMBER and info["titleSize"] == "13px" and info["titleWeight"] == "600"
+    )
+    assert info["textColor"] == "rgb(242, 223, 192)" and info["background"] == "rgb(28, 21, 8)"
+    assert "rgb(255, 184, 77)" in info["shadow"] and info["closeText"] == "关闭"
+    notice, screen = info["notice"], info["screen"]
+    assert notice["l"] - screen["l"] == pytest.approx(12, abs=1)
+    assert screen["r"] - notice["r"] == pytest.approx(12, abs=1)
+    assert notice["t"] - screen["t"] == pytest.approx(12, abs=1)
+    assert notice["h"] >= 43.5
+    photo = write_photo(tmp_path / "a.jpg", (300, 200))
+    long = {"title": "没有载入", "text": "很长的一句话。" * 30 + "x" * 20}
+    assert len(long["text"]) >= 200
+    state = monitor_state(tmp_path, image=photo, size=(300, 200))
+    state["notice"] = long
+    push(app, window, state)
+    wait(app, 0.4)
+    info = js_json(app, window, NOTICE_INFO)
+    assert info["count"] == 1 and info["photo"] and not info["standby"]
+    assert info["inMonitor"] and not info["inLog"] and not info["inScope"]
+    notice, screen = info["notice"], info["screen"]
+    assert notice["l"] >= screen["l"] and notice["r"] <= screen["r"] + 0.5
+    assert not info["overflows"] and info["textBox"]["r"] <= notice["r"]
+    assert info["close"]["r"] <= notice["r"] and info["textBox"]["h"] > 30  # it wrapped
+    assert notice["h"] > 44 and notice["b"] <= screen["b"]
+    window.close()
+
+
+def test_notice_close_key_dismisses_with_a_real_click_and_has_a_tip():
+    app, window = open_window(build_state(None, CONFIGURED, notice=NOTICE, **TOOLS))
+    calls: list = []
+    window.dismiss_notice = lambda: calls.append("dismiss")
+    move_to(app, window, ".notice .close")
+    wait(app, 0.7)
+    shown = js_json(app, window, TIP_INFO)
+    assert shown is not None and shown["what"] == "关闭提示" and shown["state"]
+    click_on(app, window, ".notice .close")
+    assert calls == ["dismiss"]
+    push(app, window, build_state(None, CONFIGURED, **TOOLS))
+    assert evaluate(app, window, "document.querySelector('.notice') === null")
+    window.close()
+
+
+TIP_INFO = (
+    "(() => { const all = document.querySelectorAll('.tip'); const t = all[0];"
+    " if (t === undefined) return null;"
+    " const s = t.querySelector('.state'); const n = t.querySelector('.nib');"
+    " const box = (e) => { const r = e.getBoundingClientRect();"
+    " return {l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height}; };"
+    " const cs = getComputedStyle(t);"
+    " return { count: all.length, inLayer: t.parentElement.className === 'layer',"
+    " inSection: t.closest('[data-section], .scr, [data-panel]') !== null,"
+    " what: t.querySelector('.what').textContent, state: s === null ? null : s.textContent,"
+    " stateColor: s === null ? null : getComputedStyle(s).color,"
+    " stateFont: s === null ? null : getComputedStyle(s).fontFamily,"
+    " stateSize: s === null ? null : getComputedStyle(s).fontSize,"
+    " stateAlert: s === null ? null : s.dataset.alert,"
+    " nib: n === null ? null : box(n), nibBottom: getComputedStyle(n).bottom,"
+    " nibTop: getComputedStyle(n).top, nibShadow: getComputedStyle(n).boxShadow,"
+    " nibTurn: getComputedStyle(n).transform, nibBackground: getComputedStyle(n).backgroundColor,"
+    " animation: cs.animationDuration, shadow: cs.boxShadow, background: cs.backgroundColor,"
+    " radius: cs.borderRadius, padding: cs.padding, side: t.dataset.side, tip: box(t),"
+    " win: [window.innerWidth, window.innerHeight] }; })()"
+)
+
+
+def tip_after(app, window, selector: str):
+    """Hover ``selector`` with the real mouse: nothing before 500 ms, the tip's facts after."""
+    move_to(app, window, selector)  # two moves of 150 ms: the pointer entered 300 ms ago
+    assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
+    wait(app, 0.4)
+    return js_json(app, window, TIP_INFO)
+
+
+def leave(app, window) -> None:
+    pointer(app, window, "hover", 3, 3)
+    wait(app, 0.1)
+
+
+def test_a_flow_key_tip_after_500_ms_with_a_pointer_an_amber_state_and_no_ring():
+    p = project(1, 4)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # step 4 is stale
+    app, window = open_window(state_of(p))
+    shown = tip_after(app, window, '[data-step="4"]')
+    assert shown["count"] == 1 and shown["inLayer"] and not shown["inSection"]
+    assert shown["what"] == "读回关键帧的调色参数，在关键帧之间过渡，并自动平滑曝光"
+    assert shown["state"] == "过期 · 关键帧有改动" and shown["stateAlert"] == "true"
+    assert shown["stateColor"] == AMBER and shown["stateSize"] == "11px"
+    assert "Plex Mono" in shown["stateFont"]
+    assert shown["nib"] is not None and shown["nibTurn"] != "none"
+    assert shown["nibBackground"] == shown["background"] == "rgb(34, 34, 31)"
+    assert (
+        shown["radius"] == "6px" and shown["padding"] == "10px 12px" and shown["tip"]["w"] <= 286.5
+    )
+    assert shown["animation"] == "0.12s" and shown["side"] == "below"
+    assert "0.16" not in shown["shadow"]  # a key on the plate has no ring
+    tip, nib = shown["tip"], shown["nib"]
+    assert nib["t"] < tip["t"] and nib["l"] >= tip["l"] and nib["r"] <= tip["r"]
+    key_x, _ = center_of(app, window, '[data-step="4"]')
+    assert nib["l"] < key_x  # the pointer is near the key's left, not the box's right end
+    leave(app, window)
+    assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
+    shown = tip_after(app, window, '[data-step="1"]')
+    assert shown["state"] == "已完成" and shown["stateAlert"] == "false"
+    assert shown["stateColor"] != AMBER
+    window.close()
+
+
+@pytest.mark.parametrize(
+    "selector", [".row.head span[data-col], .row.head span:nth-child(8)", "[data-legend=raw]"]
+)
+def test_a_log_column_head_and_a_legend_item_tip_have_the_thin_ring(tmp_path, selector):
+    app, window = open_window(monitor_state(tmp_path))
+    shown = tip_after(app, window, selector.split(", ")[-1])
+    assert shown["count"] == 1 and shown["inLayer"] and not shown["inSection"]
+    assert shown["state"] and shown["nib"] is not None and shown["animation"] == "0.12s"
+    assert "rgba(255, 255, 255, 0.16)" in shown["shadow"]
+    assert "rgba(255, 255, 255, 0.16)" in shown["nibShadow"]
+    assert shown["stateColor"] in (AMBER, "rgba(242, 242, 238, 0.7)")
+    leave(app, window)
+    assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
+    window.close()
+
+
+def test_the_tip_stays_inside_the_window_and_flips_above_with_the_pointer_on_the_bottom_edge():
+    app, window = open_window(state_of(project(1)), (1600, 1000))
+    window.resize(1600, 560)
+    wait(app, 0.6)
+    evaluate(
+        app,
+        window,
+        "document.querySelector('[data-transport=play]').scrollIntoView({block: 'end'})",
+    )
+    wait(app, 0.4)
+    shown = tip_after(app, window, "[data-transport=play]")
+    width, height = shown["win"]
+    tip = shown["tip"]
+    assert shown["side"] == "above" and shown["nibBottom"] == "-5px"
+    assert tip["l"] >= 0 and tip["r"] <= width and tip["t"] >= 0 and tip["b"] <= height
+    top = js_json(
+        app,
+        window,
+        "document.querySelector('[data-transport=play]').getBoundingClientRect().top",
+    )
+    assert tip["b"] <= top and shown["nib"]["b"] > tip["b"] - 1
+    leave(app, window)
+    # a key at the right edge keeps the box inside the window
+    evaluate(
+        app, window, "window.scrollTo(0, 0); document.querySelector('.viewport').scrollTop = 0"
+    )
+    wait(app, 0.3)
+    window.close()
+
+
+def test_the_top_bar_lamp_tip_names_its_state_in_amber_when_missing():
+    unconfigured = LightCraftConfig(None, None, ("LAPSE_LIGHTCRAFT_CLI",))
+    app, window = open_window(build_state(project(1), unconfigured, name="p", ffmpeg=False))
+    shown = tip_after(app, window, "[data-tool=lightcraft]")
+    assert shown["state"].startswith("未配置") and shown["stateColor"] == AMBER
+    assert "0.16" not in shown["shadow"]
+    window.close()
+
+
+def test_a_long_folder_name_is_cut_at_its_left_and_keeps_its_right_end():
+    name = "前缀" + "长" * 102 + "-20260101-结尾0042"
+    assert len(name) >= 120
+    p = Project(footage=Path("/photos/2026") / name, clip_range=(0, 9))
+    app, window = open_window(build_state(p, CONFIGURED, name=name, frame_count=10, **TOOLS))
+    info = js_json(
+        app,
+        window,
+        "(() => { const s = document.querySelector('.namescreen');"
+        " const n = s.querySelector('.name'); const m = s.querySelector('.meta');"
+        " const p = s.querySelector('.parent'); const css = getComputedStyle(n);"
+        " const box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.right]; };"
+        " const text = n.firstChild; const at = (i) => { const r = document.createRange();"
+        " r.setStart(text, i); r.setEnd(text, i + 1); const b = r.getBoundingClientRect();"
+        " return [b.left, b.right]; };"
+        " return { screen: box(s), name: box(n), meta: box(m), parent: box(p),"
+        " direction: css.direction, overflow: css.textOverflow, hidden: css.overflowX,"
+        " last: at(text.length - 2), first: at(1), text: n.textContent,"
+        " narrow: n.scrollWidth > n.clientWidth }; })()",
+    )
+    assert info["direction"] == "rtl" and info["overflow"] == "ellipsis" and info["narrow"]
+    assert info["name"][0] >= info["screen"][0] and info["name"][1] <= info["screen"][1]
+    assert info["name"][1] <= info["meta"][0] + 0.5  # does not run under the caption
+    assert info["name"][0] >= info["parent"][1] - 12  # nor under the parent path
+    assert info["last"][1] <= info["name"][1] + 0.5 and info["last"][0] >= info["name"][0]
+    assert info["first"][1] <= info["name"][0] + 0.5  # the left end is cut away
+    assert info["text"].strip("‎") == name
+    window.close()
+
+
+def test_progress_ticks_and_played_frames_patch_the_page_and_end_equal_to_a_full_push(
+    tmp_path, monkeypatch
+):
+    import lapse.app as app_module
+
+    app, window = real_window(tmp_path, count=200)
+    sent: list = []
+    real = app_module.state_payload
+
+    def record(held, state):
+        text = real(held, state)
+        sent.append(text)
+        return text
+
+    monkeypatch.setattr(app_module, "state_payload", record)
+    mark = (
+        "(() => { const all = document.querySelectorAll('.lrow, [data-curve]');"
+        " all.forEach((e) => { e.__kept = true; }); return all.length; })()"
+    )
+    kept = (
+        "(() => ({ all: document.querySelectorAll('.lrow, [data-curve]').length,"
+        " kept: Array.from(document.querySelectorAll('.lrow, [data-curve]'))"
+        ".filter(e => e.__kept).length,"
+        " bar: (document.querySelector('[data-display] .figure') || {}).textContent }))()"
+    )
+    window.session.running, window.session.percent = 1, 10
+    window.refresh()
+    wait(app, 0.4)
+    assert evaluate(app, window, mark) > 10
+    for percent in (11, 12, 40):
+        window.session.percent = percent
+        window.refresh()
+        wait(app, 0.15)
+        assert sent[-1].startswith('{"patch"') and len(sent[-1].encode()) < 3000
+    got = js_json(app, window, kept)
+    assert got["kept"] == got["all"] and got["bar"] and "40" in got["bar"]
+    for frame in (3, 4, 5, 6):
+        window.session.set_frame(frame)
+        wait(app, 0.15)
+        assert sent[-1].startswith('{"patch"')
+    wait(app, 0.4)
+    snapshot = "document.querySelector('[data-panel]').outerHTML"
+    before = evaluate(app, window, snapshot)
+    window._sent = None  # the same state once more, complete
+    window.refresh()
+    wait(app, 0.5)
+    assert not sent[-1].startswith('{"patch"')
+    after = evaluate(app, window, snapshot)
+    assert before == after
+    # the task ends: the state drops its running step and a full push corrects it
+    window.session.running = window.session.percent = None
+    window.refresh()
+    wait(app, 0.4)
+    assert js_json(app, window, "document.querySelectorAll('[data-state=运行中]').length") == 0
+    window.close()
+
+
+def test_a_full_push_replaces_the_patched_page_when_another_folder_opens(tmp_path):
+    app, window = open_window(monitor_state(tmp_path, 2))
+    push(app, window, monitor_state(tmp_path, 3))
+    push(app, window, monitor_state(tmp_path, 4))
+    other = monitor_state(tmp_path, 1, steps=(1, 4))
+    other["project"]["footage"] = "elsewhere"
+    other["project"]["name"] = "other"
+    push(app, window, other)
+    again = open_window(other)
+    facts = (
+        "(() => ({ name: document.querySelector('.namescreen').innerText,"
+        " keys: document.querySelector('[data-section=program]').innerText,"
+        " frame: document.querySelector('[data-section=frame]').innerText,"
+        " rows: document.querySelector('.log .rows').innerText }))()"
+    )
+    assert js_json(app, window, facts) == js_json(again[0], again[1], facts)
+    again[1].close()
+    window.close()
+
+
+def test_a_mouse_click_on_a_source_or_rate_key_leaves_no_focus_and_space_plays(tmp_path):
+    from PySide6.QtCore import Qt
+
+    app, window = real_window(tmp_path)
+    window.session.set_frame(5)
+    wait(app, 0.4)
+    for selector in ("[data-source=browse]", "[data-transport=fps-30]", "[data-source=visual]"):
+        click_on(app, window, selector)
+        assert evaluate(app, window, "document.activeElement === document.body")
+        was = window.session.playing
+        key(window, Qt.Key.Key_Space)
+        wait(app, 0.4)
+        assert window.session.playing is (not was)
+        key(window, Qt.Key.Key_Space)
+        wait(app, 0.4)
+        assert window.session.playing is was
+    # reach a source key with Tab: Space presses that key and does not play
+    window.session.set_source("browse")
+    wait(app, 0.4)
+    for _ in range(80):
+        key(window, Qt.Key.Key_Tab)
+        if evaluate(app, window, "document.activeElement.dataset.source") == "deflick":
+            break
+    assert evaluate(app, window, "document.activeElement.dataset.source") == "deflick"
+    playing = window.session.playing
+    key(window, Qt.Key.Key_Space)
+    wait(app, 0.5)
+    assert window.session.playing is playing
+    assert evaluate(app, window, "document.activeElement.dataset.source") == "deflick"
     window.close()

@@ -441,6 +441,8 @@ def _work(
         outcome = {"state": "done", "summary": summary}
     except StepFailed as failure:
         outcome = {"state": "failed", "step": failure.step, "message": str(failure)}
+    except BadArgs as bad:
+        outcome = {"state": "failed", "step": bad.step, "message": str(bad)}
     except RunCancelledError as stopped:
         outcome = {"state": "cancelled", "step": stopped.step, "message": str(stopped)}
     except Exception as error:

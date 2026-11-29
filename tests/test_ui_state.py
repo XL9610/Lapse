@@ -13,7 +13,6 @@ import pytest
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.workflow import Change, Status
 from lapse.lightcraft import LightCraftConfig
-from lapse.lock import refusal_message
 from lapse.ui_state import STATES, build_state, state_json
 
 WEB = Path(__file__).resolve().parent.parent / "lapse" / "web"
@@ -21,6 +20,7 @@ CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
 UNCONFIGURED = LightCraftConfig(
     cli=None, app=None, missing=("LAPSE_LIGHTCRAFT_CLI", "LAPSE_LIGHTCRAFT_APP")
 )
+NOTICE = {"title": "没有载入", "text": "x"}
 BANNED = ("源亮度", "视觉层", "圣杯", "未实现")
 
 
@@ -61,7 +61,7 @@ def test_complete_state_for_several_situations():
         info.pop(part)
     assert info == {
         "name": "p",
-        "parent": "." + os.sep,
+        "parent": os.path.abspath(".").rstrip(os.sep) + os.sep,
         "footage": "footage",
         "frame_count": 100,
         "clip_range": [3, 90],
@@ -93,11 +93,11 @@ def test_no_project_states():
     ]
 
 
-def test_notice_is_the_refusal_message_or_none():
+def test_notice_is_a_title_and_a_sentence_or_none():
     assert build_state(None, CONFIGURED)["notice"] is None
-    text = refusal_message(4242, "cli")
-    state = build_state(None, CONFIGURED, notice=text)
-    assert state["notice"] == "该项目正被 cli 使用（进程 4242）"
+    notice = {"title": "没有载入", "text": "这个文件夹正被 命令行 使用（进程 4242）"}
+    state = build_state(None, CONFIGURED, notice=notice)
+    assert state["notice"] == notice
     assert state["project"] is None
 
 
@@ -324,10 +324,10 @@ def test_fixed_tips_are_complete_and_free_of_banned_words():
     assert len(tips["columns"]) == expected["columns"]
     for group in ("legend", "transport", "controls"):
         assert set(tips[group]) >= set(expected[group])
-    assert tips["controls"]["close_notice"] == "关闭提示"
+    assert tips["controls"]["close_notice"]["text"].split("\n")[0] == "关闭提示"
     texts = list(all_strings(tips))
     assert all(texts)
-    text = state_json(build_state(project(), UNCONFIGURED, {1}, notice="x"))
+    text = state_json(build_state(project(), UNCONFIGURED, {1}, notice=NOTICE))
     assert not any(word in text for word in BANNED)
     assert state_json(build_state(None, CONFIGURED)) == state_json(build_state(None, CONFIGURED))
 
@@ -822,7 +822,7 @@ def test_state_json_is_valid_stable_and_free_of_banned_words_in_every_situation(
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     cases = (
         build_state(None, CONFIGURED),
-        build_state(None, UNCONFIGURED, notice="x"),
+        build_state(None, UNCONFIGURED, notice=NOTICE),
         build_state(p, CONFIGURED, {5}, progress={5: 3}, name="p", frame_count=9),
         build_state(p, UNCONFIGURED, cancelled={4: 5}),
         build_state(
