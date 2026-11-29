@@ -1420,3 +1420,158 @@ def test_click_recent_loads_the_folder_through_load_folder(tmp_path, rig):
     gone = tmp_path / "gone"
     assert rig.session.click_recent(str(gone)) is False
     assert rig.session.project.footage == folder.resolve()
+
+
+def held_after(frames):
+    """A stub decoder that lets ``frames`` decodes through and holds every later one."""
+    reached, hold = threading.Event(), threading.Event()
+
+    def block(n):
+        if n > frames:
+            reached.set()
+            assert hold.wait(10)
+
+    return Stub(on_call=block), reached, hold
+
+
+def step_1(rig):
+    return rig.session.state(CONFIG)["project"], rig.session.state(CONFIG)["steps"][0]
+
+
+def test_progress_reaches_the_four_places_and_the_path_screen(tmp_path):
+    stub, reached, hold = held_after(3)
+    rig = Rig(tmp_path, decoder=stub)
+    try:
+        assert rig.session.load_folder(make_folder(tmp_path, "a", 5))
+        assert reached.wait(10)
+        rig.drain_until(lambda: rig.session.metering is not None and rig.session.metering[0] == 3)
+        state = rig.session.state(CONFIG)
+        step = state["steps"][0]
+        assert step["state"] == "运行中" and step["small"] == "3 / 5"
+        assert step["display"]["text"] == "测光和生成浏览图"
+        assert step["display"]["bar"]["percent"] == 60
+        assert step["display"]["bar"]["text"].startswith("3 / 5 · 正在估算")
+        assert state["status_line"] == "正在测光和生成浏览图 · 3 / 5"
+        assert state["project"]["meter_label"] == "已测光 3 / 5"
+        assert state["project"]["caption"] == "5 张 · 正在读取"
+        tip = step["execute"]["tip"].split("\n")
+        assert tip[0] == "执行键：做选中步骤现在能做的那一个动作"
+        assert "已测的 3 帧会保留，再次运行从这里继续" in tip[1]
+        hold.set()
+        rig.settle()
+        state = rig.session.state(CONFIG)
+        assert state["steps"][0]["state"] == "已完成"
+        assert state["project"]["meter_label"] == ""
+        assert "正在读取" not in state["project"]["caption"]
+        assert state["steps"][0]["display"]["bar"] is None
+    finally:
+        hold.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_progress_before_the_first_frame_reads_zero_of_the_photos(tmp_path):
+    stub, reached, hold = held_after(0)
+    rig = Rig(tmp_path, decoder=stub)
+    try:
+        assert rig.session.load_folder(make_folder(tmp_path, "a", 5))
+        assert reached.wait(10)
+        state = rig.session.state(CONFIG)
+        step = state["steps"][0]
+        assert step["small"] == "0 / 5"
+        assert step["display"]["bar"] == {"percent": 0, "text": "0 / 5 · 正在估算"}
+        assert state["project"]["meter_label"] == "已测光 0 / 5"
+    finally:
+        hold.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_progress_stop_keeps_the_count_and_resume_meters_only_the_rest(tmp_path, monkeypatch):
+    stub, reached, hold = held_after(3)
+    rig = Rig(tmp_path, decoder=stub)
+    folder = make_folder(tmp_path, "a", 30)
+    try:
+        assert rig.session.load_folder(folder)
+        assert reached.wait(10)
+        rig.drain_until(lambda: rig.session.metering is not None and rig.session.metering[0] == 3)
+        assert rig.session.cancel_step(1)
+        hold.set()
+        rig.settle()
+        measured = len(load_cache(folder / ".lapse"))
+        assert 3 <= measured < 30
+        assert rig.session.cancelled[1] == (rig.session.cancelled[1][0], 30)
+        state = rig.session.state(CONFIG)
+        step = state["steps"][0]
+        assert step["state"] == "未完成"
+        assert step["small"] == f"未完成 {measured} / 30"
+        assert step["display"]["text"] == f"已完成 {measured} / 30 帧，再次运行会从这里继续"
+        assert step["display"]["tone"] == "amber"
+        assert step["execute"] == {**step["execute"], "label": "运行步骤 1", "style": "orange"}
+        assert step["execute"]["action"] == "run"
+        assert not any(entry["state"] == "运行中" for entry in state["steps"])
+        # resume: the decoder is held again after one more frame
+        calls = stub.calls
+        again, release = threading.Event(), threading.Event()
+
+        def block(n):
+            if n > calls + 1:
+                again.set()
+                assert release.wait(10)
+
+        stub.on_call = block
+        real = ui_session.run_headless
+        monkeypatch.setattr(
+            ui_session,
+            "run_headless",
+            lambda options, **kw: real(options, reader=reader, decoder=stub, **kw),
+        )
+        rig.session.work = ui_session.run_job
+        assert rig.session.run_step(1)
+        assert 1 not in rig.session.cancelled
+        assert again.wait(10)
+        rig.drain_until(lambda: rig.session.metering is not None and rig.session.metering[0] > 0)
+        shown = rig.session.state(CONFIG)["steps"][0]
+        assert shown["state"] == "运行中"
+        assert shown["small"].endswith(" / 30")
+        assert shown["display"]["bar"]["text"].split(" · ")[1] == "正在估算"
+        assert int(shown["small"].split(" / ")[0]) > measured
+        release.set()
+        rig.settle()
+        assert stub.calls - calls == 30 - measured
+        assert rig.session.state(CONFIG)["steps"][0]["state"] == "已完成"
+        assert 1 not in rig.session.cancelled
+    finally:
+        hold.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_progress_a_finished_folder_never_shows_a_running_display(tmp_path):
+    folder = make_folder(tmp_path, "a", 4)
+    first = Rig(tmp_path)
+    assert first.session.load_folder(folder)
+    first.settle()
+    first.session.close()
+    first.scheduler.shutdown()
+    stub = Stub()
+    rig = Rig(tmp_path, decoder=stub)
+    states = []
+    rig.session.on_change = lambda: states.append(rig.session.state(CONFIG))
+    try:
+        assert rig.session.load_folder(folder)
+        states.append(rig.session.state(CONFIG))
+        rig.dispatcher.drain()
+        states.append(rig.session.state(CONFIG))
+        assert rig.session.running is None and stub.calls == 0
+        assert states
+        for state in states:
+            step = state["steps"][0]
+            assert step["state"] == "已完成"
+            assert step["display"]["bar"] is None
+            assert state["project"]["meter_label"] == ""
+            assert "正在读取" not in state["project"]["caption"]
+            assert "运行中" not in step["small"]
+    finally:
+        rig.session.close()
+        rig.scheduler.shutdown()
