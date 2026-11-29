@@ -7,7 +7,9 @@ decoded again, unless its photo changed. ``frames.csv`` ends with the photo's ``
 differs from the photo's now is decoded again, one with no stamp (a cache written before the
 columns) matches by name alone and gets its stamp when the cache is next written. `cache_stamps`
 and `same_stamp` are the one matching rule, shared with `compare_cache`, which reads only the
-cache and the photos' `stat`. Every write goes through `lapse.guard`.
+cache and the photos' `stat`: equal size and modification times at most 2 s apart (SEQ-R12
+item 5). On Windows names are matched case-insensitively (`name_key`, the one key of every lookup
+of a cached or stored name); elsewhere exactly. Every write goes through `lapse.guard`.
 
 ``cache/meter_grid.npy`` (SEQ-R9) holds, row for row as in ``frames.csv``, each frame's 48 x 32
 metering grid from the same decode: shape ``(rows, 2, grid_rows, grid_cols)``. `effective_lum` is
@@ -31,6 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
+from lapse import guard
 from lapse.browse import make_browse_grid
 from lapse.core.frames import FrameMeta
 from lapse.core.meter import GRID_LONG, GRID_SHORT, align_region, decode_frame, region_lum
@@ -66,6 +69,13 @@ COLUMNS = (
 )
 
 Stamp = tuple[int, int]  # a photo's st_size and st_mtime_ns
+STAMP_WINDOW_NS = 2_000_000_000  # the modification times of one photo may differ by this much
+
+
+def name_key(name: str) -> str:
+    """The key that matches a cached or stored file name to a photo: the name itself, folded to
+    one case on Windows, whose file system does not tell ``F1.ARW`` from ``F1.arw``."""
+    return name.casefold() if guard.WINDOWS else name
 
 
 @dataclass(frozen=True)
@@ -141,8 +151,11 @@ def cache_stamps(project_dir: Path) -> dict[str, Stamp | None]:
 
 
 def same_stamp(cached: Stamp | None, current: Stamp | None) -> bool:
-    """Whether a cached frame still matches its photo: no stamp on either side matches."""
-    return cached is None or current is None or cached == current
+    """Whether a cached frame still matches its photo: no stamp on either side matches, else the
+    sizes are equal and the modification times at most 2 s apart (SEQ-R12 item 5)."""
+    if cached is None or current is None:
+        return True
+    return cached[0] == current[0] and abs(cached[1] - current[1]) <= STAMP_WINDOW_NS
 
 
 @dataclass
@@ -172,13 +185,14 @@ def compare_cache(project_dir: Path, paths: Sequence[Path]) -> CacheDiff:
         except (KeyError, ValueError):
             continue
     stamps = cache_stamps(project_dir)
-    now = {Path(p).name: Path(p) for p in paths}
-    diff.added = [name for name in now if name not in stamps]
-    diff.removed = [name for name in stamps if name not in now]
+    now = {name_key(Path(p).name): Path(p) for p in paths}
+    cached = {name_key(name): stamp for name, stamp in stamps.items()}
+    diff.added = [path.name for key, path in now.items() if key not in cached]
+    diff.removed = [name for name in stamps if name_key(name) not in now]
     diff.replaced = [
-        name
-        for name, path in now.items()
-        if name in stamps and not same_stamp(stamps[name], file_stamp(path))
+        path.name
+        for key, path in now.items()
+        if key in cached and not same_stamp(cached[key], file_stamp(path))
     ]
     return diff
 
@@ -290,17 +304,31 @@ def effective_lum(
         return list(whole_lum)
     names = _cache_names(project_dir)
     grid = _need_grid(project_dir, names)
+    row = {name_key(name): i for i, name in enumerate(names)}
+    return grids_lum(
+        [grid[row[k]] if (k := name_key(f.path.name)) in row else None for f in frames],
+        grid.shape[2:],
+        region,
+    )
+
+
+def grids_lum(
+    grids: Sequence[np.ndarray | None], shape: tuple[int, int], region: Sequence[float]
+) -> list[float]:
+    """The brightness of each metering grid (``(2, rows, cols)``, None for a frame with none)
+    inside ``region``, NaN where there is no grid or its shape is not ``shape``; the one place that
+    checks a region against the grid. Raises `NeedsRemeter` when the region cannot be aligned to a
+    grid of ``shape`` (too small, or not on the grid's cells)."""
     region = tuple(region)
     try:
-        aligned = align_region(region, grid.shape[2], grid.shape[3])
+        aligned = align_region(region, *shape)
     except ValueError:
         raise NeedsRemeter("缓存的测光网格放不下参考区域") from None
     if not all(math.isclose(a, b, abs_tol=1e-9) for a, b in zip(aligned, region, strict=True)):
         raise NeedsRemeter("参考区域与缓存的测光网格不对齐")
-    row = {name: i for i, name in enumerate(names)}
     return [
-        region_lum(grid[row[f.path.name]], aligned) if f.path.name in row else math.nan
-        for f in frames
+        region_lum(g, aligned) if g is not None and g.shape[1:] == tuple(shape) else math.nan
+        for g in grids
     ]
 
 
@@ -353,14 +381,14 @@ def meter_frames(
     the result when the decoding was done (the writes at the end failed), else None.
     """
     project_dir = Path(project_dir)
-    cache = load_cache(project_dir)
-    cached_stamps = cache_stamps(project_dir)
+    cache = {name_key(n): v for n, v in load_cache(project_dir).items()}
+    cached_stamps = {name_key(n): v for n, v in cache_stamps(project_dir).items()}
     old_names = _cache_names(project_dir)
     old_grid = _load_grid(project_dir, old_names)
     if old_grid is not None:
-        known = {name: old_grid[i] for i, name in enumerate(old_names)}
+        known = {name_key(name): old_grid[i] for i, name in enumerate(old_names)}
     else:
-        known = _load_part(project_dir)
+        known = {name_key(n): g for n, g in _load_part(project_dir).items()}
     result = MeterResult()
     todo: list[int] = []
     lock = threading.Lock()
@@ -385,16 +413,17 @@ def meter_frames(
     gridless = False
     stamps = {i: file_stamp(frame.path) for i, frame in enumerate(frames)}
     for i, frame in enumerate(frames):
-        cached = cache.get(frame.path.name)
+        key = name_key(frame.path.name)
+        cached = cache.get(key)
         if (
             cached is not None
             and math.isfinite(cached)
-            and same_stamp(cached_stamps.get(frame.path.name), stamps[i])
+            and same_stamp(cached_stamps.get(key), stamps[i])
             and browse_path(project_dir, frame).is_file()
         ):
             result.lum[i] = cached
-            if frame.path.name in known:
-                carried[i] = known[frame.path.name]
+            if key in known:
+                carried[i] = known[key]
             elif remeter:
                 todo.append(i)
                 regrid.add(i)

@@ -1182,6 +1182,22 @@ def test_key_flags_follow_the_cursor_frame(tmp_path):
     assert keys_of(session)["add"] is True and keys_of(session)["remove"] is False
 
 
+def test_key_flags_and_remove_follow_a_case_only_rename_on_windows(tmp_path, monkeypatch):
+    from lapse import guard
+
+    session = key_session(tmp_path)
+    assert session.add_key()
+    (stored,) = session.project.keyframes
+    session.project.keyframes = {stored.swapcase(): {}}
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    assert keys_of(session) == {"add": False, "remove": True, "reason": "这一帧已经是关键帧"}
+    assert session.remove_key()
+    assert session.project.keyframes == {}
+    monkeypatch.setattr(guard, "WINDOWS", False)
+    session.project.keyframes = {stored.swapcase(): {}}
+    assert keys_of(session)["add"] is True
+
+
 def test_key_flags_are_off_without_a_folder_frames_or_while_a_step_runs(tmp_path):
     from lapse.ui_session import Session
 

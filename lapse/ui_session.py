@@ -105,14 +105,17 @@ in `cache/`), refuses with a notice while any other step runs, then holds an in-
 runs `lapse.step1.run_step1`: its phase 1 info is handed over to `Session.loaded` (the frames, shown
 at once, with a quick preview for the cursor frame while no browse image exists); right after it the
 task takes the lock and reads `project.json` again if it exists (what `lapse run` saved meanwhile is
-kept), then meters (only the frames missing from `cache/frames.csv`, or whose photo's size or
-modification time differs from the cached stamp), detects, sets the clip range and completes step
-1, and saves: the first write. A live lock holder gives the notice and stops the task with the
-frames still shown. A folder whose `.lapse` has `project.json` with step 1 done is only
-restored, no task starts, when `compare_cache` (file names and `stat`, no photo opened) finds
-no photo added, removed or replaced. Otherwise the same task runs and, at its first write,
-reconciles (SEQ-R12 item 5): the clip range follows its in and out photos by name (the
-suggested range when one is gone), key frames of removed photos are dropped, step 1 goes to
+kept), then meters (only the frames missing from `cache/frames.csv`, or whose photo's size
+differs from the cached stamp or whose modification time differs by more than 2 s; on Windows
+names match case-insensitively, `sequence_cache.name_key`), detects, sets the clip range and
+completes step 1, and saves: the first write. A live lock holder gives the notice and stops the
+task with the frames still shown. A task cancelled while the info is read (`run_step1` checks
+before each photo) or right after it takes no lock and writes nothing. A folder whose `.lapse` has
+`project.json` with step 1 done is only restored, no task starts, when `compare_cache` (file
+names and `stat`, no photo opened) finds no photo added, removed or replaced. Otherwise the
+same task runs and, at its first write, reconciles (SEQ-R12 item 5): the clip range follows its
+in and out photos by name (the suggested range when one is gone), key frames of removed photos
+are dropped, step 1 goes to
 未完成 and steps 4-6 stale (they stay stale after step 1 completes), all saved at once, and the
 notice `changed_notice` is shown;
 nothing in `preview/`, `render/`, `deflicker/` or `cache/browse/` is deleted.
@@ -127,10 +130,11 @@ other `OSError` does not: a failing save keeps the old values and shows its noti
 write of the metering keeps the decoded frames in memory (no second decode), shows
 `unsaved_notice` and leaves step 1 未完成 and the session editable. The task runs step 1 again with
 `store=False` (or keeps the frames it had already metered), and the
-frames, `lum`, grids and detection stay in memory: the table is `memory_table` of them and the
-project is never saved. No lock is taken, no edit and no step 1 to 7 run is accepted, and the
-monitor shows the ARW's quick preview whatever the source. `close` and a folder change drop
-all of it.
+frames, `lum`, grids and detection stay in memory: the table is `memory_table` of them (also when
+the metering could not be stored, over any incomplete `frames.csv`) and the project is never saved.
+A failing save of the reconcile has its own notice, `project_unsaved_notice`. No lock is taken,
+no edit and no step 1 to 7 run is accepted, and the monitor shows the ARW's quick preview
+whatever the source. `close` and a folder change drop all of it.
 
 `reader`, `decoder` and `quick_preview` are replaceable in tests.
 """
@@ -171,7 +175,7 @@ from lapse.core.frames import (
 )
 from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes
-from lapse.core.meter import align_region, decode_frame, region_lum
+from lapse.core.meter import decode_frame
 from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
@@ -209,7 +213,15 @@ from lapse.preview import preview_curve, score_previews
 from lapse.project import PROJECT_FILE, create, is_default_dir, open_project, read_project, save
 from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
-from lapse.sequence_cache import BROWSE_DIR, CacheDiff, NeedsRemeter, compare_cache, effective_lum
+from lapse.sequence_cache import (
+    BROWSE_DIR,
+    CacheDiff,
+    NeedsRemeter,
+    compare_cache,
+    effective_lum,
+    grids_lum,
+    name_key,
+)
 from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
@@ -254,16 +266,28 @@ def unwritable(error: OSError) -> bool:
     return error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
 
 
-def unsaved_notice(error: OSError) -> Notice:
-    """The notice for a write that failed for a reason other than the folder being unwritable."""
+def _why_not_written(error: OSError) -> str:
     winerror = getattr(error, "winerror", None)
     if error.errno == errno.ENOSPC or winerror == 112:
-        why = "磁盘空间不足"
-    elif winerror in (32, 33):
-        why = "文件正被其他程序占用"
-    else:
-        why = "写入时出错"
+        return "磁盘空间不足"
+    if winerror in (32, 33):
+        return "文件正被其他程序占用"
+    return "写入时出错"
+
+
+def unsaved_notice(error: OSError) -> Notice:
+    """The notice for a write that failed for a reason other than the folder being unwritable."""
+    why = _why_not_written(error)
     return _notice("结果没有保存", f"{why}，测光结果没有存到文件夹里。排除原因后重新载入即可")
+
+
+def project_unsaved_notice(error: OSError) -> Notice:
+    """The same for the save of the project data the reconcile changed (the metering goes on)."""
+    why = _why_not_written(error)
+    return _notice(
+        "项目数据没有保存",
+        f"{why}，按新照片调整过的剪辑范围和关键帧没有存进 project.json。排除原因后重新载入即可",
+    )
 
 
 def _notice(title: str, text: str) -> Notice:
@@ -315,14 +339,15 @@ def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: Cache
     gone are dropped, step 1 goes to 未完成 and the finished steps 4-6 stale. Writes nothing.
     """
     suggested = detect_step1(list(frames))[2]
-    position = {f.path.name: i for i, f in enumerate(frames)}
+    position = {name_key(f.path.name): i for i, f in enumerate(frames)}
+    spelling = {name_key(f.path.name): f.path.name for f in frames}
     new_range, replaced = project.clip_range, False
     if project.clip_range is None:
         new_range = suggested
     else:
         ends = [diff.order.get(i) for i in project.clip_range]
-        if all(name in position for name in ends):
-            at = [position[name] for name in ends]
+        if all(name is not None and name_key(name) in position for name in ends):
+            at = [position[name_key(name)] for name in ends]
             new_range = (min(at), max(at))
         else:
             new_range, replaced = suggested, True
@@ -330,12 +355,13 @@ def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: Cache
     before = project.keyframes
     old_at = {name: i for i, name in diff.order.items()}
     gone = sorted(
-        (name for name in before if name not in position),
+        (name for name in before if name_key(name) not in position),
         key=lambda name: (old_at.get(name, len(old_at)), name),
     )
-    if gone:
+    kept = {spelling[name_key(k)]: v for k, v in before.items() if name_key(k) in position}
+    if kept != before:  # photos gone, or a name now spelled in another case (written with it)
         project.workflow.adopt_unrecorded(Change.KEYFRAMES, before)
-        project.keyframes = {k: v for k, v in before.items() if k in position}
+        project.keyframes = kept
         project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
     project.workflow.reset_to_available(1)
     return changed_notice(diff, new_range if replaced else None, gone)
@@ -642,20 +668,19 @@ def memory_table(
     grids: dict[int, np.ndarray],
 ) -> TableBase:
     """The same rows from the frames, `lum` and metering grids of a load that stored nothing
-    (no disk); `project.region` applies to the grids as `effective_lum` does."""
+    (no disk); `project.region` applies to the grids through `grids_lum`, like `effective_lum`."""
     shown = [lum.get(i, math.nan) for i in range(len(frames))]
     if project.region is not None:
-        shown = [math.nan] * len(frames)
-        for i, grid in grids.items():
-            try:
-                aligned = align_region(tuple(project.region), grid.shape[1], grid.shape[2])
-            except ValueError:
-                continue
-            if all(
-                math.isclose(a, b, abs_tol=1e-9)
-                for a, b in zip(aligned, project.region, strict=True)
-            ):
-                shown[i] = region_lum(grid, aligned)
+        found = [grids.get(i) for i in range(len(frames))]
+        shape = next((g.shape[1:] for g in found if g is not None), None)
+        try:
+            shown = (
+                [math.nan] * len(frames)
+                if shape is None
+                else grids_lum(found, shape, project.region)
+            )
+        except NeedsRemeter:  # no usable grid: no value, as in the disk table
+            shown = [math.nan] * len(frames)
     return _table_base(
         project, list(range(len(frames))), [f.path.name for f in frames], list(frames), {}, shown
     )
@@ -679,7 +704,10 @@ def _table_base(
     if detected and order == list(range(len(order))) and all(m.capture_time for m in metas):
         report = detect_gaps([FrameExposure(m.capture_time, 0.0, 0.0, 0.0) for m in metas])
         stray, after_gap = set(report.stray), {i + 1 for i in report.gaps}
-    keys = {k.name for k in resolve_keyframes(project.keyframes, names, 0, len(names) - 1)}
+    keyed = {name_key(k): v for k, v in project.keyframes.items()}
+    keys = {
+        k.name for k in resolve_keyframes(keyed, [name_key(n) for n in names], 0, len(names) - 1)
+    }
     first, last = project.clip_range or (order[0], order[-1])
     base = TableBase([], [], [], [], [], [], [], [], [], [], [])
     for n, i in enumerate(order):
@@ -702,7 +730,7 @@ def _table_base(
         base.iso.append(meta.iso)
         base.lum.append(lum)
         base.corr.append(corr)
-        base.key.append(names[n] in keys)
+        base.key.append(name_key(names[n]) in keys)
         base.marks.append(marks)
         base.inside.append(first <= i <= last)
     return base
@@ -952,14 +980,15 @@ class Session:
         A folder that cannot be written is metered in memory only (`browse_only`)."""
         project = job.project
         seen: list[LoadedSequence] = []
+        unsaved_change: list[Notice] = []  # the reconcile's notice while its save has failed
         cache_dir = job.project_dir / "cache"
         # the folders that exist now; a failed attempt removes only the empty ones it made
         before = {d for d in (job.project_dir, cache_dir, cache_dir / "browse") if d.exists()}
 
-        def not_writable(error: OSError) -> bool:
-            """A write failed: the notice (browse-only or unsaved), the empty folders this attempt
-            made removed; True when the session is now browse-only."""
-            notice = self._write_failed(error, unsaved_notice(error))
+        def not_writable(error: OSError, otherwise: Notice | None = None) -> bool:
+            """A write failed: the notice (browse-only, else ``otherwise`` or unsaved), the empty
+            folders this attempt made removed; True when the session is now browse-only."""
+            notice = self._write_failed(error, otherwise or unsaved_notice(error))
             for folder in (cache_dir / "browse", cache_dir, job.project_dir):
                 if folder not in before:
                     self._remove_empty(folder)
@@ -972,6 +1001,8 @@ class Session:
             seen[:] = [loaded]
             context.publish(("info", loaded))
             if self.browse_only or not first:
+                return
+            if context.cancelled():  # stopped: nothing is written into the folder being left
                 return
             refused = self._lock_notice()
             if refused is not None:
@@ -987,8 +1018,9 @@ class Session:
                         try:
                             save(job.project_dir, project)
                         except OSError as error:
-                            if not_writable(error):
+                            if not_writable(error, project_unsaved_notice(error)):
                                 raise _BrowseOnly from error
+                            unsaved_change[:] = [notice]
                             return
                         context.publish(("project", copy.deepcopy(project)))
                         context.publish(("notice", notice))
@@ -1051,8 +1083,13 @@ class Session:
                     try:
                         save(job.project_dir, project)
                     except OSError as error:
-                        not_writable(error)
-            if self.browse_only:
+                        not_writable(
+                            error, project_unsaved_notice(error) if unsaved_change else None
+                        )
+                    else:
+                        if unsaved_change:  # the data is saved now: the notice names the change
+                            context.publish(("notice", unsaved_change[0]))
+            if self.browse_only and result.loaded.frames:
                 context.publish(("memory", self._memory_of(result)))
                 context.publish(("project", copy.deepcopy(project)))
         except _LoadRefused:
@@ -1384,9 +1421,10 @@ class Session:
         elif self.browse_only:  # nothing was stored: the rows come from the metering in memory
             self._base = None if self._memory is None else memory_table(self.project, *self._memory)
         else:
-            self._base = read_table(self.project_dir, self.project)
-            if self._base is None and self._memory is not None:  # the metering was not saved
+            if self._memory is not None:  # the metering was not saved: newer than any `frames.csv`
                 self._base = memory_table(self.project, *self._memory)
+            else:
+                self._base = read_table(self.project_dir, self.project)
 
     def _refresh_scores(self, keep: bool = False) -> None:
         """Compute the scores for the advice (VIS-R4), the rendered brightness of the table, and the
@@ -1527,7 +1565,7 @@ class Session:
             return {"add": False, "remove": False, "reason": "还没有帧数据，先运行步骤 1"}
         if name is None:
             return {"add": False, "remove": False, "reason": "当前帧不在这批照片里"}
-        is_key = name in self.project.keyframes
+        is_key = name_key(name) in {name_key(k) for k in self.project.keyframes}
         reason = "这一帧已经是关键帧" if is_key else "这一帧不是关键帧"
         return {"add": not is_key, "remove": is_key, "reason": reason}
 
@@ -1560,7 +1598,7 @@ class Session:
         if add:
             copied.keyframes = {**before, name: {}}
         else:
-            copied.keyframes = {k: v for k, v in before.items() if k != name}
+            copied.keyframes = {k: v for k, v in before.items() if name_key(k) != name_key(name)}
         copied.workflow.set_input(Change.KEYFRAMES, copied.keyframes)
         refused = self._lock_notice()
         if refused is not None:

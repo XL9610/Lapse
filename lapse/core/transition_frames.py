@@ -47,7 +47,7 @@ def transition_frames(
     lum_range = np.asarray(lum, dtype=float)[first : last + 1]
     exposure_range = np.asarray(exposure, dtype=float)[first : last + 1]
     corr = level(lum_range, exposure_range).corr
-    key_names = {k.name for k in resolve_keyframes(keyframes, names, first, last) if k.in_range}
+    key_at = {k.position for k in resolve_keyframes(keyframes, names, first, last) if k.in_range}
     return [
         FrameResult(
             position,
@@ -55,7 +55,7 @@ def transition_frames(
             float(lum_range[i]),
             float(corr[i]),
             apply_level(params[i], float(corr[i]), enabled=level_enabled, strength=level_strength),
-            names[position] in key_names,
+            position in key_at,
         )
         for i, position in enumerate(range(first, last + 1))
     ]

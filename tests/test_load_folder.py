@@ -2,29 +2,34 @@
 
 import copy
 import errno
+import json
 import math
 import os
+import subprocess
+import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from lapse import guard, lock, sequence_cache
+from lapse import guard, lock, sequence_cache, ui_session
 from lapse import project as lapse_project
 from lapse.browse import make_browse_grid
 from lapse.core.frames import load_folder
+from lapse.core.meter import align_region, region_lum
 from lapse.core.project import Project
 from lapse.core.workflow import Status
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import PROJECT_FILE, read_project, save
-from lapse.sequence_cache import CacheDiff, load_cache
-from lapse.step1 import detect_step1
+from lapse.sequence_cache import CacheDiff, NeedsRemeter, compare_cache, effective_lum, load_cache
+from lapse.step1 import detect_step1, run_step1
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
 from lapse.ui_session import Session, changed_notice, unwritable
-from tests.test_sequence_cache import Stub
+from tests.test_sequence_cache import Stub, make_frames
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
 
@@ -145,16 +150,23 @@ def test_loading_the_open_folder_again_is_a_no_op(rig, tmp_path):
 def test_nothing_is_written_before_the_first_write(rig, tmp_path, monkeypatch):
     folder = make_folder(tmp_path, "a", 4)
     seen = []
+    reached, hold = threading.Event(), threading.Event()
     real = lock.acquire
 
     def spy(project_dir, opener):
         seen.append(tree(folder))
+        reached.set()
+        assert hold.wait(10)
         real(project_dir, opener)
 
     monkeypatch.setattr(lock, "acquire", spy)
     before = tree(folder)
-    assert rig.session.load_folder(folder)
-    assert tree(folder) == before  # the call itself writes nothing
+    try:
+        assert rig.session.load_folder(folder)
+        assert reached.wait(10)  # the task waits before its first write
+        assert tree(folder) == before  # the call and the task so far wrote nothing
+    finally:
+        hold.set()
     rig.settle()
     assert seen == [before]
     assert rig.session.loaded is not None and len(rig.session.loaded.frames) == 4
@@ -207,20 +219,36 @@ def test_project_saved_meanwhile_is_kept(rig, tmp_path, monkeypatch):
     assert read_project(data).workflow.status(1) is Status.DONE
 
 
-def test_live_lock_holder_stops_the_load(rig, tmp_path, monkeypatch):
+@contextmanager
+def live_holder(folder, opener="cli"):
+    """A real lock file in ``folder``'s `.lapse` held by a live child process; yields its pid."""
+    data = folder / ".lapse"
+    data.mkdir()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        (data / lock.LOCK_FILE).write_text(
+            json.dumps({"pid": child.pid, "opener": opener}), encoding="utf-8"
+        )
+        yield child.pid
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_live_lock_holder_stops_the_load(rig, tmp_path):
     folder = make_folder(tmp_path, "a", 3)
-
-    def held(project_dir, opener):
-        raise lock.ProjectLocked(4242, "cli")
-
-    monkeypatch.setattr(lock, "acquire", held)
-    assert rig.session.load_folder(folder)
-    rig.settle()
-    assert rig.decoder.calls == 0
-    assert rig.session.running is None
-    assert len(rig.session.loaded.frames) == 3
-    assert "命令行" in rig.session.notice["text"] and "4242" in rig.session.notice["text"]
-    assert not (folder / ".lapse").exists()
+    with live_holder(folder) as pid:
+        before = project_files(folder)
+        listing = tree(folder)
+        assert rig.session.load_folder(folder)
+        rig.settle()
+        assert rig.decoder.calls == 0
+        assert rig.session.running is None
+        assert len(rig.session.loaded.frames) == 3
+        text = rig.session.notice["text"]
+        assert "命令行" in text and str(pid) in text
+        assert tree(folder) == listing
+        assert project_files(folder) == before
 
 
 def test_resume_decodes_only_the_missing_frames(rig, tmp_path):
@@ -309,8 +337,27 @@ def test_change_while_step_1_runs_stops_it(tmp_path):
         assert rig.session.load_folder(a)
         assert reached.wait(10)
         task = rig.session._task
-        threading.Timer(0.1, hold.set).start()
+        cancel_asked, still_running = threading.Event(), []
+        real_cancel = task.cancel
+
+        def cancel():
+            real_cancel()
+            cancel_asked.set()
+
+        task.cancel = cancel
+
+        def release():  # only once load_folder(b) has asked the old task to stop
+            assert cancel_asked.wait(10)
+            still_running.append(task.state is TaskState.RUNNING)
+            hold.set()
+
+        helper = threading.Thread(target=release)
+        helper.start()
         assert rig.session.load_folder(b)
+        helper.join(10)
+        assert still_running == [True]  # it was held until the helper released it
+        assert hold.is_set() and task.state is not TaskState.RUNNING
+        assert not (a / ".lapse" / lock.LOCK_FILE).exists()
         task.wait()
         assert rig.session.project.footage == b.resolve()
         assert not (a / ".lapse" / lock.LOCK_FILE).exists()
@@ -814,19 +861,15 @@ def test_browse_only_monitor_is_the_quick_preview(tmp_path, monkeypatch):
         rig.scheduler.shutdown()
 
 
-def test_a_lock_held_by_another_process_is_not_browse_only(rig, tmp_path, monkeypatch):
+def test_a_lock_held_by_another_process_is_not_browse_only(rig, tmp_path):
     folder = make_folder(tmp_path, "a", 3)
-
-    def held(project_dir, opener):
-        raise lock.ProjectLocked(4242, "cli")
-
-    monkeypatch.setattr(lock, "acquire", held)
-    assert rig.session.load_folder(folder)
-    rig.settle()
-    session = rig.session
-    assert not session.browse_only and rig.decoder.calls == 0
-    assert session.state(CONFIG)["project"]["browse_only"] is False
-    assert "4242" in session.notice["text"] and session._base is None
+    with live_holder(folder) as pid:
+        assert rig.session.load_folder(folder)
+        rig.settle()
+        session = rig.session
+        assert not session.browse_only and rig.decoder.calls == 0
+        assert session.state(CONFIG)["project"]["browse_only"] is False
+        assert str(pid) in session.notice["text"] and session._base is None
 
 
 def test_switching_or_closing_drops_the_in_memory_results(rig, tmp_path, monkeypatch):
@@ -1049,3 +1092,318 @@ def test_memory_table_takes_the_region_from_the_grids():
     shown = memory_table(project, frames, {0: 1.0, 1: 2.0}, {0: grid}).lum
     expected = region_lum(grid, align_region(project.region, GRID_SHORT, GRID_LONG))
     assert shown[0] == pytest.approx(expected) and math.isnan(shown[1])
+
+
+def test_cancel_during_the_info_phase_writes_nothing_and_stops_reading(tmp_path):
+    reached, hold = threading.Event(), threading.Event()
+    reads = []
+
+    def slow(path):
+        reads.append(Path(path))
+        if Path(path).parent.name == "a" and len([p for p in reads if p.parent.name == "a"]) == 2:
+            reached.set()
+            assert hold.wait(10)
+        return reader(path)
+
+    rig = Rig(tmp_path)
+    rig.session.reader = slow
+    a = make_folder(tmp_path, "a", 5)
+    b = make_folder(tmp_path, "b", 3)
+    before = tree(a)
+    try:
+        assert rig.session.load_folder(a)
+        assert reached.wait(10)
+        task = rig.session._task
+        asked = threading.Event()
+        real_cancel = task.cancel
+
+        def cancel():
+            real_cancel()
+            asked.set()
+
+        task.cancel = cancel
+
+        def release():  # only after the folder change asked the task to stop
+            assert asked.wait(10)
+            hold.set()
+
+        helper = threading.Thread(target=release)
+        helper.start()
+        assert rig.session.load_folder(b)
+        helper.join(10)
+        assert task.state is not TaskState.RUNNING
+        assert len([p for p in reads if p.parent.name == "a"]) == 2  # no photo after the blocked
+        assert tree(a) == before  # no .lapse, no lock, no cache
+        rig.settle()
+        assert rig.decoder.calls == 3  # only b was metered
+        assert read_project(b / ".lapse").workflow.status(1) is Status.DONE
+    finally:
+        hold.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_cancel_right_after_the_info_takes_no_lock_and_writes_nothing(tmp_path, monkeypatch):
+    reached, go = threading.Event(), threading.Event()
+    acquired = []
+
+    def last_photo(path):
+        if Path(path).stem == "F003":
+            reached.set()
+            assert go.wait(10)
+        return reader(path)
+
+    monkeypatch.setattr(lock, "acquire", lambda *args: acquired.append(args))
+    rig = Rig(tmp_path)
+    rig.session.reader = last_photo
+    a = make_folder(tmp_path, "a", 4)
+    before = tree(a)
+    try:
+        assert rig.session.load_folder(a)
+        assert reached.wait(10)
+        assert rig.session.cancel_step(1)
+        go.set()
+        rig.settle()
+        assert tree(a) == before
+        assert acquired == [] and rig.decoder.calls == 0
+        assert rig.session.running is None
+    finally:
+        go.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_step1_cancelled_from_the_start_reads_nothing(tmp_path):
+    folder = make_folder(tmp_path, "a", 3)
+    reads, infos = [], []
+    result = run_step1(
+        folder,
+        folder / ".lapse",
+        reader=lambda path: reads.append(path) or reader(path),
+        decoder=Stub(),
+        cancelled=lambda: True,
+        on_info=infos.append,
+    )
+    assert result.cancelled and reads == [] and infos == []
+    assert tree(folder) == ["F000.ARW", "F001.ARW", "F002.ARW"]
+
+
+def test_an_old_cache_without_stamps_matches_by_name(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(4))
+    data = folder / ".lapse"
+    table = data / "cache" / "frames.csv"
+    rows = [r[:-2] for r in (line.split(",") for line in table.read_text().splitlines())]
+    table.write_text("\n".join(",".join(r) for r in rows) + "\n", encoding="utf-8")
+    before, calls = project_files(data), rig.decoder.calls
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert rig.decoder.calls == calls and rig.session.notice is None
+    assert project_files(data) == before
+
+
+def shift(folder, seconds):
+    """Move every photo's modification time by whole ``seconds``."""
+    for path in folder.glob("*.ARW"):
+        t = os.stat(path).st_mtime_ns // 10**9
+        os.utime(path, (t + seconds, t + seconds))
+
+
+def test_a_one_second_shift_is_the_same_photo(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(4))
+    before, calls = project_files(folder / ".lapse"), rig.decoder.calls
+    shift(folder, 1)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert rig.decoder.calls == calls and rig.session.notice is None
+    assert project_files(folder / ".lapse") == before
+
+
+def test_a_three_second_shift_is_a_replaced_photo(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(4))
+    calls = rig.decoder.calls
+    shift(folder, 3)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert rig.decoder.calls == calls + 4
+    assert rig.session.notice["text"].startswith(
+        "这个文件夹里的照片和上次不一样了：多了 0 张，少了 0 张，换了 4 张"
+    )
+
+
+def rename(folder, old, new):
+    """Rename through a temporary name, so a case-only rename works on any file system."""
+    (folder / old).rename(folder / f"{old}.tmp")
+    (folder / f"{old}.tmp").rename(folder / new)
+
+
+def case_folder(rig, tmp_path, region=None):
+    def edit(project):
+        project.keyframes = {"F001.ARW": {"a": 1}}
+        project.clip_range = (0, 2)  # ends at F002.ARW
+        project.region = region
+
+    return done_folder(rig, tmp_path, range(4), edit)
+
+
+@pytest.mark.parametrize("region", [None, (0.0, 0.0, 0.5, 0.5)])
+def test_a_case_only_rename_on_windows_is_the_same_photo(rig, tmp_path, monkeypatch, region):
+    folder = case_folder(rig, tmp_path, region)
+    data = folder / ".lapse"
+    before, calls = project_files(data), rig.decoder.calls
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    rename(folder, "F001.ARW", "F001.arw")
+    rename(folder, "F002.ARW", "F002.arw")
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    session = rig.session
+    assert rig.decoder.calls == calls and session.notice is None
+    assert project_files(data) == before  # the cache keeps the old spelling, all consistently
+    project = read_project(data)
+    assert "F001.ARW" in project.keyframes and project.clip_range == (0, 2)
+    assert session._base.key[1] and session._base.inside[1] and not session._base.inside[3]
+    assert math.isfinite(session._base.lum[1])
+    if region is not None:
+        grid = np.load(data / "cache" / "meter_grid.npy")
+        shape = grid.shape[2:]
+        expected = region_lum(grid[1], align_region(region, *shape))
+        assert session._base.lum[1] == pytest.approx(expected)
+        frames = load_folder(folder, reader).frames  # spelled as on disk now
+        assert [f.path.name for f in frames][1] == "F001.arw"
+        assert effective_lum(data, frames, session._base.lum, region)[1] == pytest.approx(expected)
+
+
+def test_a_later_rewrite_writes_the_new_spelling_everywhere(rig, tmp_path, monkeypatch):
+    folder = case_folder(rig, tmp_path)
+    data = folder / ".lapse"
+    calls = rig.decoder.calls
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    rename(folder, "F001.ARW", "F001.arw")
+    put(folder, 4)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert rig.decoder.calls == calls + 1  # only the added photo
+    assert "F001.arw" in load_cache(data) and "F001.ARW" not in load_cache(data)
+    project = read_project(data)
+    assert list(project.keyframes) == ["F001.arw"] and project.clip_range == (0, 2)
+    assert np.load(data / "cache" / "meter_grid.npy").shape[0] == 5
+    assert rig.session._base.key[1]
+    assert "关键帧" not in rig.session.notice["text"]
+
+
+def folds_case(folder):
+    probe = folder / "CaseProbe.tmp"
+    probe.write_bytes(b"")
+    try:
+        return (folder / "caseprobe.tmp").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_case_only_rename_off_windows_is_a_removal_and_an_addition(rig, tmp_path, monkeypatch):
+    folder = case_folder(rig, tmp_path)
+    if folds_case(folder):
+        pytest.skip("this file system folds case")
+    monkeypatch.setattr(guard, "WINDOWS", False)
+    rename(folder, "F001.ARW", "F001.arw")
+    paths = [folder / n for n in sorted(os.listdir(folder)) if n[0] == "F"]
+    diff = compare_cache(folder / ".lapse", paths)
+    assert diff.removed == ["F001.ARW"] and diff.added == ["F001.arw"] and diff.replaced == []
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert read_project(folder / ".lapse").keyframes == {}
+    assert "F001.ARW" in rig.session.notice["text"]
+
+
+def test_effective_lum_and_memory_table_share_the_region_rule(tmp_path):
+    from lapse.core.meter import GRID_LONG, GRID_SHORT
+    from lapse.sequence_cache import meter_frames
+    from lapse.ui_session import memory_table
+
+    footage = tmp_path / "f"
+    footage.mkdir()
+    guard.init([footage])
+    data = footage / ".lapse"
+    frames = make_frames(3)
+    result = meter_frames(data, frames, None, Stub())
+    shape = (GRID_SHORT, GRID_LONG)
+    assert result.grids[0].shape[1:] == shape
+    more = [*frames, replace_name(frames[0], "F009.ARW")]  # a frame with no cached row
+    project = Project(footage=footage)
+    for region in [
+        (0.0, 0.0, 0.5, 0.5),  # aligned
+        (0.0, 0.0, 0.51, 0.5),  # not on the grid's cells
+        (0.0, 0.0, 0.001, 0.001),  # too small
+    ]:
+        project.region = region
+        lum = [result.lum.get(i, math.nan) for i in range(len(more))]
+        memory = memory_table(project, more, result.lum, result.grids).lum
+        try:
+            disk = effective_lum(data, more, lum, region)
+        except NeedsRemeter:
+            assert all(math.isnan(v) for v in memory)
+        else:
+            np.testing.assert_array_equal(np.asarray(disk), np.asarray(memory))
+            assert math.isnan(disk[3]) and not math.isnan(disk[0])
+
+
+def replace_name(meta, name):
+    from dataclasses import replace
+
+    return replace(meta, path=Path(name))
+
+
+def test_the_memory_table_wins_over_an_incomplete_frames_csv(rig, tmp_path, monkeypatch):
+    folder = done_folder(rig, tmp_path, range(2))  # frames.csv holds the first 2 of 5 rows
+    put(folder, 2, 3, 4)
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sequence_cache, "write_text", full)
+        assert rig.session.load_folder(folder)
+        rig.settle()
+        session = rig.session
+        assert not session.browse_only and "测光结果没有存到文件夹里" in session.notice["text"]
+        assert len(load_cache(folder / ".lapse")) == 2
+        assert session.state(CONFIG)["project"]["table"]["rows"] == 5
+        assert session._base.lum == pytest.approx([expected_lum(i) for i in range(5)])
+        session.close()
+        assert session._memory is None  # a closed session keeps no stale memory
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert rig.session._memory is None and len(load_cache(folder / ".lapse")) == 5
+    assert rig.session._base.lum == pytest.approx([expected_lum(i) for i in range(5)])
+
+
+def reconcile_save_fails(rig, tmp_path, monkeypatch, times):
+    """A folder with one added photo whose first ``times`` saves fail with ENOSPC."""
+    folder = done_folder(rig, tmp_path, range(4))
+    put(folder, 4)
+    calls = rig.decoder.calls
+    real, failed = ui_session.save, []
+
+    def save_full(project_dir, project):
+        if len(failed) < times:
+            failed.append(1)
+            raise OSError(errno.ENOSPC, "disk full")
+        real(project_dir, project)
+
+    monkeypatch.setattr(ui_session, "save", save_full)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert not rig.session.browse_only
+    assert rig.decoder.calls == calls + 1  # the metering went on
+    return rig.session.notice["text"]
+
+
+def test_a_failed_reconcile_save_names_the_project_data(rig, tmp_path, monkeypatch):
+    text = reconcile_save_fails(rig, tmp_path, monkeypatch, 99)  # the final save fails too
+    assert "磁盘空间不足" in text and "project.json" in text and "剪辑范围和关键帧" in text
+    assert "测光结果没有保存" not in text and "测光结果没有存到文件夹里" not in text
+
+
+def test_the_project_data_notice_goes_when_the_final_save_works(rig, tmp_path, monkeypatch):
+    text = reconcile_save_fails(rig, tmp_path, monkeypatch, 1)
+    assert "project.json" not in text and "没有保存" not in text
+    assert rig.session.notice["title"] != "项目数据没有保存"
