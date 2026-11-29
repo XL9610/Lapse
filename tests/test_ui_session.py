@@ -18,7 +18,7 @@ from lapse.core.workflow import Change, Status
 from lapse.headless import RunCancelledError
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
-from lapse.tasks import QueueDispatcher, TaskScheduler
+from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
 from lapse.ui_session import OPENER_NAMES, Session, colors_job, data_folder, deflick_job
 from lapse.ui_state import build_state
 
@@ -2075,3 +2075,101 @@ def test_a_failed_save_keeps_the_keys_and_shows_a_notice(made, tmp_path, monkeyp
     monkeypatch.setattr("lapse.ui_session.save", fail)
     assert session.add_key() is False
     assert session.project.keyframes == {} and "disk full" in session.notice["text"]
+
+
+def preview_rig(made, tmp_path):
+    """A session on a real scheduler whose score task blocks on `gate`, with step 5 done."""
+    write_frames(made[1], ["F0.ARW"])
+    gate, started = threading.Event(), threading.Event()
+
+    def score_fn(project_dir, files, radius):
+        started.set()
+        assert gate.wait(5)
+        return [0.5]
+
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler, score_fn=score_fn)
+    changes = []
+    session.on_change = lambda: changes.append(1)
+    return session, scheduler, dispatcher, gate, started, changes
+
+
+def test_a_preview_result_after_close_changes_nothing_and_the_session_is_reusable(made, tmp_path):
+    session, scheduler, dispatcher, gate, started, changes = preview_rig(made, tmp_path)
+    try:
+        assert session.open_dir(made[1])
+        session.project.workflow.complete(5)
+        session._refresh_scores()
+        assert started.wait(5)
+        changes.clear()
+        session.close()
+        assert session._score_task is None
+        gate.set()
+        time.sleep(0.2)
+        dispatcher.drain()  # the scheduler still runs: `Session.close` alone drops the result
+        assert changes == []
+        assert session.scores is None and session.colors is None
+        assert session.rendered is None and session.deflick is None
+    finally:
+        gate.set()
+        scheduler.shutdown()
+    again = Session(tmp_path / "recent2.json", TaskScheduler(QueueDispatcher()))
+    assert again.open_dir(made[1])
+    again.close()
+    assert again.open_dir(made[1])
+    again.close()
+    again.scheduler.shutdown()
+
+
+def test_a_late_step_partial_after_close_calls_nothing(rig):
+    session = rig.session
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    session.close()
+    rig.changes = 0
+    session._partial(session._run_id - 1, 55)
+    rig.dispatcher.drain()
+    assert rig.changes == 0 and session.percent is None and session.running is None
+
+
+def test_opening_another_folder_discards_a_running_preview_result(made, tmp_path):
+    session, scheduler, dispatcher, gate, started, changes = preview_rig(made, tmp_path)
+    try:
+        assert session.open_dir(made[1])
+        session.project.workflow.complete(5)
+        session._refresh_scores()
+        assert started.wait(5)
+        other = tmp_path / "other"
+        (other / ".lapse").mkdir(parents=True)
+        create(other / ".lapse", other)
+        assert session.open_dir(other / ".lapse")
+        changes.clear()
+        gate.set()
+        time.sleep(0.2)
+        dispatcher.drain()
+        assert session.scores is None and changes == []
+    finally:
+        gate.set()
+        session.close()
+        scheduler.shutdown()
+
+
+def test_shutdown_under_a_running_step_ends_the_waiting_one_and_close_follows_today_rules(rig):
+    session = rig.session
+    project_dir = session.project_dir
+    for step in (1, 2, 3, 4, 5):
+        session.project.workflow.complete(step)
+    save(project_dir, session.project)
+    ran = []
+    assert session.run_step(5)
+    assert rig.started.wait(5)
+    second = session.scheduler.submit_heavy(lambda data, ctx: ran.append(1), {})
+    closer = threading.Timer(0.2, session.close)  # cancels the running step
+    closer.start()
+    rig.scheduler.shutdown()
+    closer.join(5)
+    assert second.state is TaskState.INCOMPLETE and ran == []
+    assert session.running is None and session.project is None
+    assert open_project(project_dir).project.workflow.status(4) is Status.DONE
+    assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE
