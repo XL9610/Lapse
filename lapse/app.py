@@ -31,6 +31,7 @@ After every action the whole state is built again; the page keeps no state of it
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,7 @@ from PySide6.QtWebEngineCore import (
     QWebEngineSettings,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 
 from lapse.lightcraft import lightcraft_config
 from lapse.tasks import TaskScheduler
@@ -64,6 +65,15 @@ def _channel_script() -> QWebEngineScript:
     script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
     script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
     return script
+
+
+def _choose_save_file(window: QMainWindow, start: str) -> str:
+    """The export flow's one native dialog (EXP-R2): the system save dialog for an .mp4 path,
+    starting at `start`; "" when cancelled."""
+    path, _ = QFileDialog.getSaveFileName(window, "选择导出位置", start, "MP4 视频 (*.mp4)")
+    if path and not path.lower().endswith(".mp4"):
+        path += ".mp4"
+    return path
 
 
 class UiDispatcher(QObject):
@@ -156,6 +166,43 @@ class Bridge(QObject):
     def step_frame(self, delta: int) -> None:
         QTimer.singleShot(0, self._window, lambda: self._window.step_frame(delta))
 
+    # the export dialog (EXP-R2)
+    @Slot()
+    def open_export(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.open_export)
+
+    @Slot()
+    def close_export(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.close_export)
+
+    @Slot(str)
+    def set_export_size(self, size: str) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.session.set_export_size(size))
+
+    @Slot(int)
+    def set_export_fps(self, fps: int) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.session.set_export_fps(fps))
+
+    @Slot(int)
+    def set_export_crf(self, crf: int) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.session.set_export_crf(crf))
+
+    @Slot(str)
+    def set_export_engine(self, engine: str) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.session.set_export_engine(engine))
+
+    @Slot(bool)
+    def set_export_deflicker(self, on: bool) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.session.set_export_deflicker(on))
+
+    @Slot()
+    def choose_export_output(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.choose_export_output)
+
+    @Slot()
+    def start_export(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.start_export)
+
 
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
@@ -181,6 +228,8 @@ class MainWindow(QMainWindow):
         self.view = QWebEngineView(self)
         self.view.setPage(self._page)
         self.setCentralWidget(self.view)
+        # returns the chosen output path or "" (a test replaces it, no native dialog opens)
+        self.export_chooser: Callable[[str], str] = lambda start: _choose_save_file(self, start)
         self._state: dict[str, Any] | None = None
         self._sent: dict[str, Any] | None = None
         self._loaded = False
@@ -270,6 +319,24 @@ class MainWindow(QMainWindow):
 
     def step_frame(self, delta: int) -> None:
         self.session.step(delta)
+
+    def open_export(self) -> None:
+        self.session.open_export()
+
+    def close_export(self) -> None:
+        self.session.close_export()
+
+    def choose_export_output(self) -> None:
+        """EXP-R2: the chooser starts at the current output; a cancelled one changes nothing."""
+        project = None if self._state is None else self._state["project"]
+        if project is None:
+            return
+        path = self.export_chooser(project["export_output"]["path"])
+        if path:
+            self.session.set_export_output(path)
+
+    def start_export(self) -> None:
+        self.session.start_export()
 
     def closeEvent(self, event) -> None:
         """Stop the ticker, close the session, then shut down the scheduler this window made (an
