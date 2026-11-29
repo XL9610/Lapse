@@ -334,3 +334,14 @@ def test_compare_cache_names_and_old_order(proj, tmp_path):
     assert diff.replaced == ["F004.ARW"]
     (project_dir / "cache" / "frames.csv").write_text("not,a,cache\n1,2\n")
     assert not compare_cache(project_dir, sorted(folder.glob("*.ARW"))).baseline
+
+
+def test_same_stamp_window():
+    from lapse.sequence_cache import same_stamp
+
+    t = 10**18
+    assert same_stamp((10, t), (10, t + 2_000_000_000))
+    assert same_stamp((10, t + 2_000_000_000), (10, t))
+    assert not same_stamp((10, t), (10, t + 2_000_000_001))
+    assert not same_stamp((10, t), (11, t))
+    assert same_stamp(None, (10, t)) and same_stamp((10, t), None) and same_stamp(None, None)
