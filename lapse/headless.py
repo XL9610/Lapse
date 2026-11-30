@@ -650,9 +650,16 @@ class _Run:
                 self.lum,
                 self.exposure,
                 runner=self.runner,
+                on_phase=phase
+                and (lambda *event: phase(*event) if event[0] == "whitebalance" else None),
             )
         if first >= 6:
-            self.before = score_previews(self.folder, self.frames, self.project.deflicker.radius)
+            self.before = score_previews(
+                self.folder,
+                self.frames,
+                self.project.deflicker.radius,
+                progress=self.report("score"),
+            )
             self.after = self.before
         if (
             first >= 7
@@ -769,28 +776,55 @@ class _Run:
         applied = [f.corr * self.project.level.strength / 100 for f in self.frames]
         return min(applied), max(applied)
 
+    def report(self, name: str) -> Callable[[int, int], None] | None:
+        """`progress(done, total)` for `phase(name, ...)`; None when there is no `phase`."""
+        phase = self.phase
+        return phase and (lambda done, total: phase(name, done, total))
+
     def preview(self) -> str:
         render_preview(
-            self.folder, self.project, self.frames, cancelled=self.cancelled, runner=self.runner
+            self.folder,
+            self.project,
+            self.frames,
+            cancelled=self.cancelled,
+            runner=self.runner,
+            progress=self.report("preview"),
         )
-        self.before = score_previews(self.folder, self.frames, self.project.deflicker.radius)
+        self.before = score_previews(
+            self.folder,
+            self.frames,
+            self.project.deflicker.radius,
+            progress=self.report("score"),
+        )
         self.after = self.before
         self.project.workflow.complete(5)
         self.store()
         top = _top(self.before, self.frames)
         return f"最高分 {top.score:.4f} (帧 {top.frame})"
 
+    def report_empty(self) -> None:
+        """The deflicker stage has nothing to do: it leaves the weighted sum."""
+        if self.phase:
+            self.phase("deflicker", 0, 0)
+
     def deflicker(self) -> str:
         o, project = self.options, self.project
         settings = project.deflicker
         if o.deflicker == "off":
+            self.report_empty()
             return "未执行 (--deflicker off)"
         if (o.deflicker or "auto") == "auto" and not flagged(self.before, settings.threshold)[0]:
+            self.report_empty()
             project.workflow.mark_not_needed(6)
             self.store()
             return "不需要 (没有帧的分数超过阈值)"
         self.after = fit_and_recheck(
-            self.folder, self.frames, self.folder / "deflicker", settings.radius, settings.strength
+            self.folder,
+            self.frames,
+            self.folder / "deflicker",
+            settings.radius,
+            settings.strength,
+            progress=self.report("deflicker"),
         )
         self.deflicker_ran = True
         project.workflow.set_input(Change.DEFLICKER_PARAMS, (settings.radius, settings.strength))
@@ -913,11 +947,13 @@ def run_headless(
     frames already up to date are not counted); `total` is the clip-range frame count once known.
     A `progress` that takes a fourth argument also gets `(1, done, total, remaining_s)` for every
     metered frame of step 1 (`remaining_s` None until known).
-    `phase(name, done, total)` (only the UI passes it, never `progress`) reports where steps 3 and
-    4 are: `restore` (the metering that re-reads the project before steps 3 to 6), `readback` (key
+    `phase(name, done, total)` (only the UI passes it, never `progress`) reports where steps 3 to
+    6 are: `restore` (the metering that re-reads the project before steps 3 to 6), `readback` (key
     frames read back), `whitebalance` (the trial renders of "asShot" key frames, a cached one
-    counted) and `transition`; `total` is None while unknown. The restore pass never calls a
-    four-argument `progress`.
+    counted; also the restore's before step 5 or 6), `transition` (step 4 only), `preview` (frames
+    rendered now, step 5), `score` (frames scored, step 5, or the restore's before step 6) and
+    `deflicker` (LUTs fitted, step 6; `(0, 0)` when none is needed); `total` is None while
+    unknown. The restore pass never calls a four-argument `progress`.
     `export_progress(phase, done, total)` is the progress of step 7 (`export_sequence`).
     """
     started = time.monotonic()

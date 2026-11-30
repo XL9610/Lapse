@@ -11,7 +11,7 @@ list, `fit_luts`' stacked copies and `recheck`'s corrected list peak at roughly 
 `preview_curve` reads one frame at a time and is not affected.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -82,13 +82,24 @@ def _load(project_dir: PathArg, frame: FrameResult) -> np.ndarray:
 
 
 def score_previews(
-    project_dir: PathArg, frames: Sequence[FrameResult], radius: int = RADIUS
+    project_dir: PathArg,
+    frames: Sequence[FrameResult],
+    radius: int = RADIUS,
+    progress: Callable[[int, int], None] | None = None,
 ) -> np.ndarray:
     """The VIS-R3 score of each frame, equal to `band_scores` on `load_previews`.
 
-    Reads one preview at a time and keeps only each frame's luma.
+    Reads one preview at a time and keeps only each frame's luma. `progress(done, total)` is
+    called with 0 before the first preview and after each one read.
     """
-    return luma_scores([luma(_load(project_dir, f)) for f in frames], radius).score
+    lumas = []
+    if progress:
+        progress(0, len(frames))
+    for f in frames:
+        lumas.append(luma(_load(project_dir, f)))
+        if progress:
+            progress(len(lumas), len(frames))
+    return luma_scores(lumas, radius).score
 
 
 def fit_and_recheck(
@@ -97,8 +108,10 @@ def fit_and_recheck(
     folder: Path,
     radius: int = RADIUS,
     strength: float = 100.0,
+    progress: Callable[[int, int], None] | None = None,
 ) -> np.ndarray:
     """Fit each frame's LUT, save it as ``folder/<position>.npy``, and return the scores after it.
+    `progress(done, total)` is called with 0 before the first frame and after each LUT is saved.
 
     Equal to `fit_luts` then `recheck`'s second scores, but only the current window of previews
     is held: frame i's LUT is fitted from its window, and the preview passed through that LUT
@@ -109,6 +122,8 @@ def fit_and_recheck(
     n = len(frames)
     window: dict[int, np.ndarray] = {}
     lumas = []
+    if progress:
+        progress(0, n)
     for i, frame in enumerate(frames):
         lo, hi = window_bounds(i, n, radius)
         for j in [j for j in window if j < lo]:
@@ -119,6 +134,8 @@ def fit_and_recheck(
         lut = fit_lut([window[j] for j in range(lo, hi)], i - lo, strength)
         save_lut(folder, frame.position, lut)
         lumas.append(luma(apply_lut(window[i], lut)))
+        if progress:
+            progress(i + 1, n)
     return luma_scores(lumas, radius).score
 
 
