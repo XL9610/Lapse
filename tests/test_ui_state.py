@@ -61,8 +61,9 @@ def test_complete_state_for_several_situations():
     assert info.pop("table")["rows"] == 0
     assert info.pop("scope")["raw"] == []
     assert [x["id"] for x in info.pop("sources")] == ["browse", "visual", "deflick"]
-    assert {"monitor", "readout", "play", "rev", "keys", "export_output", "export"} <= info.keys()
-    for part in ("monitor", "readout", "play", "rev", "keys", "export_output", "export"):
+    parts = ("monitor", "readout", "play", "rev", "keys", "export_output", "export", "focus")
+    assert set(parts) <= info.keys()
+    for part in parts:
         info.pop(part)
     assert info == {
         "name": "p",
@@ -72,9 +73,11 @@ def test_complete_state_for_several_situations():
         "clip_range": [3, 90],
         "caption": "88 帧 · 剪辑 0003–0090",
         "meter_label": "",
+        "log_note": "",
         "frame": 0,
         "keyframe_frames": [],
         "browse_only": False,
+        "held": None,
     }
 
 

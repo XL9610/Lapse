@@ -30,6 +30,12 @@ its words (已完成 once metered in memory); `project.keys` gives the same reas
 off; the browse source is named 快速预览 and is always 正常; `status_line` is
 "只能浏览 · 结果不会保存". The notice itself comes from the session.
 
+Held (PRJ-R7, UI-R11): `project.held` is None, or `{"opener": <display name>, "pid": N}` when
+another live process uses the folder (`build_state(held=(pid, name))`). It is shown read-only like a
+restored folder (the same source labels), steps 2 to 7 read 还不能做 with `held_reason`, their
+execute keys, `project.keys` and the range choice cannot be pressed, and `status_line` is
+`held_line`. The holder's name is built in the session; `ui`, `cli` and `mcp` never reach a text.
+
 Tip text (UI-R12) is state too, so the page computes nothing. A tip is two lines joined by "\n":
 what the thing is, then its current state; a flag says when that state needs action (the page
 shows the second line amber). Each step has `tip` (the whole status label for 过期 and 未配置, so a
@@ -259,6 +265,17 @@ COLUMNS = (
 SOURCES = (("browse", "浏览图"), ("visual", "视觉预览"), ("deflick", "去闪后"))
 BROWSE_ONLY_REASON = "这个文件夹不能写入，只能浏览"
 BROWSE_ONLY_LINE = "只能浏览 · 结果不会保存"
+
+
+def held_reason(opener: str, pid: int) -> str:
+    """PRJ-R7, UI-R11: a live other process holds the folder; ``opener`` is its display name."""
+    return f"这个文件夹正被 {opener} 使用（进程 {pid}），现在只能浏览"
+
+
+def held_line(opener: str) -> str:
+    return f"被 {opener} 使用 · 只能浏览"
+
+
 SOURCE_IDS = tuple(source_id for source_id, _ in SOURCES)
 FPS_CHOICES = (24, 25, 30)
 DEFAULT_FPS = 25
@@ -621,6 +638,17 @@ def _parameters(step: int, level: LevelSettings, deflicker: DeflickerSettings) -
     return []
 
 
+def _detection_text(
+    counts: tuple[int, int], frame_count: int, suggested: tuple[int, int] | None
+) -> str:
+    """Step 1's result once it is done (UI-R20 item 6): the gaps, the stray frames and the range."""
+    gaps, stray = counts
+    if gaps + stray == 0:
+        return f"{frame_count} 帧 · 没有断档和乱帧"
+    first, last = (0, frame_count - 1) if suggested is None else suggested
+    return f"断档 {gaps} 处 · 疑似乱帧 {stray} 张 · 建议剪辑 {first:04d}–{last:04d}"
+
+
 def _scan_text(
     step: int, project: Project | None, frame_count: int | None, previews: int | None, scores
 ) -> str:
@@ -766,6 +794,7 @@ def _range_keys(
     frame_count: int | None,
     running: Collection[int],
     browse_only: bool,
+    held: tuple[int, str] | None = None,
 ) -> None:
     """UI-R20 item 6 (SEQ-R11): step 1 done with a suggested range that is not all frames turns
     its execute key into the range choice, and its display gets the key 保留全部 while the choice
@@ -793,6 +822,8 @@ def _range_keys(
     reason = None
     if browse_only:
         reason = BROWSE_ONLY_REASON
+    elif held is not None:
+        reason = held_reason(held[1], held[0])
     elif running:
         step = next(iter(running))
         reason = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
@@ -825,7 +856,9 @@ def _range_keys(
 
 
 def _status_line(
-    steps: Sequence[Mapping[str, Any]], metering: tuple[int, int, float | None] | None = None
+    steps: Sequence[Mapping[str, Any]],
+    metering: tuple[int, int, float | None] | None = None,
+    imported: int | None = None,
 ) -> str:
     for entry in steps:
         if entry["state"] == "运行中":
@@ -833,6 +866,8 @@ def _status_line(
             if entry["step"] == 1 and metering is not None:
                 return f"{text} · {metering[0]} / {metering[1]}"
             return text if entry["progress"] is None else f"{text} · {entry['progress']}%"
+    if imported is not None and steps[0]["state"] == "已完成":
+        return f"已读取 {imported} 张照片 · 数据保存在这个文件夹的 .lapse 里"
     stale = sum(1 for entry in steps if entry["state"] == "过期")
     return "就绪" if stale == 0 else f"就绪 · {stale} 个步骤需要重跑"
 
@@ -955,6 +990,7 @@ def _empty_scope() -> dict[str, Any]:
         "rendered_dashed": False,
         "over": [],
         "suspect": [],
+        "front": None,
     }
 
 
@@ -965,10 +1001,11 @@ def build_scope(
     rendered: Mapping[int, float] | None = None,
     deflick: Mapping[int, float] | None = None,
     colors: Sequence[Sequence[int] | None] | None = None,
+    front: int | None = None,
 ) -> dict[str, Any]:
     """The `project.scope` value (UI-R4). `over` are the table's over-threshold rows, `rendered`
     and `deflick` the brightness by absolute frame number, `colors` one average colour (or None)
-    per row."""
+    per row, `front` the highest metered row while the import's metering runs (None otherwise)."""
     scope = _empty_scope()
     if project is None or base is None or not base.frames:
         return scope
@@ -990,6 +1027,7 @@ def build_scope(
         scope["deflick"].append(_ev(shown.get(frame)))
         scope["color"].append(None if color is None else [int(c) for c in color])
         scope["time"].append(None if when is None else when.isoformat())
+    scope["front"] = front
     scope["target_dashed"] = not project.level.enabled
     scope["rendered_dashed"] = workflow.is_stale(5)
     if workflow.status(6) is not Status.DONE:
@@ -1062,15 +1100,19 @@ def build_sources(
     current: str,
     available: Mapping[str, bool] | None,
     browse_only: bool = False,
+    importing: bool = False,
 ) -> list[dict[str, Any]]:
     """The three picture sources and their state for the cursor's frame (UI-R5). `available` None
     means nothing is known and no source is marked 未生成. In ``browse_only`` the browse source is
-    the 快速预览 and always 正常."""
+    the 快速预览 and always 正常. While step 1 runs (``importing``) the browse source keeps its name
+    with the state 快速预览 and the other two are 未生成, whatever files exist."""
     stale = {"browse": False, "visual": workflow.is_stale(5), "deflick": workflow.is_stale(6)}
     sources = []
     for source_id, name in SOURCES:
         if browse_only and source_id == "browse":
             name, state = "快速预览", "正常"
+        elif importing:
+            state = "快速预览" if source_id == "browse" else "未生成"
         elif available is not None and not available.get(source_id, False):
             state = "未生成"
         else:
@@ -1101,9 +1143,14 @@ def output_range(size: tuple[int, int] | None) -> tuple[str, dict[str, float]] |
     return label, crop
 
 
-def _missing_reason(source: str, workflow: Workflow, advice: Mapping[str, Any] | None) -> str:
+def _missing_reason(
+    source: str, workflow: Workflow, advice: Mapping[str, Any] | None, importing: bool = False
+) -> str:
     if source == "browse":
         return "浏览图还没有生成。步骤 1 还没有处理这一帧。"
+    if importing:
+        what = "视觉预览还没有生成。" if source == "visual" else "视觉去闪还没有执行。"
+        return what + "步骤 1 正在运行。"
     if source == "visual":
         if workflow.status(5) is not Status.DONE:
             return "视觉预览还没有生成。步骤 5 还没有执行。"
@@ -1128,8 +1175,11 @@ def build_monitor(
     frame: int,
     sources: Sequence[Mapping[str, Any]],
     advice: Mapping[str, Any] | None,
+    importing: bool = False,
 ) -> dict[str, Any]:
-    """The `project.monitor` value (UI-R5, UI-R22) for the cursor's frame and the chosen source."""
+    """The `project.monitor` value (UI-R5, UI-R22) for the cursor's frame and the chosen source.
+    While step 1 runs (``importing``) the browse source reads 快速预览 with the note
+    测光后换成浏览图 (else `note` is None)."""
     cells = table["cells"]
     shutter, aperture, iso = (
         _dash(cells[key][row]) if row >= 0 else "--" for key in ("shutter", "aperture", "iso")
@@ -1138,8 +1188,10 @@ def build_monitor(
     has_image = monitor.image is not None
     size = monitor.size if has_image else None
     out = output_range(size)
+    quick = importing and current["id"] == "browse"
     return {
-        "source": current["name"],
+        "source": "快速预览" if quick else current["name"],
+        "note": "测光后换成浏览图" if quick else None,
         "frame": f"帧 {frame:04d}",
         "shutter": shutter,
         "aperture": aperture,
@@ -1152,7 +1204,9 @@ def build_monitor(
         "output": None if out is None else out[0],
         "crop": None if out is None else out[1],
         "missing": None if has_image else "未生成",
-        "reason": None if has_image else _missing_reason(current["id"], workflow, advice),
+        "reason": None
+        if has_image
+        else _missing_reason(current["id"], workflow, advice, importing),
     }
 
 
@@ -1582,10 +1636,15 @@ def build_state(
     root_row: Mapping[str, Any] | None = None,
     export_open: bool = False,
     browse_only: bool = False,
+    held: tuple[int, str] | None = None,
     export_task: Mapping[str, Any] | None = None,
     export_result: Mapping[str, Any] | None = None,
     export_clean: Mapping[str, Any] | None = None,
     suggested: tuple[int, int] | None = None,
+    detection: tuple[int, int] | None = None,
+    imported: bool = False,
+    focus_token: int = 0,
+    focus_refine: bool = False,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1620,9 +1679,15 @@ def build_state(
     `export_open` is whether the export dialog is open (`Session.export_open`); `export_task` the
     running export (`phase`, `done`, `total`, `remaining`, `stopping`) and `export_result` how the
     last one ended (`kind`, `text`), see `build_export_dialog`.
-    `browse_only` is `Session.browse_only` (PRJ-R9): the folder cannot be written.
+    `browse_only` is `Session.browse_only` (PRJ-R9): the folder cannot be written. `held` is
+    `Session.held` as `(pid, display name)` (PRJ-R7): another live process uses the folder; it is
+    shown read-only and steps 2 to 7, the keys and the status line carry the holder.
     `suggested` is the SEQ-R7 suggested clip range (`Session.suggested_range`, None when unknown):
     with step 1 done it decides the keys of the range choice (`_range_keys`).
+    `detection` is `(gaps, stray frames)` of the same detection (`Session.detection_counts`): with
+    step 1 done it makes step 1's display text. `imported` is `Session.imported`: the status line
+    reads 已读取 N 张照片 once step 1 is done and nothing runs. `focus_token` and `focus_refine`
+    (`Session`) go into `project.focus`, the step the page selects when the token changes.
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -1634,12 +1699,13 @@ def build_state(
         metering = None
     elif metering is None and frame_count:  # nothing reported yet: the photos the folder lists
         metering = (0, frame_count, None)
+    why = BROWSE_ONLY_REASON if held is None or browse_only else held_reason(held[1], held[0])
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
         state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
-        refused = browse_only and step > 1
+        refused = (browse_only or held is not None) and step > 1
         if refused:
-            state, detail = "还不能做", BROWSE_ONLY_REASON
+            state, detail = "还不能做", why
         advice = None
         if (
             step == 6
@@ -1726,11 +1792,21 @@ def build_state(
             )
         )
     if project is not None and steps[0]["state"] == "已完成":
-        _range_keys(steps[0], project, suggested, frame_count, running, browse_only)
-    for entry in steps[1:] if browse_only else ():
-        entry["display"]["text"] = BROWSE_ONLY_REASON
-        entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{BROWSE_ONLY_REASON}"
-        entry["execute"]["tip"] = f"执行键：做选中步骤现在能做的那一个动作\n{BROWSE_ONLY_REASON}"
+        _range_keys(steps[0], project, suggested, frame_count, running, browse_only, held)
+        if detection is not None and frame_count:
+            steps[0]["display"]["text"] = _detection_text(detection, frame_count, suggested)
+    if (
+        held is not None and not browse_only
+    ):  # step 1's key (a run, or the range choice) is dead too
+        execute = steps[0]["execute"]
+        if not execute["tip"].endswith(why):
+            first = execute["tip"].split("\n")[0]
+            execute |= {"enabled": False, "style": "plain", "tip": f"{first}\n{why}"}
+            execute["tip_alert"] = True
+    for entry in steps[1:] if browse_only or held is not None else ():
+        entry["display"]["text"] = why
+        entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{why}"
+        entry["execute"]["tip"] = f"执行键：做选中步骤现在能做的那一个动作\n{why}"
     info = None
     if project is not None:
         table = _empty_table() if table is None else table
@@ -1738,7 +1814,8 @@ def build_state(
         at = bisect_left(table["frames"], frame)
         row = at if at < len(table["frames"]) and table["frames"][at] == frame else -1
         advice = steps[5]["advice"]
-        sources = build_sources(workflow, monitor.source, monitor.available, browse_only)
+        importing = 1 in running and not browse_only
+        sources = build_sources(workflow, monitor.source, monitor.available, browse_only, importing)
         output = build_export_output(project, export_dir, export_portrait)
         info = {
             "name": name,
@@ -1763,15 +1840,28 @@ def build_state(
             "clip_range": None if project.clip_range is None else list(project.clip_range),
             "caption": _caption_now(frame_count, project.clip_range, 1 in running),
             "meter_label": "" if metering is None else f"已测光 {metering[0]} / {metering[1]}",
+            "log_note": (
+                f"正在读取 {frame_count} 张照片的拍摄信息…"
+                if 1 in running and frame_count and table["rows"] == 0
+                else ""
+            ),
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
             "browse_only": browse_only,
+            "held": None if held is None else {"opener": held[1], "pid": held[0]},
             "keys": {"add": False, "remove": False, "reason": None} if keys is None else dict(keys),
             "table": table,
             "scope": _empty_scope() if scope is None else scope,
             "rev": rev,
             "sources": sources,
-            "monitor": build_monitor(monitor, workflow, table, row, frame, sources, advice),
+            "monitor": build_monitor(
+                monitor, workflow, table, row, frame, sources, advice, importing
+            ),
+            "focus": {
+                "step": _focus_step(steps),
+                "token": focus_token,
+                "refine": focus_refine,
+            },
             "readout": build_readout(table, row, frame, project.clip_range, frame_count),
             "play": {
                 "playing": monitor.playing,
@@ -1841,8 +1931,30 @@ def build_state(
                 ),
             },
         },
-        "status_line": BROWSE_ONLY_LINE if browse_only else _status_line(steps, metering),
+        "status_line": BROWSE_ONLY_LINE
+        if browse_only
+        else held_line(held[1])
+        if held is not None
+        else _status_line(steps, metering, frame_count if imported else None),
     }
+
+
+def _focus_step(steps: Sequence[Mapping[str, Any]]) -> int:
+    """UI-R20 item 8: the step the page selects after a folder loads. A running step; else the
+    first that is stale, unfinished or advised (step 1 with its range choice pending too); else the
+    first that can be run; else step 1. A step that is blocked or not configured is never chosen."""
+    for entry in steps:
+        if entry["state"] == "运行中":
+            return entry["step"]
+    open_steps = [e for e in steps if e["blocked"] is None and e["state"] != "未配置"]
+    for entry in open_steps:
+        pending = entry["step"] == 1 and entry["execute"]["style"] == "orange"
+        if entry["state"] in ("过期", "未完成") or entry["suggested"] or pending:
+            return entry["step"]
+    for entry in open_steps:
+        if entry["state"] == "可用":
+            return entry["step"]
+    return 1
 
 
 def _folder_key(path: str | Path) -> str:
@@ -1979,23 +2091,33 @@ def state_json(state: dict[str, Any]) -> str:
     return json.dumps(state, sort_keys=True, ensure_ascii=False)
 
 
+PATCH_ITEMS = 32
+
+
+def _same(a: Any, b: Any) -> bool:
+    return a is b or (type(a) is type(b) and a == b)
+
+
 def _diff(old: Any, new: Any) -> dict[str, Any] | None:
     """The change from `old` to `new` as a node, None when equal: `{"s": value}` replaces,
-    `{"d": {key: node}}` changes the listed keys of a dict with the same keys and `{"l": {index:
-    node}}` the listed items of a list of dicts of the same length."""
-    if old is new or (type(old) is type(new) and old == new):
+    `{"d": {key: node}}` changes the listed keys of a dict with the same keys, `{"l": {index:
+    node}}` the listed items of a list of dicts of the same length and `{"i": {index: item}}`
+    sets the listed items (the new values themselves) of another list of the same length when at
+    most `PATCH_ITEMS` differ."""
+    if _same(old, new):
         return None
     if isinstance(old, dict) and isinstance(new, dict) and old.keys() == new.keys():
         changes = {key: _diff(old[key], new[key]) for key in new}
         return {"d": {key: node for key, node in changes.items() if node is not None}}
-    if (
-        isinstance(old, list)
-        and isinstance(new, list)
-        and len(old) == len(new)
-        and all(isinstance(item, dict) for item in new)
-    ):
-        changes = {str(i): _diff(a, b) for i, (a, b) in enumerate(zip(old, new, strict=True))}
-        return {"l": {key: node for key, node in changes.items() if node is not None}}
+    if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        if all(isinstance(item, dict) for item in new):
+            changes = {str(i): _diff(a, b) for i, (a, b) in enumerate(zip(old, new, strict=True))}
+            return {"l": {key: node for key, node in changes.items() if node is not None}}
+        items = {
+            str(i): b for i, (a, b) in enumerate(zip(old, new, strict=True)) if not _same(a, b)
+        }
+        if len(items) <= PATCH_ITEMS:
+            return {"i": items}
     return {"s": new}
 
 
@@ -2005,6 +2127,11 @@ def _apply(old: Any, node: Mapping[str, Any]) -> Any:
         return node["s"]
     if "d" in node:
         return {**old, **{key: _apply(old[key], change) for key, change in node["d"].items()}}
+    if "i" in node:
+        items = list(old)
+        for key, item in node["i"].items():
+            items[int(key)] = item
+        return items
     items = list(old)
     for key, change in node["l"].items():
         items[int(key)] = _apply(items[int(key)], change)

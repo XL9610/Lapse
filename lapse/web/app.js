@@ -376,6 +376,9 @@
     const above = !following && row >= 0 && row * ROW_HEIGHT + ROW_HEIGHT <= view.top;
     const below = !following && row >= 0 && row * ROW_HEIGHT >= view.top + view.height;
     const label = String(frame).padStart(4, '0');
+    // while the shooting info is read the state says so; none (older state, no folder): no data
+    const lines = project !== null && typeof project.log_note === 'string' ? project.log_note : '';
+    const note = lines !== '' ? lines : '— 没有数据 —';
     // no label with no folder, or in a state that lacks the key (a patch over an older state)
     const metered = project === null || !project.meter_label ? '' : project.meter_label;
     const meta =
@@ -403,7 +406,7 @@
         ${[216, 360, 582].map(
           (left) => html`<div class="vline" aria-hidden="true" style=${{ left: left + 'px' }} key=${left}></div>`
         )}
-        ${rows === 0 ? html`<div class="nodata">— 没有数据 —</div>` : null}
+        ${rows === 0 ? html`<div class="nodata">${note}</div>` : null}
         <div class="rows" ref=${scroller} onScroll=${onScroll} onWheelCapture=${() => touch(false)}
           onTouchStartCapture=${() => touch(false)}
           onPointerDownCapture=${press} data-follow=${following ? 'on' : 'paused'}
@@ -625,6 +628,7 @@
       <div class="mon tl mono" data-overlay="tl">
         <span class="badge" data-tag="">${monitor.source} · ${monitor.frame}</span>
         ${monitor.stale ? html`<span class="badge warn" data-stale="">过期 · 需要重跑</span>` : null}
+        ${typeof monitor.note === 'string' && monitor.note !== '' ? html`<span class="badge warn" data-note="">${monitor.note}</span>` : null}
       </div>
       <div class="mon bl mono badge" data-overlay="bl">${monitor.exposure}</div>`;
   }
@@ -683,7 +687,7 @@
     </button>`;
   }
 
-  function Program({ state, selected, setSelected, param, setParam }) {
+  function Program({ state, selected, setSelected, param, setParam, touched }) {
     const step = state.steps.find((s) => s.step === selected);
     const display = step.display;
     const execute = step.execute;
@@ -718,6 +722,7 @@
         ${state.steps.map(
           (s) => html`<${ProcessKey} key=${s.step} step=${s} selected=${s.step === selected}
             onSelect=${(n) => {
+              touched.current = true;
               setSelected(n);
               setParam(0);
             }} />`
@@ -964,6 +969,8 @@
         }
       }
     }
+    // how far the metering has come (a number once 10 frames are measured; older states lack it)
+    const front = n > 0 && typeof scope.front === 'number' && scope.front < n ? scope.front : null;
     const shown = (id) => !hidden[id];
     const visibleCurves = n === 0 ? [] : CURVES.filter(([id]) => shown(id));
     // the table may have shrunk or gone since the pointer last moved
@@ -1015,6 +1022,11 @@
             ? scope.over.map((i) => html`<span class="overline" key=${i} data-over=${i}
                 style=${{ left: at(i) + '%' }}></span>`)
             : null}
+          ${front === null
+            ? null
+            : html`<span class="frontline" data-front-line="" style=${{ left: at(front) + '%' }}></span>
+                <span class=${at(front) < 5 ? 'frontlbl after' : 'frontlbl'} data-front-label=""
+                  style=${{ left: at(front) + '%' }}>已测到这里</span>`}
           ${hovered !== null
             ? html`<span class="hoverline" data-hover-line="" style=${{ left: hoverLeft + '%' }}></span>
                 <div class=${hoverLeft > 50 ? 'hovertip flip' : 'hovertip'} data-hover="" data-frame=${frames[hovered]}
@@ -1159,6 +1171,10 @@
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(1);
     const [param, setParam] = React.useState(0);
+    // The step the state names when a folder loads (its focus node): taken once per token, never on a
+    // tick; a refine token (the advice came late) yields to a step key pressed since the last load.
+    const appliedFocus = React.useRef(null);
+    const touched = React.useRef(false);
     // The frame under the pointer while the scope is dragged, until the state for it arrives.
     const [drag, setDrag] = React.useState(null);
     const layout = useLayout();
@@ -1261,6 +1277,26 @@
       }
       wasOpen.current = dialogOpen;
     }, [dialogOpen]);
+    const focus = current !== null && current.project !== null && typeof current.project.focus === 'object' && current.project.focus !== null ? current.project.focus : null;
+    // token 0 is a state that did not come from a folder load: it never moves the selection
+    const focusToken = focus !== null && typeof focus.token === 'number' && focus.token > 0 ? focus.token : null;
+    React.useEffect(() => {
+      if (focusToken === null || focusToken === appliedFocus.current) {
+        return;
+      }
+      // a refine token continues the load whose token the page applied just before; a key pressed
+      // since then is kept. The first token seen of a new load starts afresh.
+      const continues = focus.refine === true && appliedFocus.current === focusToken - 1;
+      appliedFocus.current = focusToken;
+      if (continues && touched.current) {
+        return;
+      }
+      touched.current = false;
+      if (typeof focus.step === 'number') {
+        setSelected(focus.step);
+        setParam(0);
+      }
+    }, [focusToken]);
     if (current === null) {
       return null;
     }
@@ -1293,7 +1329,7 @@
             <${Log} state=${view} />
             <${Monitor} state=${current} />
             <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>
-            <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param}
+            <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param} touched=${touched}
               setParam=${setParam} />
             <${FrameReadout} state=${view} />
             <${Transport} state=${current} />
@@ -1315,7 +1351,8 @@
   }
 
   // The patch of a progress tick or a played frame (lapse.ui_state.state_payload): {"s": value}
-  // replaces, {"d": {key: node}} changes keys of an object, {"l": {index: node}} items of a list.
+  // replaces, {"d": {key: node}} changes keys of an object, {"i": {index: item}} sets items of a
+  // list and {"l": {index: node}} changes items of a list of objects.
   // What it does not change is the same object as before, so nothing big is drawn again.
   function merge(old, node) {
     if ('s' in node) {
@@ -1328,6 +1365,13 @@
       });
       return out;
     }
+    if ('i' in node) {
+      const items = old.slice();
+      Object.keys(node.i).forEach((k) => {
+        items[Number(k)] = node.i[k];
+      });
+      return items;
+    }
     const items = old.slice();
     Object.keys(node.l).forEach((index) => {
       items[Number(index)] = merge(old[Number(index)], node.l[index]);
@@ -1338,16 +1382,19 @@
   window.lapse = {
     setState(text) {
       let next = typeof text === 'string' ? JSON.parse(text) : text;
+      let patched = false;
       if (next.patch !== undefined) {
         if (shown === null) {
           return;
         }
         next = merge(shown, next.patch);
+        patched = true;
       }
       // the table and the scope are the same objects while their revision is (the cursor moves
       // without them changing), so the curves are not drawn again for every frame of a playback
       const old = shown;
-      if (old !== null && old.project !== null && next.project !== null && next.project.rev !== 0
+      // (a patch shares what it did not change by itself, and may have changed them)
+      if (!patched && old !== null && old.project !== null && next.project !== null && next.project.rev !== 0
           && old.project.rev === next.project.rev) {
         next.project.table = old.project.table;
         next.project.scope = old.project.scope;

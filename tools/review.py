@@ -50,7 +50,8 @@ FAIL when a strip is much darker than its neighbour, a black border; a dark pict
 such jump passes) and the largest brightness step in EV between neighbouring frames (PASS when
 at most 0.02).
 UI-AC20 builds a temp photo root of empty `.ARW` folders and opens the window on it (the load part
-uses the owner's own footage).
+uses the owner's own footage); first it writes PNGs of the mid-import monitor and of the finished
+import (detection text, status line, range choice) at 1600x1000 and 1440x900 into a temp folder.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
 temp folder; UI-AC11 also writes the export dialog (stale steps, ready, output refused, and
 exporting, done, failed and cancelled at both window sizes, a chain running and stopped at a step,
@@ -1180,9 +1181,30 @@ def ui_ac20() -> Path:
     cannot be metered: the load part of UI-AC20 (a click fills the log within two seconds, metering,
     stop and resume, the green dot after step 1, back and forth, Explorer shows only `.lapse`
     added) uses the owner's own footage under their `LAPSE_PHOTOS_DIR`: run `uv run lapse ui` and
-    click it."""
+    click it. Before the window opens it saves PNGs of the import at both sizes into a temp folder
+    (printed): `mid-*` is the monitor during step 1 (the 浏览图 key with 快速预览, 未生成 on the
+    other two keys, the label 快速预览 and the amber note) for 04-import-mid.jpg, `done-*` the
+    finished import with the range choice pending (detection text, status line 已读取 …, orange
+    采用建议范围) for 05-import-done.jpg."""
     from lapse.app import run_ui
 
+    shots = _grab_shell(
+        "lapse-ui-ac20-shots-",
+        [
+            (f"{label}-{w}x{h}", (w, h), state)
+            for label, state in (
+                ("mid", _import_state((87, 285, 120.0), frame=92, photo=True)),
+                (
+                    "done",
+                    _import_state(
+                        done=True, frame=12, suggested=(12, 284), detection=(1, 12), photo=True
+                    ),
+                ),
+            )
+            for w, h in ((1600, 1000), (1440, 900))
+        ],
+    )
+    print(f"Mid-import and finished PNGs: {shots}")
     root = Path(tempfile.mkdtemp(prefix="lapse-ui-ac20-"))
 
     def photos(path: str, count: int = 0, lapse: bool = False) -> None:
@@ -1217,17 +1239,30 @@ def _import_state(
     metering: tuple[int, int, float | None] | None = None,
     cancelled: dict | None = None,
     done: bool = False,
+    frame: int = 0,
+    suggested: tuple[int, int] | None = None,
+    detection: tuple[int, int] | None = None,
+    photo: bool = False,
 ) -> dict:
     """The working shell over a 285-photo folder: step 1 running with ``metering``, stopped with
-    ``cancelled``, or finished."""
+    ``cancelled``, or finished (with the ``detection`` counts and ``suggested`` range, the status
+    line 已读取 …). ``photo`` puts a grey gradient on the monitor in place of a frame."""
+    import numpy as np
+
     from lapse.core.project import Project
     from lapse.lightcraft import LightCraftConfig
-    from lapse.ui_state import build_state
+    from lapse.ui_session import _data_url
+    from lapse.ui_state import MonitorInput, build_state
 
     project = Project(footage=Path("20260126 sample"), clip_range=(0, 284))
     if done:
         project.workflow.complete(1)
     config = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+    monitor = MonitorInput()
+    if photo:
+        ramp = np.linspace(40, 200, 480, dtype=np.uint8)
+        url, size = _data_url(np.tile(ramp, (320, 1))[:, :, None].repeat(3, axis=2))
+        monitor = MonitorInput(image=url, size=size)
     return build_state(
         project,
         config,
@@ -1236,6 +1271,11 @@ def _import_state(
         frame_count=285,
         metering=metering,
         cancelled=cancelled,
+        frame=frame,
+        monitor=monitor,
+        suggested=suggested,
+        detection=detection,
+        imported=done,
         lightcraft_version="0.21.1",
         ffmpeg=True,
     )

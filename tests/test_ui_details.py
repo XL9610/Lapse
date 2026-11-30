@@ -15,6 +15,7 @@ from lapse.lightcraft import LightCraftConfig
 from lapse.ui_state import (
     MonitorInput,
     TableBase,
+    _diff,
     apply_patch,
     build_scope,
     build_state,
@@ -341,3 +342,196 @@ def test_the_page_reads_the_new_project_keys_only_under_a_guard():
     assert reads
     for line in reads:
         assert "project === null" in line or "project !== null" in line, line
+
+
+def test_the_page_reads_log_note_and_scope_front_only_under_a_guard():
+    """An older state lacks both keys and standby has no project or scope: each read is guarded
+    on its own line (an unguarded read once blanked the window)."""
+    source = (Path(__file__).parent.parent / "lapse" / "web" / "app.js").read_text("utf-8")
+    notes = [line for line in source.splitlines() if "project.log_note" in line]
+    fronts = [line for line in source.splitlines() if "scope.front" in line]
+    assert notes and fronts
+    for line in notes:
+        assert "project !== null" in line and "typeof project.log_note" in line, line
+    for line in fronts:
+        assert "n > 0" in line and "typeof scope.front" in line, line
+
+
+def test_the_page_reads_monitor_note_and_project_focus_only_under_a_guard():
+    """An older state lacks `monitor.note` and `project.focus`, standby has no project: each read
+    is guarded on its own line (an unguarded read once blanked the window on standby)."""
+    source = (Path(__file__).parent.parent / "lapse" / "web" / "app.js").read_text("utf-8")
+    notes = [line for line in source.splitlines() if "monitor.note" in line]
+    focuses = [line for line in source.splitlines() if "project.focus" in line]
+    assert notes and focuses
+    for line in notes:
+        assert "typeof monitor.note === 'string'" in line, line
+    for line in focuses:
+        assert "project !== null" in line and "typeof current.project.focus" in line, line
+    assert "focus.token > 0" in source  # token 0 (no folder load) never moves the selection
+    assert "appliedFocus.current === focusToken - 1" in source  # a refine continues its load
+    token = [line for line in source.splitlines() if "focus.token" in line]
+    assert token and all("focus !== null" in line for line in token)
+
+
+def test_a_state_from_before_these_keys_and_standby_build_without_them():
+    standby = build_state(None, CONFIGURED)
+    assert standby["project"] is None
+    state = build_state(with_steps(1), CONFIGURED, frame_count=10)
+    project = state["project"]
+    assert project["monitor"]["note"] is None
+    assert project["focus"] == {"step": 2, "token": 0, "refine": False}
+    older = json.loads(state_json(state))
+    older["project"].pop("focus")
+    older["project"]["monitor"].pop("note")
+    # the payload logic works on a held state without the keys (the page's merge does the same)
+    assert json.loads(state_payload(older, state)) == json.loads(state_json(state)) or (
+        apply_patch(older, json.loads(state_payload(older, state))["patch"])
+        == json.loads(state_json(state))
+    )
+
+
+def test_step_1_text_is_the_detection_result_once_it_is_done():
+    done = with_steps(1)
+    done.clip_range = (0, 284)
+
+    def text(**kwargs):
+        state = build_state(done, CONFIGURED, frame_count=285, **kwargs)
+        return state["steps"][0]["display"]["text"]
+
+    assert text(detection=(1, 12), suggested=(12, 284)) == (
+        "断档 1 处 · 疑似乱帧 12 张 · 建议剪辑 0012–0284"
+    )
+    assert text(detection=(0, 0), suggested=(0, 284)) == "285 帧 · 没有断档和乱帧"
+    assert text() == "已完成 · 285 张 ARW"
+    assert text(suggested=(12, 284)) == "已完成 · 285 张 ARW"
+    fresh = build_state(with_steps(), CONFIGURED, frame_count=285, detection=(1, 12))
+    assert fresh["steps"][0]["display"]["text"] == "可用 · 285 张 ARW"
+
+
+def focus_of(project, **kwargs):
+    return build_state(project, CONFIGURED, frame_count=10, **kwargs)["project"]["focus"]["step"]
+
+
+def test_focus_picks_the_first_step_that_needs_work():
+    assert focus_of(with_steps()) == 1  # nothing done
+    assert focus_of(with_steps(1)) == 2  # range chosen below, steps 2 to 7 never run
+    stale = with_steps(1, 4, 5)
+    stale.workflow.set_input(Change.KEYFRAMES, ["a"])  # steps 4 and 5 stale
+    assert focus_of(stale) == 4
+    advised = with_steps(1, 4, 5)
+    assert focus_of(advised, scores=[0.01, 0.09], frame_numbers=[0, 1]) == 6
+    # the range choice pending: step 1
+    pending = with_steps(1)
+    assert focus_of(pending, suggested=(3, 9)) == 1
+    # everything done, nothing to do: step 1
+    everything = with_steps(1, 2, 3, 4, 5, 6, 7)
+    assert focus_of(everything) == 1
+    assert focus_of(with_steps(1), browse_only=True) == 1
+    assert focus_of(with_steps(), running={1}) == 1
+    assert focus_of(stale, running={1}) == 1  # a running step wins
+    assert focus_of(with_steps(1), running={4}) == 4
+    # a blocked or unconfigured step is never chosen: steps 3 to 5 need LightCraft, 6 needs 5
+    unconfigured = build_state(with_steps(1, 2), UNCONFIGURED, frame_count=10)
+    assert unconfigured["project"]["focus"]["step"] == 7
+    assert unconfigured["steps"][5]["blocked"] == 4  # step 6 is 可用 yet blocked
+
+
+def test_focus_carries_the_token_and_refine_flag_through():
+    state = build_state(with_steps(1), CONFIGURED, frame_count=10, focus_token=7, focus_refine=True)
+    assert state["project"]["focus"] == {"step": 2, "token": 7, "refine": True}
+
+
+def test_the_status_line_reads_imported_only_with_step_1_done_and_nothing_running():
+    done = with_steps(1)
+    line = "已读取 285 张照片 · 数据保存在这个文件夹的 .lapse 里"
+    assert build_state(done, CONFIGURED, frame_count=285, imported=True)["status_line"] == line
+    assert build_state(done, CONFIGURED, frame_count=285)["status_line"] == "就绪"
+    running = build_state(done, CONFIGURED, {4}, frame_count=285, imported=True)
+    assert running["status_line"].startswith("正在")
+    unfinished = build_state(with_steps(), CONFIGURED, frame_count=285, imported=True)
+    assert unfinished["status_line"] == "就绪"
+    browse = build_state(done, CONFIGURED, frame_count=285, imported=True, browse_only=True)
+    assert browse["status_line"] == "只能浏览 · 结果不会保存"
+
+
+def test_while_step_1_runs_the_sources_and_the_monitor_follow_the_importing_rule():
+    state = build_state(with_steps(), CONFIGURED, {1}, frame_count=285)
+    project = state["project"]
+    assert [(s["name"], s["state"]) for s in project["sources"]] == [
+        ("浏览图", "快速预览"),
+        ("视觉预览", "未生成"),
+        ("去闪后", "未生成"),
+    ]
+    assert project["monitor"]["source"] == "快速预览"
+    assert project["monitor"]["note"] == "测光后换成浏览图"
+    browse_only = build_state(with_steps(), CONFIGURED, {1}, frame_count=285, browse_only=True)
+    assert browse_only["project"]["monitor"]["note"] is None
+    assert browse_only["project"]["sources"][0]["state"] == "正常"
+
+
+def test_a_metering_tick_with_the_new_keys_is_a_small_patch_without_focus_or_sources():
+    first = big_state(percent=10, running={1}, metering=(200, 2000, 95.0))
+    second = big_state(percent=11, running={1}, metering=(201, 2000, 94.0))
+    text = state_payload(first, second)
+    assert text.startswith('{"patch"') and len(text.encode()) <= 2048
+    assert '"focus"' not in text and '"sources"' not in text and '"note"' not in text
+    assert apply_patch(json.loads(state_json(first)), json.loads(text)["patch"]) == json.loads(
+        state_json(second)
+    )
+
+
+def held_state(**kwargs):
+    from lapse.ui_session import held_notice
+
+    return build_state(
+        with_steps(1),
+        CONFIGURED,
+        frame_count=10,
+        held=(4242, "命令行"),
+        notice=held_notice("命令行", 4242),
+        **kwargs,
+    )
+
+
+def test_the_page_reads_no_held_key_without_a_guard():
+    """`project.held` is null for a free folder, missing in an older state and the whole project is
+    null on standby: any read of `held` in the page must be guarded on its own line. The page
+    draws the holder from `notice` and `status_line`, so today it reads none."""
+    source = (Path(__file__).parent.parent / "lapse" / "web" / "app.js").read_text("utf-8")
+    reads = [line for line in source.splitlines() if re.search(r"\.held\b|\bheld\s*[:=]", line)]
+    for line in reads:
+        assert "project !== null" in line and "typeof" in line and "held" in line, line
+    assert "dismiss_notice" in source and source.count("state.notice.title") == 1
+
+
+def test_a_held_state_has_the_holder_and_older_states_none():
+    state = held_state()
+    assert state["project"]["held"] == {"opener": "命令行", "pid": 4242}
+    assert state["status_line"] == "被 命令行 使用 · 只能浏览"
+    assert state["notice"] == {
+        "title": "文件夹被占用",
+        "text": "这个文件夹正被 命令行 使用（进程 4242），现在只能浏览",
+    }
+    free = build_state(with_steps(1), CONFIGURED, frame_count=10)
+    assert free["project"]["held"] is None
+    assert build_state(None, CONFIGURED)["project"] is None
+    for step in state["steps"][1:]:
+        assert step["state"] == "还不能做" and step["execute"]["enabled"] is False
+    texts = [state["notice"]["text"], state["status_line"]]
+    texts += [step["tip"] for step in state["steps"]]
+    assert not [t for t in texts if re.search(r"\b(ui|cli|mcp)\b", t)]
+    assert "没有写入" not in json.dumps(state, ensure_ascii=False)
+
+
+def test_a_held_state_patches_like_any_other():
+    first, second = held_state(), held_state(frame=3)
+    assert apply_patch(first, _diff(first, second)) == second
+
+
+def test_the_held_range_choice_is_dead():
+    state = held_state(suggested=(2, 8))
+    step = state["steps"][0]
+    assert step["execute"]["enabled"] is False
+    assert step["display"]["choice"]["enabled"] is False
+    assert "只能浏览" in step["execute"]["tip"] and "只能浏览" in step["display"]["choice"]["tip"]
