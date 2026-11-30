@@ -359,3 +359,154 @@ def test_a_patch_of_list_items_changes_the_text_and_no_shortcut_undoes_it():
     push(app, window, second)
     assert js_json(app, window, FRONT)["raw"][:3] == ["+0.50", "+0.51", "+0.52"]
     window.close()
+
+
+# the finished import (UI-R5, UI-R20 items 4, 6 and 8): quick-preview labels, the jump, the texts
+
+
+def picture_state(*, importing, frame=92, token=1, step=1, refine=False, focus=True):
+    """The workbench over 285 photos with a picture on the monitor, step 1 running or done."""
+    import numpy as np
+
+    from lapse.ui_session import _data_url
+    from lapse.ui_state import MonitorInput
+
+    url, size = _data_url(np.full((40, 60, 3), 90, np.uint8))
+    project = Project(footage=Path("footage"), clip_range=(0, 284))
+    if not importing:
+        project.workflow.complete(1)
+    state = build_state(
+        project,
+        CONFIG,
+        (1,) if importing else (),
+        name="p",
+        frame_count=285,
+        frame=frame,
+        metering=(87, 285, 90.0) if importing else None,
+        monitor=MonitorInput(image=url, size=size),
+        suggested=None if importing else (12, 284),
+        detection=None if importing else (1, 12),
+        imported=not importing,
+        focus_token=token,
+        focus_refine=refine,
+        lightcraft_version="0.21.1",
+        ffmpeg=True,
+    )
+    if focus:
+        state["project"]["focus"]["step"] = step
+    else:
+        del state["project"]["focus"]
+    return state
+
+
+MONITOR = (
+    "(() => { const box = (e) => { const r = e.getBoundingClientRect();"
+    " return {l: r.left, r: r.right, t: r.top, b: r.bottom}; };"
+    " const t = (s) => { const e = document.querySelector(s);"
+    " return e === null ? null : e.textContent; };"
+    " const note = document.querySelector('[data-note]');"
+    " const strip = document.querySelector('.strip');"
+    " const text = document.querySelector('.strip .text');"
+    " const status = document.querySelector('[data-status]');"
+    " return {subs: Array.from(document.querySelectorAll('.source .ssub'))"
+    ".map((e) => e.textContent),"
+    " tag: t('[data-tag]'), note: note === null ? null : note.textContent,"
+    " noteBox: note === null ? null : box(note),"
+    " screen: box(document.querySelector('[data-screen]')),"
+    " text: text === null ? null : text.textContent, textBox: text === null ? null : box(text),"
+    " strip: box(strip), status: status.textContent,"
+    " statusBox: box(status), body: box(document.body)}; })()"
+)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_standby_import_done_standby_never_blanks_and_shows_the_labels(size):
+    import re
+
+    from tests.test_ui_shell import js_json, open_window, push
+
+    standby = build_state(None, CONFIG, lightcraft_version="0.21.1", ffmpeg=True)
+    app, window = open_window(standby, size=size)
+    steps = "document.querySelectorAll('[data-step]').length"
+    assert js_json(app, window, steps) == 7
+    mid = picture_state(importing=True)
+    push(app, window, mid)
+    got = js_json(app, window, MONITOR)
+    assert got["subs"] == ["快速预览", "未生成", "未生成"]
+    assert re.fullmatch(r"快速预览 · (帧 )?0092", got["tag"])
+    assert got["note"] == "测光后换成浏览图"
+    assert inside(got["noteBox"], got["screen"])
+    done = picture_state(importing=False, frame=12)
+    push(app, window, done)
+    got = js_json(app, window, MONITOR)
+    assert got["note"] is None and got["subs"] == ["", "", ""]
+    assert re.fullmatch(r"浏览图 · (帧 )?0012", got["tag"])
+    assert got["text"] == done["steps"][0]["display"]["text"]
+    assert got["status"] == done["status_line"]
+    assert inside(got["textBox"], got["strip"]) and inside(got["statusBox"], got["body"])
+    push(app, window, standby)
+    assert js_json(app, window, steps) == 7
+    assert js_json(app, window, MONITOR)["note"] is None
+    window.close()
+
+
+def test_a_state_without_the_new_keys_renders_like_before():
+    from tests.test_ui_shell import js_json, open_window
+
+    app, window = open_window(picture_state(importing=True, focus=False))
+    assert js_json(app, window, "document.querySelectorAll('[data-step]').length") == 7
+    state = picture_state(importing=True, focus=False)
+    del state["project"]["monitor"]["note"]
+    from tests.test_ui_shell import push
+
+    push(app, window, state)
+    assert js_json(app, window, MONITOR)["note"] is None
+    window.close()
+
+
+def test_the_focus_token_selects_a_step_once_and_ticks_and_clicks_are_left_alone():
+    from tests.test_ui_shell import click_on, js_json, open_window, push
+
+    pressed = (
+        "Array.from(document.querySelectorAll('[data-step]'))"
+        ".filter((e) => e.getAttribute('aria-pressed') === 'true')"
+        ".map((e) => Number(e.dataset.step))"
+    )
+    app, window = open_window(picture_state(importing=False, token=1, step=3))
+    assert js_json(app, window, pressed) == [3]
+    click_on(app, window, "[data-step='5']")
+    assert js_json(app, window, pressed) == [5]
+    push(app, window, picture_state(importing=False, token=1, step=3, frame=40))  # a tick
+    assert js_json(app, window, pressed) == [5]
+    push(app, window, picture_state(importing=False, token=1, step=2, focus=False))  # no focus
+    assert js_json(app, window, pressed) == [5]
+    push(app, window, picture_state(importing=False, token=2, step=4))  # a new folder
+    assert js_json(app, window, pressed) == [4]
+    click_on(app, window, "[data-step='6']")
+    push(app, window, picture_state(importing=False, token=3, step=2, refine=True))  # yields
+    assert js_json(app, window, pressed) == [6]
+    push(app, window, picture_state(importing=False, token=4, step=2))  # a load again
+    assert js_json(app, window, pressed) == [2]
+    # a key pressed on this folder does not block the first token seen of the next load, even
+    # when that one is the refine token (the page never saw the load's own)
+    click_on(app, window, "[data-step='6']")
+    push(app, window, picture_state(importing=False, token=9, step=3, refine=True))
+    assert js_json(app, window, pressed) == [3]
+    window.close()
+
+
+def test_token_0_leaves_step_1_selected_and_a_session_token_selects_the_focus_step():
+    from tests.test_ui_shell import js_json, open_window, push
+
+    pressed = (
+        "Array.from(document.querySelectorAll('[data-step]'))"
+        ".filter((e) => e.getAttribute('aria-pressed') === 'true')"
+        ".map((e) => Number(e.dataset.step))"
+    )
+    app, window = open_window(picture_state(importing=False, token=0, step=4))
+    assert js_json(app, window, pressed) == [1]  # built without a load: never applied
+    push(app, window, picture_state(importing=False, token=0, step=5, focus=True))
+    assert js_json(app, window, pressed) == [1]
+    push(app, window, picture_state(importing=False, token=1, step=4))  # issued by a load
+    assert js_json(app, window, pressed) == [4]
+    window.close()

@@ -158,6 +158,7 @@ img {
 }
 
 .lbl b {
+  text-transform: none;
   font-family: var(--font);
   font-weight: 500;
   letter-spacing: 0.06em;

@@ -628,6 +628,7 @@
       <div class="mon tl mono" data-overlay="tl">
         <span class="badge" data-tag="">${monitor.source} · ${monitor.frame}</span>
         ${monitor.stale ? html`<span class="badge warn" data-stale="">过期 · 需要重跑</span>` : null}
+        ${typeof monitor.note === 'string' && monitor.note !== '' ? html`<span class="badge warn" data-note="">${monitor.note}</span>` : null}
       </div>
       <div class="mon bl mono badge" data-overlay="bl">${monitor.exposure}</div>`;
   }
@@ -686,7 +687,7 @@
     </button>`;
   }
 
-  function Program({ state, selected, setSelected, param, setParam }) {
+  function Program({ state, selected, setSelected, param, setParam, touched }) {
     const step = state.steps.find((s) => s.step === selected);
     const display = step.display;
     const execute = step.execute;
@@ -721,6 +722,7 @@
         ${state.steps.map(
           (s) => html`<${ProcessKey} key=${s.step} step=${s} selected=${s.step === selected}
             onSelect=${(n) => {
+              touched.current = true;
               setSelected(n);
               setParam(0);
             }} />`
@@ -1169,6 +1171,10 @@
     const [current, setCurrent] = React.useState(null);
     const [selected, setSelected] = React.useState(1);
     const [param, setParam] = React.useState(0);
+    // The step the state names when a folder loads (its focus node): taken once per token, never on a
+    // tick; a refine token (the advice came late) yields to a step key pressed since the last load.
+    const appliedFocus = React.useRef(null);
+    const touched = React.useRef(false);
     // The frame under the pointer while the scope is dragged, until the state for it arrives.
     const [drag, setDrag] = React.useState(null);
     const layout = useLayout();
@@ -1271,6 +1277,26 @@
       }
       wasOpen.current = dialogOpen;
     }, [dialogOpen]);
+    const focus = current !== null && current.project !== null && typeof current.project.focus === 'object' && current.project.focus !== null ? current.project.focus : null;
+    // token 0 is a state that did not come from a folder load: it never moves the selection
+    const focusToken = focus !== null && typeof focus.token === 'number' && focus.token > 0 ? focus.token : null;
+    React.useEffect(() => {
+      if (focusToken === null || focusToken === appliedFocus.current) {
+        return;
+      }
+      // a refine token continues the load whose token the page applied just before; a key pressed
+      // since then is kept. The first token seen of a new load starts afresh.
+      const continues = focus.refine === true && appliedFocus.current === focusToken - 1;
+      appliedFocus.current = focusToken;
+      if (continues && touched.current) {
+        return;
+      }
+      touched.current = false;
+      if (typeof focus.step === 'number') {
+        setSelected(focus.step);
+        setParam(0);
+      }
+    }, [focusToken]);
     if (current === null) {
       return null;
     }
@@ -1303,7 +1329,7 @@
             <${Log} state=${view} />
             <${Monitor} state=${current} />
             <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>
-            <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param}
+            <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param} touched=${touched}
               setParam=${setParam} />
             <${FrameReadout} state=${view} />
             <${Transport} state=${current} />
