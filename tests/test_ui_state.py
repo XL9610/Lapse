@@ -974,7 +974,7 @@ def test_a_step_that_completed_before_and_is_not_done_now_is_unfinished_after_re
 
 # The monitor, the sources, the readout and the stepping rules (UI-R5, UI-R22, UI-AC8).
 def monitor_table(count: int = 6, first: int = 0):
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     from lapse.ui_state import TableBase, build_table
 
@@ -982,7 +982,10 @@ def monitor_table(count: int = 6, first: int = 0):
     base = TableBase(
         frames,
         [f"DSC{i:04d}.ARW" for i in frames],
-        [datetime(2026, 1, 1, 17, 2, 5 + i) if i != first + 3 else None for i in range(count)],
+        [
+            datetime(2026, 1, 1, 17, 2, 5) + timedelta(seconds=i) if i != first + 3 else None
+            for i in range(count)
+        ],
         [0.004] * count,
         [8.0] * count,
         [100.0] * count,
@@ -1081,22 +1084,143 @@ def test_the_deflicker_reason_counts_the_frames_over_the_threshold_only_with_adv
 def test_readout_and_monitor_text_come_from_the_table_cells():
     info = shown({"available": NONE_BUT_BROWSE, "image": "u", "size": (3, 2)}, frame=2)
     assert info["readout"] == {
-        "clock": "17:02:07",
+        "clock": "00:00:01",
+        "clock_dim": False,
         "frame": "帧 0002 / 0004",
         "frame_value": "0002 / 0004",
         "exposure": "曝光 1/250 · f/8 · ISO 100",
         "exposure_value": "1/250 · f/8 · ISO 100",
+        "shoot": "拍摄 17:02:07",
+        "shoot_value": "17:02:07",
     }
     monitor = info["monitor"]
     assert monitor["source"] == "浏览图" and monitor["frame"] == "帧 0002"
     assert (monitor["shutter"], monitor["aperture"], monitor["iso"]) == ("1/250", "f/8", "100")
     assert monitor["exposure"] == "1/250 · f/8 · ISO 100"
-    assert shown({}, frame=3)["readout"]["clock"] is None  # that frame has no time
+    no_time = shown({}, frame=3)["readout"]  # inside the range, no shooting time
+    assert no_time["clock"] == "00:00:02" and no_time["clock_dim"] is False
+    assert no_time["shoot"] == "拍摄 --" and no_time["shoot_value"] == "--"
     no_clip = build_state(
         project(), CONFIGURED, frame=1, frame_count=6, table=monitor_table(first=10)
     )["project"]
     assert no_clip["readout"]["frame"] == "帧 0001 / 0015"  # not in the table: no values
-    assert no_clip["readout"]["exposure"] == "曝光 --" and no_clip["readout"]["clock"] is None
+    assert no_clip["readout"]["exposure"] == "曝光 --"
+    assert no_clip["readout"]["clock"] == "--:--:--" and no_clip["readout"]["clock_dim"] is True
+    assert no_clip["readout"]["shoot"] == "拍摄 --"
+    assert build_state(None, CONFIGURED)["project"] is None
+
+
+def clock_of(frame, clip_range, fps=30, table=None, **kwargs):
+    p = project(clip_range=clip_range)
+    p.export.fps = fps
+    state = build_state(
+        p,
+        CONFIGURED,
+        frame=frame,
+        frame_count=2000,
+        table=monitor_table() if table is None else table,
+        **kwargs,
+    )
+    state_json(state)
+    return state["project"]["readout"]
+
+
+def test_the_film_clock_counts_from_the_first_clip_frame_at_the_export_fps():
+    assert clock_of(1, (1, 4)) == {**clock_of(1, (1, 4)), "clock": "00:00:00", "clock_dim": False}
+    table = monitor_table(count=2000)
+    for frame, fps, text in (
+        (29, 30, "00:00:29"),
+        (30, 30, "00:01:00"),
+        (24, 24, "00:01:00"),
+        (49, 25, "00:01:24"),
+        (50, 25, "00:02:00"),
+        (1900, 30, "01:03:10"),
+        (1500, 25, "01:00:00"),
+        (1499, 25, "00:59:24"),
+    ):
+        got = clock_of(frame, (0, 1999), fps, table)
+        assert (got["clock"], got["clock_dim"]) == (text, False), (frame, fps)
+    assert clock_of(1009, (10, 1999), 30, table)["clock"] == "00:33:09"
+
+
+def test_the_clock_is_dim_outside_the_clip_range_but_not_on_its_ends():
+    for frame, text, dim in (
+        (0, "--:--:--", True),
+        (1, "00:00:00", False),
+        (4, "00:00:03", False),
+        (5, "--:--:--", True),
+    ):
+        got = clock_of(frame, (1, 4))
+        assert (got["clock"], got["clock_dim"]) == (text, dim), frame
+    assert clock_of(2, (2, 2))["clock"] == "00:00:00"
+    assert clock_of(1, (2, 2))["clock_dim"] and clock_of(3, (2, 2))["clock_dim"]
+
+
+def test_the_clock_without_a_clip_range_counts_from_the_first_table_frame():
+    table = monitor_table(first=10)
+    assert clock_of(10, None, 30, table)["clock"] == "00:00:00"
+    got = clock_of(14, None, 30, table)
+    assert (got["clock"], got["clock_dim"]) == ("00:00:04", False)
+    for frame in (3, 16):  # not in the table
+        got = clock_of(frame, None, 30, table)
+        assert (got["clock"], got["clock_dim"]) == ("--:--:--", True)
+    empty = clock_of(0, None, 30, build_table_empty())
+    assert (empty["clock"], empty["clock_dim"]) == ("--:--:--", True)
+    importing = clock_of(2, None, 30, monitor_table(), running={1})
+    assert importing["clock"] == "00:00:02" and importing["clock_dim"] is False
+    waiting = clock_of(2, None, 30, build_table_empty(), running={1})
+    assert waiting["clock"] == "--:--:--"
+
+
+def build_table_empty():
+    from lapse.ui_state import _empty_table
+
+    return _empty_table()
+
+
+def test_the_shooting_row_follows_the_frame_time():
+    got = clock_of(2, (1, 4))
+    assert (got["shoot"], got["shoot_value"]) == ("拍摄 17:02:07", "17:02:07")
+    got = clock_of(3, (1, 4))
+    assert (got["shoot"], got["shoot_value"]) == ("拍摄 --", "--")
+    assert got["clock"] == "00:00:02"
+
+
+def test_a_new_export_fps_changes_the_clock_as_a_patch():
+    from lapse.ui_state import state_payload
+
+    def build(fps):
+        p = project(clip_range=(0, 1999))
+        p.export.fps = fps
+        return build_state(
+            p, CONFIGURED, frame=30, frame_count=2000, table=monitor_table(count=2000)
+        )
+
+    old, new = build(30), build(24)
+    assert old["project"]["readout"]["clock"] == "00:01:00"
+    assert new["project"]["readout"]["clock"] == "00:01:06"
+    assert old["project"]["rev"] == new["project"]["rev"]
+    sent = json.loads(state_payload(None, old))
+    payload = json.loads(state_payload(sent, new))
+    assert "patch" in payload
+    assert "00:01:06" in json.dumps(payload["patch"], ensure_ascii=False)
+
+
+def test_an_unusable_export_fps_dims_the_clock_instead_of_failing():
+    from lapse.ui_state import build_readout
+
+    table = monitor_table()
+    for fps in (0, -30, 2.5):
+        got = build_readout(table, 2, 2, (1, 4), 6, fps)
+        assert (got["clock"], got["clock_dim"]) == ("--:--:--", True)
+        assert got["shoot"] == "拍摄 17:02:07"
+    state_json({"readout": got})
+
+
+def test_browse_only_and_held_states_carry_the_readout_fields():
+    for kwargs in ({"browse_only": True}, {"held": (4242, "命令行")}):
+        got = clock_of(2, (1, 4), **kwargs)
+        assert got["clock"] == "00:00:01" and got["shoot"] == "拍摄 17:02:07"
     assert build_state(None, CONFIGURED)["project"] is None
 
 
