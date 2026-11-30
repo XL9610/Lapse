@@ -1718,7 +1718,7 @@ def build_state(
     first report: `0 / frame_count`, or no numbers when the photo count is unknown). It builds the
     small line, the step display, the status line, the caption and `project.meter_label`;
     a step that a finished later step records as its cancelled upstream counts as cancelled too.
-    `phase` is the phase text of the running step 4 (and 读取项目 of steps 5 and 6), shown as the
+    `phase` is the phase text of the running step 4, 5 or 6, shown as the
     step display's text with the bar; `stopped_phase` maps a stopped step to the phase it stopped
     in (the display reads `未完成 N% · 停在<phase>`). Both None: the display is as before.
     `previews` is the number of preview files on disk.

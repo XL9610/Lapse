@@ -190,7 +190,7 @@ def test_a_three_argument_progress_is_the_same_with_and_without_a_phase(staged):
         for folder in ("preview", "render", "deflicker"):
             shutil.rmtree(staged.options.project / folder, ignore_errors=True)
 
-    for first, last in ((5, 5), (6, 6), (3, 4), (4, 6), (1, 6)):
+    for first, last in ((5, 5), (6, 6), (3, 4), (4, 6), (1, 6), (1, 7)):
         if first > 3:
             run_steps(staged, 3, first - 1)
         seen = []
@@ -262,7 +262,7 @@ def test_a_running_step_shows_its_phase_and_weighted_percent(rig4, step, events)
         assert now["small"] == f"运行中 {now['progress']}%"
         assert now["display"]["text"] != "运行中"
         seen.append(now["progress"])
-    assert seen == percents(step, events) or step == 6
+    assert seen == percents(step, events)
     assert seen == sorted(seen) and max(seen) < 100
     rig4.script.gate.release()
     rig4.wait(lambda: rig4.session.running is None)
