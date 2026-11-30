@@ -331,6 +331,7 @@ def test_second_run_during_a_run_is_refused(rig):
 def test_cancel_returns_to_available_and_keeps_finished_output(rig):
     session = rig.session
     session.project.workflow.complete(1)
+    session.project.keyframes = {"DSC0001.ARW": {}}  # steps 3 and 4 need key frames (WF-R6a)
     session.project.workflow.complete(2)
     save(session.project_dir, session.project)
     before = listing(session.project_dir)
@@ -409,6 +410,7 @@ def grades_rig(tmp_path, made, changes):
     assert rig.session.open_dir(made[1])
     for step in (1, 2, 3):
         rig.session.project.workflow.complete(step)
+    rig.session.project.keyframes = {"DSC0001.ARW": {}}  # steps 3 and 4 need key frames (WF-R6a)
     save(rig.session.project_dir, rig.session.project)
     return rig
 
@@ -507,9 +509,9 @@ def test_close_waits_for_the_task_before_releasing_the_lock(rig):
     assert session.running is None
 
 
-def test_step_one_runs_headless_steps_one_and_two(made, tmp_path, monkeypatch):
+def test_step_one_runs_headless_step_one_only_and_suggests_nothing(made, tmp_path, monkeypatch):
     from lapse import ui_session
-    from lapse.headless import RunOptions, check_ready
+    from lapse.headless import NotReady, RunOptions, check_ready
 
     session = Session(tmp_path / "recent.json", None)
     assert session.create(made[0], tmp_path / "ui-proj")
@@ -519,8 +521,6 @@ def test_step_one_runs_headless_steps_one_and_two(made, tmp_path, monkeypatch):
         calls.append((options.from_step, options.to_step))
         project = session.project
         project.workflow.complete(1)
-        project.keyframes = {"a.ARW": {}}
-        project.workflow.complete(2)
         save(session.project_dir, project)
 
     monkeypatch.setattr(ui_session, "run_headless", fake_run)
@@ -529,7 +529,7 @@ def test_step_one_runs_headless_steps_one_and_two(made, tmp_path, monkeypatch):
         "Context", (), {"cancelled": lambda self: False, "publish": lambda self, p: None}
     )
     ui_session.run_job(job, context())
-    assert calls == [(1, 2)]
+    assert calls == [(1, 1)]  # WF-R6a: the window never stores a suggestion by itself
     options = RunOptions(
         footage=made[0],
         project=session.project_dir,
@@ -537,7 +537,9 @@ def test_step_one_runs_headless_steps_one_and_two(made, tmp_path, monkeypatch):
         from_step=3,
         to_step=4,
     )
-    check_ready(options)  # steps 1 and 2 are done: no NotReady
+    with pytest.raises(NotReady) as refused:
+        check_ready(options)
+    assert refused.value.step == 2
     session.close()
 
 
@@ -575,6 +577,7 @@ def test_cancelled_rerun_marks_finished_downstream_steps_and_survives_reopening(
     session = rig.session
     for step in (1, 2, 3, 4, 5, 6, 7):
         session.project.workflow.complete(step)
+    session.project.keyframes = {"DSC0001.ARW": {}}  # steps 3 and 4 need key frames (WF-R6a)
     save(session.project_dir, session.project)
     session.work = rig.work
     assert session.run_step(5)
@@ -594,6 +597,7 @@ def test_cancelled_step_3_changes_nothing_downstream(rig):
     session = rig.session
     for step in (1, 2, 3, 4, 5, 6, 7):
         session.project.workflow.complete(step)
+    session.project.keyframes = {"DSC0001.ARW": {}}  # steps 3 and 4 need key frames (WF-R6a)
     save(session.project_dir, session.project)
     session.work = rig.work
     assert session.run_step(3)
@@ -612,6 +616,7 @@ def test_closing_during_a_rerun_resets_the_step_and_reopening_shows_it(rig):
         guard.write_bytes(previews / f"{n:04d}.jpg", b"x")
     for step in (1, 2, 3, 4, 5):
         session.project.workflow.complete(step)
+    session.project.keyframes = {"DSC0001.ARW": {}}  # steps 3 and 4 need key frames (WF-R6a)
     save(project_dir, session.project)
     original = rig.work
 
@@ -726,6 +731,7 @@ def test_cancelled_or_closed_step_three_stays_completed(rig):
     project_dir = session.project_dir
     for step in (1, 2, 3):
         session.project.workflow.complete(step)
+    session.project.keyframes = {"DSC0001.ARW": {}}  # steps 3 and 4 need key frames (WF-R6a)
     save(project_dir, session.project)
     assert session.run_step(3)
     assert rig.started.wait(5)

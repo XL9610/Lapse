@@ -186,7 +186,7 @@ from lapse.core.frames import (
     read_tags,
 )
 from lapse.core.grading import GradeChange
-from lapse.core.keyframes import resolve_keyframes
+from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
 from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
@@ -434,6 +434,7 @@ class _BrowseOnly(Exception):
 
 
 CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
+NO_KEYS_TEXT = "这个项目还没有关键帧，请先在步骤 2 添加关键帧（在当前帧按 1，或采用建议）"
 CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
 FILL_BATCH = 16  # metered frames sent to the page at once while a load meters
@@ -552,6 +553,59 @@ def export_job(job: StepJob, context: TaskContext) -> None:
         raise RuntimeError(f"{what}失败，没有生成视频") from error
 
 
+STEP4_STAGES = (("restore", 35), ("readback", 5), ("whitebalance", 55), ("transition", 5))
+STEP4_TEXTS = {"readback": "读回关键帧", "whitebalance": "求白平衡", "transition": "计算过渡"}
+RESTORE_TEXT = "读取项目"
+
+
+class StepProgress:
+    """The one forward-only percent and the phase text of UI step 4 from `run_headless`'s `phase`
+    events: `restore` 35, `readback` 5, `whitebalance` 55, `transition` 5 (weights by the issue's
+    timings). A stage that reported total 0 leaves the sum; the percent is capped at 99 (100 is
+    published by `run_job` when the step has ended). No Qt, no I/O."""
+
+    def __init__(self) -> None:
+        self.percent = 0
+        self.text = RESTORE_TEXT
+        self._latest = -1
+        self._fractions = [0.0] * len(STEP4_STAGES)
+        self._empty: set[int] = set()
+
+    def feed(self, name: str, done: int, total: int | None) -> tuple[int, str]:
+        """Take one event; the percent and the text now."""
+        order = [stage for stage, _ in STEP4_STAGES]
+        index = order.index(name)
+        if index < self._latest or (name == "restore" and total is not None and done > total):
+            return self.percent, self.text
+        self._latest = index
+        if total == 0:
+            self._empty.add(index)
+        positive = isinstance(total, int) and total > 0
+        self._fractions[index] = min(1.0, done / total) if positive else 0.0
+        for earlier in range(index):
+            self._fractions[earlier] = 1.0
+        weights = [w for i, (_, w) in enumerate(STEP4_STAGES) if i not in self._empty]
+        got = sum(
+            w * self._fractions[i] for i, (_, w) in enumerate(STEP4_STAGES) if i not in self._empty
+        )
+        self.percent = max(self.percent, min(99, math.floor(100 * got / sum(weights))))
+        text = self._text(name, done, total)
+        if text:
+            self.text = text
+        return self.percent, self.text
+
+    @staticmethod
+    def _text(name: str, done: int, total: int | None) -> str:
+        if name == "restore":
+            return RESTORE_TEXT if total is None else f"{RESTORE_TEXT} {done} / {total}"
+        label = STEP4_TEXTS[name]
+        if total == 0:
+            return ""
+        if name == "transition" or total is None:
+            return label
+        return f"{label} {min(done + 1, total)} / {total}"
+
+
 def run_job(job: StepJob, context: TaskContext) -> None:
     """The task body: raises `RunCancelledError` or the step's own error."""
     if job.step == 7:
@@ -601,16 +655,35 @@ def run_job(job: StepJob, context: TaskContext) -> None:
     ) -> None:
         if headless_step == 1 and total:
             context.publish(("metering", done, total, remaining))
-        elif total:
+        elif total and job.step != 4:
             context.publish(min(100, done * 100 // total))
+
+    phase = None
+    if job.step == 4:
+        steps, shown = StepProgress(), (0, RESTORE_TEXT)
+
+        def phase(name: str, done: int, total: int | None) -> None:
+            nonlocal shown
+            now = steps.feed(name, done, total)
+            if now != shown:
+                shown = now
+                context.publish(("phase", now[1], now[0]))
+
+    elif job.step in (5, 6):  # only the restore pass has a phase: reading the project
+
+        def phase(name: str, done: int, total: int | None) -> None:
+            finished = total is not None and done >= total
+            context.publish(("phase", None if finished else RESTORE_TEXT, None))
 
     result = run_headless(
         options,
         out=lambda line: None,
         cancelled=context.cancelled,
         progress=progress,
+        phase=phase,
     )
     if job.step == 4:
+        context.publish(100)
         context.publish(("grades", result.grade_changes))
 
 
@@ -938,6 +1011,10 @@ class Session:
         self.on_change: Callable[[], None] | None = None
         self.running: int | None = None
         self.percent: int | None = None
+        # step 4: what it is doing (`StepProgress`), steps 5 and 6: 读取项目 while the project is
+        # read again; memory only. `stopped_phase` is the phase of a cancelled step 4
+        self.phase: str | None = None
+        self.stopped_phase: dict[int, str] = {}
         self.metering: tuple[int, int, float | None] | None = None  # step 1: done, total, seconds
         # a load's metered frames by index (whole-frame brightness), memory only; None otherwise
         self.fill: dict[int, float] | None = None
@@ -983,6 +1060,8 @@ class Session:
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
         self._suggestion: tuple[Any, int, tuple[int, int] | None, tuple[int, int]] | None = None
+        # (table, clip range, region, suggestion) of `suggested_keyframes`
+        self._key_suggestion: tuple[Any, ...] | None = None
         # a load or step 1 run ended in this session (the status line), the cursor moved since it
         # began (the jump at its end does not happen) and the page's focus token (UI-R20 item 8)
         self.imported = False
@@ -1469,10 +1548,38 @@ class Session:
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
         ):
             return False
-        if not self._ensure_lock():
+        if not self._keys_ready((step,)):
             return False
         self._launch(self._step_job(step))
         return True
+
+    def _keys_ready(self, steps: Sequence[int]) -> bool:
+        """WF-R6a, before step 3 or 4 starts (``steps`` lists the ones about to): no key frames
+        refuses with a notice and writes nothing; else the lock is taken (False when refused) and
+        key frames with step 2 never recorded record it (the old windows never did). Never
+        suggests. True when nothing about key frames stops the start."""
+        project = self.project
+        assert project is not None
+        workflow = project.workflow
+        if workflow.status(1) is Status.DONE and any(step in (3, 4) for step in steps):
+            if not project.keyframes:
+                self._settle(False, _notice("还没有关键帧", NO_KEYS_TEXT))
+                return False
+            if not self._ensure_lock():
+                return False
+            if workflow.runs.get(2, 0) == 0:
+                copied = copy.deepcopy(project)
+                copied.workflow.complete(2)
+                try:
+                    save(self.project_dir, copied)
+                except OSError as error:
+                    notice = _notice(
+                        "关键帧没有保存", f"无法保存步骤 2：{error}。请检查项目文件夹能否写入"
+                    )
+                    return self._settle(False, self._write_failed(error, notice))
+                self.project = copied
+            return True
+        return self._ensure_lock()
 
     def _export_running(self) -> bool:
         return self._chain is not None or (self.running == 7 and self.export_run is not None)
@@ -1488,7 +1595,9 @@ class Session:
         """Submit ``job`` as the one heavy task; its step is `running` from here on."""
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
-        self.metering = self.fill = None
+        self.metering = self.fill = self.phase = None
+        if job.step == 4:
+            self.percent, self.phase = 0, RESTORE_TEXT
         self._refine_pending = False
         if job.step == 1:
             self.imported, self._cursor_moved = True, False
@@ -1497,6 +1606,7 @@ class Session:
         if job.step == 4:
             self.grade_changes = None
         self.cancelled.pop(job.step, None)
+        self.stopped_phase.pop(job.step, None)
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
@@ -1574,6 +1684,10 @@ class Session:
             if self.running == 1 and self._progress_seen != run_id:  # `.lapse` exists by now
                 self._progress_seen = run_id
                 self.refresh_folders()
+        elif partial[0] == "phase":
+            _, self.phase, percent = partial
+            if percent is not None:
+                self.percent = percent
         elif partial[0] == "grades":
             self.grade_changes = partial[1]
         elif partial[0] == "info":
@@ -1628,6 +1742,8 @@ class Session:
                 self.cancelled[1] = None if self.metering is None else self.metering[:2]
             else:
                 self.cancelled[self.running] = self.percent
+                if self.running == 4 and self.phase is not None:
+                    self.stopped_phase[self.running] = self.phase
         step = self.running
         self._forget_counts()
         if step == 1:
@@ -1650,7 +1766,7 @@ class Session:
                 self.on_change()
             return
         self._chain = None
-        self.running = self._task = self.percent = self.metering = self.fill = None
+        self.running = self._task = self.percent = self.metering = self.fill = self.phase = None
         self._reload_table()
         self._refresh_scores()
         if self.on_change is not None:
@@ -1709,8 +1825,8 @@ class Session:
         if self._score_task is not None:
             self._score_task.cancel()
             self._score_task = None
-        self.running = self._task = self.percent = self.metering = self.fill = None
-        self.cancelled = {}
+        self.running = self._task = self.percent = self.metering = self.fill = self.phase = None
+        self.cancelled, self.stopped_phase = {}, {}
         self._run_id += 1
         self._score_id += 1
         self.scores = self.frame_numbers = self.rendered = None
@@ -1732,6 +1848,7 @@ class Session:
         self.export_run = self.export_result = self.export_cleaned = self.clean_error = None
         self.grade_changes = None
         self._counts, self._shown, self._suggestion = {}, None, None
+        self._key_suggestion = None
 
     def _reload_table(self) -> None:
         """Read the table rows again; the one place a state's table reads files."""
@@ -2054,19 +2171,71 @@ class Session:
         """Remove the cursor frame from the key frames (KF-R2); False when nothing changed."""
         return self._change_key(False)
 
+    def suggested_keyframes(self) -> dict[str, dict] | None:
+        """The KF-R1 suggestion for the clip range and the region-applied brightness of the open
+        folder, in memory only; None unless step 1 is done, there are no key frames and at least
+        two frames in the range have a brightness. Kept until the table, the range or the region
+        changes (dropped with the folder)."""
+        project, base = self.project, self._base
+        if (
+            project is None
+            or base is None
+            or project.keyframes
+            or project.workflow.status(1) is not Status.DONE
+            or base.frames != list(range(len(base.frames)))
+            or not base.frames
+        ):
+            return None
+        first, last = project.clip_range or (0, len(base.frames) - 1)
+        key = (base, project.clip_range, project.region)
+        if self._key_suggestion is None or self._key_suggestion[:3] != key:
+            usable = sum(
+                1 for v in base.lum[first : last + 1] if v is not None and math.isfinite(v)
+            )
+            found = suggested_keyframes(base.files, base.lum, first, last) if usable >= 2 else None
+            self._key_suggestion = (*key, found)
+        return self._key_suggestion[3]
+
+    def adopt_suggested_keyframes(self) -> bool:
+        """采用建议关键帧 (WF-R6a): store the suggestion as the key frames and record step 2;
+        False, with nothing written, when there are key frames, step 1 is not done, the folder is
+        browse-only or held, a task runs or there is no suggestion."""
+        if self.browse_only or self.held is not None or self.running is not None:
+            return False
+        found = self.suggested_keyframes()
+        if found is None:
+            return False
+        return self._store_keys(copy.deepcopy(found))
+
     def _change_key(self, add: bool) -> bool:
         if self.key_state()["add" if add else "remove"] is False:
             return False
         name = self._cursor_file()
-        assert self.project is not None and self.project_dir is not None and name is not None
+        assert self.project is not None and name is not None
+        before = self.project.keyframes
+        if add:
+            keys = {**before, name: {}}
+        else:
+            keys = {k: v for k, v in before.items() if name_key(k) != name_key(name)}
+        return self._store_keys(keys)
+
+    def _store_keys(self, keys: dict[str, dict]) -> bool:
+        """Save ``keys`` as the key frames (copy, `Change.KEYFRAMES`, lock, save, new table). A
+        list that goes from empty to non-empty records step 2 when it never was (WF-R6a); later
+        adds and removals leave step 2 as it is (WF-R3)."""
+        assert self.project is not None and self.project_dir is not None
         copied = copy.deepcopy(self.project)
         before = copied.keyframes
         copied.workflow.adopt_unrecorded(Change.KEYFRAMES, before)
-        if add:
-            copied.keyframes = {**before, name: {}}
-        else:
-            copied.keyframes = {k: v for k, v in before.items() if name_key(k) != name_key(name)}
-        copied.workflow.set_input(Change.KEYFRAMES, copied.keyframes)
+        copied.keyframes = keys
+        copied.workflow.set_input(Change.KEYFRAMES, keys)
+        if (
+            keys
+            and not before
+            and copied.workflow.status(1) is Status.DONE
+            and copied.workflow.runs.get(2, 0) == 0
+        ):
+            copied.workflow.complete(2)
         refused = self._lock_notice()
         if refused is not None:
             return self._settle(False, refused)
@@ -2465,6 +2634,8 @@ class Session:
             progress=progress,
             cancelled=self.cancelled,
             metering=self.metering,
+            phase=self.phase,
+            stopped_phase=self.stopped_phase,
             previews=previews,
             scores=self.scores,
             frame_numbers=self.frame_numbers,
@@ -2491,6 +2662,7 @@ class Session:
             export_result=self.export_result,
             export_clean=self._export_clean(),
             suggested=self.suggested_range(),
+            suggested_keys=None if (keys := self.suggested_keyframes()) is None else len(keys),
             detection=self.detection_counts(),
             imported=self.imported,
             focus_token=self._focus_token,
@@ -2664,14 +2836,13 @@ class Session:
             project, output, ffmpeg=_ffmpeg_found(), lightcraft=self.lightcraft(), running=()
         ):
             return False
-        refused = self._lock_notice()
-        if refused is not None:  # shown in the dialog too: the workbench under it is inert
-            self.notice = refused
-            self.export_result = {"kind": "failed", "text": refused["text"]}
+        rerun = export_rerun(project.workflow, project.export)
+        if not self._keys_ready(rerun):  # shown in the dialog too: the workbench under it is inert
+            if self.notice is not None:
+                self.export_result = {"kind": "failed", "text": self.notice["text"]}
             return False
         self._export_output = output["path"]
         self.export_result = self.export_cleaned = self.clean_error = None
-        rerun = export_rerun(project.workflow, project.export)
         if rerun:
             self._chain = {"position": 1, "total": len(rerun)}
             self._launch(self._step_job(rerun[0]))

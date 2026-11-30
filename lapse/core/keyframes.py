@@ -48,6 +48,14 @@ def suggest_keyframes(lum: Sequence[float] | np.ndarray, first: int, last: int) 
     return sorted(first + p for p in positions)
 
 
+def suggested_keyframes(
+    names: Sequence[str], lum: Sequence[float] | np.ndarray, first: int, last: int
+) -> dict[str, dict]:
+    """The KF-R1 suggestion as a keyframe model: the file names of `suggest_keyframes`, each
+    without grading. The one place both `lapse run` and the window turn a suggestion into keys."""
+    return {names[i]: {} for i in suggest_keyframes(lum, first, last)}
+
+
 @dataclass(frozen=True)
 class ResolvedKeyframe:
     """A keyframe's place in the current sequence; ``position`` is None when its file is missing."""
