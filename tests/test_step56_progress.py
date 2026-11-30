@@ -287,7 +287,7 @@ def test_a_cancel_in_the_preview_phase_of_step_5(rig4):  # noqa: F811
     rig4.wait(lambda: rig4.session.running is None)
     now = marks.now()
     assert now["state"] == "未完成" and now["small"] == "未完成 60%"
-    assert now["display"]["text"] == "未完成 60% · 停在渲染预览 51 / 100"
+    assert now["display"]["text"] == "未完成 60% · 停在渲染预览"
     assert rig4.session.run_step(5)
     assert rig4.session.cancelled == {} and rig4.session.stopped_phase == {}
 
@@ -300,7 +300,7 @@ def test_a_cancel_in_the_deflicker_phase_of_step_6(rig4):  # noqa: F811
     rig4.wait(lambda: rig4.session.running is None)
     now = marks.now()
     assert now["small"] == "未完成 85%"
-    assert now["display"]["text"] == "未完成 85% · 停在计算去闪 51 / 100"
+    assert now["display"]["text"] == "未完成 85% · 停在计算去闪"
 
 
 @pytest.mark.parametrize("step", [5, 6])

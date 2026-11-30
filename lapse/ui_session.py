@@ -1755,7 +1755,8 @@ class Session:
             else:
                 self.cancelled[self.running] = self.percent
                 if self.running in PROGRESS_STAGES and self.phase is not None:
-                    self.stopped_phase[self.running] = self.phase
+                    # the phase name without its count: the display's chips need the room
+                    self.stopped_phase[self.running] = self.phase.split(" ")[0]
         step = self.running
         self._forget_counts()
         if step == 1:

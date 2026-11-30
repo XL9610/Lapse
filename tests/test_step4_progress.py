@@ -349,7 +349,7 @@ def test_a_cancel_in_the_white_balance_phase_keeps_the_honest_percent(rig4):
     rig4.wait(lambda: session.running is None)
     step = rig4.step4()
     assert step["state"] == "未完成" and step["small"] == "未完成 40%"
-    assert step["display"]["text"] == "未完成 40% · 停在求白平衡 1 / 2"
+    assert step["display"]["text"] == "未完成 40% · 停在求白平衡"
     assert session.run_step(4)
     assert session.cancelled == {} and session.stopped_phase == {}
 
