@@ -72,6 +72,16 @@ class LightCraftFormatError(ValueError):
     """LightCraft output that is not a known structure (LC-R8) or a failed command."""
 
 
+class LightCraftCommandError(LightCraftFormatError):
+    """A LightCraft command exited non-zero or answered `ok` false, or the temporary library of
+    `ensure_base`'s recovery could not be removed: a re-run may work (the program may be open)."""
+
+
+class BaseRecoveryError(LightCraftFormatError):
+    """The camera defaults of a first frame already in the project library could not be read
+    through the temporary library; the stored grading cannot be kept and re-running won't help."""
+
+
 @dataclass(frozen=True)
 class VersionCheck:
     state: str  # "ok", "warning" or "not_configured"
@@ -230,7 +240,7 @@ def _call(
     command = args[0]
     result = runner([cli, "run", "--library", library, *args], outputs=outputs or [], cwd=cwd)
     if result.returncode != 0:
-        raise LightCraftFormatError(f"{command}: 退出码为 {result.returncode}")
+        raise LightCraftCommandError(f"{command}: 退出码为 {result.returncode}")
     lines = [
         ln for ln in result.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()
     ]
@@ -241,7 +251,7 @@ def _call(
     if not isinstance(envelope, dict):
         raise LightCraftFormatError(f"{command}: 输出不是 JSON 对象")
     if envelope.get("ok") is not True:
-        raise LightCraftFormatError(f"{command}: ok 不为 true ({envelope.get('error')!r})")
+        raise LightCraftCommandError(f"{command}: ok 不为 true ({envelope.get('error')!r})")
     if "result" not in envelope:
         raise LightCraftFormatError(f"{command}: result 缺失")
     return envelope["result"]
