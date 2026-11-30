@@ -256,13 +256,27 @@ def test_progress_is_a_patch_and_step_7_shows_the_export_phase(make):
     chain.session.start_export()
     chain.world.drain_until(chain.reached.is_set)
     state = chain.session.state(chain.world.config)
-    assert state["project"]["export"]["condition"]["text"] == "准备中"
+    assert state["project"]["export"]["condition"]["text"] == "0%"
+    assert state["project"]["export"]["run"]["bar"]["percent"] == 0
     chain.session._partial(chain.session._run_id, 55)
     after = chain.session.state(chain.world.config)
     assert state_payload(state, after).startswith('{"patch"')
     chain.hold[6].set()
     chain.world.settle()
     assert chain.log == [4, 5, 6, 7] and 5 in seen
+
+
+def test_each_phased_step_starts_at_zero_percent_in_the_chain(make):
+    chain = make([4, 5, 6], deflicker=True)
+    seen = {}
+
+    def inside(step):
+        shown = chain.dialog()
+        seen[step] = (shown["condition"]["text"], shown["run"]["bar"]["percent"])
+
+    chain.inside = inside
+    chain.run()
+    assert seen == {4: ("0%", 0), 5: ("0%", 0), 6: ("0%", 0), 7: seen[7]}
 
 
 @pytest.mark.parametrize("how", ["ffmpeg", "fallback", "output", "running"])

@@ -554,26 +554,39 @@ def export_job(job: StepJob, context: TaskContext) -> None:
 
 
 STEP4_STAGES = (("restore", 35), ("readback", 5), ("whitebalance", 55), ("transition", 5))
-STEP4_TEXTS = {"readback": "读回关键帧", "whitebalance": "求白平衡", "transition": "计算过渡"}
+STEP5_STAGES = (("restore", 15), ("whitebalance", 15), ("preview", 60), ("score", 10))
+STEP6_STAGES = (("restore", 25), ("whitebalance", 30), ("score", 15), ("deflicker", 30))
+PROGRESS_STAGES = {4: STEP4_STAGES, 5: STEP5_STAGES, 6: STEP6_STAGES}
+STAGE_TEXTS = {
+    "readback": "读回关键帧",
+    "whitebalance": "求白平衡",
+    "transition": "计算过渡",
+    "preview": "渲染预览",
+    "score": "打分",
+    "deflicker": "计算去闪",
+}
 RESTORE_TEXT = "读取项目"
 
 
 class StepProgress:
-    """The one forward-only percent and the phase text of UI step 4 from `run_headless`'s `phase`
-    events: `restore` 35, `readback` 5, `whitebalance` 55, `transition` 5 (weights by the issue's
+    """The one forward-only percent and the phase text of UI step 4, 5 or 6 from `run_headless`'s
+    `phase` events, over the stage table of the step (`PROGRESS_STAGES`, weights by the issue's
     timings). A stage that reported total 0 leaves the sum; the percent is capped at 99 (100 is
     published by `run_job` when the step has ended). No Qt, no I/O."""
 
-    def __init__(self) -> None:
+    def __init__(self, step: int = 4) -> None:
+        self.stages = PROGRESS_STAGES[step]
         self.percent = 0
         self.text = RESTORE_TEXT
         self._latest = -1
-        self._fractions = [0.0] * len(STEP4_STAGES)
+        self._fractions = [0.0] * len(self.stages)
         self._empty: set[int] = set()
 
     def feed(self, name: str, done: int, total: int | None) -> tuple[int, str]:
         """Take one event; the percent and the text now."""
-        order = [stage for stage, _ in STEP4_STAGES]
+        order = [stage for stage, _ in self.stages]
+        if name not in order:
+            return self.percent, self.text
         index = order.index(name)
         if index < self._latest or (name == "restore" and total is not None and done > total):
             return self.percent, self.text
@@ -584,9 +597,9 @@ class StepProgress:
         self._fractions[index] = min(1.0, done / total) if positive else 0.0
         for earlier in range(index):
             self._fractions[earlier] = 1.0
-        weights = [w for i, (_, w) in enumerate(STEP4_STAGES) if i not in self._empty]
+        weights = [w for i, (_, w) in enumerate(self.stages) if i not in self._empty]
         got = sum(
-            w * self._fractions[i] for i, (_, w) in enumerate(STEP4_STAGES) if i not in self._empty
+            w * self._fractions[i] for i, (_, w) in enumerate(self.stages) if i not in self._empty
         )
         self.percent = max(self.percent, min(99, math.floor(100 * got / sum(weights))))
         text = self._text(name, done, total)
@@ -598,7 +611,7 @@ class StepProgress:
     def _text(name: str, done: int, total: int | None) -> str:
         if name == "restore":
             return RESTORE_TEXT if total is None else f"{RESTORE_TEXT} {done} / {total}"
-        label = STEP4_TEXTS[name]
+        label = STAGE_TEXTS[name]
         if total == 0:
             return ""
         if name == "transition" or total is None:
@@ -655,12 +668,12 @@ def run_job(job: StepJob, context: TaskContext) -> None:
     ) -> None:
         if headless_step == 1 and total:
             context.publish(("metering", done, total, remaining))
-        elif total and job.step != 4:
+        elif total and job.step not in PROGRESS_STAGES:
             context.publish(min(100, done * 100 // total))
 
     phase = None
-    if job.step == 4:
-        steps, shown = StepProgress(), (0, RESTORE_TEXT)
+    if job.step in PROGRESS_STAGES:
+        steps, shown = StepProgress(job.step), (0, RESTORE_TEXT)
 
         def phase(name: str, done: int, total: int | None) -> None:
             nonlocal shown
@@ -669,12 +682,6 @@ def run_job(job: StepJob, context: TaskContext) -> None:
                 shown = now
                 context.publish(("phase", now[1], now[0]))
 
-    elif job.step in (5, 6):  # only the restore pass has a phase: reading the project
-
-        def phase(name: str, done: int, total: int | None) -> None:
-            finished = total is not None and done >= total
-            context.publish(("phase", None if finished else RESTORE_TEXT, None))
-
     result = run_headless(
         options,
         out=lambda line: None,
@@ -682,8 +689,9 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         progress=progress,
         phase=phase,
     )
-    if job.step == 4:
+    if job.step in PROGRESS_STAGES:
         context.publish(100)
+    if job.step == 4:
         context.publish(("grades", result.grade_changes))
 
 
@@ -1011,8 +1019,8 @@ class Session:
         self.on_change: Callable[[], None] | None = None
         self.running: int | None = None
         self.percent: int | None = None
-        # step 4: what it is doing (`StepProgress`), steps 5 and 6: 读取项目 while the project is
-        # read again; memory only. `stopped_phase` is the phase of a cancelled step 4
+        # steps 4 to 6: what it is doing (`StepProgress`); memory only. `stopped_phase` is the
+        # phase of a cancelled step 4, 5 or 6
         self.phase: str | None = None
         self.stopped_phase: dict[int, str] = {}
         self.metering: tuple[int, int, float | None] | None = None  # step 1: done, total, seconds
@@ -1600,7 +1608,7 @@ class Session:
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
         self.metering = self.fill = self.phase = None
-        if job.step == 4:
+        if job.step in PROGRESS_STAGES:
             self.percent, self.phase = 0, RESTORE_TEXT
         self._refine_pending = False
         if job.step == 1:
@@ -1746,8 +1754,9 @@ class Session:
                 self.cancelled[1] = None if self.metering is None else self.metering[:2]
             else:
                 self.cancelled[self.running] = self.percent
-                if self.running == 4 and self.phase is not None:
-                    self.stopped_phase[self.running] = self.phase
+                if self.running in PROGRESS_STAGES and self.phase is not None:
+                    # the phase name without its count: the display's chips need the room
+                    self.stopped_phase[self.running] = self.phase.split(" ")[0]
         step = self.running
         self._forget_counts()
         if step == 1:

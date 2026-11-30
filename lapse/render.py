@@ -325,8 +325,11 @@ def render_preview(
     *,
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
+    progress: Callable[[int, int], None] | None = None,
 ) -> None:
-    """Render every frame at long edge 960, quality 90, into `preview/` (VIS-R1)."""
+    """Render every frame at long edge 960, quality 90, into `preview/` (VIS-R1).
+
+    `progress(done, total)` is `render_frames`' (total = the frames not up to date)."""
     render_frames(
         project_dir,
         project,
@@ -336,6 +339,7 @@ def render_preview(
         folder="preview",
         cancelled=cancelled,
         runner=runner,
+        progress=progress,
     )
 
 
