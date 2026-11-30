@@ -1389,6 +1389,31 @@ img {
   z-index: 1;
 }
 
+.scope .frontline {
+  position: absolute;
+  top: 0;
+  bottom: -18px;
+  width: 1px;
+  background: rgba(125, 255, 176, 0.5);
+  pointer-events: none;
+}
+
+.scope .frontlbl {
+  position: absolute;
+  top: 2px;
+  transform: translateX(calc(-100% - 6px));
+  font-family: var(--mono);
+  font-size: 10px;
+  color: #8fb09b;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* the line is too near the start for the label on its left: it goes to the right */
+.scope .frontlbl.after {
+  transform: translateX(6px);
+}
+
 .scope .hoverline {
   position: absolute;
   top: 0;

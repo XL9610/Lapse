@@ -955,6 +955,7 @@ def _empty_scope() -> dict[str, Any]:
         "rendered_dashed": False,
         "over": [],
         "suspect": [],
+        "front": None,
     }
 
 
@@ -965,10 +966,11 @@ def build_scope(
     rendered: Mapping[int, float] | None = None,
     deflick: Mapping[int, float] | None = None,
     colors: Sequence[Sequence[int] | None] | None = None,
+    front: int | None = None,
 ) -> dict[str, Any]:
     """The `project.scope` value (UI-R4). `over` are the table's over-threshold rows, `rendered`
     and `deflick` the brightness by absolute frame number, `colors` one average colour (or None)
-    per row."""
+    per row, `front` the highest metered row while the import's metering runs (None otherwise)."""
     scope = _empty_scope()
     if project is None or base is None or not base.frames:
         return scope
@@ -990,6 +992,7 @@ def build_scope(
         scope["deflick"].append(_ev(shown.get(frame)))
         scope["color"].append(None if color is None else [int(c) for c in color])
         scope["time"].append(None if when is None else when.isoformat())
+    scope["front"] = front
     scope["target_dashed"] = not project.level.enabled
     scope["rendered_dashed"] = workflow.is_stale(5)
     if workflow.status(6) is not Status.DONE:
@@ -1763,6 +1766,11 @@ def build_state(
             "clip_range": None if project.clip_range is None else list(project.clip_range),
             "caption": _caption_now(frame_count, project.clip_range, 1 in running),
             "meter_label": "" if metering is None else f"已测光 {metering[0]} / {metering[1]}",
+            "log_note": (
+                f"正在读取 {frame_count} 张照片的拍摄信息…"
+                if 1 in running and frame_count and table["rows"] == 0
+                else ""
+            ),
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
             "browse_only": browse_only,
@@ -1979,23 +1987,33 @@ def state_json(state: dict[str, Any]) -> str:
     return json.dumps(state, sort_keys=True, ensure_ascii=False)
 
 
+PATCH_ITEMS = 32
+
+
+def _same(a: Any, b: Any) -> bool:
+    return a is b or (type(a) is type(b) and a == b)
+
+
 def _diff(old: Any, new: Any) -> dict[str, Any] | None:
     """The change from `old` to `new` as a node, None when equal: `{"s": value}` replaces,
-    `{"d": {key: node}}` changes the listed keys of a dict with the same keys and `{"l": {index:
-    node}}` the listed items of a list of dicts of the same length."""
-    if old is new or (type(old) is type(new) and old == new):
+    `{"d": {key: node}}` changes the listed keys of a dict with the same keys, `{"l": {index:
+    node}}` the listed items of a list of dicts of the same length and `{"i": {index: item}}`
+    sets the listed items (the new values themselves) of another list of the same length when at
+    most `PATCH_ITEMS` differ."""
+    if _same(old, new):
         return None
     if isinstance(old, dict) and isinstance(new, dict) and old.keys() == new.keys():
         changes = {key: _diff(old[key], new[key]) for key in new}
         return {"d": {key: node for key, node in changes.items() if node is not None}}
-    if (
-        isinstance(old, list)
-        and isinstance(new, list)
-        and len(old) == len(new)
-        and all(isinstance(item, dict) for item in new)
-    ):
-        changes = {str(i): _diff(a, b) for i, (a, b) in enumerate(zip(old, new, strict=True))}
-        return {"l": {key: node for key, node in changes.items() if node is not None}}
+    if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        if all(isinstance(item, dict) for item in new):
+            changes = {str(i): _diff(a, b) for i, (a, b) in enumerate(zip(old, new, strict=True))}
+            return {"l": {key: node for key, node in changes.items() if node is not None}}
+        items = {
+            str(i): b for i, (a, b) in enumerate(zip(old, new, strict=True)) if not _same(a, b)
+        }
+        if len(items) <= PATCH_ITEMS:
+            return {"i": items}
     return {"s": new}
 
 
@@ -2005,6 +2023,11 @@ def _apply(old: Any, node: Mapping[str, Any]) -> Any:
         return node["s"]
     if "d" in node:
         return {**old, **{key: _apply(old[key], change) for key, change in node["d"].items()}}
+    if "i" in node:
+        items = list(old)
+        for key, item in node["i"].items():
+            items[int(key)] = item
+        return items
     items = list(old)
     for key, change in node["l"].items():
         items[int(key)] = _apply(items[int(key)], change)
