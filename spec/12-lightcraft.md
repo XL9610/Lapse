@@ -31,6 +31,7 @@
   - 资料库有 `library.xmpPreferences {autoWrite}` 开关，新建资料库默认是 `false`；
   - `photo.saveMetadataToFile` 会在原片旁边写 XMP。
   - 2026-11-24 用拷到临时目录的 DSC00180 实测：`autoWrite` 为 `false` 时，导入后用 `develop.set` 改曝光，照片旁边不出现 XMP；为 `true` 时立刻多出一个 `.xmp`。开关存在资料库里，换一次运行重新打开同一个资料库仍然生效。只测了命令行，图形界面里调色是否同样遵守，由 LC-AC6 检查。
+  - 2026-11-30 实测星级（#168）：临时资料库，`autoWrite` 为 `false` 并读回确认，三张照片的拷贝（两张带 XMP，星级 4 和 0；一张没有 XMP）。`photo.rate {rating: 4, ids: [...]}` 成功，返回 `{"changed": 3}`，`catalog.query` 的 `rating` 三张都是 4；执行后照片文件夹的文件列表、大小、修改时间和 XMP 内容全部不变，没有新增 XMP。`photo.rate {rating: 0}` 可以清零，同样不动文件。之后执行 `develop.reset` 星级保留。导入时 XMP 里的星级会被带进资料库。
 - **相机默认和出厂默认不同。** 无 XMP 的 RAW 导入后（即相机默认），和演示资料库 reset 后的出厂默认比，有以下差别：锐化 40 对 0，彩色降噪 25 对 0，镜头校正开对关，`nr_outliers` 为 true。
 - **结构上的两处差别**（LC-R8 解析时要接受）：
   - 导入结果可能带 `warnings` 字段（`cameraProfile`、`unmappedXmp`）；
@@ -57,6 +58,7 @@
 - **LC-R10　不写素材文件夹。** 所有输出都写进项目目录，并经过 PRJ-R5 的写入检查。
 - **LC-R11　忽略已有的 XMP。** 每次 `library.import` 之后，立即对结果里 `imported` 列出的编号执行 `develop.reset`。`duplicates` 里的照片不 reset，因为它们带着用户已经调好的参数。如果导入结果里有 `unmappedXmp` 警告，或者素材文件夹里有 `.xmp` 文件，就在加载摘要里提示"素材文件夹里有 N 个 XMP，已忽略"。
 - **LC-R12　关闭 XMP 回写。** 新建项目资料库时，执行 `library.xmpPreferences {autoWrite: false}` 并读回确认。如果确认失败，就不使用这个资料库。Lapse 不调用 `photo.saveMetadataToFile`，也不调用其他会写 sidecar 的命令。
+- **LC-R13　关键帧打 4 星。** 步骤 3 把关键帧导入项目资料库之后，对当前剪辑范围内全部关键帧的编号执行一次 `photo.rate {rating: 4}`，`imported` 和 `duplicates` 里的都算（`duplicates` 只打星，不 reset，同 LC-R11）；所有者打开 LightCraft 时关键帧一眼可认。资料库里已有、但现在不再是关键帧的照片（在步骤 2 里被取消的），执行 `photo.rate {rating: 0}` 清零，使带 4 星的恰好是当前的关键帧。星级只存在项目资料库里，不写 XMP（LC-R12），照片文件夹不变。XMP 带进来的旧星级不专门处理：是关键帧的会被改成 4，不是关键帧的照片不会被导入。读回（LC-R5）不读星级。
 
 ## 3. 验收
 
@@ -65,7 +67,7 @@
 - **LC-AC3** [自动]　版本不是 0.21.1 时给出警告；未配置 LightCraft 时，与之相关的步骤显示"未配置"，不抛异常。
 - **LC-AC4** [lightcraft]　在临时资料库里导入一帧 ARW，调用 `develop.get`、渲染一张 512 像素的 JPEG。之后素材文件夹的文件列表和修改时间都没有变化。
 - **LC-AC5** [lightcraft]　原相机白平衡反推：对 DSC00180（富士山日落），求出的色温在 6533 K ± 100 K 以内。
-- **LC-AC6** [人工]　在富士山日落项目里点"LightCraft 编辑"，LightCraft 打开的是项目资料库，里面恰好是这几个关键帧。调色之后点"读回并过渡"，Lapse 显示读到的参数变化。在 LightCraft 界面里调完色之后，素材文件夹里没有新增 `.xmp`，已有的 XMP 没有被改动；`.lapse` 之外的文件列表和修改时间都没有变化。 2026-11-30 实测（主分支 f127b23，富士山日落）：前三项通过（资料库在 `.lapse\lightcraft-library`，里面恰好是三张关键帧；调色后照片文件夹没有新增或改动的 XMP；`.lapse` 之外的文件列表和修改时间不变）；“读回并过渡”不通过：界面里先做步骤 3 再做步骤 4，第一帧是关键帧时步骤 4 必然失败（#204），修好后重做。
+- **LC-AC6** [人工]　在富士山日落项目里点"LightCraft 编辑"，LightCraft 打开的是项目资料库，里面恰好是这几个关键帧。调色之后点"读回并过渡"，Lapse 显示读到的参数变化。在 LightCraft 界面里调完色之后，素材文件夹里没有新增 `.xmp`，已有的 XMP 没有被改动；`.lapse` 之外的文件列表和修改时间都没有变化。 2026-11-30 实测（主分支 f127b23，富士山日落）：前三项通过（资料库在 `.lapse\lightcraft-library`，里面恰好是三张关键帧；调色后照片文件夹没有新增或改动的 XMP；`.lapse` 之外的文件列表和修改时间不变）；“读回并过渡”不通过：界面里先做步骤 3 再做步骤 4，第一帧是关键帧时步骤 4 必然失败（#204），修好后重做。 同日在 PR #210（d860434）上用同一个已踩到缺陷的项目重做：所有者在真窗口里点步骤 4 成功，读回显示 `DSC00001.ARW` 有 10 项变化；`base.json` 建出，内容和夹具 `camera_defaults_fuji_sunset.json` 的 `result` 相同；三张关键帧的 `develop.get` 和 `catalog.query` 前后逐字节相同，调色还在；`lightcraft-base-tmp` 和它的 `.sqlite`、`-wal` 都没有留下；`.lapse` 之外没有变化，没有新增 XMP。LightCraft 开着项目资料库时点步骤 4：43 秒后提示“LightCraft 没有完成操作”，没有写 `base.json`，没有残留；关掉 LightCraft 再点一次成功。全新项目（晴空树日出，302 帧，界面里步骤 1 后手动加 3 个关键帧）：步骤 3 先建出 `base.json`，没有留下 `lightcraft-base-tmp`，资料库里恰好是这 3 张；调色后步骤 4 成功，没有“首帧已在图库中”，`frames.csv` 302 行，关键帧处等于调色值，302 个 XMP 没有被改。这一遍的步骤 2 是用命令行补的：只用界面时步骤 4 被“需要先执行步骤 2 关键帧”拦住，和 #204 无关，见 #218。
 - **LC-AC7** [自动]　用替身 CLI：导入后只对 `imported` 里的编号调用 `develop.reset`，`duplicates` 里的不调用；导入结果带 `warnings` 时能正常解析，并在摘要里给出提示。
 - **LC-AC8** [lightcraft]　晴空树日出 DSC02764：
   - 在临时资料库里按 LC-R11 导入后，`develop.get` 的曝光为 0、没有蒙版；
@@ -77,3 +79,5 @@
 - **LC-AC11** [自动]　用替身 CLI 检查 LC-R3 和 LC-R4：每一次 `run` 调用都带 `--library 项目资料库`，从不省略；`render` 调用不带 `--library`；只有剪辑范围内的关键帧被以 add 模式导入，然后用这些文件启动 `lightcraft.exe`；参数全部以列表传入，文件名里有空格、引号或非 ASCII 字符时命令不变形；未配置 LightCraft 时返回"未配置"，不调用任何程序。
 - **LC-AC12** [自动]　用替身渲染函数检查 LC-R6：替身的渲染结果是已知的（色温, 色调）的函数，求出的值与真实值的差在容许范围内；同一个文件第二次求值不再调用渲染；白平衡不是"原相机"的关键帧不做试渲染。
 - **LC-AC13** [自动]　用替身 CLI 检查步骤 3、4 的衔接：读回结果与上一次相比有变化时，步骤 4、5、6 变为过期，并列出哪些关键帧的哪些参数变了；没有变化时不变为过期。
+- **LC-AC14** [自动]　用替身 CLI 检查 LC-R13：步骤 3 之后，对 `imported` 和 `duplicates` 里的关键帧编号各有一次 `photo.rate`，星级 4，其中 `duplicates` 的编号没有被 `develop.reset`；把一个已导入的关键帧取消后再走步骤 3，它的编号收到 `rating: 0`，其余关键帧仍是 4；`photo.rate` 的调用带 `--library 项目资料库`，没有任何调用会写 XMP；`photo.rate` 失败时步骤 3 照常打开 LightCraft，并提示星级没有标上（打星不是调色的前提）。
+- **LC-AC15** [lightcraft]　在临时资料库里导入两张 ARW 的拷贝，按 LC-R13 打星：`catalog.query` 的 `rating` 是 4；清零后是 0；照片旁边没有新增或改动的 XMP。
