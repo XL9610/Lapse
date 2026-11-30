@@ -3187,3 +3187,65 @@ def test_noselect_scope_drag_and_slider_still_work_with_the_real_mouse(tmp_path,
     assert window.session.project.export.crf != before
     assert_no_selection(app, window, "slider drag")
     window.close()
+
+
+def test_damaged_notice_shows_an_orange_repair_key_that_repairs_and_goes(tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from tests.test_load_folder import Rig, done_folder
+
+    rig = Rig(tmp_path)
+    try:
+        folder = done_folder(rig, tmp_path, range(4))
+    finally:
+        rig.session.close()
+        rig.scheduler.shutdown()
+    path = folder / ".lapse" / "project.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["export"]["fps"] = 0
+    path.write_text(json.dumps(data), encoding="utf-8")
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    OPENED.append(window)
+    window.setMinimumSize(0, 0)
+    window.resize(1600, 1000)
+    assert window.session.load_folder(folder)
+    window.refresh()
+    window.show()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if evaluate(app, window, "document.querySelectorAll('[data-step]').length") == 7:
+            break
+        wait(app, 0.2)
+    wait(app, 0.5)
+    info = js_json(
+        app,
+        window,
+        "(() => { const n = document.querySelector('.notice');"
+        " const k = n.querySelector('.repair');"
+        " return { title: n.querySelector('.title').textContent, key: k.textContent,"
+        " background: getComputedStyle(k).backgroundImage,"
+        " close: n.querySelector('.close').textContent,"
+        " dead: [...document.querySelectorAll('[data-step]')]"
+        ".map((e) => e.dataset.state) }; })()",
+    )
+    assert info["title"] == "项目文件损坏" and info["key"] == "一键修复" and info["close"] == "关闭"
+    assert "rgb(255, 143, 69)" in info["background"] and "rgb(240, 106, 26)" in info["background"]
+    assert set(info["dead"]) == {"还不能做"}
+    click_on(app, window, ".notice .repair")
+    wait(app, 0.5)
+    after = js_json(
+        app,
+        window,
+        "(() => { const n = document.querySelector('.notice');"
+        " return { title: n.querySelector('.title').textContent,"
+        " text: n.querySelector('.text').textContent,"
+        " repair: n.querySelector('.repair') !== null,"
+        " states: [...document.querySelectorAll('[data-step]')]"
+        ".map((e) => e.dataset.state) }; })()",
+    )
+    assert after["title"] == "已修复" and "project.damaged.json" in after["text"]
+    assert after["repair"] is False and after["states"][0] == "已完成"
+    assert (folder / ".lapse" / "project.damaged.json").is_file()
+    window.close()

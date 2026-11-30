@@ -78,6 +78,7 @@ def test_complete_state_for_several_situations():
         "keyframe_frames": [],
         "browse_only": False,
         "held": None,
+        "damaged": None,
     }
 
 
@@ -1559,3 +1560,65 @@ def test_browse_only_state_of_the_steps_keys_and_sources():
     plain = build_state(done, CONFIGURED, name="p", frame_count=3)
     assert plain["project"]["browse_only"] is False
     assert states(plain)[0] == "已完成" and "还不能做" not in states(plain)
+
+
+# --- a damaged project.json (PRJ-R11, #238) ---
+
+DAMAGED = ["项目文件损坏：导出帧率是 0", "项目文件损坏：导出 CRF是 99"]
+REPAIR = {"label": "一键修复", "key": "repair"}
+
+
+def test_damaged_state_shows_no_checked_value_and_kills_every_key():
+    stand_in = project(clip_range=(3, 90))
+    stand_in.workflow.complete(1)
+    notice = {"title": "项目文件损坏", "text": "\n".join(DAMAGED), "action": REPAIR}
+    state = build_state(
+        stand_in,
+        CONFIGURED,
+        name="p",
+        frame_count=100,
+        notice=notice,
+        damaged=DAMAGED,
+        suggested=(5, 50),
+        suggested_keys=3,
+        keys={"add": True, "remove": True, "reason": "x"},
+    )
+    state_json(state)
+    info = state["project"]
+    assert info["damaged"] == {"items": DAMAGED}
+    assert state["notice"] == notice
+    assert state["status_line"] == "项目文件损坏 · 先修复"
+    for step in state["steps"]:
+        assert step["state"] == "还不能做" and step["detail"] == "项目文件损坏，先修复"
+        assert step["display"]["text"] == "项目文件损坏，先修复"
+        assert step["tip"].endswith("项目文件损坏，先修复") and step["tip_alert"]
+        assert step["execute"]["enabled"] is False
+        assert step["execute"]["tip"].endswith("项目文件损坏，先修复")
+        assert step["execute"]["style"] != "orange" and step["display"].get("choice") is None
+    assert "0004" not in info["caption"] and "0090" not in info["caption"]
+    assert info["export"] == {"open": False, "locked": False}
+    assert info["export_output"]["allowed"] is False
+    assert info["readout"]["clock_dim"] is True
+    clean = build_state(stand_in, CONFIGURED, name="p", frame_count=100)["project"]
+    assert clean["damaged"] is None and clean["export"]["open"] is False
+
+
+def test_only_a_notice_with_an_action_has_one_and_a_patch_carries_it():
+    from lapse.ui_state import apply_patch, state_payload
+
+    plain = build_state(project(), CONFIGURED, name="p", frame_count=3, notice=NOTICE)
+    assert "action" not in plain["notice"]
+    with_action = build_state(
+        project(), CONFIGURED, name="p", frame_count=3, notice=NOTICE | {"action": REPAIR}
+    )
+    assert with_action["notice"]["action"] == REPAIR
+    none = build_state(project(), CONFIGURED, name="p", frame_count=3)
+    assert none["notice"] is None
+    for old, new in (
+        (plain, with_action),
+        (with_action, plain),
+        (with_action, none),
+        (none, with_action),
+    ):
+        payload = json.loads(state_payload(old, new))
+        assert apply_patch(old, payload["patch"]) == new

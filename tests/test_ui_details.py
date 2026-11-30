@@ -86,7 +86,7 @@ def test_every_tip_has_what_it_is_and_a_state_line_without_banned_words():
         "legend": 7,
         "transport": 6,
         "sources": 3,
-        "controls": 4,
+        "controls": 5,
     }
     transport = groups["transport"]
     for key, shortcut in (("previous", "←"), ("play", "空格"), ("next", "→")):
