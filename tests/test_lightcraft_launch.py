@@ -79,6 +79,8 @@ def test_order_autowrite_import_reset_launch(cli, tmp_path):
         "library.xmpPreferences",
         "library.import",
         "develop.reset",
+        "photo.rate",
+        "catalog.query",
         "app",
     ]
     assert json.loads(runner.calls[2][0][5]) == {"paths": [str(tmp_path / "a.ARW")], "mode": "add"}

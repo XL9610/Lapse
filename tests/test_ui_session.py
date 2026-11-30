@@ -680,6 +680,47 @@ def test_step_three_opens_the_same_project_twice(made, tmp_path, monkeypatch):
     assert calls[-1] == app
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_step_three_notice_when_rating_fails(made, tmp_path, monkeypatch, fail):
+    from lapse import ui_session
+
+    footage, _ = made
+    cli, app = Path("/opt/lc/cli"), Path("/opt/lc/app")
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(cli))
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(app))
+    frames = [type("M", (), {"path": footage / n}) for n in ("a.ARW", "b.ARW")]
+    monkeypatch.setattr(ui_session, "load_folder", lambda *a: type("F", (), {"frames": frames})())
+
+    def fake_run(args, **kwargs):
+        if args[0] == app:
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        result = {"autoWrite": False} if args[4] == "library.xmpPreferences" else {}
+        if args[4] == "library.import":
+            result = {"imported": [1], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
+        if args[4] == "catalog.query":
+            result = {"photos": [{"id": 1, "fileName": "a.ARW"}]}
+        code = 1 if fail and args[4] == "photo.rate" else 0
+        out = json.dumps({"ok": True, "result": result}) + "\n"
+        return subprocess.CompletedProcess(args, code, out.encode(), b"")
+
+    monkeypatch.setattr(ui_session.guard, "run", fake_run)
+    published = []
+    context = type(
+        "Context",
+        (),
+        {"cancelled": lambda self: False, "publish": lambda self, p: published.append(p)},
+    )()
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "base.json").write_text("{}", encoding="utf-8")
+    job = ui_session.StepJob(3, footage, tmp_path / "proj", None, ("a.ARW", "b.ARW"))
+    ui_session.run_job(job, context)
+    notices = [p[1] for p in published if p[0] == "notice"]
+    if fail:
+        assert len(notices) == 1 and "星" in notices[0]["title"] and "4 星" in notices[0]["text"]
+    else:
+        assert notices == []
+
+
 def test_cancelled_or_closed_step_three_stays_completed(rig):
     session = rig.session
     project_dir = session.project_dir

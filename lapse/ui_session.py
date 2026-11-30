@@ -575,6 +575,15 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         result = edit_in_lightcraft(library, files, job.project_dir, runner=runner)
         if result.state != "ok":
             raise RuntimeError(result.message)
+        if result.rating_error:
+            context.publish(
+                (
+                    "notice",
+                    _notice(
+                        "星级没有标上", "关键帧已在 LightCraft 打开但没有标 4 星，不影响调色。"
+                    ),
+                )
+            )
         return
     first, last = HEADLESS_STEPS[job.step]
     options = RunOptions(
