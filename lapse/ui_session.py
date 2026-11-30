@@ -1478,6 +1478,10 @@ class Session:
             if holders is not None:
                 holders.append(error)
             opener = OPENER_NAMES.get(error.opener, error.opener)
+            if error.pid == lock.UNKNOWN_PID:
+                return _notice(
+                    "没有写入", "这个文件夹的锁文件读不出来，可能正被另一个程序使用，请稍后再改"
+                )
             return _notice(
                 "没有写入", f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再改"
             )

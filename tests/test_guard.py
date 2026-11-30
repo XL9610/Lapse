@@ -85,6 +85,25 @@ def _assert_refused(target, footage):
     assert _snapshot(footage) == before
 
 
+# PRJ-AC14
+
+
+def test_create_text_refuses_footage_and_never_overwrites(ready):
+    footage, project = ready
+    target = footage / "a.lock"
+    with pytest.raises(FootageWriteError):
+        guard.create_text(target, "x")
+    assert not target.exists()
+    existing = project / "lapse.lock"
+    existing.write_text("first", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        guard.create_text(existing, "second")
+    assert existing.read_text(encoding="utf-8") == "first"
+    fresh = project / "new.lock"
+    assert guard.create_text(fresh, "ok") == fresh.resolve()
+    assert fresh.read_text(encoding="utf-8") == "ok"
+
+
 # PRJ-AC1
 
 

@@ -151,6 +151,15 @@ def write_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
     return resolved
 
 
+def create_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
+    """Create the new file `target` with `text` after `check_write` approves it; raises
+    `FileExistsError` and changes nothing when it exists. Parents must exist."""
+    resolved = check_write(target)
+    with open(resolved, "x", encoding=encoding) as file:
+        file.write(text)
+    return resolved
+
+
 def delete(target: PathArg) -> None:
     """Remove the file `target` after `check_write` approves it."""
     check_write(target).unlink()
