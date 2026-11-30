@@ -553,6 +553,59 @@ def export_job(job: StepJob, context: TaskContext) -> None:
         raise RuntimeError(f"{what}失败，没有生成视频") from error
 
 
+STEP4_STAGES = (("restore", 35), ("readback", 5), ("whitebalance", 55), ("transition", 5))
+STEP4_TEXTS = {"readback": "读回关键帧", "whitebalance": "求白平衡", "transition": "计算过渡"}
+RESTORE_TEXT = "读取项目"
+
+
+class StepProgress:
+    """The one forward-only percent and the phase text of UI step 4 from `run_headless`'s `phase`
+    events: `restore` 35, `readback` 5, `whitebalance` 55, `transition` 5 (weights by the issue's
+    timings). A stage that reported total 0 leaves the sum; the percent is capped at 99 (100 is
+    published by `run_job` when the step has ended). No Qt, no I/O."""
+
+    def __init__(self) -> None:
+        self.percent = 0
+        self.text = RESTORE_TEXT
+        self._latest = -1
+        self._fractions = [0.0] * len(STEP4_STAGES)
+        self._empty: set[int] = set()
+
+    def feed(self, name: str, done: int, total: int | None) -> tuple[int, str]:
+        """Take one event; the percent and the text now."""
+        order = [stage for stage, _ in STEP4_STAGES]
+        index = order.index(name)
+        if index < self._latest or (name == "restore" and total is not None and done > total):
+            return self.percent, self.text
+        self._latest = index
+        if total == 0:
+            self._empty.add(index)
+        positive = isinstance(total, int) and total > 0
+        self._fractions[index] = min(1.0, done / total) if positive else 0.0
+        for earlier in range(index):
+            self._fractions[earlier] = 1.0
+        weights = [w for i, (_, w) in enumerate(STEP4_STAGES) if i not in self._empty]
+        got = sum(
+            w * self._fractions[i] for i, (_, w) in enumerate(STEP4_STAGES) if i not in self._empty
+        )
+        self.percent = max(self.percent, min(99, math.floor(100 * got / sum(weights))))
+        text = self._text(name, done, total)
+        if text:
+            self.text = text
+        return self.percent, self.text
+
+    @staticmethod
+    def _text(name: str, done: int, total: int | None) -> str:
+        if name == "restore":
+            return RESTORE_TEXT if total is None else f"{RESTORE_TEXT} {done} / {total}"
+        label = STEP4_TEXTS[name]
+        if total == 0:
+            return ""
+        if name == "transition" or total is None:
+            return label
+        return f"{label} {min(done + 1, total)} / {total}"
+
+
 def run_job(job: StepJob, context: TaskContext) -> None:
     """The task body: raises `RunCancelledError` or the step's own error."""
     if job.step == 7:
@@ -602,16 +655,35 @@ def run_job(job: StepJob, context: TaskContext) -> None:
     ) -> None:
         if headless_step == 1 and total:
             context.publish(("metering", done, total, remaining))
-        elif total:
+        elif total and job.step != 4:
             context.publish(min(100, done * 100 // total))
+
+    phase = None
+    if job.step == 4:
+        steps, shown = StepProgress(), (0, RESTORE_TEXT)
+
+        def phase(name: str, done: int, total: int | None) -> None:
+            nonlocal shown
+            now = steps.feed(name, done, total)
+            if now != shown:
+                shown = now
+                context.publish(("phase", now[1], now[0]))
+
+    elif job.step in (5, 6):  # only the restore pass has a phase: reading the project
+
+        def phase(name: str, done: int, total: int | None) -> None:
+            finished = total is not None and done >= total
+            context.publish(("phase", None if finished else RESTORE_TEXT, None))
 
     result = run_headless(
         options,
         out=lambda line: None,
         cancelled=context.cancelled,
         progress=progress,
+        phase=phase,
     )
     if job.step == 4:
+        context.publish(100)
         context.publish(("grades", result.grade_changes))
 
 
@@ -939,6 +1011,10 @@ class Session:
         self.on_change: Callable[[], None] | None = None
         self.running: int | None = None
         self.percent: int | None = None
+        # step 4: what it is doing (`StepProgress`), steps 5 and 6: 读取项目 while the project is
+        # read again; memory only. `stopped_phase` is the phase of a cancelled step 4
+        self.phase: str | None = None
+        self.stopped_phase: dict[int, str] = {}
         self.metering: tuple[int, int, float | None] | None = None  # step 1: done, total, seconds
         # a load's metered frames by index (whole-frame brightness), memory only; None otherwise
         self.fill: dict[int, float] | None = None
@@ -1519,7 +1595,9 @@ class Session:
         """Submit ``job`` as the one heavy task; its step is `running` from here on."""
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
-        self.metering = self.fill = None
+        self.metering = self.fill = self.phase = None
+        if job.step == 4:
+            self.percent, self.phase = 0, RESTORE_TEXT
         self._refine_pending = False
         if job.step == 1:
             self.imported, self._cursor_moved = True, False
@@ -1528,6 +1606,7 @@ class Session:
         if job.step == 4:
             self.grade_changes = None
         self.cancelled.pop(job.step, None)
+        self.stopped_phase.pop(job.step, None)
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
@@ -1605,6 +1684,10 @@ class Session:
             if self.running == 1 and self._progress_seen != run_id:  # `.lapse` exists by now
                 self._progress_seen = run_id
                 self.refresh_folders()
+        elif partial[0] == "phase":
+            _, self.phase, percent = partial
+            if percent is not None:
+                self.percent = percent
         elif partial[0] == "grades":
             self.grade_changes = partial[1]
         elif partial[0] == "info":
@@ -1659,6 +1742,8 @@ class Session:
                 self.cancelled[1] = None if self.metering is None else self.metering[:2]
             else:
                 self.cancelled[self.running] = self.percent
+                if self.running == 4 and self.phase is not None:
+                    self.stopped_phase[self.running] = self.phase
         step = self.running
         self._forget_counts()
         if step == 1:
@@ -1681,7 +1766,7 @@ class Session:
                 self.on_change()
             return
         self._chain = None
-        self.running = self._task = self.percent = self.metering = self.fill = None
+        self.running = self._task = self.percent = self.metering = self.fill = self.phase = None
         self._reload_table()
         self._refresh_scores()
         if self.on_change is not None:
@@ -1740,8 +1825,8 @@ class Session:
         if self._score_task is not None:
             self._score_task.cancel()
             self._score_task = None
-        self.running = self._task = self.percent = self.metering = self.fill = None
-        self.cancelled = {}
+        self.running = self._task = self.percent = self.metering = self.fill = self.phase = None
+        self.cancelled, self.stopped_phase = {}, {}
         self._run_id += 1
         self._score_id += 1
         self.scores = self.frame_numbers = self.rendered = None
@@ -2549,6 +2634,8 @@ class Session:
             progress=progress,
             cancelled=self.cancelled,
             metering=self.metering,
+            phase=self.phase,
+            stopped_phase=self.stopped_phase,
             previews=previews,
             scores=self.scores,
             frame_numbers=self.frame_numbers,

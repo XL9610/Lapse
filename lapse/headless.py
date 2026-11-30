@@ -535,6 +535,7 @@ class _Run:
     deflicker_ran: bool = False
     export_progress: Callable[[str, int, int | None], None] | None = None
     meter_progress: Callable[[Any], None] | None = None
+    phase: Callable[[str, int, int | None], None] | None = None
     fallback_decoder: FallbackDecoder = RAW_DECODER
     grade_changes: list[GradeChange] = field(default_factory=list)
 
@@ -558,7 +559,9 @@ class _Run:
                 f"项目的素材文件夹是 {self.project.footage},不是 {self.options.footage}"
             )
 
-    def load_sequence(self) -> tuple[list, list, str]:
+    def load_sequence(
+        self, on_progress: Callable[[Any], None] | None = None
+    ) -> tuple[list, list, str]:
         """Read and meter the footage; the gaps, the stray frames and a note for the step line."""
         o = self.options
 
@@ -573,7 +576,7 @@ class _Run:
             decoder=self.decoder,
             cancelled=self.cancelled,
             on_info=check_found,
-            on_progress=self.meter_progress,
+            on_progress=on_progress,
             remeter=o.remeter,
         )
         if result.cancelled:
@@ -611,7 +614,7 @@ class _Run:
             self.open_existing()
         else:
             self.project = create(self.folder, o.footage)
-        gaps, stray, note = self.load_sequence()
+        gaps, stray, note = self.load_sequence(self.meter_progress)
         count = len(self.metas)
         if o.clip_range or self.project.clip_range is None:  # it sets the range itself: chosen
             self.project.range_chosen = True
@@ -633,7 +636,10 @@ class _Run:
         """
         first = self.options.from_step
         self.open_existing()
-        self.load_sequence()
+        phase = self.phase
+        if phase:
+            phase("restore", 0, None)
+        self.load_sequence(phase and (lambda meter: phase("restore", meter.done, meter.total)))
         if _fallback_run(self.options):
             return
         if first >= 5:
@@ -679,6 +685,9 @@ class _Run:
 
     def read_grading(self) -> str:
         project = self.project
+        phase = self.phase
+        if phase:
+            phase("readback", 0, None)
         self.base = ensure_base(self.folder, self.metas[0].path, runner=self.runner)
         filled = [name for name, params in project.keyframes.items() if not params]
         for name in filled:
@@ -695,8 +704,20 @@ class _Run:
         catalog = catalog_names(library, self.folder, runner=self.runner)
         graded = [name for name in in_range if name in catalog]
         changed: list[GradeChange] = []
+        read = 0
+
+        def counting_runner(args, **kwargs):
+            nonlocal read
+            result = self.runner(args, **kwargs)
+            if phase and "develop.get" in args:
+                read += 1
+                phase("readback", read, len(graded))
+            return result
+
+        if phase:
+            phase("readback", 0, len(graded))
         if graded:
-            gradings = read_back(library, graded, self.folder, runner=self.runner).gradings
+            gradings = read_back(library, graded, self.folder, runner=counting_runner).gradings
             for name in graded:
                 if gradings[name].result != project.keyframes[name]:
                     params = diff_params(project.keyframes[name], gradings[name].result)
@@ -721,7 +742,13 @@ class _Run:
         project.workflow.set_input(Change.CURVE, project.curve)
         project.workflow.set_input(Change.REGION, project.region)
         self.frames = build_frames(
-            self.folder, project, self.names, self.lum, self.exposure, runner=self.runner
+            self.folder,
+            project,
+            self.names,
+            self.lum,
+            self.exposure,
+            runner=self.runner,
+            on_phase=self.phase,
         )
         write_frames_csv(self.folder, self.frames)
         project.workflow.complete(4)
@@ -876,6 +903,7 @@ def run_headless(
     progress: Callable[..., None] | None = None,
     export_progress: Callable[[str, int, int | None], None] | None = None,
     fallback_decoder: FallbackDecoder = RAW_DECODER,
+    phase: Callable[[str, int, int | None], None] | None = None,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -885,6 +913,11 @@ def run_headless(
     frames already up to date are not counted); `total` is the clip-range frame count once known.
     A `progress` that takes a fourth argument also gets `(1, done, total, remaining_s)` for every
     metered frame of step 1 (`remaining_s` None until known).
+    `phase(name, done, total)` (only the UI passes it, never `progress`) reports where steps 3 and
+    4 are: `restore` (the metering that re-reads the project before steps 3 to 6), `readback` (key
+    frames read back), `whitebalance` (the trial renders of "asShot" key frames, a cached one
+    counted) and `transition`; `total` is None while unknown. The restore pass never calls a
+    four-argument `progress`.
     `export_progress(phase, done, total)` is the progress of step 7 (`export_sequence`).
     """
     started = time.monotonic()
@@ -912,6 +945,7 @@ def run_headless(
         export_progress=export_progress,
         meter_progress=_meter_report(progress),
         fallback_decoder=fallback_decoder,
+        phase=phase,
     )
     steps = (
         state.open_folder,

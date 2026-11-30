@@ -691,6 +691,8 @@ def _display(
     parameters: list[dict[str, Any]],
     readback: str = "",
     metering: tuple[int, int, float | None] | None = None,
+    phase: str | None = None,
+    stopped_phase: str | None = None,
     *,
     no_project: bool,
 ) -> dict[str, Any]:
@@ -707,7 +709,7 @@ def _display(
             "text": f"{done} / {total} · {time_text(remaining)}",
         }
     elif state == "运行中":
-        text = "运行中"
+        text = phase or "运行中"
         bar = {"percent": percent, "text": "" if percent is None else f"{percent}%"}
     elif blocker is not None:
         text, tone = f"需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}", "muted"
@@ -716,7 +718,8 @@ def _display(
     elif state == "未完成" and step == 1 and isinstance(cancelled, tuple):
         text, tone = f"已完成 {cancelled[0]} / {cancelled[1]} 帧，再次运行会从这里继续", "amber"
     elif state == "未完成":
-        text = ("未完成 " + _percent_text(cancelled)).strip() + " · " + detail
+        where = detail if stopped_phase is None else f"停在{stopped_phase}"
+        text = ("未完成 " + _percent_text(cancelled)).strip() + " · " + where
         tone = "amber"
     elif state == "过期":
         text, tone = f"过期 · {detail}", "amber"
@@ -1666,6 +1669,8 @@ def build_state(
     progress: Mapping[int, int] | None = None,
     cancelled: Mapping[int, int | tuple[int, int] | None] | None = None,
     metering: tuple[int, int, float | None] | None = None,
+    phase: str | None = None,
+    stopped_phase: Mapping[int, str] | None = None,
     previews: int | None = None,
     scores: Sequence[float] | None = None,
     frame_numbers: Sequence[int] | None = None,
@@ -1708,6 +1713,9 @@ def build_state(
     first report: `0 / frame_count`, or no numbers when the photo count is unknown). It builds the
     small line, the step display, the status line, the caption and `project.meter_label`;
     a step that a finished later step records as its cancelled upstream counts as cancelled too.
+    `phase` is the phase text of the running step 4 (and 读取项目 of steps 5 and 6), shown as the
+    step display's text with the bar; `stopped_phase` maps a stopped step to the phase it stopped
+    in (the display reads `未完成 N% · 停在<phase>`). Both None: the display is as before.
     `previews` is the number of preview files on disk.
     `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
     `frame` is the timeline cursor (UI-R18, memory only) and `keyframe_frames` the frame indices
@@ -1817,6 +1825,8 @@ def build_state(
                     _parameters(step, level, deflicker),
                     _readback(step, state, grade_changes, short=True),
                     metering,
+                    phase if state == "运行中" and step in running else None,
+                    None if stopped_phase is None or state != "未完成" else stopped_phase.get(step),
                     no_project=no_project,
                 ),
                 "execute": _execute(
