@@ -590,7 +590,11 @@ class _Run:
                 diff = compare_cache(self.folder, [f.path for f in loaded.frames])
                 if diff.baseline and diff.changed:
                     if not reconcile:  # a later step cannot carry on with other photos
-                        raise ValueError("文件夹里的照片和上次不一样了,请从步骤 1 重新运行")
+                        raise BadArgs(
+                            1,
+                            "文件夹里的照片和上次不一样了，请从步骤 1 重新运行",
+                            code="stale_step",
+                        )
                     from lapse.ui_session import reconcile_project  # the one copy of the rule
 
                     reconcile_project(self.project, loaded.frames, diff)

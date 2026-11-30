@@ -83,17 +83,23 @@ def test_a_top_level_that_is_not_an_object_is_unreadable_everywhere(bench, capsy
         read_project(project)
 
 
+def snapshot(folder):
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
 def test_a_later_step_refuses_changed_photos_and_leaves_the_cache(bench, capsys):  # noqa: F811
     footage, tmp = bench
     project = tmp / "proj"
     assert run(bench) == 0
     edit(bench, lambda data: data.update(keyframes={"DSC0003.ARW": {"p": [1]}}))
-    before = (project / "cache" / "frames.csv").read_bytes()
     (footage / "DSC0003.ARW").unlink()
+    before = snapshot(project)
+    capsys.readouterr()
     code = entry.main(
         ["run", str(footage), "--project", str(project), "-o", str(tmp / "o.mp4")]
         + ["--from", "7", "--engine", "fallback", "--resolution", "1080p"]
     )
-    assert code != 0
-    assert (project / "cache" / "frames.csv").read_bytes() == before
+    assert code == 2
+    assert "文件夹里的照片和上次不一样了，请从步骤 1 重新运行" in capsys.readouterr().err
+    assert snapshot(project) == before
     assert check_project(project) == []
