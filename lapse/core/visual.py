@@ -18,6 +18,9 @@ BANDS = 8
 MIN_SHARE = 0.02
 DEFAULT_THRESHOLD = 0.04
 DEFAULT_STRENGTH = 100.0
+STRENGTH_MIN = 0
+STRENGTH_MAX = 100
+RADIUS_MIN = 0
 MIN_PIXELS = 20
 FULL_PIXELS = 200
 SMOOTH_WIDTH = 9
@@ -198,9 +201,9 @@ def fit_luts(
     """
     if not len(frames):
         raise ValueError("frames must not be empty")
-    if radius < 0:
+    if radius < RADIUS_MIN:
         raise ValueError("radius must not be negative")
-    if not 0 <= strength <= 100:
+    if not STRENGTH_MIN <= strength <= STRENGTH_MAX:
         raise ValueError("strength must be within 0-100")
     n = len(frames)
     luts = np.empty((n, 3, 256))

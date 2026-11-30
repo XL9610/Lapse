@@ -93,6 +93,7 @@ from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import (
     PROJECT_FILE,
+    check_project,
     create,
     default_dir,
     ensure_base,
@@ -188,10 +189,10 @@ class RunCancelledError(Exception):
 class BadArgs(Exception):
     """The options contradict each other; ``step`` is the step they belong to, or `None`."""
 
-    def __init__(self, step: int | None, message: str):
+    def __init__(self, step: int | None, message: str, code: str = "bad_args"):
         super().__init__(message)
         self.step = step
-        self.code = "bad_args"
+        self.code = code
 
 
 class NotReady(Exception):
@@ -282,6 +283,18 @@ def _fallback_run(options: RunOptions) -> bool:
     """A run that reaches step 7 with the fallback engine (EXP-R8). A run that stops before step 7
     never skips a step, whatever engine the project stores."""
     return options.to_step == 7 and _engine(options) == "fallback"
+
+
+def check_project_file(options: RunOptions) -> None:
+    """Refuse a project.json with invalid values (PRJ-R11) as `BadArgs` with code
+    `project_damaged`, the messages one per line. First check of a run: nothing is written, not
+    even the lock. A missing or unreadable file is left to the later checks."""
+    try:
+        items = check_project(options.project)
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if items:
+        raise BadArgs(None, "\n".join(item.message for item in items), "project_damaged")
 
 
 def check_options(options: RunOptions) -> None:
