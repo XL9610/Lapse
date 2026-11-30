@@ -367,6 +367,8 @@ def test_the_page_reads_monitor_note_and_project_focus_only_under_a_guard():
         assert "typeof monitor.note === 'string'" in line, line
     for line in focuses:
         assert "project !== null" in line and "typeof current.project.focus" in line, line
+    assert "focus.token > 0" in source  # token 0 (no folder load) never moves the selection
+    assert "appliedFocus.current === focusToken - 1" in source  # a refine continues its load
     token = [line for line in source.splitlines() if "focus.token" in line]
     assert token and all("focus !== null" in line for line in token)
 
@@ -428,6 +430,10 @@ def test_focus_picks_the_first_step_that_needs_work():
     assert focus_of(with_steps(), running={1}) == 1
     assert focus_of(stale, running={1}) == 1  # a running step wins
     assert focus_of(with_steps(1), running={4}) == 4
+    # a blocked or unconfigured step is never chosen: steps 3 to 5 need LightCraft, 6 needs 5
+    unconfigured = build_state(with_steps(1, 2), UNCONFIGURED, frame_count=10)
+    assert unconfigured["project"]["focus"]["step"] == 7
+    assert unconfigured["steps"][5]["blocked"] == 4  # step 6 is 可用 yet blocked
 
 
 def test_focus_carries_the_token_and_refine_flag_through():

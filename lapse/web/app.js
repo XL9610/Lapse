@@ -1278,19 +1278,20 @@
       wasOpen.current = dialogOpen;
     }, [dialogOpen]);
     const focus = current !== null && current.project !== null && typeof current.project.focus === 'object' && current.project.focus !== null ? current.project.focus : null;
-    const focusToken = focus !== null && typeof focus.token === 'number' ? focus.token : null;
+    // token 0 is a state that did not come from a folder load: it never moves the selection
+    const focusToken = focus !== null && typeof focus.token === 'number' && focus.token > 0 ? focus.token : null;
     React.useEffect(() => {
       if (focusToken === null || focusToken === appliedFocus.current) {
         return;
       }
+      // a refine token continues the load whose token the page applied just before; a key pressed
+      // since then is kept. The first token seen of a new load starts afresh.
+      const continues = focus.refine === true && appliedFocus.current === focusToken - 1;
       appliedFocus.current = focusToken;
-      const refine = focus.refine === true;
-      if (refine && touched.current) {
+      if (continues && touched.current) {
         return;
       }
-      if (!refine) {
-        touched.current = false;
-      }
+      touched.current = false;
       if (typeof focus.step === 'number') {
         setSelected(focus.step);
         setParam(0);

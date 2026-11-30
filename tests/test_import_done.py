@@ -263,6 +263,33 @@ def test_the_scores_landing_makes_one_refine_token_for_a_restored_folder_only(ri
     session.close()
 
 
+def test_a_dropped_score_result_never_makes_a_late_refine_token(rig, tmp_path):
+    folder, session = done_session(rig, tmp_path)
+    session.close()
+    assert session.load_folder(folder)
+    token = focus(session)["token"]
+    session._refresh_scores()  # an edit measures again before the load's own result lands
+    rig.drain_until(
+        lambda: session._score_task is None or session._score_task.state.name != "RUNNING"
+    )
+    rig.dispatcher.drain()
+    assert focus(session)["token"] == token and focus(session)["refine"] is False
+    session.close()
+
+
+def test_a_task_started_before_the_scores_land_drops_the_refine_token(rig, tmp_path):
+    folder, session = done_session(rig, tmp_path)
+    session.close()
+    assert session.load_folder(folder)
+    token = focus(session)["token"]
+    assert session.run_step(6)
+    rig.release.set()
+    rig.settle()
+    rig.dispatcher.drain()
+    assert focus(session)["token"] == token
+    session.close()
+
+
 def test_a_load_that_meters_never_gets_a_refine_token(held, tmp_path):
     _, session = start_held(held, tmp_path)
     first = focus(session)

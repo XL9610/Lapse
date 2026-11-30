@@ -1907,15 +1907,16 @@ def build_state(
 def _focus_step(steps: Sequence[Mapping[str, Any]]) -> int:
     """UI-R20 item 8: the step the page selects after a folder loads. A running step; else the
     first that is stale, unfinished or advised (step 1 with its range choice pending too); else the
-    first that can be run; else step 1."""
+    first that can be run; else step 1. A step that is blocked or not configured is never chosen."""
     for entry in steps:
         if entry["state"] == "运行中":
             return entry["step"]
-    for entry in steps:
+    open_steps = [e for e in steps if e["blocked"] is None and e["state"] != "未配置"]
+    for entry in open_steps:
         pending = entry["step"] == 1 and entry["execute"]["style"] == "orange"
         if entry["state"] in ("过期", "未完成") or entry["suggested"] or pending:
             return entry["step"]
-    for entry in steps:
+    for entry in open_steps:
         if entry["state"] == "可用":
             return entry["step"]
     return 1

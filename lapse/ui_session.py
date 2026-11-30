@@ -1715,6 +1715,10 @@ class Session:
         dropped. With ``keep`` (the visual de-flicker radius changed, which none of the colours or
         the rendered brightness depend on) those two are kept and not measured again."""
         kept_colors, kept_rendered = (self.colors, self.rendered) if keep else (None, None)
+        # the refine token belongs to the load's own refresh: a later one (an edit), a task or a
+        # folder change drops it
+        refine = (self._focus_token, self._run_id) if self._refine_pending else None
+        self._refine_pending = False
         self._score_id += 1
         self.scores = self.frame_numbers = self.deflick = None
         self.colors, self.rendered = kept_colors, kept_rendered
@@ -1767,8 +1771,7 @@ class Session:
             if score_id == self._score_id:
                 self.scores, self.rendered, self.colors, self.deflick = result
                 self._table = None
-                if self._refine_pending:  # the advice of step 6 is known now
-                    self._refine_pending = False
+                if refine == (self._focus_token, self._run_id):  # the advice of step 6 is known now
                     self._focus_token += 1
                     self._focus_refine = True
                 if self.on_change is not None:

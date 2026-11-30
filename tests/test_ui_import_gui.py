@@ -487,4 +487,26 @@ def test_the_focus_token_selects_a_step_once_and_ticks_and_clicks_are_left_alone
     assert js_json(app, window, pressed) == [6]
     push(app, window, picture_state(importing=False, token=4, step=2))  # a load again
     assert js_json(app, window, pressed) == [2]
+    # a key pressed on this folder does not block the first token seen of the next load, even
+    # when that one is the refine token (the page never saw the load's own)
+    click_on(app, window, "[data-step='6']")
+    push(app, window, picture_state(importing=False, token=9, step=3, refine=True))
+    assert js_json(app, window, pressed) == [3]
+    window.close()
+
+
+def test_token_0_leaves_step_1_selected_and_a_session_token_selects_the_focus_step():
+    from tests.test_ui_shell import js_json, open_window, push
+
+    pressed = (
+        "Array.from(document.querySelectorAll('[data-step]'))"
+        ".filter((e) => e.getAttribute('aria-pressed') === 'true')"
+        ".map((e) => Number(e.dataset.step))"
+    )
+    app, window = open_window(picture_state(importing=False, token=0, step=4))
+    assert js_json(app, window, pressed) == [1]  # built without a load: never applied
+    push(app, window, picture_state(importing=False, token=0, step=5, focus=True))
+    assert js_json(app, window, pressed) == [1]
+    push(app, window, picture_state(importing=False, token=1, step=4))  # issued by a load
+    assert js_json(app, window, pressed) == [4]
     window.close()
