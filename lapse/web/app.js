@@ -376,6 +376,9 @@
     const above = !following && row >= 0 && row * ROW_HEIGHT + ROW_HEIGHT <= view.top;
     const below = !following && row >= 0 && row * ROW_HEIGHT >= view.top + view.height;
     const label = String(frame).padStart(4, '0');
+    // while the shooting info is read the state says so; none (older state, no folder): no data
+    const lines = project !== null && typeof project.log_note === 'string' ? project.log_note : '';
+    const note = lines !== '' ? lines : '— 没有数据 —';
     // no label with no folder, or in a state that lacks the key (a patch over an older state)
     const metered = project === null || !project.meter_label ? '' : project.meter_label;
     const meta =
@@ -403,7 +406,7 @@
         ${[216, 360, 582].map(
           (left) => html`<div class="vline" aria-hidden="true" style=${{ left: left + 'px' }} key=${left}></div>`
         )}
-        ${rows === 0 ? html`<div class="nodata">— 没有数据 —</div>` : null}
+        ${rows === 0 ? html`<div class="nodata">${note}</div>` : null}
         <div class="rows" ref=${scroller} onScroll=${onScroll} onWheelCapture=${() => touch(false)}
           onTouchStartCapture=${() => touch(false)}
           onPointerDownCapture=${press} data-follow=${following ? 'on' : 'paused'}
@@ -964,6 +967,8 @@
         }
       }
     }
+    // how far the metering has come (a number once 10 frames are measured; older states lack it)
+    const front = n > 0 && typeof scope.front === 'number' && scope.front < n ? scope.front : null;
     const shown = (id) => !hidden[id];
     const visibleCurves = n === 0 ? [] : CURVES.filter(([id]) => shown(id));
     // the table may have shrunk or gone since the pointer last moved
@@ -1015,6 +1020,11 @@
             ? scope.over.map((i) => html`<span class="overline" key=${i} data-over=${i}
                 style=${{ left: at(i) + '%' }}></span>`)
             : null}
+          ${front === null
+            ? null
+            : html`<span class="frontline" data-front-line="" style=${{ left: at(front) + '%' }}></span>
+                <span class=${at(front) < 5 ? 'frontlbl after' : 'frontlbl'} data-front-label=""
+                  style=${{ left: at(front) + '%' }}>已测到这里</span>`}
           ${hovered !== null
             ? html`<span class="hoverline" data-hover-line="" style=${{ left: hoverLeft + '%' }}></span>
                 <div class=${hoverLeft > 50 ? 'hovertip flip' : 'hovertip'} data-hover="" data-frame=${frames[hovered]}
@@ -1315,7 +1325,8 @@
   }
 
   // The patch of a progress tick or a played frame (lapse.ui_state.state_payload): {"s": value}
-  // replaces, {"d": {key: node}} changes keys of an object, {"l": {index: node}} items of a list.
+  // replaces, {"d": {key: node}} changes keys of an object, {"i": {index: item}} sets items of a
+  // list and {"l": {index: node}} changes items of a list of objects.
   // What it does not change is the same object as before, so nothing big is drawn again.
   function merge(old, node) {
     if ('s' in node) {
@@ -1328,6 +1339,13 @@
       });
       return out;
     }
+    if ('i' in node) {
+      const items = old.slice();
+      Object.keys(node.i).forEach((k) => {
+        items[Number(k)] = node.i[k];
+      });
+      return items;
+    }
     const items = old.slice();
     Object.keys(node.l).forEach((index) => {
       items[Number(index)] = merge(old[Number(index)], node.l[index]);
@@ -1338,16 +1356,19 @@
   window.lapse = {
     setState(text) {
       let next = typeof text === 'string' ? JSON.parse(text) : text;
+      let patched = false;
       if (next.patch !== undefined) {
         if (shown === null) {
           return;
         }
         next = merge(shown, next.patch);
+        patched = true;
       }
       // the table and the scope are the same objects while their revision is (the cursor moves
       // without them changing), so the curves are not drawn again for every frame of a playback
       const old = shown;
-      if (old !== null && old.project !== null && next.project !== null && next.project.rev !== 0
+      // (a patch shares what it did not change by itself, and may have changed them)
+      if (!patched && old !== null && old.project !== null && next.project !== null && next.project.rev !== 0
           && old.project.rev === next.project.rev) {
         next.project.table = old.project.table;
         next.project.scope = old.project.scope;

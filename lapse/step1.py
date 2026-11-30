@@ -1,7 +1,9 @@
 """Step 1 in three phases (SEQ-R5): info of all frames, metering with progress, gap detection.
 
 Qt-free. The callbacks are plain functions; a task binds them to ``ctx.publish`` and
-``ctx.cancelled``. Writes only what `meter_frames` writes, nothing with ``store`` false.
+``ctx.cancelled``. ``on_frame(index, lum)`` is called from a worker thread for each metered frame
+(cached or decoded), e.g. to show its brightness while step 1 still runs. Writes only what
+`meter_frames` writes, nothing with ``store`` false.
 """
 
 from collections.abc import Callable
@@ -57,6 +59,7 @@ def run_step1(
     cancelled: Callable[[], bool] = lambda: False,
     on_info: Callable[[LoadedSequence], None] | None = None,
     on_progress: Callable[[MeterProgress], None] | None = None,
+    on_frame: Callable[[int, float], None] | None = None,
     on_stage: Callable[[str], None] | None = None,
     remeter: bool = False,
     store: bool = True,
@@ -82,6 +85,7 @@ def run_step1(
         decoder,
         cancelled,
         on_progress=on_progress,
+        progress=on_frame,
         remeter=remeter,
         store=store,
     )

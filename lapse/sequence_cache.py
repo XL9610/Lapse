@@ -381,6 +381,29 @@ def _write_part(project_dir: Path, known: dict[str, np.ndarray]) -> None:
     replace(temp, target)
 
 
+def cached_lums(project_dir: Path, frames: Sequence[FrameMeta]) -> dict[int, float]:
+    """The cached whole-frame brightness `meter_frames` would reuse, by frame index: finite,
+    same size and modification time, browse JPEG present. Reads only; used to show a restored
+    folder's values at once."""
+    cache = {name_key(n): v for n, v in load_cache(project_dir).items()}
+    stamps = {name_key(n): v for n, v in cache_stamps(project_dir).items()}
+    found = {}
+    for i, frame in enumerate(frames):
+        key = name_key(frame.path.name)
+        if _is_cached(project_dir, frame, cache.get(key), stamps.get(key), file_stamp(frame.path)):
+            found[i] = cache[key]
+    return found
+
+
+def _is_cached(project_dir: Path, frame: FrameMeta, cached, cached_stamp, stamp) -> bool:
+    return (
+        cached is not None
+        and math.isfinite(cached)
+        and same_stamp(cached_stamp, stamp)
+        and browse_path(project_dir, frame).is_file()
+    )
+
+
 def meter_frames(
     project_dir: Path,
     frames: Sequence[FrameMeta],
@@ -440,12 +463,7 @@ def meter_frames(
     for i, frame in enumerate(frames):
         key = name_key(frame.path.name)
         cached = cache.get(key)
-        if (
-            cached is not None
-            and math.isfinite(cached)
-            and same_stamp(cached_stamps.get(key), stamps[i])
-            and browse_path(project_dir, frame).is_file()
-        ):
+        if _is_cached(project_dir, frame, cached, cached_stamps.get(key), stamps[i]):
             result.lum[i] = cached
             if key in known:
                 carried[i] = known[key]

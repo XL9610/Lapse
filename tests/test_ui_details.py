@@ -341,3 +341,16 @@ def test_the_page_reads_the_new_project_keys_only_under_a_guard():
     assert reads
     for line in reads:
         assert "project === null" in line or "project !== null" in line, line
+
+
+def test_the_page_reads_log_note_and_scope_front_only_under_a_guard():
+    """An older state lacks both keys and standby has no project or scope: each read is guarded
+    on its own line (an unguarded read once blanked the window)."""
+    source = (Path(__file__).parent.parent / "lapse" / "web" / "app.js").read_text("utf-8")
+    notes = [line for line in source.splitlines() if "project.log_note" in line]
+    fronts = [line for line in source.splitlines() if "scope.front" in line]
+    assert notes and fronts
+    for line in notes:
+        assert "project !== null" in line and "typeof project.log_note" in line, line
+    for line in fronts:
+        assert "n > 0" in line and "typeof scope.front" in line, line

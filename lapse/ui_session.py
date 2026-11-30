@@ -233,6 +233,7 @@ from lapse.sequence_cache import (
     CACHE_FILE,
     CacheDiff,
     NeedsRemeter,
+    cached_lums,
     compare_cache,
     effective_lum,
     file_stamp,
@@ -252,7 +253,9 @@ from lapse.ui_state import (
     STEP_NAMES,
     MonitorInput,
     TableBase,
+    _ev,
     _folder_key,
+    _text,
     build_export_output,
     build_scope,
     build_state,
@@ -414,6 +417,11 @@ class _BrowseOnly(Exception):
 CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
 CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
+FILL_BATCH = 16  # metered frames sent to the page at once while a load meters
+FILL_SLICE = 50  # colour files read between two looks at a cancel
+FILL_COLORS = 1000  # cached colours read and sent at once after the info
+FILL_SECONDS = 0.25  # the longest a metered frame waits before it is sent
+FRONT_FROM = 10  # metered frames from which the scope marks how far the metering is
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
 LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
 
@@ -751,6 +759,18 @@ def memory_table(
     )
 
 
+def fill_table(project: Project, frames: Sequence[FrameMeta], fill: dict[int, float]) -> TableBase:
+    """The rows of a load's info (SEQ-R12): every photo, `fill` as its whole-frame brightness
+    (no value yet: "·"), no flags (the detection comes with the end of step 1) and all inside."""
+    if not frames:
+        return TableBase([], [], [], [], [], [], [], [], [], [], [])
+    shown = [fill.get(i, math.nan) for i in range(len(frames))]
+    base = _table_base(
+        project, list(range(len(frames))), [f.path.name for f in frames], list(frames), {}, shown
+    )
+    return replace(base, marks=[[] for _ in frames], inside=[True] * len(frames))
+
+
 def _table_base(
     project: Project,
     order: list[int],
@@ -881,6 +901,8 @@ class Session:
         self.running: int | None = None
         self.percent: int | None = None
         self.metering: tuple[int, int, float | None] | None = None  # step 1: done, total, seconds
+        # a load's metered frames by index (whole-frame brightness), memory only; None otherwise
+        self.fill: dict[int, float] | None = None
         self.cancelled: dict[int, int | tuple[int, int] | None] = {}
         self._cancel_asked = False
         self._task: TaskHandle | None = None
@@ -1048,7 +1070,7 @@ class Session:
             self._refresh_scores()
             return True
         self._reload_table()
-        self.running, self.percent, self.metering = 1, None, None
+        self.running, self.percent, self.metering, self.fill = 1, None, None, None
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
@@ -1080,11 +1102,61 @@ class Session:
             context.publish(("refused", notice))
             return self.browse_only
 
+        # what the page does not know yet: index to (brightness, colour), sent in batches
+        pending: dict[int, tuple[float, Any]] = {}
+        known: dict[int, float] = {}  # what the info sent with the rows
+        gate = threading.Lock()
+        last = [time.monotonic()]
+
+        def flush() -> None:  # with ``gate`` held
+            if pending:
+                context.publish(("fill", dict(pending)))
+                pending.clear()
+            last[0] = time.monotonic()
+
+        def on_frame(index: int, lum: float) -> None:
+            if not math.isfinite(lum) or known.get(index) == lum:
+                return
+            color = None
+            if seen:
+                color = self.colors_fn(job.project_dir, [seen[0].frames[index].path.name])[0]
+            with gate:
+                pending[index] = (lum, color)
+                if len(pending) >= FILL_BATCH or time.monotonic() - last[0] >= FILL_SECONDS:
+                    flush()
+
+        color_threads: list[threading.Thread] = []
+
+        def read_colors(loaded: LoadedSequence, indices: list[int]) -> None:
+            """The cached frames' colours, read in slices of `FILL_SLICE` files (a cancel is seen
+            between two slices) and sent in a few updates of `FILL_COLORS` frames (a complete
+            `scope.color` each; `project.rev` stays)."""
+            found: dict[int, Any] = {}
+            for start in range(0, len(indices), FILL_SLICE):
+                if context.cancelled():
+                    return
+                part = indices[start : start + FILL_SLICE]
+                colors = self.colors_fn(job.project_dir, [loaded.frames[i].path.name for i in part])
+                found.update(zip(part, colors, strict=True))
+                if len(found) >= FILL_COLORS or start + FILL_SLICE >= len(indices):
+                    context.publish(("colors", dict(found)))
+                    found.clear()
+
         def on_info(loaded: LoadedSequence) -> None:
             nonlocal project
             first = not seen
             seen[:] = [loaded]
-            context.publish(("info", loaded))
+            # the cache's brightness comes with the rows, in the one push that shows them; its
+            # colours (a JPEG read each) follow from a thread, the metering does not wait for them
+            found = cached_lums(job.project_dir, loaded.frames)
+            known.clear()
+            known.update(found)
+            context.publish(("info", loaded, dict(found)))
+            last[0] = time.monotonic()
+            if found:
+                reader_thread = threading.Thread(target=read_colors, args=(loaded, list(found)))
+                color_threads.append(reader_thread)
+                reader_thread.start()
             if self.browse_only or not first:
                 return
             if context.cancelled():  # stopped: nothing is written into the folder being left
@@ -1114,16 +1186,24 @@ class Session:
             context.publish(("metering", progress.done, progress.total, progress.remaining_s))
 
         def meter(store: bool) -> Step1Result:
-            return run_step1(
-                job.footage,
-                job.project_dir,
-                reader=self.reader,
-                decoder=self.decoder,
-                cancelled=context.cancelled,
-                on_info=on_info,
-                on_progress=on_progress,
-                store=store,
-            )
+            try:
+                return run_step1(
+                    job.footage,
+                    job.project_dir,
+                    reader=self.reader,
+                    decoder=self.decoder,
+                    cancelled=context.cancelled,
+                    on_info=on_info,
+                    on_progress=on_progress,
+                    on_frame=on_frame,
+                    store=store,
+                )
+            finally:  # the values still waiting always arrive, before the end
+                for reader_thread in color_threads:
+                    reader_thread.join()
+                color_threads.clear()
+                with gate:
+                    flush()
 
         unsaved = False  # the metering could not be stored, though the folder may be writable
         try:
@@ -1313,7 +1393,7 @@ class Session:
         """Submit ``job`` as the one heavy task; its step is `running` from here on."""
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
-        self.metering = None
+        self.metering = self.fill = None
         if job.step == 4:
             self.grade_changes = None
         self.cancelled.pop(job.step, None)
@@ -1397,9 +1477,14 @@ class Session:
         elif partial[0] == "info":
             self.loaded = partial[1]
             self._shown = None
+            self._start_fill(partial[2])
             if self._info_seen != run_id:  # the first write made `.lapse`
                 self._info_seen = run_id
                 self.refresh_folders()
+        elif partial[0] == "fill":
+            self._apply_fill(partial[1])
+        elif partial[0] == "colors":
+            self._apply_colors(partial[1])
         elif partial[0] == "project":
             self.project = partial[1]
         elif partial[0] in ("refused", "notice"):
@@ -1443,6 +1528,7 @@ class Session:
             if self.export_result is None:  # no failure, no cancel: the task finished
                 self.export_result = {"kind": "done", "text": self._export_output}
         self._run_id += 1
+        self.fill = None
         self._reread()
         if self._chain is not None and step != 7 and self._follow_chain(step):
             self._reload_table()
@@ -1450,7 +1536,7 @@ class Session:
                 self.on_change()
             return
         self._chain = None
-        self.running = self._task = self.percent = self.metering = None
+        self.running = self._task = self.percent = self.metering = self.fill = None
         self._reload_table()
         self._refresh_scores()
         if self.on_change is not None:
@@ -1498,7 +1584,7 @@ class Session:
         if self._score_task is not None:
             self._score_task.cancel()
             self._score_task = None
-        self.running = self._task = self.percent = self.metering = None
+        self.running = self._task = self.percent = self.metering = self.fill = None
         self.cancelled = {}
         self._run_id += 1
         self._score_id += 1
@@ -1524,6 +1610,8 @@ class Session:
         self._table = self._shown = None
         if self.project is None or self.project_dir is None:
             self._base = None
+        elif self.fill is not None and self.loaded is not None:  # a load: rows from the info
+            self._base = fill_table(self.project, self.loaded.frames, self.fill)
         elif self.browse_only:  # nothing was stored: the rows come from the metering in memory
             self._base = None if self._memory is None else memory_table(self.project, *self._memory)
         else:
@@ -1531,6 +1619,56 @@ class Session:
                 self._base = memory_table(self.project, *self._memory)
             else:
                 self._base = read_table(self.project_dir, self.project)
+
+    def _start_fill(self, known: dict[int, float]) -> None:
+        """The load's info is here: one row per photo, with the brightness the cache already
+        knows in the same state (the colours follow, `_apply_colors`); `_table` is built again (one
+        `project.rev`) and later batches only change values in place of copies."""
+        assert self.loaded is not None
+        self.fill = dict(known)
+        self.colors = [None] * len(self.loaded.frames)
+        self._reload_table()
+
+    def _apply_fill(self, batch: dict[int, tuple[float, Any]]) -> None:
+        """A batch of newly metered frames: copy-on-write of the cached table and scope (the
+        window keeps the state it sent, which must not change), `project.rev` stays."""
+        if self.fill is None or self.colors is None:
+            return
+        for i, (lum, color) in batch.items():
+            self.fill[i] = lum
+            self.colors[i] = color
+            if self._base is not None:
+                self._base.lum[i] = lum
+        table, scope = self._table, self._scope  # a dropped table takes its scope with it
+        if table is not None:
+            raw = list(table["cells"]["raw"])
+            for i, (lum, _) in batch.items():
+                raw[i] = _text(lum, "+.2f")
+            self._table = table | {"cells": table["cells"] | {"raw": raw}}
+        if table is not None and scope is not None:
+            raw, colors = list(scope["raw"]), list(scope["color"])
+            for i, (lum, color) in batch.items():
+                raw[i] = _ev(lum)
+                colors[i] = None if color is None else [int(c) for c in color]
+            self._scope = scope | {"raw": raw, "color": colors, "front": self._front()}
+
+    def _apply_colors(self, found: dict[int, Any]) -> None:
+        """The colours of cached frames, read after the info: a copy of `scope.color`."""
+        if self.fill is None or self.colors is None:
+            return
+        for i, color in found.items():
+            self.colors[i] = color
+        if self._table is not None and self._scope is not None:
+            colors = list(self._scope["color"])
+            for i, color in found.items():
+                colors[i] = None if color is None else [int(c) for c in color]
+            self._scope = self._scope | {"color": colors}
+
+    def _front(self) -> int | None:
+        """The highest metered row once 10 rows have a value, while a load meters."""
+        if self.fill is None or len(self.fill) < FRONT_FROM:
+            return None
+        return max(self.fill)
 
     def _refresh_scores(self, keep: bool = False) -> None:
         """Compute the scores for the advice (VIS-R4), the rendered brightness of the table, and the
@@ -2389,7 +2527,13 @@ class Session:
         """The cached curve screen value; built again together with the table."""
         if self._scope is None:
             self._scope = build_scope(
-                self.project, self._base, table["over"], self.rendered, self.deflick, self.colors
+                self.project,
+                self._base,
+                table["over"],
+                self.rendered,
+                self.deflick,
+                self.colors,
+                self._front(),
             )
         return self._scope
 
