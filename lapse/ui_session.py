@@ -12,6 +12,12 @@ is opened and on `close`. The recent list (PRJ-R10) records the photo folder wit
 the load time (`note_loaded` also records a folder that was only previewed and creates no
 `.lapse`). `state` is the complete UI state (`lapse.ui_state.build_state`).
 
+A folder held by another live process (PRJ-R7, #223) is loaded read-only: `Session.held` is
+`(pid, display name)`, the load task ends after its info (`_Held`) with nothing written, no lock
+taken and no decoder call; rows, cached values, images and the saved state are shown, every edit,
+step and export is refused silently, `_lock_notice` never asks `lock.acquire` again and the
+notice `held_notice` stays until `dismiss` or `close`. A click on the folder loads it again.
+
 Running a step (UI-R15): `run_step` starts a heavy task of the injected `TaskScheduler` over a
 frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to stop. The panel's
 step 1 is headless steps 1 and 2 (it suggests keyframes only when there are none), step 4 is
@@ -263,6 +269,7 @@ from lapse.ui_state import (
     export_blocker,
     export_rerun,
     folder_row,
+    held_reason,
     list_folders,
     photos_root,
     play_start,
@@ -272,6 +279,7 @@ from lapse.ui_state import (
 
 _REVISIONS = itertools.count(1)
 OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
+OTHER_OPENER = "其他程序"
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
 LIGHTCRAFT_STEPS = (3, 4, 5)
 
@@ -281,6 +289,11 @@ BROWSE_ONLY_NOTICE: Notice = {
     "title": "只能浏览",
     "text": "这个文件夹不能写入，只能浏览。把照片拷到硬盘上再处理",
 }
+
+
+def held_notice(opener: str, pid: int) -> Notice:
+    """PRJ-R7, UI-R11: another live process uses the folder, which is shown read-only."""
+    return {"title": "文件夹被占用", "text": held_reason(opener, pid)}
 
 
 def unwritable(error: OSError) -> bool:
@@ -404,10 +417,15 @@ class LoadJob:
     footage: Path
     project_dir: Path
     project: Project
+    holder: tuple[int, str] | None = None  # the live holder `lock.check` named at the click
 
 
 class _LoadRefused(Exception):
     """The lock is held by a live other process; the load stops before it writes."""
+
+
+class _Held(Exception):
+    """A live other process holds the folder: the load ends after its info, read-only."""
 
 
 class _BrowseOnly(Exception):
@@ -670,11 +688,19 @@ def _deflicked(preview: Path, folder: Path, frame: int) -> tuple[str, tuple[int,
     return _data_url(apply_lut(rgb, load_lut(folder, frame)))
 
 
+def _table_rows(path: Path) -> list[dict[str, str]]:
+    """The rows of a table file the holder may be writing: nothing when it cannot be read."""
+    try:
+        return _csv_rows(path) or []
+    except (OSError, ValueError, csv.Error):
+        return []
+
+
 def _csv_rows(path: Path) -> list[dict[str, str]] | None:
     try:
         with path.open(encoding="utf-8", newline="") as f:
             return list(csv.DictReader(f))
-    except (OSError, ValueError):
+    except (OSError, ValueError, csv.Error):
         return None
 
 
@@ -694,12 +720,14 @@ def _when(text: str | None) -> datetime | None:
 
 def read_table(project_dir: Path, project: Project) -> TableBase | None:
     """All frames of `cache/frames.csv` as table rows; None before step 1 wrote it."""
-    cache = _csv_rows(project_dir / "cache" / "frames.csv")
-    if not cache:
-        return None
-    try:
-        by_index = {int(row["index"]): row for row in cache}
-    except (KeyError, ValueError):
+    by_index: dict[int, dict[str, str]] = {}
+    for row in _table_rows(project_dir / "cache" / "frames.csv"):
+        try:  # a half-written row has no file or no number: skipped
+            if row["file"]:
+                by_index[int(row["index"])] = row
+        except (KeyError, ValueError, TypeError):
+            continue
+    if not by_index:
         return None
     order = sorted(by_index)
     metas = [
@@ -717,10 +745,10 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
         for i in order
     ]
     graded: dict[int, tuple[float | None, float | None]] = {}
-    for row in _csv_rows(project_dir / "frames.csv") or []:
+    for row in _table_rows(project_dir / "frames.csv"):
         try:
             graded[int(row["position"])] = (_float(row.get("lum")), _float(row.get("corr")))
-        except (KeyError, ValueError):
+        except (KeyError, ValueError, TypeError):
             continue
     whole = []
     for i in order:
@@ -729,7 +757,7 @@ def read_table(project_dir: Path, project: Project) -> TableBase | None:
         whole.append(math.nan if value is None else value)
     try:  # the one place a region applies (SEQ-R9); without a usable grid there is no value
         shown = effective_lum(project_dir, metas, whole, project.region)
-    except NeedsRemeter:
+    except (NeedsRemeter, OSError, ValueError, EOFError):  # or a grid file mid-write
         shown = [math.nan] * len(whole)
     return _table_base(project, order, [by_index[i]["file"] for i in order], metas, graded, shown)
 
@@ -909,6 +937,9 @@ class Session:
         self._run_id = 0
         self._refusal: Notice | None = None
         self.browse_only = False
+        # a live other process holds the folder: (pid, display name), memory only (PRJ-R7)
+        self.held: tuple[int, str] | None = None
+        self._held_known: dict[int, float] = {}  # the cached brightness the held load showed
         self._memory: tuple[list[FrameMeta], dict[int, float], dict[int, np.ndarray]] | None = None
         self.recent_file = Path(recent.default_file() if recent_file is None else recent_file)
         self.recent = recent.load(self.recent_file)
@@ -951,6 +982,8 @@ class Session:
         self._refine_pending = False
         self._counts: dict[Path, tuple[int, int]] = {}
         self._shown: tuple[tuple, MonitorInput] | None = None
+        self._read_failed = False  # `_find_image` met a file it could not read
+        self._preview_failed: set[int] = set()  # frames whose quick preview failed to read
 
     def open_dir(self, project_dir: Path | str) -> bool:
         """Open the `.lapse` data folder ``project_dir`` (no lock); on failure set the notice and
@@ -1054,8 +1087,9 @@ class Session:
             return False
         if (
             self.project is not None
-            and not self.browse_only  # a browse-only folder is loaded again: the user may have
-            and footage.resolve() == self.project.footage.resolve()  # fixed its permission
+            and not self.browse_only  # a browse-only or held folder is loaded again: the user
+            and self.held is None  # may have fixed its permission, the holder may have gone
+            and footage.resolve() == self.project.footage.resolve()
         ):
             self.notice = None
             return True
@@ -1079,8 +1113,10 @@ class Session:
         self.note_loaded(footage, count)
         self.notice = None
         self.refresh_folders()
+        holder = lock.check(project_dir)  # read-only; a held folder goes through the load task
         if (
-            project.workflow.status(1) is Status.DONE
+            holder is None
+            and project.workflow.status(1) is Status.DONE
             and not compare_cache(project_dir, list_arw(footage)).changed
         ):
             self._restored()
@@ -1095,7 +1131,7 @@ class Session:
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
-        job = LoadJob(footage, project_dir, copy.deepcopy(project))
+        job = LoadJob(footage, project_dir, copy.deepcopy(project), holder)
         self._task = self.scheduler.submit_heavy(
             lambda snapshot, context: self._load_body(snapshot, context),
             job,
@@ -1140,7 +1176,7 @@ class Session:
                 return
             color = None
             if seen:
-                color = self.colors_fn(job.project_dir, [seen[0].frames[index].path.name])[0]
+                color = self._colors(job.project_dir, [seen[0].frames[index].path.name])[0]
             with gate:
                 pending[index] = (lum, color)
                 if len(pending) >= FILL_BATCH or time.monotonic() - last[0] >= FILL_SECONDS:
@@ -1157,7 +1193,7 @@ class Session:
                 if context.cancelled():
                     return
                 part = indices[start : start + FILL_SLICE]
-                colors = self.colors_fn(job.project_dir, [loaded.frames[i].path.name for i in part])
+                colors = self._colors(job.project_dir, [loaded.frames[i].path.name for i in part])
                 found.update(zip(part, colors, strict=True))
                 if len(found) >= FILL_COLORS or start + FILL_SLICE >= len(indices):
                     context.publish(("colors", dict(found)))
@@ -1169,7 +1205,10 @@ class Session:
             seen[:] = [loaded]
             # the cache's brightness comes with the rows, in the one push that shows them; its
             # colours (a JPEG read each) follow from a thread, the metering does not wait for them
-            found = cached_lums(job.project_dir, loaded.frames)
+            try:  # a missing, partial or briefly unreadable cache shows nothing
+                found = cached_lums(job.project_dir, loaded.frames)
+            except (OSError, ValueError, KeyError, TypeError):
+                found = {}
             known.clear()
             known.update(found)
             context.publish(("info", loaded, dict(found)))
@@ -1182,7 +1221,17 @@ class Session:
                 return
             if context.cancelled():  # stopped: nothing is written into the folder being left
                 return
-            refused = self._lock_notice()
+            holders: list[lock.ProjectLocked] = []  # `acquire` refuses before it writes
+            if job.holder is not None:  # named at the click: held, `acquire` is not asked
+                holders.append(lock.ProjectLocked(*job.holder))
+                refused = None
+            else:
+                refused = self._lock_notice(holders)
+            if holders:
+                context.publish(
+                    ("held", holders[0].pid, OPENER_NAMES.get(holders[0].opener, OTHER_OPENER))
+                )
+                raise _Held
             if refused is not None:
                 context.publish(("refused", refused))
                 raise _BrowseOnly if self.browse_only else _LoadRefused
@@ -1278,13 +1327,20 @@ class Session:
             if self.browse_only and result.loaded.frames:
                 context.publish(("memory", self._memory_of(result)))
                 context.publish(("project", copy.deepcopy(project)))
-        except _LoadRefused:
+        except (_LoadRefused, _Held):
             pass
         except Exception as error:
             context.publish(("failed", str(error), None, failure_notice(error, 1, None)))
             raise
         finally:
             context.publish(("ended", None))
+
+    def _colors(self, project_dir: Path, files: list[str]) -> list:
+        """`colors_fn` where a file the holder rewrites may be unreadable: no colour then."""
+        try:
+            return self.colors_fn(project_dir, files)
+        except (OSError, ValueError):
+            return [None] * len(files)
 
     @staticmethod
     def _memory_of(result: Step1Result) -> tuple:
@@ -1309,13 +1365,17 @@ class Session:
         self.recent = recent.push(self.recent, footage, count, loaded)
         save_recent(self.recent_file, self.recent)
 
-    def _lock_notice(self) -> Notice | None:
+    def _lock_notice(self, holders: list[lock.ProjectLocked] | None = None) -> Notice | None:
         """Take the project lock once (opener `ui`) before the first write into the project.
 
         Returns None when it is held by this session, else the refusal notice (a live holder, or
         the folder cannot be written and the session is browse-only); nothing has been written
-        then. No file is written to find out: the first real write failing decides (PRJ-R9).
+        then. No file is written to find out: the first real write failing decides (PRJ-R9). A
+        folder held when this session loaded it (`held`) is refused with its notice and never
+        asked again. The load passes ``holders`` to learn who holds the folder.
         """
+        if self.held is not None:  # no retry: the folder never turns writable half-way
+            return held_notice(self.held[1], self.held[0])
         if self._locked:
             return None
         if self.browse_only:
@@ -1325,6 +1385,8 @@ class Session:
         try:
             lock.acquire(self.project_dir, "ui")
         except lock.ProjectLocked as error:
+            if holders is not None:
+                holders.append(error)
             opener = OPENER_NAMES.get(error.opener, error.opener)
             return _notice(
                 "没有写入", f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再改"
@@ -1391,6 +1453,7 @@ class Session:
             or project_dir is None
             or self.running is not None
             or self.browse_only
+            or self.held is not None
             or step not in RUNNABLE_STEPS
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
         ):
@@ -1513,6 +1576,12 @@ class Session:
             self._apply_colors(partial[1])
         elif partial[0] == "project":
             self.project = partial[1]
+        elif partial[0] == "held":
+            self.held = (partial[1], partial[2])
+            self._held_known = dict(self.fill or {})
+            self.imported = False
+            self.notice = held_notice(partial[2], partial[1])
+            self._shown = None
         elif partial[0] in ("refused", "notice"):
             self.notice = partial[1]
             self._shown = None
@@ -1556,7 +1625,10 @@ class Session:
         self._run_id += 1
         self.fill = None
         self._reread()
-        if step == 1 and not self._cancel_asked:
+        if self.held is not None:  # read-only: the cursor goes where a restored folder starts
+            clip = self._clip()
+            self.frame = 0 if clip is None else clip[0]
+        elif step == 1 and not self._cancel_asked:
             self._jump_to_range()
         if self._chain is not None and step != 7 and self._follow_chain(step):
             self._reload_table()
@@ -1606,6 +1678,7 @@ class Session:
         """Read the project the run saved; the in-memory one is not the newer."""
         if (
             not self.browse_only
+            and self.held is None  # the holder's saves are not ours to follow
             and self.project_dir is not None
             and (self.project_dir / PROJECT_FILE).is_file()
         ):
@@ -1630,8 +1703,10 @@ class Session:
         self.colors = self.deflick = None
         self._base = self._table = self._scope = None
         self.browse_only, self._memory = False, None
-        if self.notice == BROWSE_ONLY_NOTICE:
+        if self.notice == BROWSE_ONLY_NOTICE or self.held is not None:
             self.notice = None
+        self.held, self._held_known = None, {}
+        self._preview_failed = set()
         if self.project_dir is not None and self._locked:
             lock.release(self.project_dir)
         self._locked = False
@@ -1651,6 +1726,8 @@ class Session:
             self._base = None
         elif self.fill is not None and self.loaded is not None:  # a load: rows from the info
             self._base = fill_table(self.project, self.loaded.frames, self.fill)
+        elif self.held is not None:
+            self._base = self._held_table()
         elif self.browse_only:  # nothing was stored: the rows come from the metering in memory
             self._base = None if self._memory is None else memory_table(self.project, *self._memory)
         else:
@@ -1658,6 +1735,20 @@ class Session:
                 self._base = memory_table(self.project, *self._memory)
             else:
                 self._base = read_table(self.project_dir, self.project)
+
+    def _held_table(self) -> TableBase | None:
+        """The rows of a held folder (read-only): the saved `cache/frames.csv` when it matches the
+        photos, else the rows of the load's info with the cached brightness."""
+        assert self.project is not None and self.project_dir is not None
+        try:
+            stored = read_table(self.project_dir, self.project)
+        except (OSError, ValueError, KeyError, TypeError):
+            stored = None
+        loaded = self.loaded
+        names = [] if loaded is None else [name_key(f.path.name) for f in loaded.frames]
+        if loaded is None or (stored is not None and [name_key(n) for n in stored.files] == names):
+            return stored
+        return fill_table(self.project, loaded.frames, self._held_known)
 
     def _start_fill(self, known: dict[int, float]) -> None:
         """The load's info is here: one row per photo, with the brightness the cache already
@@ -1714,6 +1805,9 @@ class Session:
         colours and deflickered brightness of the curve screen; a result for an older request is
         dropped. With ``keep`` (the visual de-flicker radius changed, which none of the colours or
         the rendered brightness depend on) those two are kept and not measured again."""
+        if self.held is not None:  # no scores, no advice: the colours the load read stay
+            self._score_id += 1
+            return
         kept_colors, kept_rendered = (self.colors, self.rendered) if keep else (None, None)
         # the refine token belongs to the load's own refresh: a later one (an edit), a task or a
         # folder change drops it
@@ -1803,7 +1897,7 @@ class Session:
         not show."""
         if self.project is None or self.project_dir is None:
             return self._settle(False, _notice("设置没有改", "没有打开的项目，请先打开一个文件夹"))
-        if self.browse_only:
+        if self.browse_only or self.held is not None:
             return False
         if self.running is not None:
             name = STEP_NAMES[self.running - 1]
@@ -1860,7 +1954,10 @@ class Session:
         loaded = self.loaded
         key = loaded if loaded is not None else (project_dir, file_stamp(project_dir / CACHE_FILE))
         if self._suggestion is None or not _same_source(self._suggestion[0], key):
-            frames = list(loaded.frames) if loaded is not None else read_metas(project_dir)
+            try:
+                frames = list(loaded.frames) if loaded is not None else read_metas(project_dir)
+            except (OSError, ValueError, KeyError, TypeError):  # partial file: not kept, look again
+                return None
             gaps, stray, suggested, _ = detect_step1(frames) if frames else ([], [], None, False)
             self._suggestion = (key, len(frames), suggested, (len(gaps), len(stray)))
         _, detected, suggested, counts = self._suggestion
@@ -1911,6 +2008,9 @@ class Session:
             return {"add": False, "remove": False, "reason": None}
         if self.browse_only:
             return {"add": False, "remove": False, "reason": BROWSE_ONLY_REASON}
+        if self.held is not None:
+            reason = held_reason(self.held[1], self.held[0])
+            return {"add": False, "remove": False, "reason": reason}
         if self.running is not None:
             step = f"步骤 {self.running} {STEP_NAMES[self.running - 1]} 正在运行"
             return {"add": False, "remove": False, "reason": step}
@@ -2146,7 +2246,11 @@ class Session:
             self._importing(),
         )
         if self._shown is None or self._shown[0] != key:
-            self._shown = (key, self._find_image())
+            self._read_failed = False
+            found = self._find_image()
+            if self._read_failed and self.held is not None:  # the holder may be writing: look again
+                return replace(found, playing=self.playing, fps=self.fps)
+            self._shown = (key, found)
         return replace(self._shown[1], playing=self.playing, fps=self.fps)
 
     def _importing(self) -> bool:
@@ -2172,11 +2276,11 @@ class Session:
         }
         lut = lut_path(project_dir / "deflicker", self.frame)
         available = {
-            "browse": not self.browse_only and files["browse"].is_file(),
-            "visual": workflow.status(5) is Status.DONE and files["visual"].is_file(),
+            "browse": not self.browse_only and self._is_file(files["browse"]),
+            "visual": workflow.status(5) is Status.DONE and self._is_file(files["visual"]),
             "deflick": workflow.status(6) is Status.DONE
-            and files["visual"].is_file()
-            and lut.is_file(),
+            and self._is_file(files["visual"])
+            and self._is_file(lut),
         }
         if self._importing():  # a file of an earlier run is not shown while step 1 runs
             available["visual"] = available["deflick"] = False
@@ -2189,7 +2293,12 @@ class Session:
             and self.frame < len(loaded.frames)
         ):
             # SEQ-R10: until the browse image exists, the ARW's embedded JPEG, read only
-            quick = self.quick_preview(loaded.frames[self.frame].path)
+            try:
+                if self.frame not in self._preview_failed:
+                    quick = self.quick_preview(loaded.frames[self.frame].path)
+            except (OSError, ValueError):  # not read again until the folder is loaded again
+                quick = None
+                self._preview_failed.add(self.frame)
             available["browse"] = quick is not None
         if quick is not None:
             image, size = _data_url(quick)
@@ -2199,9 +2308,17 @@ class Session:
                     image, size = _deflicked(files["visual"], project_dir / "deflicker", self.frame)
                 else:
                     image, size = _file_image(files[self.source])
-            except (OSError, ValueError):
-                available[self.source] = False
+            except (OSError, ValueError, EOFError):  # missing, partial or in use: no image
+                available[self.source], self._read_failed = False, True
         return MonitorInput(self.source, available, image, size)
+
+    def _is_file(self, path: Path) -> bool:
+        """`Path.is_file` where the holder may be renaming the file: unreadable is not a file."""
+        try:
+            return path.is_file()
+        except OSError:
+            self._read_failed = True
+            return False
 
     def list_folders(self, path: str | Path) -> None:
         """Read the sub-folders of ``path`` for the folder screen (SEQ-R13) and cache the rows;
@@ -2337,6 +2454,7 @@ class Session:
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
             browse_only=self.browse_only,
+            held=self.held,
             rev=self._rev,
             export_dir=self._export_dir(),
             export_portrait=self._export_portrait(),
@@ -2418,7 +2536,11 @@ class Session:
 
     def open_export(self) -> bool:
         """Open the export dialog; it needs an open project whose step 1 is done (EXP-R1)."""
-        if self.project is None or self.project.workflow.status(1) is not Status.DONE:
+        if (
+            self.project is None
+            or self.held is not None
+            or self.project.workflow.status(1) is not Status.DONE
+        ):
             return False
         if not self.export_open:
             self.export_open = True
@@ -2511,6 +2633,7 @@ class Session:
             or project.workflow.status(1) is not Status.DONE
             or self.running is not None
             or self.browse_only
+            or self.held is not None
         ):
             return False
         output = build_export_output(project, self._export_dir(), self._export_portrait())
@@ -2546,6 +2669,7 @@ class Session:
             self.running is not None
             or self.project_dir is None
             or self.browse_only
+            or self.held is not None
             or self.export_result is None
             or self.export_result["kind"] != "done"
             or self.export_cleaned is not None

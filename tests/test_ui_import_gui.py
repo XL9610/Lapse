@@ -510,3 +510,79 @@ def test_token_0_leaves_step_1_selected_and_a_session_token_selects_the_focus_st
     push(app, window, picture_state(importing=False, token=1, step=4))  # issued by a load
     assert js_json(app, window, pressed) == [4]
     window.close()
+
+
+# a folder held by another live process (#223): shown read-only, the notice inside the monitor
+
+
+def held_state(notice=True, old=False):
+    from lapse.ui_session import held_notice
+    from lapse.ui_state import held_reason
+
+    project = Project(footage=Path("footage"), clip_range=(0, 284))
+    project.workflow.complete(1)
+    state = build_state(
+        project,
+        CONFIG,
+        (),
+        name="p",
+        frame_count=285,
+        held=(4242, "命令行"),
+        notice=held_notice("命令行", 4242) if notice else None,
+        keys={"add": False, "remove": False, "reason": held_reason("命令行", 4242)},
+        lightcraft_version="0.21.1",
+        ffmpeg=True,
+    )  # fmt: skip
+    if old:
+        del state["project"]["held"]
+    return state
+
+
+HELD_PAGE = (
+    "(() => { const q = (s) => document.querySelector(s);"
+    " const t = (s) => { const e = q(s); return e === null ? null : e.textContent; };"
+    " const off = (s) => { const e = q(s); return e === null ? null"
+    " : e.getAttribute('aria-disabled') === 'true'; };"
+    " const notice = q('[data-section=monitor] .notice');"
+    " return {notice: notice === null ? null : notice.textContent,"
+    " close: q('.notice .close') !== null, status: t('[data-status]'),"
+    " execute: off('[data-execute]'), steps: document.querySelectorAll('[data-step]').length}; })()"
+)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_a_held_folder_shows_the_notice_in_the_monitor_and_dead_keys(size):
+    from tests.test_ui_shell import js_json, open_window, push
+
+    standby = build_state(None, CONFIG, lightcraft_version="0.21.1", ffmpeg=True)
+    app, window = open_window(standby, size=size)
+    assert js_json(app, window, HELD_PAGE)["notice"] is None
+    push(app, window, held_state())
+    got = js_json(app, window, HELD_PAGE)
+    assert "文件夹被占用" in got["notice"]
+    assert "这个文件夹正被 命令行 使用（进程 4242），现在只能浏览" in got["notice"]
+    assert got["close"] and got["status"] == "被 命令行 使用 · 只能浏览"
+    push(app, window, held_state(notice=False))  # after 关闭: the status line still says why
+    got = js_json(app, window, HELD_PAGE)
+    assert got["notice"] is None and got["status"] == "被 命令行 使用 · 只能浏览"
+    push(app, window, held_state(old=True))  # an older state without the key still renders
+    assert js_json(app, window, HELD_PAGE)["steps"] == 7
+    push(app, window, standby)
+    assert js_json(app, window, HELD_PAGE)["notice"] is None
+    window.close()
+
+
+def test_the_held_keys_do_not_call_the_bridge():
+    from tests.test_ui_shell import click_on, open_window, wait
+
+    app, window = open_window(held_state())
+    calls = []
+    window.add_key = lambda: calls.append("add")
+    window.remove_key = lambda: calls.append("remove")
+    window.run_step = lambda step: calls.append(("run", step))
+    window.open_export = lambda: calls.append("export")
+    click_on(app, window, "[data-step='7']")
+    click_on(app, window, "[data-execute]")
+    wait(app, 0.3)
+    assert calls == []
+    window.close()
