@@ -16,8 +16,13 @@ refuses it unless the read-back confirms `false`. `import_frames` runs `library.
 mode), then one `develop.reset` on the `imported` ids only, which drops any XMP the import read.
 Footage folders are only listed for `.xmp` files; no sidecar-writing command is ever called.
 
+Rating (LC-R13): `rate_keyframes` gives the in-range keyframes (`imported` and `duplicates`) 4 stars
+with one `photo.rate`, and every other library photo 0 stars (found by `catalog.query`); it is
+library-only, no XMP, no `develop.reset`.
+
 Edit in LightCraft (LC-R4): `edit_in_lightcraft` confirms autowrite off, imports the in-range
-keyframes in add mode, then launches `lightcraft.exe --library <library> <files>` through
+keyframes in add mode, rates them (a rating failure is returned as `rating_error`, LightCraft
+still opens), then launches `lightcraft.exe --library <library> <files>` through
 `guard.run`, which blocks until LightCraft is closed.
 
 As-shot white balance (LC-R6, LC-AC12): an "asShot" keyframe only reports the placeholder 6500 / 0
@@ -515,12 +520,39 @@ def import_frames(
     )
 
 
+def rate_keyframes(
+    library: PathArg,
+    keyframe_ids: list[int] | tuple[int, ...],
+    cwd: PathArg,
+    *,
+    runner: Callable[..., Any] = guard.run,
+) -> None:
+    """Rate the keyframes 4 stars and every other library photo 0 stars (LC-R13).
+
+    Library-only: `photo.rate` writes no XMP (LC-R12). Raises `LightCraftFormatError` for a
+    failed command or an unknown structure. Without the CLI path it makes no call.
+    """
+    config = lightcraft_config()
+    if config.cli is None:
+        return
+    ids = sorted(set(keyframe_ids))
+    if ids:
+        arg = json.dumps({"rating": 4, "ids": ids})
+        _call(runner, config.cli, library, cwd, "photo.rate", arg, outputs=[library])
+    catalog = _call(runner, config.cli, library, cwd, "catalog.query")
+    others = sorted({i for i, _ in _parse_catalog(catalog)} - set(ids))
+    if others:
+        arg = json.dumps({"rating": 0, "ids": others})
+        _call(runner, config.cli, library, cwd, "photo.rate", arg, outputs=[library])
+
+
 @dataclass(frozen=True)
 class EditResult:
     state: str  # "ok" or "not_configured"
     message: str
     imported: ImportResult | None
     returncode: int | None  # the LightCraft exit code; not treated as an error
+    rating_error: str | None = None  # why the 4 stars were not set; LightCraft still opened
 
 
 def edit_in_lightcraft(
@@ -549,8 +581,13 @@ def edit_in_lightcraft(
     imported = import_frames(library, files, cwd, runner=runner)
     if imported.state != "ok":
         return EditResult(imported.state, imported.message, imported, None)
+    rating_error = None
+    try:
+        rate_keyframes(library, [*imported.imported, *imported.duplicates], cwd, runner=runner)
+    except LightCraftFormatError as error:
+        rating_error = str(error)
     result = runner([config.app, "--library", library, *files], outputs=[library], cwd=cwd)
-    return EditResult("ok", "", imported, result.returncode)
+    return EditResult("ok", "", imported, result.returncode, rating_error)
 
 
 class LightCraftNotConfigured(RuntimeError):
