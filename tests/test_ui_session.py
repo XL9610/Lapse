@@ -2506,3 +2506,261 @@ def test_shutdown_under_a_running_step_ends_the_waiting_one_and_close_follows_to
     assert session.running is None and session.project is None
     assert open_project(project_dir).project.workflow.status(4) is Status.DONE
     assert open_project(project_dir).project.workflow.status(5) is Status.NOT_DONE
+
+
+# --- a damaged project.json (PRJ-R11, #238): shown read-only, one-click repair ---
+
+
+def damaged_rig(tmp_path, count=4):
+    """A rig and a photo folder whose done `project.json` holds two invalid values."""
+    from tests.test_load_folder import Rig, done_folder
+
+    rig = Rig(tmp_path)
+    folder = done_folder(rig, tmp_path, range(count))
+    path = folder / ".lapse" / "project.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["export"]["fps"] = 0
+    data["export"]["crf"] = 99
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return rig, folder
+
+
+def folder_listing(folder):
+    found = {}
+    for path in sorted(folder.rglob("*")):
+        info = path.stat()
+        found[str(path.relative_to(folder))] = (
+            info.st_size,
+            info.st_mtime_ns,
+            path.read_bytes() if path.is_file() else None,
+        )
+    return found
+
+
+@pytest.fixture
+def damaged(tmp_path):
+    rig, folder = damaged_rig(tmp_path)
+    yield rig, folder
+    rig.release.set()
+    rig.session.close()
+    rig.scheduler.shutdown()
+
+
+def test_a_damaged_folder_loads_read_only_with_the_repair_notice(damaged):
+    rig, folder = damaged
+    session = rig.session
+    assert session.load_folder(folder)
+    assert session.running is None and session.damaged is not None and len(session.damaged) == 2
+    state = session.state(CONFIG)
+    assert state["notice"]["title"] == "项目文件损坏"
+    assert all(item.message in state["notice"]["text"] for item in session.damaged)
+    assert state["notice"]["text"].count("\n") == 1
+    assert state["notice"]["action"] == {"label": "一键修复", "key": "repair"}
+    info = state["project"]
+    assert info["damaged"] == {"items": [item.message for item in session.damaged]}
+    assert info["table"]["rows"] == 4  # the frames table of cache/
+    assert [(s["state"], s["detail"]) for s in state["steps"]] == [
+        ("还不能做", "项目文件损坏，先修复")
+    ] * 7
+    assert not any(s["execute"]["enabled"] for s in state["steps"])
+    assert info["keys"] == {"add": False, "remove": False, "reason": "项目文件损坏，先修复"}
+    assert state["status_line"] == "项目文件损坏 · 先修复"
+    shown = json.dumps(info["caption"]) + json.dumps(info["export"]) + json.dumps(info["readout"])
+    assert "fps" not in json.dumps(info["export"])
+    assert "25" not in shown and info["clip_range"] is None
+    assert [e["path"] for e in session.recent][0] == str(folder.resolve())
+
+
+def test_a_damaged_folder_refuses_every_entry_and_writes_nothing(damaged):
+    rig, folder = damaged
+    session = rig.session
+    assert session.load_folder(folder)
+    before = folder_listing(folder)
+    results = [
+        session.add_key(),
+        session.remove_key(),
+        session.adopt_suggested_range(),
+        session.keep_all_frames(),
+        session.adopt_suggested_keyframes(),
+        session.set_level_enabled(False),
+        session.set_level_strength(50),
+        session.set_deflicker_threshold(0.05),
+        session.set_deflicker_radius(5),
+        session.set_deflicker_strength(50),
+        session.set_export_size("4K"),
+        session.set_export_fps(24),
+        session.set_export_crf(20),
+        session.set_export_engine("fallback"),
+        session.set_export_deflicker(False),
+        session.set_export_output("/tmp/never/out.mp4"),
+        session.open_export(),
+        session.start_export(),
+        session.clean_export_frames(),
+    ]
+    results += [session.run_step(step) for step in range(1, 8)]
+    assert results == [False] * len(results)
+    notice = session.notice
+    session.set_frame(2)
+    session.step(1)
+    session.set_source("browse")
+    assert session.running is None and session.notice == notice and not session._locked
+    assert session.damaged is not None
+    assert folder_listing(folder) == before
+    assert not (folder / ".lapse" / lock.LOCK_FILE).exists()
+
+
+def test_a_damaged_folder_without_a_stand_in_project_still_loads(damaged, monkeypatch):
+    from lapse.core.project_check import ProjectDamaged
+
+    rig, folder = damaged
+    items = ui_session.read_project  # the real reader names the items
+    try:
+        items(folder / ".lapse")
+    except ProjectDamaged as error:
+        found = error.items
+
+    def refuse(project_dir):
+        raise ProjectDamaged(found, project_dir, None)
+
+    monkeypatch.setattr(ui_session, "read_project", refuse)
+    assert rig.session.load_folder(folder)
+    assert rig.session.damaged is not None
+    assert rig.session.state(CONFIG)["project"]["table"]["rows"] == 4
+
+
+def test_repair_makes_the_folder_normal_again(damaged, monkeypatch):
+    rig, folder = damaged
+    session = rig.session
+    original = (folder / ".lapse" / "project.json").read_bytes()
+    assert session.load_folder(folder)
+    calls = []
+    real = ui_session.repair_project
+
+    def spy(project_dir, opener="cli"):
+        calls.append((opener, session._locked))
+        return real(project_dir, opener=opener)
+
+    monkeypatch.setattr(ui_session, "repair_project", spy)
+    assert session.repair()
+    rig.settle()
+    assert calls == [("ui", False)]
+    assert (folder / ".lapse" / "project.damaged.json").read_bytes() == original
+    assert session.damaged is None
+    state = session.state(CONFIG)
+    assert state["notice"]["title"] == "已修复"
+    assert "action" not in state["notice"]
+    assert "project.damaged.json" in state["notice"]["text"]
+    assert "导出帧率" in state["notice"]["text"]
+    assert state["project"]["damaged"] is None
+    assert state["steps"][0]["state"] == "已完成"
+    assert state["status_line"] != "项目文件损坏 · 先修复"
+    assert session.repair() is False  # nothing to repair now
+
+
+def test_repair_that_changes_nothing_says_the_file_is_fine(tmp_path, monkeypatch):
+    from lapse.project import RepairResult
+    from tests.test_load_folder import Rig, done_folder
+
+    rig = Rig(tmp_path)
+    try:
+        folder = done_folder(rig, tmp_path, range(3))
+        assert rig.session.load_folder(folder)
+        rig.session.damaged = [object()]  # as if the file was damaged when it was read
+        monkeypatch.setattr(ui_session, "repair_project", lambda d, opener: RepairResult([], None))
+        assert rig.session.repair()
+        assert rig.session.notice == {"title": "已修复", "text": "项目文件没有问题"}
+    finally:
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_repair_while_another_process_holds_the_lock_keeps_the_folder_damaged(damaged, tmp_path):
+    from tests.test_held_folder import holder
+
+    rig, folder = damaged
+    session = rig.session
+    assert session.load_folder(folder)
+    before = (folder / ".lapse" / "project.json").read_bytes()
+    with holder(folder, tmp_path, "cli") as pid:
+        assert session.repair() is False
+        assert session.notice == {
+            "title": "没有修复",
+            "text": f"这个文件夹正被 命令行 使用（进程 {pid}），请先关掉它再修复",
+            "action": {"label": "一键修复", "key": "repair"},
+        }
+    assert session.damaged is not None and session.key_state()["add"] is False
+    assert not session.run_step(1)
+    assert (folder / ".lapse" / "project.json").read_bytes() == before
+    assert not (folder / ".lapse" / "project.damaged.json").exists()
+
+
+@pytest.mark.parametrize("error", [PermissionError(errno.EACCES, "no"), ValueError("bad")])
+def test_a_repair_that_fails_gives_a_chinese_reason_and_stays_damaged(damaged, monkeypatch, error):
+    rig, folder = damaged
+    session = rig.session
+    assert session.load_folder(folder)
+
+    def fail(project_dir, opener):
+        raise error
+
+    monkeypatch.setattr(ui_session, "repair_project", fail)
+    assert session.repair() is False
+    notice = session.notice
+    assert notice["title"] == "没有修复" and notice["action"]["key"] == "repair"
+    assert str(error) not in notice["text"] and "没有修" in notice["text"]
+    assert session.damaged is not None and session.key_state()["reason"] == "项目文件损坏，先修复"
+
+
+def test_reread_after_a_task_that_meets_a_damaged_file_enters_the_damaged_state(
+    tmp_path, monkeypatch
+):
+    from lapse.core.project_check import ProjectDamaged
+    from lapse.project import repair_project
+    from tests.test_load_folder import Rig, done_folder
+
+    rig = Rig(tmp_path)
+    try:
+        folder = done_folder(rig, tmp_path, range(3))
+        session = rig.session
+        assert session.load_folder(folder)
+        assert session._ensure_lock() and session._locked  # a task's first write took it
+        data = folder / ".lapse"
+        path = data / "project.json"
+        broken = json.loads(path.read_text(encoding="utf-8"))
+        broken["export"]["fps"] = 0
+        path.write_text(json.dumps(broken), encoding="utf-8")
+        session._reread()  # no exception
+        assert session.damaged is not None and not session._locked
+        assert session.notice["title"] == "项目文件损坏" and "action" in session.notice
+        assert lock.check(data) is None
+        guard.init([folder.resolve()])
+        assert repair_project(data, opener="ui").changed  # the lock is free for the repair
+        monkeypatch.setattr(
+            ui_session, "open_project", lambda d: (_ for _ in ()).throw(ProjectDamaged([], d, None))
+        )
+        session._reread()
+        assert session.damaged == []
+    finally:
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_dismiss_keeps_the_damage_and_close_or_a_healthy_folder_clears_it(damaged, tmp_path):
+    from tests.test_load_folder import make_folder
+
+    rig, folder = damaged
+    session = rig.session
+    assert session.load_folder(folder)
+    session.dismiss()
+    state = session.state(CONFIG)
+    assert state["notice"] is None and state["project"]["damaged"] is not None
+    assert session.add_key() is False and state["steps"][0]["state"] == "还不能做"
+    assert session.load_folder(folder)  # the open folder is read again
+    assert session.notice["title"] == "项目文件损坏"
+    session.close()
+    assert session.damaged is None and session.notice is None
+    assert session.load_folder(folder) and session.damaged is not None
+    other = make_folder(tmp_path, "other", 2)
+    assert session.load_folder(other)
+    assert session.damaged is None and session.notice is None
+    rig.settle()

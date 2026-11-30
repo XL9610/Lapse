@@ -662,6 +662,11 @@
                 <${Lamp} color="amber" />
                 <span class="title" data-notice-title="">${state.notice.title}</span>
                 <span class="text" data-notice-text="">${state.notice.text}</span>
+                ${typeof state.notice.action === 'object' && state.notice.action !== null
+                  ? html`<button class="key go repair" data-notice-action=${state.notice.action.key}
+                      ...${tipOf(state.tips.controls.repair, false)}
+                      onClick=${() => call('repair')}>${state.notice.action.label}</button>`
+                  : null}
                 <button class="key close" aria-label="关闭" ...${tipOf(state.tips.controls.close_notice, false)}
                   onClick=${() => call('dismiss_notice')}>关闭</button>
               </div>`}
