@@ -164,6 +164,7 @@ from lapse.core.workflow import Change, Status, Workflow, export_check
 from lapse.env import load_env_local
 from lapse.export import check_output, default_file_name
 from lapse.lightcraft import LightCraftConfig
+from lapse.lock import UNKNOWN_PID
 
 STEP_NAMES = (
     "打开文件夹",
@@ -269,10 +270,14 @@ BROWSE_ONLY_LINE = "只能浏览 · 结果不会保存"
 
 def held_reason(opener: str, pid: int) -> str:
     """PRJ-R7, UI-R11: a live other process holds the folder; ``opener`` is its display name."""
+    if pid == UNKNOWN_PID:
+        return "这个文件夹的锁文件读不出来，可能正被另一个程序使用，现在只能浏览"
     return f"这个文件夹正被 {opener} 使用（进程 {pid}），现在只能浏览"
 
 
-def held_line(opener: str) -> str:
+def held_line(opener: str, pid: int) -> str:
+    if pid == UNKNOWN_PID:
+        return "锁文件读不出来 · 只能浏览"
     return f"被 {opener} 使用 · 只能浏览"
 
 
@@ -1933,7 +1938,7 @@ def build_state(
         },
         "status_line": BROWSE_ONLY_LINE
         if browse_only
-        else held_line(held[1])
+        else held_line(held[1], held[0])
         if held is not None
         else _status_line(steps, metering, frame_count if imported else None),
     }

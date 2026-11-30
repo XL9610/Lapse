@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,48 @@ def _guard(tmp_path):
     guard.init([tmp_path / "footage"])
     yield
     guard.reset()
+
+
+class Clock:
+    """A fake clock: `sleep` advances it and counts, so no test waits on real time."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now = round(self.now + seconds, 6)
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    fake = Clock()
+    monkeypatch.setattr(lock, "_now", fake.time)
+    monkeypatch.setattr(lock, "_sleep", fake.sleep)
+    return fake
+
+
+def scripted_reads(monkeypatch, *outcomes):
+    """The reader seam: each call returns the next outcome (an exception is raised); the last one
+    repeats."""
+    real = lock._read_text
+    calls = []
+
+    def read(path):
+        outcome = outcomes[min(len(calls), len(outcomes) - 1)]
+        calls.append(path)
+        if outcome is None:
+            return real(path)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(lock, "_read_text", read)
+    return calls
 
 
 def dead_pid():
@@ -99,3 +142,130 @@ def test_unknown_opener_is_rejected(tmp_path):
 def test_module_imports():
     text = Path(lock.__file__).read_text(encoding="utf-8")
     assert "subprocess" not in text and "PySide6" not in text
+
+
+def live(pid=None, opener="cli"):
+    return json.dumps({"pid": pid or os.getpid(), "opener": opener})
+
+
+def test_unreadable_lock_is_held_and_left_alone(tmp_path, monkeypatch, clock):
+    write(tmp_path, live(dead_pid()))
+    before = (tmp_path / lock.LOCK_FILE).read_bytes()
+    scripted_reads(monkeypatch, PermissionError("busy"))
+    assert lock.check(tmp_path) == (0, "unknown")
+    assert clock.now <= lock.RETRY_TOTAL and clock.sleeps
+    with pytest.raises(lock.ProjectLocked) as refused:
+        lock.acquire(tmp_path, "cli")
+    assert (refused.value.pid, refused.value.opener) == (0, "unknown")
+    assert str(refused.value) == "该项目的锁文件读不出来，可能正被另一个程序使用"
+    assert (tmp_path / lock.LOCK_FILE).read_bytes() == before
+    assert clock.now <= 2 * lock.RETRY_TOTAL
+
+
+def test_unreadable_then_live_holder_is_held(tmp_path, monkeypatch):
+    write(tmp_path, live())
+    scripted_reads(monkeypatch, PermissionError("busy"), None)
+    assert lock.check(tmp_path) == (os.getpid(), "cli")
+    scripted_reads(monkeypatch, PermissionError("busy"), None)
+    with pytest.raises(lock.ProjectLocked) as refused:
+        lock.acquire(tmp_path, "ui")
+    assert refused.value.pid == os.getpid()
+
+
+def test_unreadable_then_dead_holder_is_cleared(tmp_path, monkeypatch):
+    write(tmp_path, live(dead_pid()))
+    scripted_reads(monkeypatch, PermissionError("busy"), None)
+    lock.acquire(tmp_path, "mcp")
+    assert lock.check(tmp_path) == (os.getpid(), "mcp")
+
+
+def test_invalid_then_valid_live_holder_is_held(tmp_path, monkeypatch):
+    write(tmp_path, live())
+    scripted_reads(monkeypatch, '{"pid": 1', None)
+    assert lock.check(tmp_path) == (os.getpid(), "cli")
+
+
+def test_invalid_for_a_second_is_no_lock(tmp_path, clock):
+    write(tmp_path, '{"pid": 1')
+    assert lock.check(tmp_path) is None
+    assert clock.now >= lock.RETRY_TOTAL
+    lock.acquire(tmp_path, "cli")
+    assert lock.check(tmp_path) == (os.getpid(), "cli")
+
+
+def test_absent_lock_is_read_once(tmp_path, monkeypatch, clock):
+    calls = scripted_reads(monkeypatch, FileNotFoundError())
+    assert lock.check(tmp_path) is None
+    assert len(calls) == 1 and clock.sleeps == []
+
+
+def test_a_holder_appearing_before_the_removal_is_not_deleted(tmp_path, monkeypatch):
+    write(tmp_path, live(dead_pid()))
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        winner = live(other.pid, "mcp")
+        real = lock._read_text
+        reads = []
+
+        def read(path):
+            reads.append(path)
+            if len(reads) == 2:  # the re-read right before the removal: another process won
+                write(tmp_path, winner)
+            return real(path)
+
+        monkeypatch.setattr(lock, "_read_text", read)
+        with pytest.raises(lock.ProjectLocked) as refused:
+            lock.acquire(tmp_path, "ui")
+        assert (refused.value.pid, refused.value.opener) == (other.pid, "mcp")
+        assert (tmp_path / lock.LOCK_FILE).read_text(encoding="utf-8") == winner
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_release_leaves_an_unreadable_or_invalid_lock(tmp_path, monkeypatch):
+    write(tmp_path, live())
+    scripted_reads(monkeypatch, PermissionError("busy"))
+    lock.release(tmp_path)
+    assert (tmp_path / lock.LOCK_FILE).exists()
+    write(tmp_path, "garbage")
+    scripted_reads(monkeypatch, None)
+    lock.release(tmp_path)
+    assert (tmp_path / lock.LOCK_FILE).exists()
+
+
+def race(folder):
+    """Two threads acquire ``folder`` at once; the (kind, opener) of each outcome."""
+    barrier = threading.Barrier(2)
+    outcomes = []
+
+    def attempt(name):
+        barrier.wait()
+        try:
+            lock.acquire(folder, name)
+            outcomes.append(("won", name))
+        except lock.ProjectLocked:
+            outcomes.append(("refused", name))
+
+    threads = [threading.Thread(target=attempt, args=(n,)) for n in ("ui", "cli")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return outcomes
+
+
+def test_two_threads_acquire_exactly_one_wins(tmp_path):
+    for round_ in range(25):
+        folder = tmp_path / f"proj{round_}"
+        outcomes = race(folder)
+        assert sorted(kind for kind, _ in outcomes) == ["refused", "won"]
+        won = next(name for kind, name in outcomes if kind == "won")
+        data = json.loads((folder / lock.LOCK_FILE).read_text(encoding="utf-8"))
+        assert data == {"pid": os.getpid(), "opener": won}
+
+
+def test_lock_module_writes_through_the_guard_only():
+    source = Path(lock.__file__).read_text(encoding="utf-8")
+    for word in ("open(", "write_text", "os.open", "os.write"):
+        assert word not in source
