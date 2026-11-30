@@ -7,6 +7,7 @@ import io
 import json
 import random
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -469,3 +470,50 @@ def test_apply_patch_follows_a_session_run_state_for_state(tmp_path):
     window = import_pushes(tmp_path, 60, cached=False)
     assert len(window.pushes) > 60
     assert any(not full for _, _, full in window.pushes)  # `Window.push` compared each one
+
+
+def slow_colors(rig, per_name):
+    """A colour reader that takes `per_name` seconds a file; the sizes of its calls are kept."""
+    sizes = []
+
+    def slow(project_dir, names):
+        sizes.append(len(names))
+        time.sleep(per_name * len(names))
+        return [None] * len(names)
+
+    rig.session.colors_fn = slow
+    return sizes
+
+
+def test_close_does_not_wait_for_a_whole_group_of_colours(tmp_path):
+    folder = continued_folder(tmp_path, 200)  # a whole read would take 200 * 0.02 = 4 s
+    rig = Rig(tmp_path, decoder=Stub())
+    sizes = slow_colors(rig, 0.02)
+    try:
+        assert rig.session.load_folder(folder)
+        rig.drain_until(lambda: rig.session.loaded is not None)
+        rig.drain_until(lambda: sizes)
+        started = time.monotonic()
+        rig.session.close()
+        assert time.monotonic() - started < 2.0
+        assert max(sizes) <= 50
+    finally:
+        rig.scheduler.shutdown()
+
+
+def test_a_folder_change_during_the_colour_read_does_not_wait_for_the_colours(tmp_path):
+    folder = continued_folder(tmp_path, 200)
+    other = make_folder(tmp_path, "b", 3)
+    rig = Rig(tmp_path, decoder=Stub())
+    sizes = slow_colors(rig, 0.02)
+    try:
+        assert rig.session.load_folder(folder)
+        rig.drain_until(lambda: sizes)
+        started = time.monotonic()
+        assert rig.session.load_folder(other)
+        assert time.monotonic() - started < 2.0
+        assert rig.session.project.footage == other
+        rig.settle()
+    finally:
+        rig.session.close()
+        rig.scheduler.shutdown()

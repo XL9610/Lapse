@@ -418,6 +418,7 @@ CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
 CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
 FILL_BATCH = 16  # metered frames sent to the page at once while a load meters
+FILL_SLICE = 50  # colour files read between two looks at a cancel
 FILL_COLORS = 1000  # cached colours read and sent at once after the info
 FILL_SECONDS = 0.25  # the longest a metered frame waits before it is sent
 FRONT_FROM = 10  # metered frames from which the scope marks how far the metering is
@@ -1127,14 +1128,19 @@ class Session:
         color_threads: list[threading.Thread] = []
 
         def read_colors(loaded: LoadedSequence, indices: list[int]) -> None:
-            """The cached frames' colours, in a few updates of `FILL_COLORS` frames (a complete
+            """The cached frames' colours, read in slices of `FILL_SLICE` files (a cancel is seen
+            between two slices) and sent in a few updates of `FILL_COLORS` frames (a complete
             `scope.color` each; `project.rev` stays)."""
-            for start in range(0, len(indices), FILL_COLORS):
+            found: dict[int, Any] = {}
+            for start in range(0, len(indices), FILL_SLICE):
                 if context.cancelled():
                     return
-                part = indices[start : start + FILL_COLORS]
+                part = indices[start : start + FILL_SLICE]
                 colors = self.colors_fn(job.project_dir, [loaded.frames[i].path.name for i in part])
-                context.publish(("colors", dict(zip(part, colors, strict=True))))
+                found.update(zip(part, colors, strict=True))
+                if len(found) >= FILL_COLORS or start + FILL_SLICE >= len(indices):
+                    context.publish(("colors", dict(found)))
+                    found.clear()
 
         def on_info(loaded: LoadedSequence) -> None:
             nonlocal project
@@ -1615,8 +1621,8 @@ class Session:
                 self._base = read_table(self.project_dir, self.project)
 
     def _start_fill(self, known: dict[int, float]) -> None:
-        """The load's info is here: one row per photo, with what the cache already knows (the
-        brightness and colour of its frames) in the same state; `_table` is built again (one
+        """The load's info is here: one row per photo, with the brightness the cache already
+        knows in the same state (the colours follow, `_apply_colors`); `_table` is built again (one
         `project.rev`) and later batches only change values in place of copies."""
         assert self.loaded is not None
         self.fill = dict(known)
