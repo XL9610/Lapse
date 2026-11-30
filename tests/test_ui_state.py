@@ -224,10 +224,14 @@ def test_detail_is_empty_outside_unconfigured_and_stale():
 
 def test_importing_ui_state_does_not_import_pyside6():
     code = "import lapse.ui_state, sys; print('PySide6' in sys.modules)"
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", check=True
+    )
     assert out.stdout.strip() == "False"
     code = "import lapse.__main__, sys; print('PySide6' in sys.modules)"
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", check=True
+    )
     assert out.stdout.strip() == "False"
 
 
@@ -927,7 +931,11 @@ def test_pinned_font_and_vendor_files_are_checked_out_byte_for_byte():
     if shutil.which("git") is None:
         pytest.skip("git is not on PATH")
     inside = subprocess.run(
-        ["git", "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     if inside.returncode != 0 or inside.stdout.strip() != "true":
         pytest.skip("not a git work tree")
@@ -938,7 +946,11 @@ def test_pinned_font_and_vendor_files_are_checked_out_byte_for_byte():
         for name in names:
             path = (folder / name).relative_to(root).as_posix()
             out = subprocess.run(
-                ["git", "check-attr", "text", "--", path], cwd=root, capture_output=True, text=True
+                ["git", "check-attr", "text", "--", path],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
             ).stdout
             assert out.strip().endswith(": text: unset"), out
 
