@@ -248,7 +248,6 @@ def import_pushes(tmp_path, count, *, cached):
         for f in frames:
             (browse / f"{f.path.stem}.jpg").write_bytes(photo.getvalue())
         guard.reset()
-    rig.session._frame_count = lambda: count  # a listing of the folder per state is the cost
     window = Window(rig.session)
     try:
         assert rig.session.load_folder(folder)
