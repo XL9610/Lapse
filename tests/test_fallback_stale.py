@@ -12,6 +12,7 @@ from lapse.core.project import SCHEMA_VERSION, Project, from_dict, to_dict
 from lapse.core.workflow import Change, Workflow
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import open_project, save
+from lapse.sequence_cache import cache_names
 from lapse.ui_state import build_state
 from tests.test_fallback_run import (  # noqa: F401  (the fixture)
     _reset_guard,  # noqa: F401
@@ -160,7 +161,8 @@ def test_cli_status_after_fallback_film_and_what_makes_it_stale(bench, capsys): 
     assert status_of(tmp, capsys)[7] == "已完成"
     # keyframes and a stored curve
     opened = open_project(tmp / "proj")
-    opened.project.keyframes["3"] = {}
+    name = cache_names(tmp / "proj")[3]
+    opened.project.keyframes[name] = {}
     opened.project.workflow.set_input(Change.KEYFRAMES, [3])
     opened.project.curve = "smooth"
     save(tmp / "proj", opened.project)

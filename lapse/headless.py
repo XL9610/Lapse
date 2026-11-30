@@ -93,6 +93,7 @@ from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import (
     PROJECT_FILE,
+    check_project,
     create,
     default_dir,
     ensure_base,
@@ -103,7 +104,7 @@ from lapse.project import (
     save,
 )
 from lapse.render import build_frames, render_export_frames, render_preview, write_frames_csv
-from lapse.sequence_cache import NeedsRemeter, effective_lum, set_region
+from lapse.sequence_cache import NeedsRemeter, compare_cache, effective_lum, set_region
 from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
 
@@ -188,10 +189,10 @@ class RunCancelledError(Exception):
 class BadArgs(Exception):
     """The options contradict each other; ``step`` is the step they belong to, or `None`."""
 
-    def __init__(self, step: int | None, message: str):
+    def __init__(self, step: int | None, message: str, code: str = "bad_args"):
         super().__init__(message)
         self.step = step
-        self.code = "bad_args"
+        self.code = code
 
 
 class NotReady(Exception):
@@ -282,6 +283,18 @@ def _fallback_run(options: RunOptions) -> bool:
     """A run that reaches step 7 with the fallback engine (EXP-R8). A run that stops before step 7
     never skips a step, whatever engine the project stores."""
     return options.to_step == 7 and _engine(options) == "fallback"
+
+
+def check_project_file(options: RunOptions) -> None:
+    """Refuse a project.json with invalid values (PRJ-R11) as `BadArgs` with code
+    `project_damaged`, the messages one per line. First check of a run: nothing is written, not
+    even the lock. A missing or unreadable file is left to the later checks."""
+    try:
+        items = check_project(options.project)
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if items:
+        raise BadArgs(None, "\n".join(item.message for item in items), "project_damaged")
 
 
 def check_options(options: RunOptions) -> None:
@@ -560,14 +573,31 @@ class _Run:
             )
 
     def load_sequence(
-        self, on_progress: Callable[[Any], None] | None = None
+        self, on_progress: Callable[[Any], None] | None = None, *, reconcile: bool = False
     ) -> tuple[list, list, str]:
-        """Read and meter the footage; the gaps, the stray frames and a note for the step line."""
+        """Read and meter the footage; the gaps, the stray frames and a note for the step line.
+
+        With ``reconcile`` a project whose step 1 is done is brought in line with photos that
+        changed since (SEQ-R12 item 5, the UI's rule), before the cache is rewritten; without it
+        such a folder is refused before anything is written (a restore for a later step).
+        """
         o = self.options
 
         def check_found(loaded) -> None:
             if not loaded.frames:
                 raise ValueError(f"文件夹 {o.footage} 里没有 ARW 文件")
+            if self.project.workflow.status(1) is Status.DONE:
+                diff = compare_cache(self.folder, [f.path for f in loaded.frames])
+                if diff.baseline and diff.changed:
+                    if not reconcile:  # a later step cannot carry on with other photos
+                        raise BadArgs(
+                            1,
+                            "文件夹里的照片和上次不一样了，请从步骤 1 重新运行",
+                            code="stale_step",
+                        )
+                    from lapse.ui_session import reconcile_project  # the one copy of the rule
+
+                    reconcile_project(self.project, loaded.frames, diff)
 
         result = run_step1(
             o.footage,
@@ -614,7 +644,7 @@ class _Run:
             self.open_existing()
         else:
             self.project = create(self.folder, o.footage)
-        gaps, stray, note = self.load_sequence(self.meter_progress)
+        gaps, stray, note = self.load_sequence(self.meter_progress, reconcile=True)
         count = len(self.metas)
         if o.clip_range or self.project.clip_range is None:  # it sets the range itself: chosen
             self.project.range_chosen = True

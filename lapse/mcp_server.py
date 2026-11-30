@@ -54,6 +54,7 @@ from lapse.headless import (
     RunOptions,
     StepFailed,
     check_options,
+    check_project_file,
     check_ready,
     find_project,
     only_root_file,
@@ -63,7 +64,7 @@ from lapse.headless import (
 )
 from lapse.lock import ProjectLocked, acquire, release
 from lapse.preview import score_previews, score_with_stored_luts
-from lapse.project import default_dir, is_photo_folder, read_project
+from lapse.project import ProjectDamaged, default_dir, is_photo_folder, read_project
 
 MAX_SIDE = 960
 STAGES = ("preview", "deflickered", "final")
@@ -135,6 +136,8 @@ def _read_project(folder: Path, given: str | None = None) -> Project:
         if given is not None and only_root_file(given):
             raise _error("not_found", ROOT_FILE_MCP) from None
         raise _error("not_found", f"项目 {folder} 不存在") from None
+    except ProjectDamaged as damaged:
+        raise _error("project_damaged", str(damaged)) from None
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise _error("not_found", f"无法读取项目 {folder}: {error}") from None
 
@@ -274,8 +277,8 @@ def build_server(
             starting = state.active is not None and state.active.project == folder
         try:
             result = project_status(await anyio.to_thread.run_sync(_read_project, folder, project))
-        except ToolError:
-            if not starting:
+        except ToolError as error:
+            if not starting or str(error).startswith("project_damaged"):
                 raise
             # The run has not written project.json yet.
             result = {
@@ -340,6 +343,7 @@ def build_server(
             to_step=to_step,
         )
         try:
+            check_project_file(options)
             check_options(options)
             check_ready(options)
         except (BadArgs, NotReady) as refusal:

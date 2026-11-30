@@ -157,12 +157,8 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
     return data
 
 
-def from_dict(data: dict, footage: Path | None = None) -> Project:
-    """The Project stored in ``data``; refuses a schema newer than ``SCHEMA_VERSION``.
-
-    The footage folder is ``data["footage"]`` when present, else ``footage``; with neither the
-    data is refused with `ValueError`.
-    """
+def check_schema(data: dict) -> None:
+    """Refuse an invalid `schema_version` (`ValueError`) or one newer than `SCHEMA_VERSION`."""
     version = data.get("schema_version")
     if type(version) is not int or version < 1:
         raise ValueError(f"project.json has an invalid schema_version: {version!r}")
@@ -171,6 +167,15 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
             f"project.json has schema version {version}, but this Lapse reads up to version "
             f"{SCHEMA_VERSION}; a newer Lapse is needed to open it"
         )
+
+
+def from_dict(data: dict, footage: Path | None = None) -> Project:
+    """The Project stored in ``data``; refuses a schema newer than ``SCHEMA_VERSION``.
+
+    The footage folder is ``data["footage"]`` when present, else ``footage``; with neither the
+    data is refused with `ValueError`.
+    """
+    check_schema(data)
     if "footage" not in data and footage is None:
         raise ValueError("project.json has no footage folder and none was given")
     workflow = data["workflow"]

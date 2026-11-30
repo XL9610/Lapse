@@ -153,13 +153,13 @@ def test_mcp_status_reads_the_dot_lapse_and_not_the_root_file(tmp_path):
 def test_load_folder_reads_the_dot_lapse_and_not_the_root_file(tmp_path):
     folder = make_folder(tmp_path, "both", 4)
     root = old_root(folder)
-    data = lapse_data(folder)
+    data = lapse_data(folder, clip=(2, 3))
     before = stamp(root)
     loader = LoadRig(tmp_path)
     try:
         assert loader.session.load_folder(folder)
         assert loader.session.project_dir == data.resolve()
-        assert loader.session.project.clip_range == (2, 5)
+        assert loader.session.project.clip_range == (2, 3)
         assert loader.session.project.workflow.status(2) is Status.DONE
         loader.settle()
     finally:
