@@ -5,6 +5,7 @@ import pytest
 
 from lapse import ui_session
 from tests import test_load_folder as base
+from tests.test_held_folder import holder, listing, prepared
 from tests.test_import_done import quick
 from tests.test_import_fill import Held
 from tests.test_load_folder import CONFIG, Rig, make_folder
@@ -150,3 +151,34 @@ def test_a_progress_drops_the_preview_count_once_a_second(rig, tmp_path, monkeyp
     session._partial(1, 30)
     assert session._count(preview, ui_session._previews) == 2
     session.running = None
+
+
+def test_a_held_folder_state_build_lists_no_folder_and_writes_nothing(tmp_path):
+    rig = Rig(tmp_path)
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        folder = prepared(rig, tmp_path)
+        with holder(folder, tmp_path):
+            assert rig.session.load_folder(folder)
+            rig.settle()
+            assert rig.session.state(CONFIG)["project"]["held"] is not None
+            before = listing(folder)
+            counters = Counter(monkeypatch, "list_arw"), Counter(monkeypatch, "_previews")
+            few = listings(rig.session, counters, 10)
+            many = listings(rig.session, counters, 990)
+            assert many == few and sum(many) <= 2
+            assert listing(folder) == before
+    finally:
+        monkeypatch.undo()
+        rig.release.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_a_load_that_reconciles_shows_the_new_count_in_its_first_state(rig, tmp_path):
+    folder, session = loaded(rig, tmp_path)
+    session.close()
+    (folder / "F100.ARW").write_bytes(b"")
+    assert session.load_folder(folder)
+    rig.settle()
+    assert session.state(CONFIG)["project"]["frame_count"] == COUNT + 1
