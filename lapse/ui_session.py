@@ -417,6 +417,7 @@ class LoadJob:
     footage: Path
     project_dir: Path
     project: Project
+    holder: tuple[int, str] | None = None  # the live holder `lock.check` named at the click
 
 
 class _LoadRefused(Exception):
@@ -982,6 +983,7 @@ class Session:
         self._counts: dict[Path, tuple[int, int]] = {}
         self._shown: tuple[tuple, MonitorInput] | None = None
         self._read_failed = False  # `_find_image` met a file it could not read
+        self._preview_failed: set[int] = set()  # frames whose quick preview failed to read
 
     def open_dir(self, project_dir: Path | str) -> bool:
         """Open the `.lapse` data folder ``project_dir`` (no lock); on failure set the notice and
@@ -1111,8 +1113,9 @@ class Session:
         self.note_loaded(footage, count)
         self.notice = None
         self.refresh_folders()
+        holder = lock.check(project_dir)  # read-only; a held folder goes through the load task
         if (
-            lock.check(project_dir) is None  # a held folder goes through the read-only load
+            holder is None
             and project.workflow.status(1) is Status.DONE
             and not compare_cache(project_dir, list_arw(footage)).changed
         ):
@@ -1128,7 +1131,7 @@ class Session:
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
-        job = LoadJob(footage, project_dir, copy.deepcopy(project))
+        job = LoadJob(footage, project_dir, copy.deepcopy(project), holder)
         self._task = self.scheduler.submit_heavy(
             lambda snapshot, context: self._load_body(snapshot, context),
             job,
@@ -1219,7 +1222,11 @@ class Session:
             if context.cancelled():  # stopped: nothing is written into the folder being left
                 return
             holders: list[lock.ProjectLocked] = []  # `acquire` refuses before it writes
-            refused = self._lock_notice(holders)
+            if job.holder is not None:  # named at the click: held, `acquire` is not asked
+                holders.append(lock.ProjectLocked(*job.holder))
+                refused = None
+            else:
+                refused = self._lock_notice(holders)
             if holders:
                 context.publish(
                     ("held", holders[0].pid, OPENER_NAMES.get(holders[0].opener, OTHER_OPENER))
@@ -1621,8 +1628,6 @@ class Session:
         if self.held is not None:  # read-only: the cursor goes where a restored folder starts
             clip = self._clip()
             self.frame = 0 if clip is None else clip[0]
-            self._focus_token += 1
-            self._focus_refine = False
         elif step == 1 and not self._cancel_asked:
             self._jump_to_range()
         if self._chain is not None and step != 7 and self._follow_chain(step):
@@ -1701,6 +1706,7 @@ class Session:
         if self.notice == BROWSE_ONLY_NOTICE or self.held is not None:
             self.notice = None
         self.held, self._held_known = None, {}
+        self._preview_failed = set()
         if self.project_dir is not None and self._locked:
             lock.release(self.project_dir)
         self._locked = False
@@ -1739,7 +1745,8 @@ class Session:
         except (OSError, ValueError, KeyError, TypeError):
             stored = None
         loaded = self.loaded
-        if loaded is None or (stored is not None and len(stored.files) == len(loaded.frames)):
+        names = [] if loaded is None else [name_key(f.path.name) for f in loaded.frames]
+        if loaded is None or (stored is not None and [name_key(n) for n in stored.files] == names):
             return stored
         return fill_table(self.project, loaded.frames, self._held_known)
 
@@ -2287,9 +2294,11 @@ class Session:
         ):
             # SEQ-R10: until the browse image exists, the ARW's embedded JPEG, read only
             try:
-                quick = self.quick_preview(loaded.frames[self.frame].path)
-            except (OSError, ValueError):
-                quick, self._read_failed = None, True
+                if self.frame not in self._preview_failed:
+                    quick = self.quick_preview(loaded.frames[self.frame].path)
+            except (OSError, ValueError):  # not read again until the folder is loaded again
+                quick = None
+                self._preview_failed.add(self.frame)
             available["browse"] = quick is not None
         if quick is not None:
             image, size = _data_url(quick)

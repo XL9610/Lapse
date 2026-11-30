@@ -1795,6 +1795,14 @@ def build_state(
         _range_keys(steps[0], project, suggested, frame_count, running, browse_only, held)
         if detection is not None and frame_count:
             steps[0]["display"]["text"] = _detection_text(detection, frame_count, suggested)
+    if (
+        held is not None and not browse_only
+    ):  # step 1's key (a run, or the range choice) is dead too
+        execute = steps[0]["execute"]
+        if not execute["tip"].endswith(why):
+            first = execute["tip"].split("\n")[0]
+            execute |= {"enabled": False, "style": "plain", "tip": f"{first}\n{why}"}
+            execute["tip_alert"] = True
     for entry in steps[1:] if browse_only or held is not None else ():
         entry["display"]["text"] = why
         entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{why}"

@@ -303,7 +303,6 @@ def test_a_held_folder_is_shown_as_usual(tmp_path):
             assert project["monitor"]["image"].startswith("file://")
             assert [s["name"] for s in project["sources"]][0] == "浏览图"
             assert project["monitor"]["note"] is None
-            assert project["running"] if "running" in project else True
             assert state["steps"][0]["state"] == "已完成"
             assert session.running is None and project["meter_label"] == ""
             before_state = project["readout"]["frame"]
@@ -344,10 +343,11 @@ def test_the_quick_preview_shows_when_no_browse_image_exists(tmp_path):
 
 def test_steps_keys_and_tips_while_held(rig, tmp_path):
     folder = prepared(rig, tmp_path)
+    token = rig.session._focus_token
     with holder(folder, tmp_path) as pid:
         assert rig.session.load_folder(folder)
-        token = rig.session._focus_token
         rig.settle()
+        assert rig.session._focus_token == token + 1  # once per held load
         state = rig.session.state(CONFIG)
         reason = reasons(pid)
         steps = state["steps"]
@@ -361,26 +361,27 @@ def test_steps_keys_and_tips_while_held(rig, tmp_path):
         choice = steps[0]["display"].get("choice")
         if choice is not None:
             assert choice["enabled"] is False and reason in choice["tip"]
-        assert (
-            steps[0]["execute"]["enabled"] is False or steps[0]["execute"]["label"] == "运行步骤 1"
-        )
+        assert steps[0]["execute"]["enabled"] is False
+        assert steps[0]["execute"]["tip"].endswith(reason)
         project = state["project"]
         assert project["keys"] == {"add": False, "remove": False, "reason": reason}
         focus = project["focus"]
         assert focus["step"] == 1 and focus["refine"] is False and focus["token"] > 0
-        assert focus["token"] == token + 1 or focus["token"] > token - 1
+        assert focus["token"] == token + 1
         assert state["status_line"] == "被 命令行 使用 · 只能浏览"
         assert state["tips"] is not None
 
 
 def test_a_held_folder_without_step_one_done(rig, tmp_path):
     folder = make_folder(tmp_path, "a", 3)
-    with holder(folder, tmp_path):
+    with holder(folder, tmp_path) as pid:
         assert rig.session.load_folder(folder)
         rig.settle()
         state = rig.session.state(CONFIG)
         assert state["steps"][0]["state"] != "已完成"
-        assert not any(s["execute"]["enabled"] for s in state["steps"][1:])
+        assert not any(s["execute"]["enabled"] for s in state["steps"])
+        first = state["steps"][0]["execute"]
+        assert first["tip"].endswith(reasons(pid)) and first["style"] != "orange"
         assert rig.session.project.workflow.status(1) is not Status.DONE
 
 
@@ -433,7 +434,8 @@ def test_clicking_the_folder_again_checks_the_holder(rig, tmp_path):
     assert session.held is None and session.notice is None
     assert session.state(CONFIG)["project"]["held"] is None
     assert read_project(folder / ".lapse").workflow.status(1) is Status.DONE
-    assert session.add_key() or session.remove_key() or True
+    assert session.state(CONFIG)["project"]["keys"]["remove"] is True  # writable again
+    assert session.remove_key() is True
 
 
 def test_the_recheck_meters_a_folder_that_was_never_metered(rig, tmp_path):
@@ -577,7 +579,9 @@ def test_a_half_written_cache_shows_no_cached_values(tmp_path):
             rig.settle()
             state = rig.session.state(CONFIG)
             assert state["project"]["held"] is not None and rig.session.running is None
-            assert rig.session.suggested_range() is None or True
+            raw = state["project"]["table"]["cells"]["raw"]
+            assert len(raw) == 4 and all(cell is None for cell in raw)  # no cached value shown
+            assert rig.decoder.calls == 4
     finally:
         rig.session.close()
         rig.scheduler.shutdown()
@@ -645,3 +649,75 @@ def test_the_held_state_never_has_the_old_text(rig, tmp_path):
         attempt_everything(rig.session)
         text = json.dumps(rig.session.state(CONFIG), ensure_ascii=False)
         assert "没有写入" not in text and "请先关掉它再改" not in text
+
+
+def test_a_holder_gone_between_the_click_and_the_task_leaves_a_done_folder_alone(
+    rig, tmp_path, monkeypatch
+):
+    """The click saw a holder, the task must not take over: no lock, no `complete(1)`, no save."""
+
+    def edit(project):
+        project.workflow.complete(7, engine="fallback")
+
+    folder = done_folder(rig, tmp_path, range(4), edit)
+    data = folder / ".lapse"
+    stored = (data / PROJECT_FILE).read_bytes()
+    before_project = read_project(data)
+    real = lock.check
+    calls = []
+
+    def first_call_held(project_dir):
+        calls.append(1)
+        return (4242, "cli") if len(calls) == 1 else real(project_dir)
+
+    monkeypatch.setattr(lock, "check", first_call_held)
+    spies = Spies(monkeypatch, rig)
+    before = listing(folder)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    session = rig.session
+    assert session.held == (4242, "命令行") and "acquire" not in spies.calls
+    assert listing(folder) == before and not own_lock(folder)
+    assert (data / PROJECT_FILE).read_bytes() == stored
+    after = read_project(data)
+    assert after.workflow.runs == before_project.workflow.runs
+    assert after.workflow.is_stale(7) == before_project.workflow.is_stale(7)
+    assert after.workflow.exported == before_project.workflow.exported
+    assert session.frame == (after.clip_range or (0, 0))[0]
+    assert rig.decoder.calls == 4  # only the first load metered
+
+
+def test_read_table_skips_a_malformed_row_for_every_folder(rig, tmp_path):
+    from lapse.ui_session import read_table
+
+    folder = done_folder(rig, tmp_path, range(4))
+    path = folder / ".lapse" / "cache" / "frames.csv"
+    path.write_text(path.read_text(encoding="utf-8") + "9\n", encoding="utf-8")
+    table = read_table(folder / ".lapse", read_project(folder / ".lapse"))
+    assert table is not None and len(table.files) == 4
+
+
+def test_a_quick_preview_that_keeps_failing_is_not_read_on_every_state(tmp_path):
+    reads = []
+
+    def broken(path):
+        reads.append(path)
+        raise ValueError("corrupt")
+
+    rig = Rig(tmp_path, quick=broken)
+    try:
+        folder = make_folder(tmp_path, "a", 3)
+        with holder(folder, tmp_path):
+            assert rig.session.load_folder(folder)
+            rig.settle()
+            for _ in range(5):
+                assert rig.session.state(CONFIG)["project"]["monitor"]["image"] is None
+                rig.session.tick()
+            assert len(reads) == 1
+            assert rig.session.load_folder(folder)  # clicked again: read again
+            rig.settle()
+            rig.session.state(CONFIG)
+            assert len(reads) == 2
+    finally:
+        rig.session.close()
+        rig.scheduler.shutdown()
