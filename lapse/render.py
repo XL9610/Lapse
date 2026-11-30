@@ -71,15 +71,22 @@ def _resolved_keyframes(
     first: int,
     last: int,
     runner: Callable[..., Any],
+    on_phase: Callable[[str, int, int | None], None] | None = None,
 ) -> dict[str, dict]:
-    """The keyframes with every in-range "asShot" white balance replaced by a custom one."""
+    """The keyframes with every in-range "asShot" white balance replaced by a custom one.
+
+    `on_phase("whitebalance", done, total)` reports before the first and after each one.
+    """
     keyframes = dict(project.keyframes)
-    for name in [
-        k.name for k in resolve_keyframes(project.keyframes, names, first, last) if k.in_range
-    ]:
+    as_shot = [
+        k.name
+        for k in resolve_keyframes(project.keyframes, names, first, last)
+        if k.in_range and project.keyframes[k.name]["wb"]["mode"] == "asShot"
+    ]
+    if on_phase:
+        on_phase("whitebalance", 0, len(as_shot))
+    for done, name in enumerate(as_shot, start=1):
         params = project.keyframes[name]
-        if params["wb"]["mode"] != "asShot":
-            continue
         grading = Grading(
             0,
             name,
@@ -95,6 +102,8 @@ def _resolved_keyframes(
         resolved = json.loads(json.dumps(params))
         resolved["wb"].update(mode=wb.mode, temp=wb.temp, tint=wb.tint)
         keyframes[name] = resolved
+        if on_phase:
+            on_phase("whitebalance", done, len(as_shot))
     return keyframes
 
 
@@ -106,8 +115,11 @@ def build_frames(
     exposure: Sequence[float],
     *,
     runner: Callable[..., Any] = run,
+    on_phase: Callable[[str, int, int | None], None] | None = None,
 ) -> list[FrameResult]:
     """The per-frame results of the clip range (TR-R8); nothing is written to the project.
+
+    `on_phase` gets the white-balance events of `_resolved_keyframes`, then ("transition", 0, None).
 
     Raises `LightCraftNotConfigured` before any program runs, and `LightCraftFormatError` naming
     the field when the base or an in-range keyframe lacks a known top-level `develop.get` field.
@@ -124,7 +136,9 @@ def build_frames(
     for k in resolve_keyframes(project.keyframes, names, first, last):
         if k.in_range:
             _check_complete(project.keyframes[k.name], f"关键帧 {k.name}")
-    keyframes = _resolved_keyframes(project_dir, project, names, first, last, runner)
+    keyframes = _resolved_keyframes(project_dir, project, names, first, last, runner, on_phase)
+    if on_phase:
+        on_phase("transition", 0, None)
     return transition_frames(
         keyframes,
         names,
