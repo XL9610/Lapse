@@ -31,6 +31,11 @@ changed. They start no LightCraft. LC-AC6 also checks the recovery of an already
 when `.lapse` already holds `lightcraft-library` and no `base.json` (the first frame was imported
 by an older step 3), it keeps that project, lists the footage and prints the recovery steps (record
 `develop.get` of the keyframes, press step 4, expect `base.json` and no `lightcraft-base-tmp`).
+LC-AC15 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_SKYTREE_SUNRISE) copies two ARW files into a
+temp photo folder, imports them into a temp library, rates them 4 and then 0 with
+`lightcraft.rate_keyframes`, prints the `catalog.query` ratings each time and whether the photo
+folder (file list, sizes, mtimes, XMP) changed; it starts no LightCraft window and exits 1 on any
+mismatch.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
@@ -1351,6 +1356,91 @@ def lc_ac10(after: bool = False) -> Path:
 
 
 RECIPES["LC-AC10"] = lc_ac10
+
+
+def _lc_ac15_ratings(library: Path, cwd: Path) -> dict[int, object]:
+    """The `rating` of every photo of the library, by id, from `catalog.query`."""
+    from lapse import guard, lightcraft
+
+    config = lightcraft.lightcraft_config()
+    result = lightcraft._call(guard.run, config.cli, library, cwd, "catalog.query")
+    return {photo["id"]: photo.get("rating") for photo in result["photos"]}
+
+
+def lc_ac15() -> Path:
+    """Check that `rate_keyframes` rates in the library only (LC-R13, LC-AC15).
+
+    Copies two ARW files (and one XMP when present) of the sunrise footage into a temp photo
+    folder, imports them into a temp library, rates them 4 then 0, prints the ratings from
+    `catalog.query` and any change of the photo folder. Returns the temp work folder.
+    """
+    from lapse import guard, lightcraft
+    from lapse.env import load_env_local
+
+    load_env_local()
+    footage_text = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
+    if not footage_text:
+        raise SystemExit("LC-AC15 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
+    if not lightcraft.lightcraft_config().cli:
+        raise SystemExit("LC-AC15 needs LAPSE_LIGHTCRAFT_CLI (set it in .env.local)")
+    footage = Path(footage_text).resolve()
+    arws = sorted(footage.glob("*.ARW"))[:2]
+    if len(arws) < 2:
+        raise SystemExit(f"LC-AC15: {footage} has fewer than 2 ARW files")
+    work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac15-"))
+    photos, library = work / "photos", work / "library"
+    guard.init([footage])
+    guard.make_dir(photos)
+    files = []
+    for arw in arws:
+        guard.write_bytes(photos / arw.name, arw.read_bytes())
+        files.append(photos / arw.name)
+        xmp = arw.with_suffix(".xmp")
+        if xmp.is_file() and len(files) == 1:
+            guard.write_bytes(photos / xmp.name, xmp.read_bytes())
+
+    def snapshot() -> dict[str, tuple[int, int, bytes | None]]:
+        return {
+            p.name: (
+                p.stat().st_size,
+                p.stat().st_mtime_ns,
+                p.read_bytes() if p.suffix.lower() == ".xmp" else None,
+            )
+            for p in sorted(photos.iterdir())
+        }
+
+    before = snapshot()
+    problems = []
+    lightcraft.set_autowrite_off(library, work)
+    imported = lightcraft.import_frames(library, files, work)
+    ids = [*imported.imported, *imported.duplicates]
+    if len(ids) != 2:
+        problems.append(f"imported {len(ids)} photos, expected 2")
+    lightcraft.rate_keyframes(library, ids, work)
+    rated = _lc_ac15_ratings(library, work)
+    print(f"LC-AC15: ratings after rating 4: {rated} (expect 4)")
+    if set(rated.values()) != {4}:
+        problems.append("ratings are not all 4")
+    lightcraft.rate_keyframes(library, [], work)
+    cleared = _lc_ac15_ratings(library, work)
+    print(f"LC-AC15: ratings after rating 0: {cleared} (expect 0)")
+    if set(cleared.values()) != {0}:
+        problems.append("ratings are not all 0")
+    after = snapshot()
+    changed = sorted(
+        name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+    )
+    print("LC-AC15: photo folder: " + (", ".join(changed) if changed else "no change (no new XMP)"))
+    if changed:
+        problems.append("the photo folder changed")
+    print(f"LC-AC15: work folder {work}")
+    if problems:
+        raise SystemExit("LC-AC15 FAILED: " + "; ".join(problems))
+    print("LC-AC15: OK")
+    return work
+
+
+RECIPES["LC-AC15"] = lc_ac15
 
 
 def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
