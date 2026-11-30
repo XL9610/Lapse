@@ -114,6 +114,10 @@ class Bridge(QObject):
     def dismiss_notice(self) -> None:
         QTimer.singleShot(0, self._window, self._window.dismiss_notice)
 
+    @Slot()
+    def repair(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.repair)
+
     @Slot(int)
     def run_step(self, step: int) -> None:
         QTimer.singleShot(0, self._window, lambda: self._window.run_step(step))
@@ -304,6 +308,10 @@ class MainWindow(QMainWindow):
 
     def dismiss_notice(self) -> None:
         self.session.dismiss()
+        self.refresh()
+
+    def repair(self) -> None:
+        self.session.repair()
         self.refresh()
 
     def run_step(self, step: int) -> None:

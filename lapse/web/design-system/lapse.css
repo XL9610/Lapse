@@ -922,9 +922,10 @@ img {
   min-width: 0;
   font-size: 13px;
   color: #f2dfc0;
-  white-space: normal;
+  white-space: pre-line;
 }
 
+.notice .repair,
 .notice .close {
   flex-shrink: 0;
   height: 30px;
