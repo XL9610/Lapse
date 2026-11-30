@@ -267,7 +267,10 @@ def check_data(
             for name, reasons, _ in _keyframe_entries(keyframes, frame_names, duplicate_keyframes):
                 items.append(
                     _item(
-                        f"keyframes.{name}", f"关键帧 {name}", keyframes[name], "；".join(reasons)
+                        f"keyframes.{name}",
+                        f"关键帧 {value_text(name)}",
+                        keyframes[name],
+                        "；".join(reasons),
                     )
                 )
     if "region" in data:

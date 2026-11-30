@@ -104,7 +104,7 @@ from lapse.project import (
     save,
 )
 from lapse.render import build_frames, render_export_frames, render_preview, write_frames_csv
-from lapse.sequence_cache import NeedsRemeter, effective_lum, set_region
+from lapse.sequence_cache import NeedsRemeter, compare_cache, effective_lum, set_region
 from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
 
@@ -573,14 +573,27 @@ class _Run:
             )
 
     def load_sequence(
-        self, on_progress: Callable[[Any], None] | None = None
+        self, on_progress: Callable[[Any], None] | None = None, *, reconcile: bool = False
     ) -> tuple[list, list, str]:
-        """Read and meter the footage; the gaps, the stray frames and a note for the step line."""
+        """Read and meter the footage; the gaps, the stray frames and a note for the step line.
+
+        With ``reconcile`` a project whose step 1 is done is brought in line with photos that
+        changed since (SEQ-R12 item 5, the UI's rule), before the cache is rewritten; without it
+        such a folder is refused before anything is written (a restore for a later step).
+        """
         o = self.options
 
         def check_found(loaded) -> None:
             if not loaded.frames:
                 raise ValueError(f"文件夹 {o.footage} 里没有 ARW 文件")
+            if self.project.workflow.status(1) is Status.DONE:
+                diff = compare_cache(self.folder, [f.path for f in loaded.frames])
+                if diff.baseline and diff.changed:
+                    if not reconcile:  # a later step cannot carry on with other photos
+                        raise ValueError("文件夹里的照片和上次不一样了,请从步骤 1 重新运行")
+                    from lapse.ui_session import reconcile_project  # the one copy of the rule
+
+                    reconcile_project(self.project, loaded.frames, diff)
 
         result = run_step1(
             o.footage,
@@ -627,7 +640,7 @@ class _Run:
             self.open_existing()
         else:
             self.project = create(self.folder, o.footage)
-        gaps, stray, note = self.load_sequence(self.meter_progress)
+        gaps, stray, note = self.load_sequence(self.meter_progress, reconcile=True)
         count = len(self.metas)
         if o.clip_range or self.project.clip_range is None:  # it sets the range itself: chosen
             self.project.range_chosen = True

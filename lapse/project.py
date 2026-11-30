@@ -175,22 +175,33 @@ def _object(pairs: list[tuple[str, Any]]) -> _Object:
     return result
 
 
-def _duplicate_keyframes(text: str) -> dict[str, Any]:
-    """The keyframe names given twice in the file, with the raw first entry of each."""
-    keyframes = json.loads(text, object_pairs_hook=_object).get("keyframes")
+def _plain(value: Any) -> Any:
+    """``value`` with every `_Object` turned back into a plain dict."""
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return value
+
+
+def _parse(project_dir: Path, text: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The decoded project.json (one parse) and the keyframe names given twice with the raw
+    first entry of each; a top level that is not an object is a `ValueError`."""
+    loaded = json.loads(text, object_pairs_hook=_object)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{project_dir / PROJECT_FILE} 的顶层不是对象")
+    keyframes = loaded.get("keyframes")
     if isinstance(keyframes, _Object) and set(keyframes) == {"$dict"}:
         keyframes = keyframes["$dict"]
-    return dict(keyframes.first) if isinstance(keyframes, _Object) else {}
+    first = dict(keyframes.first) if isinstance(keyframes, _Object) else {}
+    return _plain(loaded), first
 
 
 def _inspect(project_dir: Path, text: str) -> _Inspection:
-    data = json.loads(text)
-    if not isinstance(data, dict):
-        raise ValueError(f"{project_dir / PROJECT_FILE} 的顶层不是对象")
+    data, first = _parse(project_dir, text)
     check_schema(data)
     footage = _footage_of(project_dir, data) or Path(data["footage"])
     names = _frame_names(project_dir, data, footage)
-    first = _duplicate_keyframes(text)
     return _Inspection(data, check_data(data, names, duplicate_keyframes=list(first)), names, first)
 
 
@@ -229,12 +240,9 @@ def read_project(project_dir: Path) -> Project:
     raise `ProjectDamaged`.
     """
     project_dir = Path(project_dir)
-    text = _read_text(project_dir)
-    data = json.loads(text)
-    if not isinstance(data, dict):
-        return from_dict(data, None)
+    inspection = _inspect(project_dir, _read_text(project_dir))
+    data = inspection.data
     footage = _footage_of(project_dir, data)
-    inspection = _inspect(project_dir, text)
     if inspection.items:
         try:
             safe = _safe_project(inspection, footage)[0]
@@ -292,9 +300,7 @@ def repair_project(project_dir: Path, opener: str = "cli") -> RepairResult:
     raises for an unreadable file or a schema problem, writing nothing.
     """
     project_dir = Path(project_dir)
-    stored = json.loads(_read_text(project_dir))
-    if not isinstance(stored, dict):
-        raise ValueError(f"{project_dir / PROJECT_FILE} 的顶层不是对象")
+    stored = _parse(project_dir, _read_text(project_dir))[0]
     footage = _footage_of(project_dir, stored)
     guard.init([footage or Path(stored["footage"])])
     with lock(project_dir, opener):

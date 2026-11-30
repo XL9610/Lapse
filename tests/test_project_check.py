@@ -132,13 +132,13 @@ CASES = [
         {"keyframes": {"NOPE.ARW": KEYFRAME}},
         True,
         "keyframes.NOPE.ARW",
-        "关键帧 NOPE.ARW是",
+        '关键帧 "NOPE.ARW"是',
     ),
     ("region-order", {"region": [0.5, 0, 0.2, 1]}, False, "region", "参考区域是 [0.5,0,0.2,1]"),
     ("region-range", {"region": [0, 0, 2, 1]}, False, "region", "参考区域是 [0,0,2,1]"),
     ("section", {"export": "x"}, False, "export", '导出设置是 "x"'),
     ("keyframes", {"keyframes": []}, False, "keyframes", "关键帧是 []"),
-    ("kf-value", {"keyframes": {"A.ARW": 3}}, False, "keyframes.A.ARW", "关键帧 A.ARW是 3"),
+    ("kf-value", {"keyframes": {"A.ARW": 3}}, False, "keyframes.A.ARW", '关键帧 "A.ARW"是 3'),
 ]
 
 
