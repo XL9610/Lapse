@@ -74,8 +74,7 @@ def test_the_adopt_key_shows_the_suggestion_and_leads_the_focus(rig, tmp_path):
     two = step(state, 2)
     assert two["suggested"] and two["lamp"] == "amber" and NO_KEYS in two["display"]["text"]
     assert two["execute"]["tip_alert"]
-    if state["project"]["focus"]["step"] == 2:  # no range choice pending on this folder
-        assert [s["step"] for s in state["steps"] if s["execute"]["style"] == "orange"].count(2)
+    assert state["project"]["focus"]["step"] == 2  # the range is settled: step 2 leads
 
 
 def test_adopting_stores_the_suggestion_and_records_step_two(rig, tmp_path):
@@ -261,8 +260,6 @@ def test_a_pending_range_choice_comes_before_step_two_in_the_focus():
 
 
 def test_browse_only_and_held_folders_show_the_key_dead_and_write_nothing(rig, tmp_path):
-    from lapse import ui_session
-
     folder, session = loaded(rig, tmp_path)
     before = snapshot(folder)
     session.browse_only = True
@@ -274,7 +271,7 @@ def test_browse_only_and_held_folders_show_the_key_dead_and_write_nothing(rig, t
     state = session.state(LC)
     assert not execute(state, 2)[2]
     assert not session.adopt_suggested_keyframes()
-    assert snapshot(folder) == before and ui_session is not None
+    assert snapshot(folder) == before
     assert os.path.exists(folder / ".lapse" / PROJECT_FILE)
     session.held = None
 
