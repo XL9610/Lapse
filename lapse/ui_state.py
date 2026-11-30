@@ -117,11 +117,15 @@ and `size` (of the photo), `stale` (the source is 过期), `output` ("16:9 输�
 `crop` (`{"x0", "x1", "y0", "y1"}` as fractions of the photo, EXP-R4) when the photo's ratio differs
 from the export's, and, without an image, `missing` ("未生成") with one `reason` line (never another
 source's image). `Session` finds the files and passes a `MonitorInput`; this module only decides.
-`project.readout` has the dot-matrix `clock` ("HH:MM:SS" of the frame's capture time or None),
-`frame` ("帧 0017 / 1061"), `exposure` ("曝光 1/100 · f/8 · ISO 100") and their values without the
-label. `project.play` is `{"playing", "fps", "fps_choices"}`. `play_start`, `play_step` and
-`step_frame` are the stepping rules (frame numbers in table order, no frame skipped); the timer
-that calls them lives in the window. `project.rev` changes when the table and scope were rebuilt.
+`project.readout` has the dot-matrix `clock`, the film time "MM:SS:FF" at the export fps
+(`film_clock`; 00:00:00 on the clip range's first frame, the table's first frame without a range),
+"--:--:--" with `clock_dim` true outside the range or with nothing to count from (`clock_is_dim`;
+both are provisional owner choices), `frame` ("帧 0017 / 1061"), `exposure` ("曝光 1/100 · f/8 ·
+ISO 100"), `shoot` ("拍摄 17:02:07", the frame's capture time, "拍摄 --" without one) and their
+values without the label. `project.play` is `{"playing", "fps", "fps_choices"}`. `play_start`,
+`play_step` and `step_frame` are the stepping rules (frame numbers in table order, no frame
+skipped); the timer that calls them lives in the window. `project.rev` changes when the table and
+scope were rebuilt.
 
 The export dialog (EXP-R2, EXP-AC9): `project.export` is built by `build_export_dialog` from the
 settings, the workflow and `project.export_output`: `open` (`Session.export_open`), `title`, the
@@ -1269,15 +1273,42 @@ def build_monitor(
     }
 
 
+# Provisional owner choices (not confirmed): the film clock's format, its dim text and the rule
+# for when it is dim.
+CLOCK_FORMAT = "{:02d}:{:02d}:{:02d}"
+CLOCK_DIM = "--:--:--"
+
+
+def film_clock(n: int, fps: int) -> str:
+    """The film time 分:秒:帧 of the n-th frame (0 = the first) at `fps`; minutes are not capped."""
+    return CLOCK_FORMAT.format(n // (fps * 60), (n // fps) % 60, n % fps)
+
+
+def clock_is_dim(
+    frame: int, row: int, clip_range: Sequence[int] | None, table: Mapping[str, Any]
+) -> bool:
+    """The clock is dim outside the clip range; with no range, when the frame is not in the table
+    (an empty table too), as there is nothing to count from."""
+    if clip_range is not None:
+        return not clip_range[0] <= frame <= clip_range[1]
+    return row < 0 or not table["frames"]
+
+
 def build_readout(
     table: Mapping[str, Any],
     row: int,
     frame: int,
     clip_range: Sequence[int] | None,
     frame_count: int | None,
+    fps: int,
 ) -> dict[str, Any]:
-    """The `project.readout` value (UI-R22): the clock and the two text lines of the frame."""
+    """The `project.readout` value (UI-R22): the film clock (at the export fps) and the three text
+    lines of the frame (帧, 曝光, 拍摄)."""
     cells = table["cells"]
+    dim = clock_is_dim(frame, row, clip_range, table)
+    first = clip_range[0] if clip_range is not None else (table["frames"] or [frame])[0]
+    clock = CLOCK_DIM if dim else film_clock(frame - first, fps)
+    shoot_value = cells["time"][row] if row >= 0 and cells["time"][row] else "--"
     last = None
     if clip_range is not None:
         last = clip_range[1]
@@ -1292,11 +1323,14 @@ def build_readout(
         shutter, aperture, iso = parts
         exposure_value = f"{shutter} · {aperture} · ISO {iso}"
     return {
-        "clock": cells["time"][row] if row >= 0 else None,
+        "clock": clock,
+        "clock_dim": dim,
         "frame": "帧 " + frame_value,
         "frame_value": frame_value,
         "exposure": "曝光 " + exposure_value,
         "exposure_value": exposure_value,
+        "shoot": "拍摄 " + shoot_value,
+        "shoot_value": shoot_value,
     }
 
 
@@ -1940,7 +1974,9 @@ def build_state(
                 "token": focus_token,
                 "refine": focus_refine,
             },
-            "readout": build_readout(table, row, frame, project.clip_range, frame_count),
+            "readout": build_readout(
+                table, row, frame, project.clip_range, frame_count, project.export.fps
+            ),
             "play": {
                 "playing": monitor.playing,
                 "fps": monitor.fps,

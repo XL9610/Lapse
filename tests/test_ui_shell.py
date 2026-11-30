@@ -251,6 +251,8 @@ def test_no_project_draws_every_section_dark_and_without_data():
     for banned in ("未实现", "新建项目", "打开项目", "选择照片文件夹"):
         assert banned not in text, banned
     assert evaluate(app, window, "document.querySelector('[data-clock]').textContent") == "00:00:00"
+    shoot = evaluate(app, window, "document.querySelector('[data-readout=shoot]').textContent")
+    assert shoot == "--"
     # UI-R13: "播放区和画面来源的键都不可按": 8 transport keys (previous, play, next, 3 rates,
     # add and remove key) and the 3 source keys
     disabled = js_json(
@@ -1394,13 +1396,13 @@ def test_the_readout_and_the_transport_follow_the_state(tmp_path):
     state = monitor_state(tmp_path, 2, fps=30, playing=True)
     app, window = open_window(state, (1600, 1000))
     clock = evaluate(app, window, "document.querySelector('[data-clock]').textContent")
-    assert clock == "17:02:07"
+    assert clock == "00:00:01"  # frame 2 is the second frame of the clip range (1, 4) at 30 fps
     lines = js_json(
         app,
         window,
         "Array.from(document.querySelectorAll('[data-readout]')).map(e => e.textContent)",
     )
-    assert lines == ["0002 / 0004", "1/250 · f/8 · ISO 100"]
+    assert lines == ["0002 / 0004", "1/250 · f/8 · ISO 100", "17:02:07"]
     frame = evaluate(app, window, "document.querySelector('.readout').innerText")
     assert "帧" in frame and "曝光" in frame
     keys = js_json(
@@ -1437,6 +1439,43 @@ def test_the_readout_and_the_transport_follow_the_state(tmp_path):
 
 
 # Real sessions: the window, the bridge, the timer and real key presses.
+CLOCK_INFO = (
+    "(() => { const c = document.querySelector('[data-clock]');"
+    " const s = document.querySelector('[data-readout=shoot]');"
+    " const f = document.querySelector('[data-readout=frame]');"
+    " const e = document.querySelector('[data-readout=exposure]');"
+    " return { clock: c.textContent, live: c.dataset.live,"
+    " shoot: s === null ? null : s.textContent, frame: f === null ? null : f.textContent,"
+    " exposure: e === null ? null : e.textContent }; })()"
+)
+
+
+def test_the_clock_shows_the_film_time_dim_outside_the_range_and_the_shooting_row(tmp_path):
+    state = monitor_state(tmp_path, 2)
+    app, window = open_window(state, (1600, 1000))
+    got = js_json(app, window, CLOCK_INFO)
+    assert got["clock"] == "00:00:01" and got["live"] == "true"
+    assert got["shoot"] == "17:02:07"
+    window.close()
+
+    outside = monitor_state(tmp_path, 0)  # before the clip range (1, 4)
+    assert outside["project"]["readout"]["clock"] == "--:--:--"
+    app, window = open_window(outside, (1600, 1000))
+    got = js_json(app, window, CLOCK_INFO)
+    assert got["clock"] == "--:--:--" and got["live"] == "false"
+    assert got["shoot"] == "17:02:05"
+    window.close()
+
+    older = monitor_state(tmp_path, 2)
+    for key in ("clock_dim", "shoot", "shoot_value"):
+        del older["project"]["readout"][key]
+    app, window = open_window(older, (1600, 1000))
+    got = js_json(app, window, CLOCK_INFO)
+    assert got["frame"] == "0002 / 0004" and got["exposure"] == "1/250 · f/8 · ISO 100"
+    assert got["shoot"] == "--"
+    window.close()
+
+
 def real_window(tmp_path, count=60, clip=None, size=(1600, 1000), photo_size=(300, 200)):
     from PySide6.QtWidgets import QApplication
 
@@ -1654,7 +1693,7 @@ def test_real_source_key_press_moves_the_pressed_key_and_the_frame_follows_the_l
     wait(app, 0.5)
     state = real_info(app, window)
     assert state["current"] == "7" and "帧 0007" in state["tag"]
-    assert state["clock"] == "10:00:07"
+    assert state["clock"] == "00:00:07"  # no clip range: the table's first frame (0) counts as 0
     window.close()
 
 
