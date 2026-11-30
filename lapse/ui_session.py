@@ -186,7 +186,7 @@ from lapse.core.frames import (
     read_tags,
 )
 from lapse.core.grading import GradeChange
-from lapse.core.keyframes import resolve_keyframes
+from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
 from lapse.core.project import Project
 from lapse.core.sequence import FrameExposure, detect_gaps
@@ -434,6 +434,7 @@ class _BrowseOnly(Exception):
 
 
 CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
+NO_KEYS_TEXT = "这个项目还没有关键帧，请先在步骤 2 添加关键帧（在当前帧按 1，或采用建议）"
 CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
 FILL_BATCH = 16  # metered frames sent to the page at once while a load meters
@@ -983,6 +984,8 @@ class Session:
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
         self._suggestion: tuple[Any, int, tuple[int, int] | None, tuple[int, int]] | None = None
+        # (table, clip range, region, suggestion) of `suggested_keyframes`
+        self._key_suggestion: tuple[Any, ...] | None = None
         # a load or step 1 run ended in this session (the status line), the cursor moved since it
         # began (the jump at its end does not happen) and the page's focus token (UI-R20 item 8)
         self.imported = False
@@ -1473,10 +1476,38 @@ class Session:
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
         ):
             return False
-        if not self._ensure_lock():
+        if not self._keys_ready((step,)):
             return False
         self._launch(self._step_job(step))
         return True
+
+    def _keys_ready(self, steps: Sequence[int]) -> bool:
+        """WF-R6a, before step 3 or 4 starts (``steps`` lists the ones about to): no key frames
+        refuses with a notice and writes nothing; else the lock is taken (False when refused) and
+        key frames with step 2 never recorded record it (the old windows never did). Never
+        suggests. True when nothing about key frames stops the start."""
+        project = self.project
+        assert project is not None
+        workflow = project.workflow
+        if workflow.status(1) is Status.DONE and any(step in (3, 4) for step in steps):
+            if not project.keyframes:
+                self._settle(False, _notice("还没有关键帧", NO_KEYS_TEXT))
+                return False
+            if not self._ensure_lock():
+                return False
+            if workflow.runs.get(2, 0) == 0:
+                copied = copy.deepcopy(project)
+                copied.workflow.complete(2)
+                try:
+                    save(self.project_dir, copied)
+                except OSError as error:
+                    notice = _notice(
+                        "关键帧没有保存", f"无法保存步骤 2：{error}。请检查项目文件夹能否写入"
+                    )
+                    return self._settle(False, self._write_failed(error, notice))
+                self.project = copied
+            return True
+        return self._ensure_lock()
 
     def _export_running(self) -> bool:
         return self._chain is not None or (self.running == 7 and self.export_run is not None)
@@ -1736,6 +1767,7 @@ class Session:
         self.export_run = self.export_result = self.export_cleaned = self.clean_error = None
         self.grade_changes = None
         self._counts, self._shown, self._suggestion = {}, None, None
+        self._key_suggestion = None
 
     def _reload_table(self) -> None:
         """Read the table rows again; the one place a state's table reads files."""
@@ -2058,19 +2090,71 @@ class Session:
         """Remove the cursor frame from the key frames (KF-R2); False when nothing changed."""
         return self._change_key(False)
 
+    def suggested_keyframes(self) -> dict[str, dict] | None:
+        """The KF-R1 suggestion for the clip range and the region-applied brightness of the open
+        folder, in memory only; None unless step 1 is done, there are no key frames and at least
+        two frames in the range have a brightness. Kept until the table, the range or the region
+        changes (dropped with the folder)."""
+        project, base = self.project, self._base
+        if (
+            project is None
+            or base is None
+            or project.keyframes
+            or project.workflow.status(1) is not Status.DONE
+            or base.frames != list(range(len(base.frames)))
+            or not base.frames
+        ):
+            return None
+        first, last = project.clip_range or (0, len(base.frames) - 1)
+        key = (base, project.clip_range, project.region)
+        if self._key_suggestion is None or self._key_suggestion[:3] != key:
+            usable = sum(
+                1 for v in base.lum[first : last + 1] if v is not None and math.isfinite(v)
+            )
+            found = suggested_keyframes(base.files, base.lum, first, last) if usable >= 2 else None
+            self._key_suggestion = (*key, found)
+        return self._key_suggestion[3]
+
+    def adopt_suggested_keyframes(self) -> bool:
+        """采用建议关键帧 (WF-R6a): store the suggestion as the key frames and record step 2;
+        False, with nothing written, when there are key frames, step 1 is not done, the folder is
+        browse-only or held, a task runs or there is no suggestion."""
+        if self.browse_only or self.held is not None or self.running is not None:
+            return False
+        found = self.suggested_keyframes()
+        if found is None:
+            return False
+        return self._store_keys(copy.deepcopy(found))
+
     def _change_key(self, add: bool) -> bool:
         if self.key_state()["add" if add else "remove"] is False:
             return False
         name = self._cursor_file()
-        assert self.project is not None and self.project_dir is not None and name is not None
+        assert self.project is not None and name is not None
+        before = self.project.keyframes
+        if add:
+            keys = {**before, name: {}}
+        else:
+            keys = {k: v for k, v in before.items() if name_key(k) != name_key(name)}
+        return self._store_keys(keys)
+
+    def _store_keys(self, keys: dict[str, dict]) -> bool:
+        """Save ``keys`` as the key frames (copy, `Change.KEYFRAMES`, lock, save, new table). A
+        list that goes from empty to non-empty records step 2 when it never was (WF-R6a); later
+        adds and removals leave step 2 as it is (WF-R3)."""
+        assert self.project is not None and self.project_dir is not None
         copied = copy.deepcopy(self.project)
         before = copied.keyframes
         copied.workflow.adopt_unrecorded(Change.KEYFRAMES, before)
-        if add:
-            copied.keyframes = {**before, name: {}}
-        else:
-            copied.keyframes = {k: v for k, v in before.items() if name_key(k) != name_key(name)}
-        copied.workflow.set_input(Change.KEYFRAMES, copied.keyframes)
+        copied.keyframes = keys
+        copied.workflow.set_input(Change.KEYFRAMES, keys)
+        if (
+            keys
+            and not before
+            and copied.workflow.status(1) is Status.DONE
+            and copied.workflow.runs.get(2, 0) == 0
+        ):
+            copied.workflow.complete(2)
         refused = self._lock_notice()
         if refused is not None:
             return self._settle(False, refused)
@@ -2495,6 +2579,7 @@ class Session:
             export_result=self.export_result,
             export_clean=self._export_clean(),
             suggested=self.suggested_range(),
+            suggested_keys=None if (keys := self.suggested_keyframes()) is None else len(keys),
             detection=self.detection_counts(),
             imported=self.imported,
             focus_token=self._focus_token,
@@ -2668,14 +2753,13 @@ class Session:
             project, output, ffmpeg=_ffmpeg_found(), lightcraft=self.lightcraft(), running=()
         ):
             return False
-        refused = self._lock_notice()
-        if refused is not None:  # shown in the dialog too: the workbench under it is inert
-            self.notice = refused
-            self.export_result = {"kind": "failed", "text": refused["text"]}
+        rerun = export_rerun(project.workflow, project.export)
+        if not self._keys_ready(rerun):  # shown in the dialog too: the workbench under it is inert
+            if self.notice is not None:
+                self.export_result = {"kind": "failed", "text": self.notice["text"]}
             return False
         self._export_output = output["path"]
         self.export_result = self.export_cleaned = self.clean_error = None
-        rerun = export_rerun(project.workflow, project.export)
         if rerun:
             self._chain = {"position": 1, "total": len(rerun)}
             self._launch(self._step_job(rerun[0]))

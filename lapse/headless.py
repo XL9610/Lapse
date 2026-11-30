@@ -67,7 +67,7 @@ from lapse.core.clip import set_clip_range
 from lapse.core.export_settings import update_export_settings
 from lapse.core.frames import FrameMeta, read_tags
 from lapse.core.grading import GradeChange, diff_params, grade_summary
-from lapse.core.keyframes import resolve_keyframes, suggest_keyframes
+from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, Project
 from lapse.core.transition_frames import FrameResult
@@ -669,8 +669,7 @@ class _Run:
             made = "保留已有"
         else:
             first, last = self.first_last
-            picked = suggest_keyframes(self.lum, first, last)
-            project.keyframes = {self.names[i]: {} for i in picked}
+            project.keyframes = suggested_keyframes(self.names, self.lum, first, last)
             project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
             self.store()
             made = "建议"

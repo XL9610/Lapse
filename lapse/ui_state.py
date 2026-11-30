@@ -176,7 +176,7 @@ STEP_NAMES = (
     "渲染导出",
 )
 # The headless steps a UI step runs (UI-R15): step 4 is headless steps 3 and 4.
-HEADLESS_STEPS = {1: (1, 2), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
+HEADLESS_STEPS = {1: (1, 1), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = frozenset({3, 4, 5})
 STALE_REASONS = {
     Change.CLIP_RANGE: "剪辑范围有改动",
@@ -322,13 +322,23 @@ def _ever_done(workflow: Workflow, step: int) -> bool:
     return workflow.status(step) is Status.DONE or workflow.runs.get(step, 0) > 0
 
 
-def _blocker(workflow: Workflow, step: int, step_one_running: bool) -> int | None:
-    """UI-R2 还不能做: the first earlier step that never completed, None when step can run."""
+def _blocker(
+    workflow: Workflow, step: int, step_one_running: bool, has_keys: bool = True
+) -> int | None:
+    """UI-R2 还不能做: the first earlier step that never completed, None when step can run.
+    Steps 3 and 4 also need key frames or a recorded step 2 (WF-R6a)."""
     if step == 1:
         return None
     if step_one_running:
         return 1
-    return next((n for n in NEEDS[step] if not _ever_done(workflow, n)), None)
+    found = next((n for n in NEEDS[step] if not _ever_done(workflow, n)), None)
+    if (
+        found is None
+        and step in (3, 4)
+        and not (has_keys or _ever_done(workflow, 2) or _ever_done(workflow, step))
+    ):
+        return 2
+    return found
 
 
 def export_rerun(workflow: Workflow, settings: ExportSettings) -> tuple[int, ...]:
@@ -662,6 +672,8 @@ def _scan_text(
     if step == 1 and frame_count is not None:
         return f"{frame_count} 张 ARW"
     if step == 2:
+        if not keys:
+            return "还没有关键帧 · 可以采用建议，或在当前帧按 1 自己添加"
         return f"{keys} 个关键帧 · 在当前帧按 1 添加、0 移除"
     if step == 3:
         return f"在 LightCraft 中给 {keys} 个关键帧调色，调完回来运行步骤 4"
@@ -858,6 +870,45 @@ def _range_keys(
             "tip": tip("保留全部", everything, "保留全部：不用建议范围，剪辑范围用全部帧"),
             "tip_alert": False,
         }
+
+
+def _keys_key(
+    entry: dict[str, Any],
+    suggested_keys: int | None,
+    running: Collection[int],
+    browse_only: bool,
+    held: tuple[int, str] | None,
+) -> None:
+    """WF-R6a, UI-R15: step 2 with step 1 done and no key frames offers the orange 采用建议关键帧
+    key and the amber 建议 lamp, also after the user removed them all. Edits ``entry`` (step 2)
+    in place; without a suggestion (or a running step 1) the key stays —."""
+    reason = None
+    if browse_only:
+        reason = BROWSE_ONLY_REASON
+    elif held is not None:
+        reason = held_reason(held[1], held[0])
+    elif running:
+        step = next(iter(running))
+        reason = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
+    about = "执行键：做选中步骤现在能做的那一个动作"
+    label, sub = "采用建议关键帧", f"{suggested_keys} 个"
+    entry["execute"] = {
+        "label": label,
+        "sub": sub,
+        "enabled": reason is None,
+        "style": "orange",
+        "action": "adopt_keys",
+        "tip": f"{about}\n{label} · {sub}" if reason is None else f"{about}\n{reason}",
+        "tip_alert": True,
+    }
+    if reason is None:
+        entry["suggested"] = True
+        entry["lamp"] = "amber"
+        entry["small"], entry["small_amber"] = "建议", True
+        entry["display"]["text"] = f"建议 · {entry['display']['text']}"
+        entry["display"]["tone"] = "amber"
+        entry["tip"] = f"{ABOUT[1]}\n建议 · 采用建议关键帧"
+        entry["tip_alert"] = True
 
 
 def _status_line(
@@ -1646,6 +1697,7 @@ def build_state(
     export_result: Mapping[str, Any] | None = None,
     export_clean: Mapping[str, Any] | None = None,
     suggested: tuple[int, int] | None = None,
+    suggested_keys: int | None = None,
     detection: tuple[int, int] | None = None,
     imported: bool = False,
     focus_token: int = 0,
@@ -1689,6 +1741,9 @@ def build_state(
     shown read-only and steps 2 to 7, the keys and the status line carry the holder.
     `suggested` is the SEQ-R7 suggested clip range (`Session.suggested_range`, None when unknown):
     with step 1 done it decides the keys of the range choice (`_range_keys`).
+    `suggested_keys` is the number of key frames `Session.suggested_keyframes` offers (None when
+    there is none to offer): with step 1 done and no key frames it makes step 2's key
+    采用建议关键帧 (`_keys_key`).
     `detection` is `(gaps, stray frames)` of the same detection (`Session.detection_counts`): with
     step 1 done it makes step 1's display text. `imported` is `Session.imported`: the status line
     reads 已读取 N 张照片 once step 1 is done and nothing runs. `focus_token` and `focus_refine`
@@ -1730,7 +1785,8 @@ def build_state(
                 state = "不需要"
         percent = None if progress is None or state != "运行中" else progress.get(step)
         stopped = cancelled.get(step) if state == "未完成" else None
-        blocked = 1 if refused else _blocker(workflow, step, 1 in running)
+        has_keys = project is not None and bool(project.keyframes)
+        blocked = 1 if refused else _blocker(workflow, step, 1 in running, has_keys)
         # with a project open an 未配置 step shows what to configure rather than 还不能做
         blocker = None if state == "未配置" and not no_project else blocked
         small, small_amber = _small(
@@ -1800,6 +1856,13 @@ def build_state(
         _range_keys(steps[0], project, suggested, frame_count, running, browse_only, held)
         if detection is not None and frame_count:
             steps[0]["display"]["text"] = _detection_text(detection, frame_count, suggested)
+    if (
+        project is not None
+        and suggested_keys
+        and steps[0]["state"] == "已完成"
+        and not project.keyframes
+    ):
+        _keys_key(steps[1], suggested_keys, running, browse_only, held)
     if (
         held is not None and not browse_only
     ):  # step 1's key (a run, or the range choice) is dead too
@@ -1953,7 +2016,7 @@ def _focus_step(steps: Sequence[Mapping[str, Any]]) -> int:
             return entry["step"]
     open_steps = [e for e in steps if e["blocked"] is None and e["state"] != "未配置"]
     for entry in open_steps:
-        pending = entry["step"] == 1 and entry["execute"]["style"] == "orange"
+        pending = entry["step"] in (1, 2) and entry["execute"]["style"] == "orange"
         if entry["state"] in ("过期", "未完成") or entry["suggested"] or pending:
             return entry["step"]
     for entry in open_steps:
