@@ -100,12 +100,13 @@ finds, for the cursor's frame only, which of the three sources can show it and t
 image: 浏览图 and 视觉预览 are files shown by URL (`cache/browse/<stem>.jpg`, `preview/<stem>.jpg`),
 去闪后 is the frame's preview with its stored LUT applied, made in memory and shown as a data URL,
 never written. It is looked up once per (frame, source, task end) and kept, so a state push for the
-same frame reads no file. The frame count and the preview count list their folders on every state
-push (`_count`), except while playing: then a folder is listed again only when its modification
-time changed, so the push of a tick scans no folder. `play`, `pause`, `toggle_play`, `step` and
-`tick` drive playback by the stepping rules of `lapse.ui_state`; the window's timer calls `tick`
-every 1000 / fps ms, and a tick that finds play stopped, or reaches the clip's last frame, stops
-it. `set_frame` while playing keeps playing.
+same frame reads no file. The frame count and the preview count are remembered (`_count`): a state
+push lists no folder. They are listed again at a load, a reconcile, the end of a task,
+`refresh_folders` and `close` (`_forget_counts`), and the preview count also at most once a second
+while a step reports progress, so "已有 N 张预览" follows step 5. `play`, `pause`, `toggle_play`,
+`step` and `tick` drive playback by the stepping rules of `lapse.ui_state`; the window's timer
+calls `tick` every 1000 / fps ms, and a tick that finds play stopped, or reaches the clip's last
+frame, stops it. `set_frame` while playing keeps playing.
 
 Loading a photo folder (SEQ-R12): `load_folder` is the one entry. It checks the folder (with ARW
 files), stops a running step 1 and waits until it has really stopped (the measured frames stay
@@ -980,7 +981,8 @@ class Session:
         self._focus_token = 0
         self._focus_refine = False
         self._refine_pending = False
-        self._counts: dict[Path, tuple[int, int]] = {}
+        self._counts: dict[Path, int] = {}
+        self._previews_forgotten = 0.0  # when the preview count was last dropped for a progress
         self._shown: tuple[tuple, MonitorInput] | None = None
         self._read_failed = False  # `_find_image` met a file it could not read
         self._preview_failed: set[int] = set()  # frames whose quick preview failed to read
@@ -1551,6 +1553,7 @@ class Session:
             return
         if isinstance(partial, int):
             self.percent = partial
+            self._forget_previews()
             if self.running == 1 and self._progress_seen != run_id:  # `.lapse` exists by now
                 self._progress_seen = run_id
                 self.refresh_folders()
@@ -1558,6 +1561,7 @@ class Session:
             _, done, total, remaining = partial
             self.metering = (done, total, remaining)
             self.percent = min(100, done * 100 // total)
+            self._forget_previews()
             if self.running == 1 and self._progress_seen != run_id:  # `.lapse` exists by now
                 self._progress_seen = run_id
                 self.refresh_folders()
@@ -1616,6 +1620,7 @@ class Session:
             else:
                 self.cancelled[self.running] = self.percent
         step = self.running
+        self._forget_counts()
         if step == 1:
             self.refresh_folders()
         if step == 7:
@@ -2134,17 +2139,25 @@ class Session:
         self.notice = None
 
     def _count(self, folder: Path, files: Callable[[Path], list[Path]]) -> int | None:
-        """The files of ``folder``. While playing, the folder is listed again only when its
-        modification time changed, so the state push of a tick scans no folder."""
-        try:
-            stamp = folder.stat().st_mtime_ns
-        except OSError:
-            self._counts.pop(folder, None)
-            return None
+        """The files of ``folder``: listed once, then remembered until `_forget_counts`."""
         known = self._counts.get(folder)
-        if known is None or known[0] != stamp or not self.playing:
-            known = self._counts[folder] = (stamp, len(files(folder)))
-        return known[1]
+        if known is None:
+            try:
+                known = self._counts[folder] = len(files(folder))
+            except OSError:
+                return None
+        return known
+
+    def _forget_counts(self) -> None:
+        """The next read of each count lists its folder again."""
+        self._counts.clear()
+
+    def _forget_previews(self) -> None:
+        """A step reports progress: the preview count is listed again, at most once a second."""
+        now = time.monotonic()
+        if self.project_dir is not None and now - self._previews_forgotten >= 1.0:
+            self._previews_forgotten = now
+            self._counts.pop(self.project_dir / "preview", None)
 
     def _frame_count(self) -> int | None:
         if self.project is None:
@@ -2372,6 +2385,7 @@ class Session:
         background; the page calls it when the window regains focus and the session itself when a
         folder loads, at the first progress of its step 1 and when step 1 ends; it also asks again
         for a listing `close` dropped. Names only, never on a timer."""
+        self._forget_counts()
         keys = {str(self.root), *self.folders, *self._dropped}
         self._dropped.clear()
         for key in keys:
