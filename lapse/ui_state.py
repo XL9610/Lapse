@@ -30,6 +30,12 @@ its words (已完成 once metered in memory); `project.keys` gives the same reas
 off; the browse source is named 快速预览 and is always 正常; `status_line` is
 "只能浏览 · 结果不会保存". The notice itself comes from the session.
 
+Held (PRJ-R7, UI-R11): `project.held` is None, or `{"opener": <display name>, "pid": N}` when
+another live process uses the folder (`build_state(held=(pid, name))`). It is shown read-only like a
+restored folder (the same source labels), steps 2 to 7 read 还不能做 with `held_reason`, their
+execute keys, `project.keys` and the range choice cannot be pressed, and `status_line` is
+`held_line`. The holder's name is built in the session; `ui`, `cli` and `mcp` never reach a text.
+
 Tip text (UI-R12) is state too, so the page computes nothing. A tip is two lines joined by "\n":
 what the thing is, then its current state; a flag says when that state needs action (the page
 shows the second line amber). Each step has `tip` (the whole status label for 过期 and 未配置, so a
@@ -259,6 +265,17 @@ COLUMNS = (
 SOURCES = (("browse", "浏览图"), ("visual", "视觉预览"), ("deflick", "去闪后"))
 BROWSE_ONLY_REASON = "这个文件夹不能写入，只能浏览"
 BROWSE_ONLY_LINE = "只能浏览 · 结果不会保存"
+
+
+def held_reason(opener: str, pid: int) -> str:
+    """PRJ-R7, UI-R11: a live other process holds the folder; ``opener`` is its display name."""
+    return f"这个文件夹正被 {opener} 使用（进程 {pid}），现在只能浏览"
+
+
+def held_line(opener: str) -> str:
+    return f"被 {opener} 使用 · 只能浏览"
+
+
 SOURCE_IDS = tuple(source_id for source_id, _ in SOURCES)
 FPS_CHOICES = (24, 25, 30)
 DEFAULT_FPS = 25
@@ -777,6 +794,7 @@ def _range_keys(
     frame_count: int | None,
     running: Collection[int],
     browse_only: bool,
+    held: tuple[int, str] | None = None,
 ) -> None:
     """UI-R20 item 6 (SEQ-R11): step 1 done with a suggested range that is not all frames turns
     its execute key into the range choice, and its display gets the key 保留全部 while the choice
@@ -804,6 +822,8 @@ def _range_keys(
     reason = None
     if browse_only:
         reason = BROWSE_ONLY_REASON
+    elif held is not None:
+        reason = held_reason(held[1], held[0])
     elif running:
         step = next(iter(running))
         reason = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
@@ -1616,6 +1636,7 @@ def build_state(
     root_row: Mapping[str, Any] | None = None,
     export_open: bool = False,
     browse_only: bool = False,
+    held: tuple[int, str] | None = None,
     export_task: Mapping[str, Any] | None = None,
     export_result: Mapping[str, Any] | None = None,
     export_clean: Mapping[str, Any] | None = None,
@@ -1658,7 +1679,9 @@ def build_state(
     `export_open` is whether the export dialog is open (`Session.export_open`); `export_task` the
     running export (`phase`, `done`, `total`, `remaining`, `stopping`) and `export_result` how the
     last one ended (`kind`, `text`), see `build_export_dialog`.
-    `browse_only` is `Session.browse_only` (PRJ-R9): the folder cannot be written.
+    `browse_only` is `Session.browse_only` (PRJ-R9): the folder cannot be written. `held` is
+    `Session.held` as `(pid, display name)` (PRJ-R7): another live process uses the folder; it is
+    shown read-only and steps 2 to 7, the keys and the status line carry the holder.
     `suggested` is the SEQ-R7 suggested clip range (`Session.suggested_range`, None when unknown):
     with step 1 done it decides the keys of the range choice (`_range_keys`).
     `detection` is `(gaps, stray frames)` of the same detection (`Session.detection_counts`): with
@@ -1676,12 +1699,13 @@ def build_state(
         metering = None
     elif metering is None and frame_count:  # nothing reported yet: the photos the folder lists
         metering = (0, frame_count, None)
+    why = BROWSE_ONLY_REASON if held is None or browse_only else held_reason(held[1], held[0])
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
         state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
-        refused = browse_only and step > 1
+        refused = (browse_only or held is not None) and step > 1
         if refused:
-            state, detail = "还不能做", BROWSE_ONLY_REASON
+            state, detail = "还不能做", why
         advice = None
         if (
             step == 6
@@ -1768,13 +1792,13 @@ def build_state(
             )
         )
     if project is not None and steps[0]["state"] == "已完成":
-        _range_keys(steps[0], project, suggested, frame_count, running, browse_only)
+        _range_keys(steps[0], project, suggested, frame_count, running, browse_only, held)
         if detection is not None and frame_count:
             steps[0]["display"]["text"] = _detection_text(detection, frame_count, suggested)
-    for entry in steps[1:] if browse_only else ():
-        entry["display"]["text"] = BROWSE_ONLY_REASON
-        entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{BROWSE_ONLY_REASON}"
-        entry["execute"]["tip"] = f"执行键：做选中步骤现在能做的那一个动作\n{BROWSE_ONLY_REASON}"
+    for entry in steps[1:] if browse_only or held is not None else ():
+        entry["display"]["text"] = why
+        entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{why}"
+        entry["execute"]["tip"] = f"执行键：做选中步骤现在能做的那一个动作\n{why}"
     info = None
     if project is not None:
         table = _empty_table() if table is None else table
@@ -1816,6 +1840,7 @@ def build_state(
             "frame": frame,
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
             "browse_only": browse_only,
+            "held": None if held is None else {"opener": held[1], "pid": held[0]},
             "keys": {"add": False, "remove": False, "reason": None} if keys is None else dict(keys),
             "table": table,
             "scope": _empty_scope() if scope is None else scope,
@@ -1900,6 +1925,8 @@ def build_state(
         },
         "status_line": BROWSE_ONLY_LINE
         if browse_only
+        else held_line(held[1])
+        if held is not None
         else _status_line(steps, metering, frame_count if imported else None),
     }
 
