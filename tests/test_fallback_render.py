@@ -587,7 +587,9 @@ def test_the_module_imports_no_qt_and_no_subprocess():
         "print('PySide6' in sys.modules,"
         " 'subprocess' in vars(sys.modules['lapse.fallback_render']))"
     )
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", check=True
+    )
     assert out.stdout.split() == ["False", "False"]
 
 

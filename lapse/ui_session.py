@@ -18,6 +18,15 @@ taken and no decoder call; rows, cached values, images and the saved state are s
 step and export is refused silently, `_lock_notice` never asks `lock.acquire` again and the
 notice `held_notice` stays until `dismiss` or `close`. A click on the folder loads it again.
 
+A folder whose `project.json` holds invalid values (PRJ-R11, #238, `ProjectDamaged`) is loaded
+read-only too: `Session.damaged` is the `InvalidItem` list, memory only, `project` is a blank
+`Project(footage)` (the stand-in of the error is never used) and the rows, browse images and
+colours come from the footage, `cache/` and the frames table. No task starts, nothing is written
+and no lock is held; every edit, step and export refuses silently, the notice `damaged_notice`
+carries the action 一键修复 and `repair` calls `lapse.project.repair_project(opener="ui")` (the
+session holds no lock then), loads the folder again and shows what changed. `_reread` enters the
+same state when a task's save leaves a damaged file, and releases the lock. `dismiss` keeps it.
+
 Running a step (UI-R15): `run_step` starts a heavy task of the injected `TaskScheduler` over a
 frozen snapshot of the inputs (`StepJob`, UI-R1b) and `cancel_step` asks it to stop. The panel's
 step 1 is headless steps 1 and 2 (it suggests keyframes only when there are none), step 4 is
@@ -130,6 +139,15 @@ are dropped, step 1 goes to
 notice `changed_notice` is shown;
 nothing in `preview/`, `render/`, `deflicker/` or `cache/browse/` is deleted.
 
+A run from step 3 on (or the export chain) that the headless run refuses with `BadArgs` code
+`stale_step` (the photos changed under the open project, WF-R7) is not a failure: `_body` publishes
+`("stale", None)` (`stale_refused`; `export_job` lets that refusal through), `_partial` sets the
+memory-only `_stale`, and `_end` drops the chain, sets no export result and calls
+`load_folder(footage, recheck=True)` once. `recheck` skips only the same-folder shortcut; the load
+path decides the rest (damaged, held, restored, or `LoadJob(after_stale=True)` that reconciles and
+runs step 1 again). The one notice is `stale_notice` (title `照片变了`): the `changed_notice` text
+plus the closing sentence, or the fixed text when the photos are the cache's again.
+
 Browse-only (PRJ-R9, UI-R20 item 9): no probe file is written. The first real write that fails
 with a permission or read-only refusal (`unwritable`: errno EACCES, EPERM, EROFS; on Windows
 winerror 5 or 19; never `ProjectLocked`, `FootageWriteError` or `GuardNotInitialisedError`) is the
@@ -189,6 +207,7 @@ from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
 from lapse.core.project import Project
+from lapse.core.project_check import InvalidItem, ProjectDamaged
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, mean_log_brightness
@@ -207,6 +226,7 @@ from lapse.export import (
 )
 from lapse.guard import init
 from lapse.headless import (
+    BadArgs,
     RunCancelledError,
     RunOptions,
     StepFailed,
@@ -231,6 +251,7 @@ from lapse.project import (
     is_default_dir,
     open_project,
     read_project,
+    repair_project,
     save,
 )
 from lapse.quick_preview import read_quick_preview
@@ -252,6 +273,7 @@ from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
     BROWSE_ONLY_REASON,
+    DAMAGED_REASON,
     DEFAULT_FPS,
     EXPORT_PHASES,
     FPS_CHOICES,
@@ -285,7 +307,7 @@ RUNNABLE_STEPS = (1, 3, 4, 5, 6)
 LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
-Notice = dict[str, str]
+Notice = dict[str, Any]
 BROWSE_ONLY_NOTICE: Notice = {
     "title": "只能浏览",
     "text": "这个文件夹不能写入，只能浏览。把照片拷到硬盘上再处理",
@@ -295,6 +317,41 @@ BROWSE_ONLY_NOTICE: Notice = {
 def held_notice(opener: str, pid: int) -> Notice:
     """PRJ-R7, UI-R11: another live process uses the folder, which is shown read-only."""
     return {"title": "文件夹被占用", "text": held_reason(opener, pid)}
+
+
+REPAIR_ACTION = {"label": "一键修复", "key": "repair"}
+DAMAGED_PREFIX = "项目文件损坏："  # the notice's title says it, so its lines do not repeat it
+
+
+def damaged_notice(items: Sequence[InvalidItem]) -> Notice:
+    """PRJ-R11: the invalid values of `project.json`, one message per line (without the prefix
+    the title carries), with the repair key."""
+    text = "\n".join(item.message.removeprefix(DAMAGED_PREFIX) for item in items)
+    return {"title": "项目文件损坏", "text": text, "action": dict(REPAIR_ACTION)}
+
+
+def repair_failed_notice(error: Exception) -> Notice:
+    """Why `repair_project` did not repair, in plain Chinese; the repair key stays for a retry."""
+    if isinstance(error, lock.ProjectLocked):
+        if error.pid == lock.UNKNOWN_PID:
+            text = "这个文件夹的锁文件读不出来，可能正被另一个程序使用，请稍后再修复"
+        else:
+            opener = OPENER_NAMES.get(error.opener, error.opener)
+            text = f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再修复"
+    elif isinstance(error, OSError):
+        text = f"{_why_not_written(error)}，项目文件没有修好。排除原因后再按一键修复"
+    else:
+        text = "项目文件读不出来，没有修好"
+    return {"title": "没有修复", "text": text, "action": dict(REPAIR_ACTION)}
+
+
+def repaired_notice(result: Any) -> Notice:
+    """PRJ-R11: what `repair_project` changed, one line each, and where the original went."""
+    if not result.changed:
+        return _notice("已修复", "项目文件没有问题")
+    lines = [item.text for item in result.changed]
+    lines.append("原来的文件另存为 project.damaged.json")
+    return _notice("已修复", "\n".join(lines))
 
 
 def unwritable(error: OSError) -> bool:
@@ -362,6 +419,23 @@ def changed_notice(
     return _notice("照片有变化", "。".join(sentences) + "。")
 
 
+STALE_RESTORED_TEXT = "文件夹里的照片刚才有变化，现在和上次测光时一致。请重新运行刚才的操作。"
+STALE_METERING_TEXT = "窗口已重新测光，完成后再运行刚才的操作。"
+
+
+def stale_notice(change: Notice | None) -> Notice:
+    """The one notice after a `stale_step` refusal: ``change`` is the `changed_notice` the
+    re-check's reconcile made (None: the photos are the same as the cache again)."""
+    if change is None:
+        return _notice("照片变了", STALE_RESTORED_TEXT)
+    return _notice("照片变了", change["text"] + STALE_METERING_TEXT)
+
+
+def stale_refused(error: BaseException) -> bool:
+    """Whether ``error`` is the refusal of a run from step 3 on because the photos changed."""
+    return isinstance(error, BadArgs) and error.code == "stale_step"
+
+
 def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: CacheDiff) -> Notice:
     """Bring the in-memory ``project`` in line with the photos (SEQ-R12 item 5); returns the notice.
 
@@ -419,6 +493,7 @@ class LoadJob:
     project_dir: Path
     project: Project
     holder: tuple[int, str] | None = None  # the live holder `lock.check` named at the click
+    after_stale: bool = False  # a re-check after a `stale_step` refusal: the notice says so
 
 
 class _LoadRefused(Exception):
@@ -546,6 +621,8 @@ def export_job(job: StepJob, context: TaskContext) -> None:
     except RunCancelledError:
         raise
     except Exception as error:
+        if stale_refused(error):  # the photos changed: the window checks the folder again
+            raise
         reason = known_reason(error, lightcraft_config().cli, phase in (None, "render"))
         if reason is not None:
             raise RuntimeError(reason) from error
@@ -1034,6 +1111,8 @@ class Session:
         self.browse_only = False
         # a live other process holds the folder: (pid, display name), memory only (PRJ-R7)
         self.held: tuple[int, str] | None = None
+        # `project.json` holds invalid values (PRJ-R11): the items, memory only, no lock held
+        self.damaged: list[InvalidItem] | None = None
         self._held_known: dict[int, float] = {}  # the cached brightness the held load showed
         self._memory: tuple[list[FrameMeta], dict[int, float], dict[int, np.ndarray]] | None = None
         self.recent_file = Path(recent.default_file() if recent_file is None else recent_file)
@@ -1064,6 +1143,7 @@ class Session:
         self.export_result: dict[str, Any] | None = None  # how the last export ended
         self.export_cleaned: int | None = None  # bytes `clean_export_frames` freed
         self.clean_error: str | None = None  # why the last clean stopped
+        self._stale = False  # the running task was refused for changed photos (memory only)
         self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
@@ -1097,6 +1177,8 @@ class Session:
             return False
         try:
             footage = read_project(project_dir).footage
+        except ProjectDamaged as error:  # `_take` shows it, for a default `.lapse` folder only
+            footage = project_dir.parent if error.project is None else error.project.footage
         except (OSError, ValueError, KeyError, TypeError):
             self.notice = _notice(
                 "没有载入", f"{project_dir} 里没有找到可用的项目数据，请换一个文件夹"
@@ -1156,6 +1238,8 @@ class Session:
         init([footage])
         try:
             opened = open_project(project_dir)
+        except ProjectDamaged as error:
+            return self._show_damaged(project_dir, footage, error.items)
         except (OSError, ValueError, KeyError, TypeError) as error:
             self._restore_guard(previous)
             self.notice = _notice(
@@ -1171,11 +1255,48 @@ class Session:
         self._refresh_scores()
         return True
 
-    def load_folder(self, footage: Path | str) -> bool:
+    def _show_damaged(self, project_dir: Path, footage: Path, items: Sequence[InvalidItem]) -> bool:
+        """Load a folder whose `project.json` is damaged, read-only: the rows come from the
+        footage, `cache/` and the frames table, the project is blank (no value of the file is
+        used), no task starts, nothing is written and no lock is taken."""
+        self.close()
+        init([footage])
+        self.project, self.project_dir = Project(footage=footage), project_dir
+        self.damaged = list(items)
+        self.note_loaded(footage, self._arw_count(footage))
+        self.notice = damaged_notice(items)
+        self.refresh_folders()
+        self._restored()
+        self._reload_table()
+        self._refresh_scores()
+        return True
+
+    def repair(self) -> bool:
+        """一键修复: `repair_project` (the session holds no lock), then the folder loads again.
+        False, with a notice, when the repair failed (the session stays damaged); False and
+        silent when the folder is not damaged or a task runs."""
+        project, project_dir = self.project, self.project_dir
+        if self.damaged is None or project is None or project_dir is None or self.running:
+            return False
+        assert not self._locked
+        footage = project.footage
+        try:
+            result = repair_project(project_dir, opener="ui")
+        except (lock.ProjectLocked, OSError, ValueError) as error:
+            self.notice = repair_failed_notice(error)
+            return False
+        if not self.load_folder(footage):
+            return False
+        if self.damaged is None:
+            self.notice = repaired_notice(result)
+        return True
+
+    def load_folder(self, footage: Path | str, *, recheck: bool = False) -> bool:
         """Load the photo folder ``footage`` (SEQ-R12): show its frames, restore its `.lapse` and
         meter by itself. False with a notice, changing nothing, when it is not a folder with ARW
         files, a step other than 1 runs, or its `project.json` is unreadable. A running step 1 is
-        stopped and waited for first; its measured frames stay."""
+        stopped and waited for first; its measured frames stay. ``recheck`` (only the session's own
+        call after a `stale_step` refusal) skips the same-folder shortcut and nothing else."""
         footage = Path(footage)
         count = self._arw_count(footage)
         if not footage.is_dir() or not count:
@@ -1187,18 +1308,23 @@ class Session:
             self.project is not None
             and not self.browse_only  # a browse-only or held folder is loaded again: the user
             and self.held is None  # may have fixed its permission, the holder may have gone
+            and self.damaged is None  # or repaired the file
+            and not recheck
             and footage.resolve() == self.project.footage.resolve()
         ):
             self.notice = None
             return True
         if self._busy(stoppable=True) or self.scheduler is None:
             return False
+        self._stale = False
         footage = footage.resolve()
         project_dir = footage / ".lapse"
         project = Project(footage=footage)
         if (project_dir / PROJECT_FILE).is_file():
             try:
                 project = read_project(project_dir)
+            except ProjectDamaged as error:
+                return self._show_damaged(project_dir, footage, error.items)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 self.notice = _notice(
                     "没有载入", f"{project_dir} 里的项目数据读不了：{error}。请换一个文件夹"
@@ -1220,6 +1346,8 @@ class Session:
             self._restored()
             self._reload_table()
             self._refresh_scores()
+            if recheck:
+                self.notice = stale_notice(None)
             return True
         self._focus_token += 1
         self._focus_refine = False
@@ -1229,7 +1357,7 @@ class Session:
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
-        job = LoadJob(footage, project_dir, copy.deepcopy(project), holder)
+        job = LoadJob(footage, project_dir, copy.deepcopy(project), holder, recheck)
         self._task = self.scheduler.submit_heavy(
             lambda snapshot, context: self._load_body(snapshot, context),
             job,
@@ -1340,6 +1468,8 @@ class Session:
                     diff = compare_cache(job.project_dir, [f.path for f in loaded.frames])
                     if diff.baseline and diff.changed:
                         notice = reconcile_project(project, loaded.frames, diff)
+                        if job.after_stale:
+                            notice = stale_notice(notice)
                         try:
                             save(job.project_dir, project)
                         except OSError as error:
@@ -1556,6 +1686,7 @@ class Session:
             or self.running is not None
             or self.browse_only
             or self.held is not None
+            or self.damaged is not None
             or step not in RUNNABLE_STEPS
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
         ):
@@ -1608,6 +1739,7 @@ class Session:
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
         self.metering = self.fill = self.phase = None
+        self._stale = False
         if job.step in PROGRESS_STAGES:
             self.percent, self.phase = 0, RESTORE_TEXT
         self._refine_pending = False
@@ -1653,6 +1785,9 @@ class Session:
                 self._reset_cancelled(job)
                 if job.step == 7 or self._chain is not None:
                     context.publish(("cancelled", None))
+                raise
+            if stale_refused(error):
+                context.publish(("stale", None))
                 raise
             reason = known_reason(error, self.lightcraft().cli, job.step in LIGHTCRAFT_STEPS)
             found = lightcraft_failure(error)
@@ -1733,6 +1868,8 @@ class Session:
             self.export_result = {"kind": "cancelled", "text": ""}
         elif partial[0] == "cancelled":
             self.export_result = {"kind": "cancelled", "text": "", "step": self.running}
+        elif partial[0] == "stale":
+            self._stale = True
         elif partial[0] == "failed" and self.running == 7:
             self.export_result = {"kind": "failed", "text": partial[1]}
         elif partial[0] == "failed" and self._chain is not None:
@@ -1761,19 +1898,28 @@ class Session:
         self._forget_counts()
         if step == 1:
             self.refresh_folders()
+        stale = self._stale
         if step == 7:
             self.export_run = None
-            if self.export_result is None:  # no failure, no cancel: the task finished
+            if self.export_result is None and not stale:  # no failure, no cancel: it finished
                 self.export_result = {"kind": "done", "text": self._export_output}
         self._run_id += 1
         self.fill = None
         self._reread()
+        stale = stale and self.damaged is None and self.project is not None
+        self._stale = False
         if self.held is not None:  # read-only: the cursor goes where a restored folder starts
             clip = self._clip()
             self.frame = 0 if clip is None else clip[0]
-        elif step == 1 and not self._cancel_asked:
+        elif step == 1 and not self._cancel_asked and self.damaged is None:
             self._jump_to_range()
-        if self._chain is not None and step != 7 and self._follow_chain(step):
+        if (
+            self._chain is not None
+            and step != 7
+            and self.damaged is None
+            and not stale
+            and self._follow_chain(step)
+        ):
             self._reload_table()
             if self.on_change is not None:
                 self.on_change()
@@ -1782,6 +1928,9 @@ class Session:
         self.running = self._task = self.percent = self.metering = self.fill = self.phase = None
         self._reload_table()
         self._refresh_scores()
+        if stale:  # the photos changed under the open project: check the folder like a load
+            assert self.project is not None
+            self.load_folder(self.project.footage, recheck=True)
         if self.on_change is not None:
             self.on_change()
 
@@ -1825,12 +1974,31 @@ class Session:
             and self.project_dir is not None
             and (self.project_dir / PROJECT_FILE).is_file()
         ):
-            self.project = open_project(self.project_dir).project
+            try:
+                self.project = open_project(self.project_dir).project
+            except ProjectDamaged as error:  # the run's save left invalid values (PRJ-R11)
+                self._enter_damaged(error.items)
+
+    def _enter_damaged(self, items: Sequence[InvalidItem]) -> None:
+        """The open folder turned out damaged after a task: release the lock (the repair takes it
+        itself), show the blank project read-only and the notice; nothing is raised."""
+        assert self.project is not None and self.project_dir is not None
+        if self._locked:
+            try:
+                lock.release(self.project_dir)
+            except OSError:
+                pass
+        self._locked = False
+        self.project = Project(footage=self.project.footage)
+        self.damaged = list(items)
+        self.export_open = False
+        self.notice = damaged_notice(items)
 
     def close(self) -> None:
         """Cancel a running step, wait for it to end, abandon the preview task (not waited, its
         result is dropped), then release the open project's lock."""
         self._chain = None  # no later step starts
+        self._stale = False
         self._stop_lister()
         if self._task is not None:
             self._task.cancel()
@@ -1846,9 +2014,9 @@ class Session:
         self.colors = self.deflick = None
         self._base = self._table = self._scope = None
         self.browse_only, self._memory = False, None
-        if self.notice == BROWSE_ONLY_NOTICE or self.held is not None:
+        if self.notice == BROWSE_ONLY_NOTICE or self.held is not None or self.damaged is not None:
             self.notice = None
-        self.held, self._held_known = None, {}
+        self.held, self._held_known, self.damaged = None, {}, None
         self._preview_failed = set()
         if self.project_dir is not None and self._locked:
             lock.release(self.project_dir)
@@ -2041,7 +2209,7 @@ class Session:
         not show."""
         if self.project is None or self.project_dir is None:
             return self._settle(False, _notice("设置没有改", "没有打开的项目，请先打开一个文件夹"))
-        if self.browse_only or self.held is not None:
+        if self.browse_only or self.held is not None or self.damaged is not None:
             return False
         if self.running is not None:
             name = STEP_NAMES[self.running - 1]
@@ -2150,6 +2318,8 @@ class Session:
         name = self._cursor_file()
         if self.project is None or self.project_dir is None:
             return {"add": False, "remove": False, "reason": None}
+        if self.damaged is not None:
+            return {"add": False, "remove": False, "reason": DAMAGED_REASON}
         if self.browse_only:
             return {"add": False, "remove": False, "reason": BROWSE_ONLY_REASON}
         if self.held is not None:
@@ -2213,7 +2383,12 @@ class Session:
         """采用建议关键帧 (WF-R6a): store the suggestion as the key frames and record step 2;
         False, with nothing written, when there are key frames, step 1 is not done, the folder is
         browse-only or held, a task runs or there is no suggestion."""
-        if self.browse_only or self.held is not None or self.running is not None:
+        if (
+            self.browse_only
+            or self.held is not None
+            or self.damaged is not None
+            or self.running is not None
+        ):
             return False
         found = self.suggested_keyframes()
         if found is None:
@@ -2662,6 +2837,7 @@ class Session:
             monitor=self.monitor_input(),
             browse_only=self.browse_only,
             held=self.held,
+            damaged=None if self.damaged is None else [item.message for item in self.damaged],
             rev=self._rev,
             export_dir=self._export_dir(),
             export_portrait=self._export_portrait(),
@@ -2747,6 +2923,7 @@ class Session:
         if (
             self.project is None
             or self.held is not None
+            or self.damaged is not None
             or self.project.workflow.status(1) is not Status.DONE
         ):
             return False
@@ -2842,6 +3019,7 @@ class Session:
             or self.running is not None
             or self.browse_only
             or self.held is not None
+            or self.damaged is not None
         ):
             return False
         output = build_export_output(project, self._export_dir(), self._export_portrait())
@@ -2877,6 +3055,7 @@ class Session:
             or self.project_dir is None
             or self.browse_only
             or self.held is not None
+            or self.damaged is not None
             or self.export_result is None
             or self.export_result["kind"] != "done"
             or self.export_cleaned is not None

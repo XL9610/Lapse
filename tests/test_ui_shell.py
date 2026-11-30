@@ -251,6 +251,8 @@ def test_no_project_draws_every_section_dark_and_without_data():
     for banned in ("未实现", "新建项目", "打开项目", "选择照片文件夹"):
         assert banned not in text, banned
     assert evaluate(app, window, "document.querySelector('[data-clock]').textContent") == "00:00:00"
+    shoot = evaluate(app, window, "document.querySelector('[data-readout=shoot]').textContent")
+    assert shoot == "--"
     # UI-R13: "播放区和画面来源的键都不可按": 8 transport keys (previous, play, next, 3 rates,
     # add and remove key) and the 3 source keys
     disabled = js_json(
@@ -1394,13 +1396,13 @@ def test_the_readout_and_the_transport_follow_the_state(tmp_path):
     state = monitor_state(tmp_path, 2, fps=30, playing=True)
     app, window = open_window(state, (1600, 1000))
     clock = evaluate(app, window, "document.querySelector('[data-clock]').textContent")
-    assert clock == "17:02:07"
+    assert clock == "00:00:01"  # frame 2 is the second frame of the clip range (1, 4) at 30 fps
     lines = js_json(
         app,
         window,
         "Array.from(document.querySelectorAll('[data-readout]')).map(e => e.textContent)",
     )
-    assert lines == ["0002 / 0004", "1/250 · f/8 · ISO 100"]
+    assert lines == ["0002 / 0004", "1/250 · f/8 · ISO 100", "17:02:07"]
     frame = evaluate(app, window, "document.querySelector('.readout').innerText")
     assert "帧" in frame and "曝光" in frame
     keys = js_json(
@@ -1437,6 +1439,43 @@ def test_the_readout_and_the_transport_follow_the_state(tmp_path):
 
 
 # Real sessions: the window, the bridge, the timer and real key presses.
+CLOCK_INFO = (
+    "(() => { const c = document.querySelector('[data-clock]');"
+    " const s = document.querySelector('[data-readout=shoot]');"
+    " const f = document.querySelector('[data-readout=frame]');"
+    " const e = document.querySelector('[data-readout=exposure]');"
+    " return { clock: c.textContent, live: c.dataset.live,"
+    " shoot: s === null ? null : s.textContent, frame: f === null ? null : f.textContent,"
+    " exposure: e === null ? null : e.textContent }; })()"
+)
+
+
+def test_the_clock_shows_the_film_time_dim_outside_the_range_and_the_shooting_row(tmp_path):
+    state = monitor_state(tmp_path, 2)
+    app, window = open_window(state, (1600, 1000))
+    got = js_json(app, window, CLOCK_INFO)
+    assert got["clock"] == "00:00:01" and got["live"] == "true"
+    assert got["shoot"] == "17:02:07"
+    window.close()
+
+    outside = monitor_state(tmp_path, 0)  # before the clip range (1, 4)
+    assert outside["project"]["readout"]["clock"] == "--:--:--"
+    app, window = open_window(outside, (1600, 1000))
+    got = js_json(app, window, CLOCK_INFO)
+    assert got["clock"] == "--:--:--" and got["live"] == "false"
+    assert got["shoot"] == "17:02:05"
+    window.close()
+
+    older = monitor_state(tmp_path, 2)
+    for key in ("clock_dim", "shoot", "shoot_value"):
+        del older["project"]["readout"][key]
+    app, window = open_window(older, (1600, 1000))
+    got = js_json(app, window, CLOCK_INFO)
+    assert got["frame"] == "0002 / 0004" and got["exposure"] == "1/250 · f/8 · ISO 100"
+    assert got["shoot"] == "--"
+    window.close()
+
+
 def real_window(tmp_path, count=60, clip=None, size=(1600, 1000), photo_size=(300, 200)):
     from PySide6.QtWidgets import QApplication
 
@@ -1654,7 +1693,7 @@ def test_real_source_key_press_moves_the_pressed_key_and_the_frame_follows_the_l
     wait(app, 0.5)
     state = real_info(app, window)
     assert state["current"] == "7" and "帧 0007" in state["tag"]
-    assert state["clock"] == "10:00:07"
+    assert state["clock"] == "00:00:07"  # no clip range: the table's first frame (0) counts as 0
     window.close()
 
 
@@ -2653,7 +2692,7 @@ def exporting_window(tmp_path, monkeypatch, size):
     session = window.session
     for step in (2, 3, 4, 5):
         session.project.workflow.complete(step)
-    session.project.keyframes = {"a.ARW": {}}  # the export chain re-runs 4 (WF-R6a)
+    session.project.keyframes = {"F0.ARW": {}}  # the export chain re-runs 4 (WF-R6a)
     save(session.project_dir, session.project)
     task = ExportTask()
     session.work = task
@@ -3147,4 +3186,66 @@ def test_noselect_scope_drag_and_slider_still_work_with_the_real_mouse(tmp_path,
     wait(app, 0.4)
     assert window.session.project.export.crf != before
     assert_no_selection(app, window, "slider drag")
+    window.close()
+
+
+def test_damaged_notice_shows_an_orange_repair_key_that_repairs_and_goes(tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    from lapse.app import MainWindow
+    from tests.test_load_folder import Rig, done_folder
+
+    rig = Rig(tmp_path)
+    try:
+        folder = done_folder(rig, tmp_path, range(4))
+    finally:
+        rig.session.close()
+        rig.scheduler.shutdown()
+    path = folder / ".lapse" / "project.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["export"]["fps"] = 0
+    path.write_text(json.dumps(data), encoding="utf-8")
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    OPENED.append(window)
+    window.setMinimumSize(0, 0)
+    window.resize(1600, 1000)
+    assert window.session.load_folder(folder)
+    window.refresh()
+    window.show()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if evaluate(app, window, "document.querySelectorAll('[data-step]').length") == 7:
+            break
+        wait(app, 0.2)
+    wait(app, 0.5)
+    info = js_json(
+        app,
+        window,
+        "(() => { const n = document.querySelector('.notice');"
+        " const k = n.querySelector('.repair');"
+        " return { title: n.querySelector('.title').textContent, key: k.textContent,"
+        " background: getComputedStyle(k).backgroundImage,"
+        " close: n.querySelector('.close').textContent,"
+        " dead: [...document.querySelectorAll('[data-step]')]"
+        ".map((e) => e.dataset.state) }; })()",
+    )
+    assert info["title"] == "项目文件损坏" and info["key"] == "一键修复" and info["close"] == "关闭"
+    assert "rgb(255, 143, 69)" in info["background"] and "rgb(240, 106, 26)" in info["background"]
+    assert set(info["dead"]) == {"还不能做"}
+    click_on(app, window, ".notice .repair")
+    wait(app, 0.5)
+    after = js_json(
+        app,
+        window,
+        "(() => { const n = document.querySelector('.notice');"
+        " return { title: n.querySelector('.title').textContent,"
+        " text: n.querySelector('.text').textContent,"
+        " repair: n.querySelector('.repair') !== null,"
+        " states: [...document.querySelectorAll('[data-step]')]"
+        ".map((e) => e.dataset.state) }; })()",
+    )
+    assert after["title"] == "已修复" and "project.damaged.json" in after["text"]
+    assert after["repair"] is False and after["states"][0] == "已完成"
+    assert (folder / ".lapse" / "project.damaged.json").is_file()
     window.close()

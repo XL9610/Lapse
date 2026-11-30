@@ -662,6 +662,11 @@
                 <${Lamp} color="amber" />
                 <span class="title" data-notice-title="">${state.notice.title}</span>
                 <span class="text" data-notice-text="">${state.notice.text}</span>
+                ${typeof state.notice.action === 'object' && state.notice.action !== null
+                  ? html`<button class="key go repair" data-notice-action=${state.notice.action.key}
+                      ...${tipOf(state.tips.controls.repair, false)}
+                      onClick=${() => call('repair')}>${state.notice.action.label}</button>`
+                  : null}
                 <button class="key close" aria-label="关闭" ...${tipOf(state.tips.controls.close_notice, false)}
                   onClick=${() => call('dismiss_notice')}>关闭</button>
               </div>`}
@@ -769,14 +774,18 @@
   function FrameReadout({ state }) {
     const project = state.project;
     const readout = project === null ? null : project.readout;
-    const clock = readout !== null && readout.clock !== null ? readout.clock : '00:00:00';
+    const shown = readout !== null && typeof readout.clock === 'string';
+    const clock = shown ? readout.clock : '00:00:00';
+    const live = shown && readout.clock_dim !== true;
+    const shoot = readout !== null && typeof readout.shoot_value === 'string' ? readout.shoot_value : '--';
     const [hh, mm, ss] = clock.split(':');
     return html`<${Section} id="frame" label="FRAME" name="当前帧" style=${{ gridColumn: 5, gridRow: 4 }}>
       <div class="scr frame">
-        <span class="clock" data-clock="" data-live=${readout !== null && readout.clock !== null ? 'true' : 'false'}>${hh}<span class="colon">:</span>${mm}<span class="colon">:</span>${ss}</span>
+        <span class="clock" data-clock="" data-live=${live ? 'true' : 'false'}>${hh}<span class="colon">:</span>${mm}<span class="colon">:</span>${ss}</span>
         <div class="readout">
           <span class="k">帧</span><span class="v" data-readout="frame">${readout === null ? '----' : readout.frame_value}</span>
           <span class="k">曝光</span><span class="v" data-readout="exposure">${readout === null ? '--' : readout.exposure_value}</span>
+          <span class="k">拍摄</span><span class="v" data-readout="shoot">${shoot}</span>
         </div>
       </div>
     <//>`;

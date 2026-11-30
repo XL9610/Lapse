@@ -255,7 +255,7 @@ def _write_cache(
     replace(temp, target)
 
 
-def _cache_names(project_dir: Path) -> list[str]:
+def cache_names(project_dir: Path) -> list[str]:
     file = Path(project_dir) / CACHE_FILE
     if not file.is_file():
         return []
@@ -301,13 +301,13 @@ def set_region(project_dir: Path, region: Sequence[float]) -> tuple[float, float
     Raises `NeedsRemeter` when there is no grid that matches ``cache/frames.csv``, and
     `ValueError` for a region `align_region` refuses.
     """
-    grid = _need_grid(project_dir, _cache_names(project_dir))
+    grid = _need_grid(project_dir, cache_names(project_dir))
     return align_region(tuple(region), grid.shape[2], grid.shape[3])
 
 
 def check_region(project_dir: Path, region: Sequence[float]) -> None:
     """Raise `ValueError` when ``region`` is too small for the cached grid; no grid, no check."""
-    grid = _load_grid(project_dir, _cache_names(project_dir))
+    grid = _load_grid(project_dir, cache_names(project_dir))
     if grid is not None:
         align_region(tuple(region), grid.shape[2], grid.shape[3])
 
@@ -327,7 +327,7 @@ def effective_lum(
     """
     if region is None:
         return list(whole_lum)
-    names = _cache_names(project_dir)
+    names = cache_names(project_dir)
     grid = _need_grid(project_dir, names)
     row = {name_key(name): i for i, name in enumerate(names)}
     return grids_lum(
@@ -431,7 +431,7 @@ def meter_frames(
     project_dir = Path(project_dir)
     cache = {name_key(n): v for n, v in load_cache(project_dir).items()}
     cached_stamps = {name_key(n): v for n, v in cache_stamps(project_dir).items()}
-    old_names = _cache_names(project_dir)
+    old_names = cache_names(project_dir)
     old_grid = _load_grid(project_dir, old_names)
     if old_grid is not None:
         known = {name_key(name): old_grid[i] for i, name in enumerate(old_names)}

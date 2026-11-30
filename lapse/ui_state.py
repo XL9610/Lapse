@@ -20,7 +20,9 @@ Step 7 has `rerun_text` (WF-R4), None when steps 4, 5 (and 6 while 套用 is on)
 stale, else e.g. "重跑读回并过渡、视觉预览，然后导出": step names, no numbers. Its execute key has
 the action "open_export" (the export dialog, `project.export`, see `build_export_dialog`).
 
-Notice (UI-R11): `notice` is `{"title", "text"}`, a short title and one sentence, or None.
+Notice (UI-R11): `notice` is `{"title", "text"}`, a short title and one sentence, or None; it may
+also carry `action` = `{"label", "key"}` (only the damaged-project notices do, `key` is `repair`),
+which the page draws as one orange key beside 关闭. `build_state` emits `action` only when present.
 
 Browse-only (PRJ-R9, UI-R20 item 9): `project.browse_only` is true when the session found the
 photo folder cannot be written (`Session.browse_only`), else false. Then steps 2 to 7 read 还不能做
@@ -35,6 +37,12 @@ another live process uses the folder (`build_state(held=(pid, name))`). It is sh
 restored folder (the same source labels), steps 2 to 7 read 还不能做 with `held_reason`, their
 execute keys, `project.keys` and the range choice cannot be pressed, and `status_line` is
 `held_line`. The holder's name is built in the session; `ui`, `cli` and `mcp` never reach a text.
+
+Damaged (PRJ-R11, #238): `project.damaged` is None, or `{"items": [message, ...]}` when
+`project.json` holds invalid values (`build_state(damaged=[...])`, the messages). The folder is
+shown read-only from the footage, `cache/` and the frames table; no checked value of the project is
+shown (caption without a clip range, no export settings, a dim clock), steps 1 to 7 read 还不能做
+with `DAMAGED_REASON`, `project.keys` gives the same reason and `status_line` is `DAMAGED_LINE`.
 
 Tip text (UI-R12) is state too, so the page computes nothing. A tip is two lines joined by "\n":
 what the thing is, then its current state; a flag says when that state needs action (the page
@@ -117,11 +125,15 @@ and `size` (of the photo), `stale` (the source is 过期), `output` ("16:9 输�
 `crop` (`{"x0", "x1", "y0", "y1"}` as fractions of the photo, EXP-R4) when the photo's ratio differs
 from the export's, and, without an image, `missing` ("未生成") with one `reason` line (never another
 source's image). `Session` finds the files and passes a `MonitorInput`; this module only decides.
-`project.readout` has the dot-matrix `clock` ("HH:MM:SS" of the frame's capture time or None),
-`frame` ("帧 0017 / 1061"), `exposure` ("曝光 1/100 · f/8 · ISO 100") and their values without the
-label. `project.play` is `{"playing", "fps", "fps_choices"}`. `play_start`, `play_step` and
-`step_frame` are the stepping rules (frame numbers in table order, no frame skipped); the timer
-that calls them lives in the window. `project.rev` changes when the table and scope were rebuilt.
+`project.readout` has the dot-matrix `clock`, the film time "MM:SS:FF" at the export fps
+(`film_clock`; 00:00:00 on the clip range's first frame, the table's first frame without a range),
+"--:--:--" with `clock_dim` true outside the range or with nothing to count from (`clock_is_dim`;
+both are provisional owner choices), `frame` ("帧 0017 / 1061"), `exposure` ("曝光 1/100 · f/8 ·
+ISO 100"), `shoot` ("拍摄 17:02:07", the frame's capture time, "拍摄 --" without one) and their
+values without the label. `project.play` is `{"playing", "fps", "fps_choices"}`. `play_start`,
+`play_step` and `step_frame` are the stepping rules (frame numbers in table order, no frame
+skipped); the timer that calls them lives in the window. `project.rev` changes when the table and
+scope were rebuilt.
 
 The export dialog (EXP-R2, EXP-AC9): `project.export` is built by `build_export_dialog` from the
 settings, the workflow and `project.export_output`: `open` (`Session.export_open`), `title`, the
@@ -244,6 +256,7 @@ TIPS = {
     },
     "controls": {
         "close_notice": "关闭提示",
+        "repair": "一键修复：修好项目文件里不合法的值",
         "decrease": "减小屏上反白的参数",
         "increase": "增大屏上反白的参数",
         "keyframe": "关键帧标记",
@@ -273,6 +286,10 @@ def held_reason(opener: str, pid: int) -> str:
     if pid == UNKNOWN_PID:
         return "这个文件夹的锁文件读不出来，可能正被另一个程序使用，现在只能浏览"
     return f"这个文件夹正被 {opener} 使用（进程 {pid}），现在只能浏览"
+
+
+DAMAGED_REASON = "项目文件损坏，先修复"
+DAMAGED_LINE = "项目文件损坏 · 先修复"
 
 
 def held_line(opener: str, pid: int) -> str:
@@ -515,6 +532,7 @@ def _fixed_tips(
     }
     controls = {
         "close_notice": ("这条提示不会自动消失", False),
+        "repair": ("原来的文件另存为 project.damaged.json", False),
         "decrease": ("只有步骤 4 和 6 有参数可调", False),
         "increase": ("只有步骤 4 和 6 有参数可调", False),
         "keyframe": ("点一下，当前帧跳到这里", False),
@@ -1269,15 +1287,45 @@ def build_monitor(
     }
 
 
+# Provisional owner choices (not confirmed): the film clock's format, its dim text and the rule
+# for when it is dim.
+CLOCK_FORMAT = "{:02d}:{:02d}:{:02d}"
+CLOCK_DIM = "--:--:--"
+
+
+def film_clock(n: int, fps: int) -> str:
+    """The film time 分:秒:帧 of the n-th frame (0 = the first) at `fps`; minutes are not capped."""
+    return CLOCK_FORMAT.format(n // (fps * 60), (n // fps) % 60, n % fps)
+
+
+def clock_is_dim(
+    frame: int, row: int, clip_range: Sequence[int] | None, table: Mapping[str, Any], fps: int
+) -> bool:
+    """The clock is dim outside the clip range; with no range, when the frame is not in the table
+    (an empty table too), as there is nothing to count from; and with an unusable fps (a
+    hand-edited project.json)."""
+    if not isinstance(fps, int) or fps <= 0:
+        return True
+    if clip_range is not None:
+        return not clip_range[0] <= frame <= clip_range[1]
+    return row < 0 or not table["frames"]
+
+
 def build_readout(
     table: Mapping[str, Any],
     row: int,
     frame: int,
     clip_range: Sequence[int] | None,
     frame_count: int | None,
+    fps: int,
 ) -> dict[str, Any]:
-    """The `project.readout` value (UI-R22): the clock and the two text lines of the frame."""
+    """The `project.readout` value (UI-R22): the film clock (at the export fps) and the three text
+    lines of the frame (帧, 曝光, 拍摄)."""
     cells = table["cells"]
+    dim = clock_is_dim(frame, row, clip_range, table, fps)
+    first = clip_range[0] if clip_range is not None else (table["frames"] or [frame])[0]
+    clock = CLOCK_DIM if dim else film_clock(frame - first, fps)
+    shoot_value = cells["time"][row] if row >= 0 and cells["time"][row] else "--"
     last = None
     if clip_range is not None:
         last = clip_range[1]
@@ -1292,11 +1340,14 @@ def build_readout(
         shutter, aperture, iso = parts
         exposure_value = f"{shutter} · {aperture} · ISO {iso}"
     return {
-        "clock": cells["time"][row] if row >= 0 else None,
+        "clock": clock,
+        "clock_dim": dim,
         "frame": "帧 " + frame_value,
         "frame_value": frame_value,
         "exposure": "曝光 " + exposure_value,
         "exposure_value": exposure_value,
+        "shoot": "拍摄 " + shoot_value,
+        "shoot_value": shoot_value,
     }
 
 
@@ -1670,7 +1721,7 @@ def build_state(
     *,
     name: str = "",
     frame_count: int | None = None,
-    notice: Mapping[str, str] | None = None,
+    notice: Mapping[str, Any] | None = None,
     progress: Mapping[int, int] | None = None,
     cancelled: Mapping[int, int | tuple[int, int] | None] | None = None,
     metering: tuple[int, int, float | None] | None = None,
@@ -1698,6 +1749,7 @@ def build_state(
     export_open: bool = False,
     browse_only: bool = False,
     held: tuple[int, str] | None = None,
+    damaged: Sequence[str] | None = None,
     export_task: Mapping[str, Any] | None = None,
     export_result: Mapping[str, Any] | None = None,
     export_clean: Mapping[str, Any] | None = None,
@@ -1747,6 +1799,9 @@ def build_state(
     `browse_only` is `Session.browse_only` (PRJ-R9): the folder cannot be written. `held` is
     `Session.held` as `(pid, display name)` (PRJ-R7): another live process uses the folder; it is
     shown read-only and steps 2 to 7, the keys and the status line carry the holder.
+    `damaged` is the message of each invalid item of `project.json` (`Session.damaged`, PRJ-R11),
+    None when the file is fine: no checked value of ``project`` is shown, every step is 还不能做 and
+    the status line says to repair first.
     `suggested` is the SEQ-R7 suggested clip range (`Session.suggested_range`, None when unknown):
     with step 1 done it decides the keys of the range choice (`_range_keys`).
     `suggested_keys` is the number of key frames `Session.suggested_keyframes` offers (None when
@@ -1768,10 +1823,12 @@ def build_state(
     elif metering is None and frame_count:  # nothing reported yet: the photos the folder lists
         metering = (0, frame_count, None)
     why = BROWSE_ONLY_REASON if held is None or browse_only else held_reason(held[1], held[0])
+    if damaged is not None:
+        why = DAMAGED_REASON
     steps = []
     for step, step_name in enumerate(STEP_NAMES, start=1):
         state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
-        refused = (browse_only or held is not None) and step > 1
+        refused = damaged is not None or ((browse_only or held is not None) and step > 1)
         if refused:
             state, detail = "还不能做", why
         advice = None
@@ -1874,14 +1931,16 @@ def build_state(
     ):
         _keys_key(steps[1], suggested_keys, running, browse_only, held)
     if (
-        held is not None and not browse_only
-    ):  # step 1's key (a run, or the range choice) is dead too
+        held is not None or damaged is not None
+    ) and not browse_only:  # step 1's key (a run, or the range choice) is dead too
         execute = steps[0]["execute"]
         if not execute["tip"].endswith(why):
             first = execute["tip"].split("\n")[0]
             execute |= {"enabled": False, "style": "plain", "tip": f"{first}\n{why}"}
             execute["tip_alert"] = True
-    for entry in steps[1:] if browse_only or held is not None else ():
+    for entry in (
+        steps if damaged is not None else steps[1:] if browse_only or held is not None else ()
+    ):
         entry["display"]["text"] = why
         entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{why}"
         entry["execute"]["tip"] = f"执行键：做选中步骤现在能做的那一个动作\n{why}"
@@ -1895,28 +1954,38 @@ def build_state(
         importing = 1 in running and not browse_only
         sources = build_sources(workflow, monitor.source, monitor.available, browse_only, importing)
         output = build_export_output(project, export_dir, export_portrait)
+        dialog = build_export_dialog(
+            project,
+            output,
+            name=name,
+            frame_count=frame_count,
+            ffmpeg=ffmpeg,
+            lightcraft=lightcraft,
+            running=running,
+            portrait=export_portrait,
+            is_open=export_open,
+            task=export_task,
+            result=export_result,
+            clean=export_clean,
+        )
+        readout = build_readout(
+            table, row, frame, project.clip_range, frame_count, project.export.fps
+        )
+        if damaged is not None:  # no value of the file is shown: the dialog never opens
+            output = {"path": "", "default": True, "reason": DAMAGED_REASON, "allowed": False}
+            dialog = {"open": False, "locked": False}
+            readout |= {"clock": CLOCK_DIM, "clock_dim": True}
         info = {
             "name": name,
             "parent": os.path.dirname(os.path.abspath(project.footage)).rstrip(os.sep) + os.sep,
             "footage": str(project.footage),
             "export_output": output,
-            "export": build_export_dialog(
-                project,
-                output,
-                name=name,
-                frame_count=frame_count,
-                ffmpeg=ffmpeg,
-                lightcraft=lightcraft,
-                running=running,
-                portrait=export_portrait,
-                is_open=export_open,
-                task=export_task,
-                result=export_result,
-                clean=export_clean,
-            ),
+            "export": dialog,
             "frame_count": frame_count,
             "clip_range": None if project.clip_range is None else list(project.clip_range),
-            "caption": _caption_now(frame_count, project.clip_range, 1 in running),
+            "caption": _caption_now(
+                frame_count, None if damaged is not None else project.clip_range, 1 in running
+            ),
             "meter_label": "" if metering is None else f"已测光 {metering[0]} / {metering[1]}",
             "log_note": (
                 f"正在读取 {frame_count} 张照片的拍摄信息…"
@@ -1927,6 +1996,7 @@ def build_state(
             "keyframe_frames": [] if keyframe_frames is None else list(keyframe_frames),
             "browse_only": browse_only,
             "held": None if held is None else {"opener": held[1], "pid": held[0]},
+            "damaged": None if damaged is None else {"items": list(damaged)},
             "keys": {"add": False, "remove": False, "reason": None} if keys is None else dict(keys),
             "table": table,
             "scope": _empty_scope() if scope is None else scope,
@@ -1940,7 +2010,7 @@ def build_state(
                 "token": focus_token,
                 "refine": focus_refine,
             },
-            "readout": build_readout(table, row, frame, project.clip_range, frame_count),
+            "readout": readout,
             "play": {
                 "playing": monitor.playing,
                 "fps": monitor.fps,
@@ -1982,7 +2052,10 @@ def build_state(
             for item in recent
         ],
         "steps": steps,
-        "notice": None if notice is None else {"title": notice["title"], "text": notice["text"]},
+        "notice": None
+        if notice is None
+        else {"title": notice["title"], "text": notice["text"]}
+        | ({"action": dict(notice["action"])} if "action" in notice else {}),
         "tips": _fixed_tips(steps, info),
         "tools": {
             "lightcraft": {
@@ -2011,6 +2084,8 @@ def build_state(
         },
         "status_line": BROWSE_ONLY_LINE
         if browse_only
+        else DAMAGED_LINE
+        if damaged is not None
         else held_line(held[1], held[0])
         if held is not None
         else _status_line(steps, metering, frame_count if imported else None),
