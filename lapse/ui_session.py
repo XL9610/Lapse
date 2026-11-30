@@ -941,7 +941,14 @@ class Session:
         self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
-        self._suggestion: tuple[Any, int, tuple[int, int] | None] | None = None
+        self._suggestion: tuple[Any, int, tuple[int, int] | None, tuple[int, int]] | None = None
+        # a load or step 1 run ended in this session (the status line), the cursor moved since it
+        # began (the jump at its end does not happen) and the page's focus token (UI-R20 item 8)
+        self.imported = False
+        self._cursor_moved = False
+        self._focus_token = 0
+        self._focus_refine = False
+        self._refine_pending = False
         self._counts: dict[Path, tuple[int, int]] = {}
         self._shown: tuple[tuple, MonitorInput] | None = None
 
@@ -991,6 +998,15 @@ class Session:
             self.notice = refused
         return refused is None
 
+    def _restored(self) -> None:
+        """A folder opened with no task: the cursor starts at the clip range's first frame and the
+        page is told to select the first step to work on (once more when the scores land)."""
+        clip = self._clip()
+        self.frame = 0 if clip is None else clip[0]
+        self._focus_token += 1
+        self._focus_refine = False
+        self._refine_pending = True
+
     def _busy(self, stoppable: bool = False) -> bool:
         """Refuse another project while a step runs, with the notice naming the step. With
         ``stoppable`` a running step 1 is not refused (the caller stops it)."""
@@ -1019,6 +1035,7 @@ class Session:
         self.project, self.project_dir = opened.project, project_dir
         self.note_loaded(opened.project.footage, self._arw_count(opened.project.footage))
         self.notice = None
+        self._restored()
         self._reload_table()
         self._refresh_scores()
         return True
@@ -1066,9 +1083,13 @@ class Session:
             project.workflow.status(1) is Status.DONE
             and not compare_cache(project_dir, list_arw(footage)).changed
         ):
+            self._restored()
             self._reload_table()
             self._refresh_scores()
             return True
+        self._focus_token += 1
+        self._focus_refine = False
+        self.imported, self._cursor_moved = True, False
         self._reload_table()
         self.running, self.percent, self.metering, self.fill = 1, None, None, None
         self._cancel_asked = False
@@ -1394,6 +1415,11 @@ class Session:
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
         self.metering = self.fill = None
+        self._refine_pending = False
+        if job.step == 1:
+            self.imported, self._cursor_moved = True, False
+        else:
+            self.imported = False
         if job.step == 4:
             self.grade_changes = None
         self.cancelled.pop(job.step, None)
@@ -1530,6 +1556,8 @@ class Session:
         self._run_id += 1
         self.fill = None
         self._reread()
+        if step == 1 and not self._cancel_asked:
+            self._jump_to_range()
         if self._chain is not None and step != 7 and self._follow_chain(step):
             self._reload_table()
             if self.on_change is not None:
@@ -1541,6 +1569,16 @@ class Session:
         self._refresh_scores()
         if self.on_change is not None:
             self.on_change()
+
+    def _jump_to_range(self) -> None:
+        """UI-R20 item 6: step 1 has ended, the cursor goes to the first frame of the suggested
+        range (the clip range's first without one), unless the user moved it since the run began."""
+        project = self.project
+        if project is None or self._cursor_moved or project.workflow.status(1) is not Status.DONE:
+            return
+        suggested = self.suggested_range() or project.clip_range
+        if suggested is not None:
+            self._place(suggested[0])
 
     def _follow_chain(self, step: int) -> bool:
         """The chain step ``step`` has ended and the project it saved is read. True when the next
@@ -1599,6 +1637,7 @@ class Session:
         self._locked = False
         self.project = self.project_dir = self.loaded = None
         self.frame = 0
+        self.imported = self._cursor_moved = self._refine_pending = False
         self.source, self.fps, self.playing = "browse", DEFAULT_FPS, False
         self.export_open = False
         self.export_run = self.export_result = self.export_cleaned = self.clean_error = None
@@ -1728,6 +1767,10 @@ class Session:
             if score_id == self._score_id:
                 self.scores, self.rendered, self.colors, self.deflick = result
                 self._table = None
+                if self._refine_pending:  # the advice of step 6 is known now
+                    self._refine_pending = False
+                    self._focus_token += 1
+                    self._focus_refine = True
                 if self.on_change is not None:
                     self.on_change()
 
@@ -1799,6 +1842,15 @@ class Session:
         """The SEQ-R7 suggested clip range of the open folder once step 1 is done, else None.
         Detected in memory from the loaded photos, or from the shooting info in `frames.csv`
         (a restored folder); kept until either changes and dropped with the folder."""
+        found = self._detected()
+        return None if found is None else found[0]
+
+    def detection_counts(self) -> tuple[int, int] | None:
+        """`(gaps, stray frames)` of the same detection as `suggested_range`, None when unknown."""
+        found = self._detected()
+        return None if found is None else found[1]
+
+    def _detected(self) -> tuple[tuple[int, int] | None, tuple[int, int]] | None:
         project, project_dir = self.project, self.project_dir
         if project is None or project_dir is None or project.workflow.status(1) is not Status.DONE:
             return None
@@ -1806,10 +1858,11 @@ class Session:
         key = loaded if loaded is not None else (project_dir, file_stamp(project_dir / CACHE_FILE))
         if self._suggestion is None or not _same_source(self._suggestion[0], key):
             frames = list(loaded.frames) if loaded is not None else read_metas(project_dir)
-            self._suggestion = (key, len(frames), detect_step1(frames)[2] if frames else None)
-        _, detected, suggested = self._suggestion
+            gaps, stray, suggested, _ = detect_step1(frames) if frames else ([], [], None, False)
+            self._suggestion = (key, len(frames), suggested, (len(gaps), len(stray)))
+        _, detected, suggested, counts = self._suggestion
         # photos added or removed since: no choice until the folder is loaded again (SEQ-R12)
-        return suggested if detected == self._frame_count() else None
+        return (suggested, counts) if detected == self._frame_count() else None
 
     def _range_choice(self, adopt: bool) -> bool:
         """SEQ-R11: settle the clip range on the suggestion (``adopt``) or on all frames; False
@@ -1999,12 +2052,17 @@ class Session:
         """UI-R18: the timeline cursor, clamped to 0 .. frame_count - 1; kept in memory only."""
         if self.project is None:
             return False
-        frame_count = self._frame_count()
-        top = 0 if frame_count is None else max(frame_count - 1, 0)
-        self.frame = min(max(int(frame), 0), top)
+        self._cursor_moved = True
+        self._place(frame)
         if self.on_change is not None:
             self.on_change()
         return True
+
+    def _place(self, frame: int) -> None:
+        """Put the cursor on ``frame``, clamped to 0 .. frame_count - 1 (no state is pushed)."""
+        frame_count = self._frame_count()
+        top = 0 if frame_count is None else max(frame_count - 1, 0)
+        self.frame = min(max(int(frame), 0), top)
 
     def set_source(self, source: Any) -> bool:
         """UI-R5: choose the picture source; an unknown id or a non-string changes nothing."""
@@ -2037,6 +2095,7 @@ class Session:
         if self.project is None or start is None:
             return False
         self.frame, self.playing = start, True
+        self._cursor_moved = True
         if self.on_change is not None:
             self.on_change()
         return True
@@ -2068,6 +2127,7 @@ class Session:
             self.playing = False
             return False
         self.frame, stopped = play_step(self.frame, self._clip(), self._frames())
+        self._cursor_moved = True
         self.playing = not stopped
         if self.on_change is not None:
             self.on_change()
@@ -2080,10 +2140,15 @@ class Session:
             self.frame,
             self.source,
             None if workflow is None else (workflow.status(5), workflow.status(6)),
+            self._importing(),
         )
         if self._shown is None or self._shown[0] != key:
             self._shown = (key, self._find_image())
         return replace(self._shown[1], playing=self.playing, fps=self.fps)
+
+    def _importing(self) -> bool:
+        """Step 1 runs and meters for real (browse-only keeps its own labels)."""
+        return self.running == 1 and not self.browse_only
 
     def _find_image(self) -> MonitorInput:
         none = MonitorInput(self.source, {}, None, None)
@@ -2110,6 +2175,8 @@ class Session:
             and files["visual"].is_file()
             and lut.is_file(),
         }
+        if self._importing():  # a file of an earlier run is not shown while step 1 runs
+            available["visual"] = available["deflick"] = False
         image, size = None, None
         quick = None
         if (
@@ -2280,6 +2347,10 @@ class Session:
             export_result=self.export_result,
             export_clean=self._export_clean(),
             suggested=self.suggested_range(),
+            detection=self.detection_counts(),
+            imported=self.imported,
+            focus_token=self._focus_token,
+            focus_refine=self._focus_refine,
         )
 
     def _export_task(self) -> dict[str, Any] | None:
