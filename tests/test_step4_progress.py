@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lapse import headless, render, ui_session
+from lapse import headless, lightcraft, render, ui_session
 from lapse.headless import RunCancelledError, RunOptions
 from lapse.lightcraft import WhiteBalance
 from lapse.project import open_project, save
@@ -189,8 +189,39 @@ def test_progress_sequences_are_the_same_with_and_without_a_phase(staged):
     assert seen[0] == [(5, n, 30) for n in range(1, 31)]
 
 
+def test_trial_renders_give_the_same_progress_sequence_with_and_without_a_phase(
+    staged, monkeypatch
+):
+    monkeypatch.setattr(render, "resolve_white_balance", lightcraft.resolve_white_balance)
+    project_dir = staged.options.project
+    cache = project_dir / "cache" / lightcraft._WB_CACHE
+    run_steps(staged, 3, 4)  # solves the first "asShot" key frame and caches it
+    one_cached = cache.read_bytes()
+    project = open_project(project_dir).project
+    as_shot = copy.deepcopy(BASE)
+    as_shot["wb"]["mode"] = "asShot"
+    project.keyframes[staged.names[1]] = copy.deepcopy(as_shot)
+    save(project_dir, project)
+    staged.rig.gradings = {10: as_shot, 11: as_shot}
+    seen = []
+    for phase in (None, lambda *event: None):
+        cache.write_bytes(one_cached)  # the second key frame needs its trial renders each time
+        got = []
+        before = len(staged.rig.calls_of("render"))
+        run_steps(
+            staged,
+            3,
+            4,
+            progress=lambda step, done, total, got=got: got.append((step, done, total)),
+            phase=phase,
+        )
+        assert len(staged.rig.calls_of("render")) > before
+        seen.append(got)
+    assert seen[0] and seen[0] == seen[1]
+
+
 def test_a_four_argument_progress_gets_step_1_only_from_step_1(staged):
-    for first, last in ((1, 1), (3, 3), (5, 5)):
+    for first, last in ((1, 1), (3, 3), (5, 5), (6, 6)):
         got = []
         run_steps(
             staged,
