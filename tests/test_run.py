@@ -18,7 +18,7 @@ import pytest
 from PIL import Image
 
 import lapse.__main__ as entry
-from lapse import guard, headless
+from lapse import guard, headless, lock
 from lapse.core.grading import GradeChange
 from lapse.core.project import from_dict
 from lapse.core.visual import apply_lut
@@ -784,6 +784,28 @@ def test_lock_live_holder_refuses(rig, tmp_path, capsys):
     err = capsys.readouterr().err
     assert str(os.getpid()) in err and "mcp" in err
     assert listing(tmp_path) == before
+
+
+def test_lock_unreadable_refuses_with_the_unknown_holder_text(rig, tmp_path, capsys, monkeypatch):
+    (tmp_path / "proj").mkdir()
+    lock_file = tmp_path / "proj" / "lapse.lock"
+    lock_file.write_text(json.dumps({"pid": os.getpid(), "opener": "mcp"}), encoding="utf-8")
+    before = lock_file.read_bytes()
+    ticks = iter(range(10**6))
+    monkeypatch.setattr(lock, "_now", lambda: next(ticks) * 0.05)
+    monkeypatch.setattr(lock, "_sleep", lambda seconds: None)
+
+    def unreadable(path):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(lock, "_read_text", unreadable)
+    code, events = run_json(rig, tmp_path, capsys)
+    assert code == 2
+    assert (events[0]["step"], events[0]["code"]) == (None, "locked")
+    assert "该项目的锁文件读不出来，可能正被另一个程序使用" in json.dumps(
+        events[0], ensure_ascii=False
+    )
+    assert lock_file.read_bytes() == before
 
 
 def test_lock_dead_holder_is_cleared(rig, tmp_path):

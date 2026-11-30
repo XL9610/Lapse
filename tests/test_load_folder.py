@@ -719,10 +719,10 @@ def test_existing_data_folder_whose_lock_write_fails(rig, tmp_path, monkeypatch)
     os.utime(stale, (STAMP_NS // 10**9, STAMP_NS // 10**9))
     before = stat_listing(data)
     calls = []
-    refuse(monkeypatch, calls, (lock,), ("write_text",))
+    refuse(monkeypatch, calls, (lock,), ("create_text",))
     assert rig.session.load_folder(folder)
     rig.settle()
-    assert calls == ["write_text"]
+    assert calls == ["create_text"]
     assert stat_listing(data) == before
     assert rig.session.browse_only and rig.session.notice == BROWSE_NOTICE
     assert rig.session.state(CONFIG)["steps"][0]["state"] == "已完成"
@@ -731,7 +731,7 @@ def test_existing_data_folder_whose_lock_write_fails(rig, tmp_path, monkeypatch)
 
 def test_failed_acquire_leaves_no_folder_it_made(rig, tmp_path, monkeypatch):
     folder = make_folder(tmp_path, "a", 2)
-    refuse(monkeypatch, [], (lock,), ("write_text",))  # the folder is made, the lock is not
+    refuse(monkeypatch, [], (lock,), ("create_text",))  # the folder is made, the lock is not
     assert rig.session.load_folder(folder)
     rig.settle()
     assert rig.session.browse_only
@@ -741,7 +741,7 @@ def test_failed_acquire_leaves_no_folder_it_made(rig, tmp_path, monkeypatch):
 def test_failed_acquire_keeps_a_folder_that_was_there(rig, tmp_path, monkeypatch):
     folder = make_folder(tmp_path, "a", 2)
     (folder / ".lapse").mkdir()
-    refuse(monkeypatch, [], (lock,), ("write_text",))
+    refuse(monkeypatch, [], (lock,), ("create_text",))
     assert rig.session.load_folder(folder)
     rig.settle()
     assert rig.session.browse_only
@@ -778,11 +778,11 @@ def test_a_writable_folder_makes_no_probe_write(rig, tmp_path, monkeypatch):
         monkeypatch.setattr(module, name, wrapped)
 
     spy(lock, "make_project_dir")
-    spy(lock, "write_text")
+    spy(lock, "create_text")
     assert rig.session.load_folder(folder)
     assert calls == []  # loading itself writes nothing
     rig.settle()
-    assert calls[:2] == ["make_project_dir", "write_text"]
+    assert calls[:2] == ["make_project_dir", "create_text"]
     assert not rig.session.browse_only
     assert rig.session.state(CONFIG)["project"]["browse_only"] is False
 
@@ -1014,7 +1014,7 @@ def test_a_failing_save_of_another_kind_is_not_browse_only(rig, tmp_path, monkey
 
 def test_a_failed_lock_write_of_another_kind_is_not_browse_only(rig, tmp_path, monkeypatch):
     folder = make_folder(tmp_path, "a", 3)
-    refuse_with(monkeypatch, lock, "write_text", OSError(errno.ENOSPC, "disk full"))
+    refuse_with(monkeypatch, lock, "create_text", OSError(errno.ENOSPC, "disk full"))
     assert rig.session.load_folder(folder)
     rig.settle()
     assert not rig.session.browse_only

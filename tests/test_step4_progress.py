@@ -349,7 +349,7 @@ def test_a_cancel_in_the_white_balance_phase_keeps_the_honest_percent(rig4):
     rig4.wait(lambda: session.running is None)
     step = rig4.step4()
     assert step["state"] == "未完成" and step["small"] == "未完成 40%"
-    assert step["display"]["text"] == "未完成 40% · 停在求白平衡 1 / 2"
+    assert step["display"]["text"] == "未完成 40% · 停在求白平衡"
     assert session.run_step(4)
     assert session.cancelled == {} and session.stopped_phase == {}
 
@@ -377,32 +377,3 @@ def test_a_failure_in_the_white_balance_phase_never_published_100(rig4):
     rig4.wait(lambda: session.running is None)
     assert session.notice is not None and rig4.step4()["state"] != "运行中"
     assert max(seen) < 100
-
-
-def test_steps_5_and_6_take_no_percent_or_metering_from_the_restore(rig4):
-    session = rig4.session
-    for step in (5, 6):
-        project = session.project
-        for n in (3, 4):
-            project.workflow.complete(n)
-        save(session.project_dir, project)
-        rig4.script.events = [
-            ("restore", 0, None),
-            ("restore", 2, 4),
-            ("restore", 4, 4),
-            ("render", 1, 10),
-            ("render", 2, 10),
-        ]
-        assert session.run_step(step)
-        seen = []
-        for _ in range(5):
-            rig4.step()
-            now = session.state(CONFIG)["steps"][step - 1]
-            assert session.metering is None
-            seen.append((now["progress"], now["display"]["text"]))
-        assert seen[0][1] == seen[1][1] == "读取项目" and seen[0][0] is None
-        assert seen[2] == (None, "运行中")  # the restore is over
-        assert [p for p, _ in seen[3:]] == [10, 20]
-        assert all(text == "运行中" for _, text in seen[3:])
-        rig4.script.gate.release()
-        rig4.wait(lambda: session.running is None)

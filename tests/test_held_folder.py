@@ -263,6 +263,29 @@ def test_the_notice_names_the_holder(rig, tmp_path, opener):
             assert not re.search(r"\b(ui|cli|mcp)\b", text), text
 
 
+def test_an_unreadable_lock_is_shown_as_held(rig, tmp_path, monkeypatch):
+    folder = make_folder(tmp_path, "a", 3)
+    with holder(folder, tmp_path):
+        held = lock_bytes(folder)
+        before = listing(folder)
+        ticks = iter(range(10**6))
+        monkeypatch.setattr(lock, "_now", lambda: next(ticks) * 0.05)
+        monkeypatch.setattr(lock, "_sleep", lambda seconds: None)
+
+        def unreadable(path):
+            raise PermissionError("busy")
+
+        monkeypatch.setattr(lock, "_read_text", unreadable)
+        assert rig.session.load_folder(folder)
+        rig.settle()
+        state = rig.session.state(CONFIG)
+        text = "这个文件夹的锁文件读不出来，可能正被另一个程序使用，现在只能浏览"
+        assert state["notice"] == {"title": "文件夹被占用", "text": text}
+        assert state["status_line"] == "锁文件读不出来 · 只能浏览"
+        assert not own_lock(folder) and rig.decoder.calls == 0
+        assert lock_bytes(folder) == held and listing(folder) == before
+
+
 def test_an_unknown_opener_reads_other_program(rig, tmp_path):
     folder = make_folder(tmp_path, "a", 3)
     with holder(folder, tmp_path, "zz") as pid:
