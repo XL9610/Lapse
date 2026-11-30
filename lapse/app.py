@@ -167,6 +167,10 @@ class Bridge(QObject):
         QTimer.singleShot(0, self._window, self._window.adopt_suggested_range)
 
     @Slot()
+    def adopt_suggested_keyframes(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.adopt_suggested_keyframes)
+
+    @Slot()
     def keep_all_frames(self) -> None:
         QTimer.singleShot(0, self._window, self._window.keep_all_frames)
 
@@ -349,6 +353,10 @@ class MainWindow(QMainWindow):
 
     def adopt_suggested_range(self) -> None:
         self.session.adopt_suggested_range()
+        self.refresh()
+
+    def adopt_suggested_keyframes(self) -> None:
+        self.session.adopt_suggested_keyframes()
         self.refresh()
 
     def keep_all_frames(self) -> None:

@@ -710,6 +710,8 @@
         call('open_export');
       } else if (execute.action === 'adopt_range') {
         call('adopt_suggested_range');
+      } else if (execute.action === 'adopt_keys') {
+        call('adopt_suggested_keyframes');
       } else if (execute.action === 'keep_all') {
         call('keep_all_frames');
       } else {
