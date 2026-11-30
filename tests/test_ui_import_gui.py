@@ -586,3 +586,31 @@ def test_the_held_keys_do_not_call_the_bridge():
     wait(app, 0.3)
     assert calls == []
     window.close()
+
+
+def test_a_stale_refusal_shows_the_one_notice_and_step_1_runs_again(tmp_path, monkeypatch):
+    """#240: the open folder's photos change, a step 4 task ends with the stale refusal; the
+    pushed state carries the notice, the monitor draws it, step 1 finishes, no folder click."""
+    from tests.test_ui_session import StaleRig
+    from tests.test_ui_shell import evaluate, open_window, push
+
+    rig = StaleRig(tmp_path, monkeypatch)
+    try:
+        session = rig.session
+        app, window = open_window(session.state(CONFIG))
+        rig.change_photos()
+        states = []
+        session.on_change = lambda: states.append(session.state(CONFIG))
+        assert session.run_step(4)
+        rig.finish()
+        assert session.project.workflow.status(1).name == "DONE"
+        state = session.state(CONFIG)
+        assert state["notice"]["title"] == "照片变了"
+        assert {s["notice"]["title"] for s in states if s["notice"]} == {"照片变了"}
+        push(app, window, state)
+        found = evaluate(
+            app, window, "document.querySelector('[data-section=monitor] .notice').textContent"
+        )
+        assert "照片变了" in found and "窗口已重新测光" in found and "关闭" in found
+    finally:
+        rig.close()

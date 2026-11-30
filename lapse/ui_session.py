@@ -139,6 +139,15 @@ are dropped, step 1 goes to
 notice `changed_notice` is shown;
 nothing in `preview/`, `render/`, `deflicker/` or `cache/browse/` is deleted.
 
+A run from step 3 on (or the export chain) that the headless run refuses with `BadArgs` code
+`stale_step` (the photos changed under the open project, WF-R7) is not a failure: `_body` publishes
+`("stale", None)` (`stale_refused`; `export_job` lets that refusal through), `_partial` sets the
+memory-only `_stale`, and `_end` drops the chain, sets no export result and calls
+`load_folder(footage, recheck=True)` once. `recheck` skips only the same-folder shortcut; the load
+path decides the rest (damaged, held, restored, or `LoadJob(after_stale=True)` that reconciles and
+runs step 1 again). The one notice is `stale_notice` (title `照片变了`): the `changed_notice` text
+plus the closing sentence, or the fixed text when the photos are the cache's again.
+
 Browse-only (PRJ-R9, UI-R20 item 9): no probe file is written. The first real write that fails
 with a permission or read-only refusal (`unwritable`: errno EACCES, EPERM, EROFS; on Windows
 winerror 5 or 19; never `ProjectLocked`, `FootageWriteError` or `GuardNotInitialisedError`) is the
@@ -217,6 +226,7 @@ from lapse.export import (
 )
 from lapse.guard import init
 from lapse.headless import (
+    BadArgs,
     RunCancelledError,
     RunOptions,
     StepFailed,
@@ -310,11 +320,13 @@ def held_notice(opener: str, pid: int) -> Notice:
 
 
 REPAIR_ACTION = {"label": "一键修复", "key": "repair"}
+DAMAGED_PREFIX = "项目文件损坏："  # the notice's title says it, so its lines do not repeat it
 
 
 def damaged_notice(items: Sequence[InvalidItem]) -> Notice:
-    """PRJ-R11: the invalid values of `project.json`, one message per line, with the repair key."""
-    text = "\n".join(item.message for item in items)
+    """PRJ-R11: the invalid values of `project.json`, one message per line (without the prefix
+    the title carries), with the repair key."""
+    text = "\n".join(item.message.removeprefix(DAMAGED_PREFIX) for item in items)
     return {"title": "项目文件损坏", "text": text, "action": dict(REPAIR_ACTION)}
 
 
@@ -407,6 +419,23 @@ def changed_notice(
     return _notice("照片有变化", "。".join(sentences) + "。")
 
 
+STALE_RESTORED_TEXT = "文件夹里的照片刚才有变化，现在和上次测光时一致。请重新运行刚才的操作。"
+STALE_METERING_TEXT = "窗口已重新测光，完成后再运行刚才的操作。"
+
+
+def stale_notice(change: Notice | None) -> Notice:
+    """The one notice after a `stale_step` refusal: ``change`` is the `changed_notice` the
+    re-check's reconcile made (None: the photos are the same as the cache again)."""
+    if change is None:
+        return _notice("照片变了", STALE_RESTORED_TEXT)
+    return _notice("照片变了", change["text"] + STALE_METERING_TEXT)
+
+
+def stale_refused(error: BaseException) -> bool:
+    """Whether ``error`` is the refusal of a run from step 3 on because the photos changed."""
+    return isinstance(error, BadArgs) and error.code == "stale_step"
+
+
 def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: CacheDiff) -> Notice:
     """Bring the in-memory ``project`` in line with the photos (SEQ-R12 item 5); returns the notice.
 
@@ -464,6 +493,7 @@ class LoadJob:
     project_dir: Path
     project: Project
     holder: tuple[int, str] | None = None  # the live holder `lock.check` named at the click
+    after_stale: bool = False  # a re-check after a `stale_step` refusal: the notice says so
 
 
 class _LoadRefused(Exception):
@@ -591,6 +621,8 @@ def export_job(job: StepJob, context: TaskContext) -> None:
     except RunCancelledError:
         raise
     except Exception as error:
+        if stale_refused(error):  # the photos changed: the window checks the folder again
+            raise
         reason = known_reason(error, lightcraft_config().cli, phase in (None, "render"))
         if reason is not None:
             raise RuntimeError(reason) from error
@@ -1111,6 +1143,7 @@ class Session:
         self.export_result: dict[str, Any] | None = None  # how the last export ended
         self.export_cleaned: int | None = None  # bytes `clean_export_frames` freed
         self.clean_error: str | None = None  # why the last clean stopped
+        self._stale = False  # the running task was refused for changed photos (memory only)
         self._chain: dict[str, int] | None = None  # steps before the export: position, total
         self.grade_changes: list[GradeChange] | None = None
         self._rev = 0
@@ -1258,11 +1291,12 @@ class Session:
             self.notice = repaired_notice(result)
         return True
 
-    def load_folder(self, footage: Path | str) -> bool:
+    def load_folder(self, footage: Path | str, *, recheck: bool = False) -> bool:
         """Load the photo folder ``footage`` (SEQ-R12): show its frames, restore its `.lapse` and
         meter by itself. False with a notice, changing nothing, when it is not a folder with ARW
         files, a step other than 1 runs, or its `project.json` is unreadable. A running step 1 is
-        stopped and waited for first; its measured frames stay."""
+        stopped and waited for first; its measured frames stay. ``recheck`` (only the session's own
+        call after a `stale_step` refusal) skips the same-folder shortcut and nothing else."""
         footage = Path(footage)
         count = self._arw_count(footage)
         if not footage.is_dir() or not count:
@@ -1275,12 +1309,14 @@ class Session:
             and not self.browse_only  # a browse-only or held folder is loaded again: the user
             and self.held is None  # may have fixed its permission, the holder may have gone
             and self.damaged is None  # or repaired the file
+            and not recheck
             and footage.resolve() == self.project.footage.resolve()
         ):
             self.notice = None
             return True
         if self._busy(stoppable=True) or self.scheduler is None:
             return False
+        self._stale = False
         footage = footage.resolve()
         project_dir = footage / ".lapse"
         project = Project(footage=footage)
@@ -1310,6 +1346,8 @@ class Session:
             self._restored()
             self._reload_table()
             self._refresh_scores()
+            if recheck:
+                self.notice = stale_notice(None)
             return True
         self._focus_token += 1
         self._focus_refine = False
@@ -1319,7 +1357,7 @@ class Session:
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
-        job = LoadJob(footage, project_dir, copy.deepcopy(project), holder)
+        job = LoadJob(footage, project_dir, copy.deepcopy(project), holder, recheck)
         self._task = self.scheduler.submit_heavy(
             lambda snapshot, context: self._load_body(snapshot, context),
             job,
@@ -1430,6 +1468,8 @@ class Session:
                     diff = compare_cache(job.project_dir, [f.path for f in loaded.frames])
                     if diff.baseline and diff.changed:
                         notice = reconcile_project(project, loaded.frames, diff)
+                        if job.after_stale:
+                            notice = stale_notice(notice)
                         try:
                             save(job.project_dir, project)
                         except OSError as error:
@@ -1699,6 +1739,7 @@ class Session:
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
         self.metering = self.fill = self.phase = None
+        self._stale = False
         if job.step in PROGRESS_STAGES:
             self.percent, self.phase = 0, RESTORE_TEXT
         self._refine_pending = False
@@ -1744,6 +1785,9 @@ class Session:
                 self._reset_cancelled(job)
                 if job.step == 7 or self._chain is not None:
                     context.publish(("cancelled", None))
+                raise
+            if stale_refused(error):
+                context.publish(("stale", None))
                 raise
             reason = known_reason(error, self.lightcraft().cli, job.step in LIGHTCRAFT_STEPS)
             found = lightcraft_failure(error)
@@ -1824,6 +1868,8 @@ class Session:
             self.export_result = {"kind": "cancelled", "text": ""}
         elif partial[0] == "cancelled":
             self.export_result = {"kind": "cancelled", "text": "", "step": self.running}
+        elif partial[0] == "stale":
+            self._stale = True
         elif partial[0] == "failed" and self.running == 7:
             self.export_result = {"kind": "failed", "text": partial[1]}
         elif partial[0] == "failed" and self._chain is not None:
@@ -1852,13 +1898,16 @@ class Session:
         self._forget_counts()
         if step == 1:
             self.refresh_folders()
+        stale = self._stale
         if step == 7:
             self.export_run = None
-            if self.export_result is None:  # no failure, no cancel: the task finished
+            if self.export_result is None and not stale:  # no failure, no cancel: it finished
                 self.export_result = {"kind": "done", "text": self._export_output}
         self._run_id += 1
         self.fill = None
         self._reread()
+        stale = stale and self.damaged is None and self.project is not None
+        self._stale = False
         if self.held is not None:  # read-only: the cursor goes where a restored folder starts
             clip = self._clip()
             self.frame = 0 if clip is None else clip[0]
@@ -1868,6 +1917,7 @@ class Session:
             self._chain is not None
             and step != 7
             and self.damaged is None
+            and not stale
             and self._follow_chain(step)
         ):
             self._reload_table()
@@ -1878,6 +1928,9 @@ class Session:
         self.running = self._task = self.percent = self.metering = self.fill = self.phase = None
         self._reload_table()
         self._refresh_scores()
+        if stale:  # the photos changed under the open project: check the folder like a load
+            assert self.project is not None
+            self.load_folder(self.project.footage, recheck=True)
         if self.on_change is not None:
             self.on_change()
 
@@ -1945,6 +1998,7 @@ class Session:
         """Cancel a running step, wait for it to end, abandon the preview task (not waited, its
         result is dropped), then release the open project's lock."""
         self._chain = None  # no later step starts
+        self._stale = False
         self._stop_lister()
         if self._task is not None:
             self._task.cancel()

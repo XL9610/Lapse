@@ -2553,7 +2553,11 @@ def test_a_damaged_folder_loads_read_only_with_the_repair_notice(damaged):
     assert session.running is None and session.damaged is not None and len(session.damaged) == 2
     state = session.state(CONFIG)
     assert state["notice"]["title"] == "项目文件损坏"
-    assert all(item.message in state["notice"]["text"] for item in session.damaged)
+    prefix = "项目文件损坏："
+    assert all(
+        item.message.removeprefix(prefix) in state["notice"]["text"] for item in session.damaged
+    )
+    assert prefix not in state["notice"]["text"]
     assert state["notice"]["text"].count("\n") == 1
     assert state["notice"]["action"] == {"label": "一键修复", "key": "repair"}
     info = state["project"]
@@ -2764,3 +2768,375 @@ def test_dismiss_keeps_the_damage_and_close_or_a_healthy_folder_clears_it(damage
     assert session.load_folder(other)
     assert session.damaged is None and session.notice is None
     rig.settle()
+
+
+# --- a run refused with stale_step: the window checks the folder again (#240) ---
+
+CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+STALE_REFUSAL = "文件夹里的照片和上次不一样了，请从步骤 1 重新运行"
+
+
+def stale_refusal():
+    from lapse.headless import BadArgs
+
+    return BadArgs(1, STALE_REFUSAL, code="stale_step")
+
+
+def keys_and_steps(project):
+    project.keyframes = {"F001.ARW": {"a": 1}, "F003.ARW": {"b": 2}}
+    project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
+    for step in (2, 3, 4, 5, 6):
+        project.workflow.complete(step)
+
+
+class StaleRig:
+    """An open folder with every step done and two key frames, a fake work that refuses."""
+
+    def __init__(self, tmp_path, monkeypatch, work=None, count=5, edit=keys_and_steps):
+        from tests.test_load_folder import Rig, done_folder
+
+        self.rig = Rig(tmp_path, work=work or self.refuse)
+        self.folder = done_folder(self.rig, tmp_path, range(count), edit)
+        self.session = self.rig.session
+        self.session.lightcraft = lambda: CONFIGURED
+        monkeypatch.setattr(ui_session, "_ffmpeg_found", lambda: True)
+        self.session.last_export_dir = tmp_path / "out"
+        self.session.last_export_dir.mkdir()
+        self.titles: list[str] = []
+        self.changes = 0
+        previous = self.session.on_change
+
+        def changed():
+            self.changes += 1
+            if self.session.notice is not None:
+                self.titles.append(self.session.notice["title"])
+            if previous is not None:
+                previous()
+
+        self.session.on_change = changed
+        assert self.session.load_folder(self.folder)
+        self.rig.settle()
+        self.calls = 0
+
+    def refuse(self, job, context):
+        self.calls += 1
+        raise stale_refusal()
+
+    def change_photos(self, remove=(1,), add=(10,)):
+        from tests.test_load_folder import put
+
+        for i in remove:
+            (self.folder / f"F{i:03d}.ARW").unlink()
+        put(self.folder, *add)
+
+    def finish(self):
+        self.rig.settle()
+
+    def close(self):
+        self.rig.release.set()
+        self.session.close()
+        self.rig.scheduler.shutdown()
+
+
+@pytest.fixture
+def stale(tmp_path, monkeypatch):
+    made = []
+
+    def build(**kwargs):
+        made.append(StaleRig(tmp_path, monkeypatch, **kwargs))
+        return made[-1]
+
+    yield build
+    for item in made:
+        item.close()
+
+
+@pytest.mark.parametrize("step", [3, 4, 5, 6])
+def test_stale_refusal_checks_the_folder_and_runs_step_1_again(stale, step):
+    from lapse.sequence_cache import load_cache
+
+    rig = stale()
+    rig.change_photos()
+    assert rig.session.run_step(step)
+    rig.finish()
+    session = rig.session
+    assert rig.calls == 1 and session.running is None
+    assert session.notice["title"] == "照片变了"
+    text = session.notice["text"]
+    assert "多了 1 张" in text and "少了 1 张" in text
+    assert text.endswith("窗口已重新测光，完成后再运行刚才的操作。")
+    for word in ("可以再运行一次", "stale_step", "步骤 1", "lapse", "run"):
+        assert word not in text
+    assert set(rig.titles) == {"照片变了"}  # no 照片有变化 at any time
+    assert session.project.workflow.status(1) is Status.DONE
+    names = list(load_cache(rig.folder / ".lapse"))
+    assert "F010.ARW" in names and "F001.ARW" not in names and len(names) == 5
+    assert session.state(CONFIG)["project"]["table"]["rows"] == 5
+    assert list(session.project.keyframes) == ["F003.ARW"]
+
+
+def test_stale_refusal_of_a_direct_export_shows_no_export_failure(stale, monkeypatch):
+    rig = stale()
+    rig.session.work = ui_session.export_job
+    for name in ("check_options", "check_ready"):
+        monkeypatch.setattr(ui_session, name, lambda options: None)
+
+    def refuse(options, **kwargs):
+        raise stale_refusal()
+
+    monkeypatch.setattr(ui_session, "run_headless", refuse)
+    rig.change_photos()
+    assert rig.session.open_export()
+    assert rig.session.start_export()
+    assert rig.session.running == 7
+    rig.finish()
+    session = rig.session
+    assert session.export_result is None and session.export_open is False
+    assert session.notice["title"] == "照片变了"
+    assert "导出失败" not in session.notice["text"]
+    assert session.project.workflow.status(1) is Status.DONE
+
+
+def test_other_export_failures_keep_their_text(stale, monkeypatch):
+    from lapse.headless import BadArgs
+
+    rig = stale()
+    rig.session.work = ui_session.export_job
+    for name in ("check_options", "check_ready"):
+        monkeypatch.setattr(ui_session, name, lambda options: None)
+
+    def refuse(options, **kwargs):
+        raise BadArgs(7, "bad", code="bad_args")
+
+    monkeypatch.setattr(ui_session, "run_headless", refuse)
+    assert rig.session.open_export() and rig.session.start_export()
+    rig.finish()
+    assert rig.session.export_result == {"kind": "failed", "text": "导出失败，没有生成视频"}
+
+
+def test_stale_refusal_in_the_export_chain_drops_the_chain(stale, monkeypatch):
+    def edit(project):
+        project.keyframes = {"F001.ARW": {"a": 1}, "F003.ARW": {"b": 2}}
+        project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
+        project.workflow.complete(2)
+        project.workflow.complete(3)
+
+    submitted = []
+    holder = {}
+
+    def work(job, context):
+        submitted.append(job.step)
+        if job.step == 4:
+            holder["rig"].change_photos()
+        raise stale_refusal()
+
+    rig = stale(work=work, edit=edit)
+    holder["rig"] = rig
+    assert rig.session.open_export()
+    assert rig.session.start_export()
+    assert rig.session.running == 4
+    rig.finish()
+    session = rig.session
+    assert submitted == [4] and 7 not in submitted
+    assert session._chain is None and session.running != 7
+    assert session.export_result is None
+    assert session.notice["title"] == "照片变了"
+    assert session.project.workflow.status(1) is Status.DONE
+
+
+def test_stale_text_names_a_replaced_range_and_a_dropped_key_frame(stale):
+    rig = stale()
+    rig.change_photos(remove=(1, 4), add=())
+    assert rig.session.run_step(4)
+    rig.finish()
+    text = rig.session.notice["text"]
+    assert rig.session.notice["title"] == "照片变了"
+    assert "已改为建议范围" in text and "关键帧 F001.ARW 的照片不在了，已移除" in text
+    assert text.endswith("窗口已重新测光，完成后再运行刚才的操作。")
+
+
+def test_stale_notice_survives_a_failed_save_of_the_project(stale, monkeypatch):
+    rig = stale()
+    rig.change_photos()
+    real = ui_session.save
+    calls = []
+
+    def flaky(project_dir, project):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(errno.ENOSPC, "full")
+        return real(project_dir, project)
+
+    monkeypatch.setattr(ui_session, "save", flaky)
+    assert rig.session.run_step(4)
+    rig.finish()
+    assert rig.session.notice["title"] == "照片变了"
+    assert "多了 1 张" in rig.session.notice["text"]
+
+
+def test_stale_refusal_with_the_photos_back_to_the_cache_starts_no_task(stale, monkeypatch):
+    from lapse.sequence_cache import CacheDiff
+
+    rig = stale()
+    monkeypatch.setattr(ui_session, "compare_cache", lambda *a, **k: CacheDiff())
+    assert rig.session.run_step(4)
+    rig.finish()
+    assert rig.session.running is None
+    assert rig.session.notice == {
+        "title": "照片变了",
+        "text": "文件夹里的照片刚才有变化，现在和上次测光时一致。请重新运行刚才的操作。",
+    }
+
+
+def test_stale_recheck_meets_a_damaged_project_file(stale):
+    rig = stale()
+    assert rig.session.run_step(4)
+    path = rig.folder / ".lapse" / "project.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["export"]["fps"] = 0
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    rig.finish()
+    session = rig.session
+    assert session.damaged is not None
+    assert session.notice["title"] == "项目文件损坏" and "action" in session.notice
+    assert "照片变了" not in rig.titles
+
+
+def test_stale_recheck_meets_a_live_holder(stale):
+    from tests.test_load_folder import live_holder
+
+    rig = stale()
+    rig.change_photos()
+    assert rig.session.run_step(4)
+    with live_holder(rig.folder) as pid:
+        rig.finish()
+        assert rig.session.held is not None and rig.session.held[0] == pid
+        assert rig.session.notice["title"] == "文件夹被占用"
+    assert "照片变了" not in rig.titles
+
+
+def test_the_stale_refusal_and_the_decision_to_check_write_nothing(stale, monkeypatch):
+    rig = stale()
+    rig.change_photos()
+    data = rig.folder / ".lapse"
+    photos = {p.name: p.read_bytes() for p in rig.folder.glob("*.ARW")}
+    before = folder_listing(data)
+    seen = {}
+    real = ui_session.Session.load_folder
+
+    def spy(self, footage, *, recheck=False):
+        seen["before"] = folder_listing(data)
+        seen["photos"] = sorted(p.name for p in rig.folder.glob("*"))
+        seen["recheck"] = recheck
+        return real(self, footage, recheck=recheck)
+
+    monkeypatch.setattr(ui_session.Session, "load_folder", spy)
+    assert rig.session.run_step(4)
+    rig.finish()
+    assert seen["recheck"] is True
+    # the refusal wrote nothing (the lock is the run's own, taken before it started)
+    assert {k: v for k, v in seen["before"].items() if k != lock.LOCK_FILE} == before
+    assert seen["photos"] == sorted([*photos, ".lapse"])
+    assert sorted(p.name for p in rig.folder.glob("*")) == sorted([*photos, ".lapse"])
+
+
+def failure_kinds():
+    from lapse.headless import BadArgs, NotReady, StepFailed
+
+    return [
+        RuntimeError("boom"),
+        StepFailed(4, "x", RuntimeError("boom")),
+        NotReady(4, "not_run", "no"),
+        BadArgs(4, "wrong", code="bad_args"),
+    ]
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_other_failures_keep_their_notice_and_start_no_recheck(stale, monkeypatch, index):
+    failure = failure_kinds()[index]
+
+    def work(job, context):
+        raise failure
+
+    rig = stale(work=work)
+    calls = []
+    real = ui_session.Session.load_folder
+    monkeypatch.setattr(
+        ui_session.Session,
+        "load_folder",
+        lambda self, *a, **k: calls.append(k) or real(self, *a, **k),
+    )
+    assert rig.session.run_step(4)
+    rig.finish()
+    assert calls == []
+    expected = ui_session.failure_notice(failure, 4, None)
+    assert rig.session.notice == expected and expected["title"] != "照片变了"
+
+
+def test_a_cancelled_task_gives_no_recheck(stale, monkeypatch):
+    gate = threading.Event()
+
+    def work(job, context):
+        gate.wait(5)
+        raise stale_refusal()
+
+    rig = stale(work=work)
+    calls = []
+    real = ui_session.Session.load_folder
+    monkeypatch.setattr(
+        ui_session.Session,
+        "load_folder",
+        lambda self, *a, **k: calls.append(k) or real(self, *a, **k),
+    )
+    assert rig.session.run_step(4)
+    assert rig.session.cancel_step(4)
+    gate.set()
+    rig.finish()
+    assert calls == []
+    assert rig.session.notice is None or rig.session.notice["title"] != "照片变了"
+
+
+def test_stale_refused_tells_the_four_kinds_apart():
+    from lapse.headless import BadArgs, NotReady, StepFailed
+
+    assert ui_session.stale_refused(stale_refusal()) is True
+    assert ui_session.stale_refused(BadArgs(1, "x", code="bad_args")) is False
+    assert ui_session.stale_refused(NotReady(3, "not_run", "x")) is False
+    assert ui_session.stale_refused(StepFailed(4, "x", stale_refusal())) is False
+    assert ui_session.stale_refused(RuntimeError("x")) is False
+
+
+def test_clicking_the_open_folder_still_does_nothing(stale):
+    import ast
+
+    rig = stale()
+    assert rig.session.load_folder(rig.folder) is True
+    assert rig.session.running is None and rig.session.notice is None
+    # lapse.app needs Qt: read the slots' signatures from its source
+    tree = ast.parse(Path(ui_session.__file__).with_name("app.py").read_text(encoding="utf-8"))
+    slots = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name in ("load_folder", "click_recent")
+    ]
+    assert len(slots) >= 3
+    for node in slots:
+        assert [a.arg for a in node.args.args + node.args.kwonlyargs] == ["self", "path"]
+
+
+def test_damaged_notice_lines_drop_the_prefix():
+    from types import SimpleNamespace
+
+    def item(message):
+        return SimpleNamespace(message=message)
+
+    notice = ui_session.damaged_notice(
+        [
+            item("项目文件损坏：导出帧率是 0，要大于 0"),
+            item("项目文件损坏：导出 CRF是 99，要在 0 到 51"),
+            item("别的消息"),
+        ]
+    )
+    assert notice["title"] == "项目文件损坏"
+    assert notice["text"] == "导出帧率是 0，要大于 0\n导出 CRF是 99，要在 0 到 51\n别的消息"
+    assert notice["action"] == {"label": "一键修复", "key": "repair"}
