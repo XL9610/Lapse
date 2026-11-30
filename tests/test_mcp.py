@@ -507,7 +507,9 @@ def test_ac8_lapse_run_and_status_do_not_import_mcp(tmp_path):
         f" '-o', {str(tmp_path / 'o.mp4')!r}, '--from', '5', '--to', '2']) == 2\n"
         "assert 'mcp' not in sys.modules\n"
     )
-    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, encoding="utf-8"
+    )
     assert done.returncode == 0, done.stderr
 
 

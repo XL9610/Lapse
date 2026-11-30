@@ -19,7 +19,11 @@ def test_imports():
 
 def test_entry_point_runs():
     out = subprocess.run(
-        [sys.executable, "-m", "lapse", "--version"], capture_output=True, text=True, check=True
+        [sys.executable, "-m", "lapse", "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
     )
     assert out.stdout.strip() == f"lapse {lapse.__version__}"
 
