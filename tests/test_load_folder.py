@@ -223,7 +223,7 @@ def test_project_saved_meanwhile_is_kept(rig, tmp_path, monkeypatch):
 def live_holder(folder, opener="cli"):
     """A real lock file in ``folder``'s `.lapse` held by a live child process; yields its pid."""
     data = folder / ".lapse"
-    data.mkdir()
+    data.mkdir(exist_ok=True)
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
         (data / lock.LOCK_FILE).write_text(
@@ -245,8 +245,12 @@ def test_live_lock_holder_stops_the_load(rig, tmp_path):
         assert rig.decoder.calls == 0
         assert rig.session.running is None
         assert len(rig.session.loaded.frames) == 3
-        text = rig.session.notice["text"]
-        assert "命令行" in text and str(pid) in text
+        assert rig.session.notice == {
+            "title": "文件夹被占用",
+            "text": f"这个文件夹正被 命令行 使用（进程 {pid}），现在只能浏览",
+        }
+        assert rig.session.held == (pid, "命令行")
+        assert len(rig.session.state(CONFIG)["project"]["table"]["frames"]) == 3
         assert tree(folder) == listing
         assert project_files(folder) == before
 
@@ -599,16 +603,17 @@ def test_an_unchanged_folder_writes_and_decodes_nothing(rig, tmp_path):
 def test_a_live_lock_holder_stops_a_changed_load_before_any_write(rig, tmp_path, monkeypatch):
     folder = done_folder(rig, tmp_path, range(4), mark_done)
     put(folder, 4)
-    before = project_files(folder / ".lapse")
-
-    def held(project_dir, opener):
-        raise lock.ProjectLocked(4242, "cli")
-
-    monkeypatch.setattr(lock, "acquire", held)
-    assert rig.session.load_folder(folder)
-    rig.settle()
-    assert "4242" in rig.session.notice["text"]
-    assert project_files(folder / ".lapse") == before
+    seen = []
+    for name in ("compare_cache", "reconcile_project"):
+        monkeypatch.setattr(ui_session, name, lambda *a, _n=name, **k: seen.append(_n))
+    with live_holder(folder) as pid:
+        before = project_files(folder / ".lapse")
+        assert rig.session.load_folder(folder)
+        rig.settle()
+        assert rig.session.notice["title"] == "文件夹被占用"
+        assert str(pid) in rig.session.notice["text"]
+        assert project_files(folder / ".lapse") == before
+    assert seen == [] and rig.decoder.calls == 4
 
 
 @pytest.mark.parametrize(
@@ -869,7 +874,7 @@ def test_a_lock_held_by_another_process_is_not_browse_only(rig, tmp_path):
         session = rig.session
         assert not session.browse_only and rig.decoder.calls == 0
         assert session.state(CONFIG)["project"]["browse_only"] is False
-        assert str(pid) in session.notice["text"] and session._base is None
+        assert str(pid) in session.notice["text"] and session.held == (pid, "命令行")
 
 
 def test_switching_or_closing_drops_the_in_memory_results(rig, tmp_path, monkeypatch):

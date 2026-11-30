@@ -77,6 +77,7 @@ def test_complete_state_for_several_situations():
         "frame": 0,
         "keyframe_frames": [],
         "browse_only": False,
+        "held": None,
     }
 
 

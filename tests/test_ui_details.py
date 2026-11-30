@@ -15,6 +15,7 @@ from lapse.lightcraft import LightCraftConfig
 from lapse.ui_state import (
     MonitorInput,
     TableBase,
+    _diff,
     apply_patch,
     build_scope,
     build_state,
@@ -478,3 +479,59 @@ def test_a_metering_tick_with_the_new_keys_is_a_small_patch_without_focus_or_sou
     assert apply_patch(json.loads(state_json(first)), json.loads(text)["patch"]) == json.loads(
         state_json(second)
     )
+
+
+def held_state(**kwargs):
+    from lapse.ui_session import held_notice
+
+    return build_state(
+        with_steps(1),
+        CONFIGURED,
+        frame_count=10,
+        held=(4242, "命令行"),
+        notice=held_notice("命令行", 4242),
+        **kwargs,
+    )
+
+
+def test_the_page_reads_no_held_key_without_a_guard():
+    """`project.held` is null for a free folder, missing in an older state and the whole project is
+    null on standby: any read of `held` in the page must be guarded on its own line. The page
+    draws the holder from `notice` and `status_line`, so today it reads none."""
+    source = (Path(__file__).parent.parent / "lapse" / "web" / "app.js").read_text("utf-8")
+    reads = [line for line in source.splitlines() if re.search(r"\.held\b|\bheld\s*[:=]", line)]
+    for line in reads:
+        assert "project !== null" in line and "typeof" in line and "held" in line, line
+    assert "dismiss_notice" in source and source.count("state.notice.title") == 1
+
+
+def test_a_held_state_has_the_holder_and_older_states_none():
+    state = held_state()
+    assert state["project"]["held"] == {"opener": "命令行", "pid": 4242}
+    assert state["status_line"] == "被 命令行 使用 · 只能浏览"
+    assert state["notice"] == {
+        "title": "文件夹被占用",
+        "text": "这个文件夹正被 命令行 使用（进程 4242），现在只能浏览",
+    }
+    free = build_state(with_steps(1), CONFIGURED, frame_count=10)
+    assert free["project"]["held"] is None
+    assert build_state(None, CONFIGURED)["project"] is None
+    for step in state["steps"][1:]:
+        assert step["state"] == "还不能做" and step["execute"]["enabled"] is False
+    texts = [state["notice"]["text"], state["status_line"]]
+    texts += [step["tip"] for step in state["steps"]]
+    assert not [t for t in texts if re.search(r"\b(ui|cli|mcp)\b", t)]
+    assert "没有写入" not in json.dumps(state, ensure_ascii=False)
+
+
+def test_a_held_state_patches_like_any_other():
+    first, second = held_state(), held_state(frame=3)
+    assert apply_patch(first, _diff(first, second)) == second
+
+
+def test_the_held_range_choice_is_dead():
+    state = held_state(suggested=(2, 8))
+    step = state["steps"][0]
+    assert step["execute"]["enabled"] is False
+    assert step["display"]["choice"]["enabled"] is False
+    assert "只能浏览" in step["execute"]["tip"] and "只能浏览" in step["display"]["choice"]["tip"]
