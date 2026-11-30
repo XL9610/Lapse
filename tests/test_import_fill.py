@@ -269,10 +269,13 @@ def test_a_cached_restore_is_one_push_then_small_ticks(tmp_path, count):
     assert project["table"]["cells"]["raw"].count(None) == 0
     assert project["scope"]["raw"].count(None) == 0
     assert project["scope"]["front"] == count - 1
-    assert project["scope"]["color"].count(None) == 0
+    assert project["scope"]["color"].count(None) == count  # the colours follow, not waited for
     big = [t for _, t, f in after[1:] if f]
-    ticks = [(m, t) for m, t, f in after[1:] if not f]
-    assert ticks and all(len(t.encode()) <= 2048 for _, t in ticks)
+    colors = [t for _, t, f in after[1:] if not f and '"color"' in t]
+    ticks = [t for _, t, f in after[1:] if not f and '"color"' not in t]
+    assert 1 <= len(colors) <= count // 1000 + 1  # a few larger updates, one per 1,000 frames
+    assert all(t.startswith('{"patch"') for t in colors)
+    assert ticks and all(len(t.encode()) <= 2048 for t in ticks)
     assert len(big) == 1  # the end of step 1 changes `rev` once
 
 
@@ -287,8 +290,9 @@ def test_a_fresh_import_sends_only_small_ticks_after_the_rows(tmp_path, count):
     assert sum(1 for _, full in after if full) <= 2  # the rows, and the end
 
 
-def test_the_cached_values_come_with_their_colours(tmp_path):
-    folder = make_folder(tmp_path, "a", 30)
+def continued_folder(tmp_path, count):
+    """A folder whose cache holds every frame (real browse JPEGs), its project unfinished."""
+    folder = make_folder(tmp_path, "a", count)
     first = Rig(tmp_path, decoder=Stub())
     try:
         assert first.session.load_folder(folder)
@@ -297,21 +301,63 @@ def test_the_cached_values_come_with_their_colours(tmp_path):
         first.session.close()
         first.scheduler.shutdown()
     (folder / ".lapse" / PROJECT_FILE).unlink()  # unfinished again, the cache stays
+    return folder
+
+
+def test_the_info_goes_out_before_any_cached_colour_is_read(tmp_path):
+    folder = continued_folder(tmp_path, 30)
     rig = Rig(tmp_path, decoder=Stub())
-    held = threading.Event()
-    rig.session.reader = lambda path: (held.wait(10), reader(path))[1]
+    go, asked, applied = threading.Event(), threading.Event(), []
+    real = rig.session.colors_fn
+
+    def slow(project_dir, names):
+        asked.set()
+        assert go.wait(20)
+        return real(project_dir, names)
+
+    rig.session.colors_fn = slow
+    real_apply = type(rig.session)._apply_colors
+    type(rig.session)._apply_colors = lambda self, found: (
+        applied.append(len(found)),
+        real_apply(self, found),
+    )
     try:
         assert rig.session.load_folder(folder)
-        held.set()
         rig.drain_until(lambda: rig.session.loaded is not None)
-        scope = rig.session.state(CONFIG)["project"]["scope"]
-        assert all(c is not None and len(c) == 3 for c in scope["color"])
-        assert all(isinstance(v, float) for v in scope["raw"])
+        project = rig.session.state(CONFIG)["project"]
+        assert project["table"]["rows"] == 30
+        assert all(isinstance(v, float) for v in project["scope"]["raw"])
+        assert project["scope"]["color"] == [None] * 30
+        assert applied == []  # no colour has arrived: the read is still held
+        go.set()
+        rig.drain_until(lambda: applied)
+        assert sum(applied) == 30
         rig.settle()
         assert rig.decoder.calls == 0
     finally:
-        held.set()
+        type(rig.session)._apply_colors = real_apply
+        go.set()
         rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_a_continued_folder_refreshes_the_folder_list_at_its_first_info(tmp_path):
+    folder = continued_folder(tmp_path, 12)
+    rig = Rig(tmp_path, decoder=Stub())
+    calls, batches = [], []
+    session = rig.session
+    session.refresh_folders = lambda: calls.append((session.loaded is not None, session.metering))
+    real = type(session)._apply_fill
+    type(session)._apply_fill = lambda self, batch: (batches.append(batch), real(self, batch))
+    try:
+        assert session.load_folder(folder)
+        rig.drain_until(lambda: session.loaded is not None)
+        assert (True, None) in calls  # at the info itself, before any metering report
+        rig.settle()
+        assert batches == []  # every frame was cached: no fill batch ever came
+    finally:
+        type(session)._apply_fill = real
+        session.close()
         rig.scheduler.shutdown()
 
 

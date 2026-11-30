@@ -204,7 +204,8 @@ FRONT = (
     " text: text === null ? null : text.textContent, scope: box(q('[data-scope]')),"
     " plot: box(q('[data-plot]')), paths: Array.from(document.querySelectorAll('[data-curve=raw]'))"
     ".map(e => e.getAttribute('d')),"
-    " rows: q('[data-rows]') === null ? null : Number(q('[data-rows]').dataset.rows),"
+    " rows: q('[data-section=log] [data-rows]') === null ? null"
+    " : Number(q('[data-section=log] [data-rows]').dataset.rows),"
     " nodata: q('.nodata') === null ? null : q('.nodata').textContent,"
     " raw: Array.from(document.querySelectorAll('.lrow [data-col=raw]')).map(e => e.textContent),"
     " steps: document.querySelectorAll('[data-step]').length,"
@@ -292,15 +293,24 @@ def test_the_log_says_it_is_reading_until_the_rows_exist():
     window.close()
 
 
-def test_batches_keep_the_row_and_curve_elements_and_the_scroll():
-    from tests.test_ui_shell import evaluate, js_json, open_window, push
+def test_batches_keep_the_row_and_curve_elements_and_the_scroll(monkeypatch):
+    import lapse.app as app_module
+    from tests.test_ui_shell import evaluate, js_json, open_window, push, wait
+
+    sent = []
+    real = app_module.state_payload
+
+    def record(held, state):
+        text = real(held, state)
+        sent.append(text)
+        return text
 
     app, window = open_window(fill_state(values=fill_values(12), front=11))
+    monkeypatch.setattr(app_module, "state_payload", record)
+    scroll = "(() => { document.querySelector('.rows').scrollTop = 400; return 1; })()"
     mark = (
         "(() => { const all = document.querySelectorAll('.lrow, [data-curve]');"
-        " all.forEach((e) => { e.__kept = true; });"
-        " const rows = document.querySelector('.rows'); rows.scrollTop = 400;"
-        " return all.length; })()"
+        " all.forEach((e) => { e.__kept = true; }); return all.length; })()"
     )
     check = (
         "(() => ({ all: document.querySelectorAll('.lrow, [data-curve]').length,"
@@ -308,11 +318,14 @@ def test_batches_keep_the_row_and_curve_elements_and_the_scroll():
         ".filter(e => e.__kept).length, top: document.querySelector('.rows').scrollTop,"
         " follow: document.querySelector('.rows').dataset.follow }))()"
     )
+    evaluate(app, window, scroll)  # first the scroll and its render, then the marks
+    wait(app, 0.5)
     assert evaluate(app, window, mark) > 10
     before = js_json(app, window, check)
     for n in (28, 44, 60):
         push(app, window, fill_state(values=fill_values(n), front=n - 1))
         got = js_json(app, window, check)
+        assert sent[-1].startswith('{"patch"') and len(sent[-1].encode()) < 3000
         assert got["kept"] == got["all"] and got["top"] == before["top"]
         assert got["follow"] == before["follow"]
     window.close()

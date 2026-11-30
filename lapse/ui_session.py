@@ -418,6 +418,7 @@ CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
 CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
 FILL_BATCH = 16  # metered frames sent to the page at once while a load meters
+FILL_COLORS = 1000  # cached colours read and sent at once after the info
 FILL_SECONDS = 0.25  # the longest a metered frame waits before it is sent
 FRONT_FROM = 10  # metered frames from which the scope marks how far the metering is
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
@@ -1123,24 +1124,33 @@ class Session:
                 if len(pending) >= FILL_BATCH or time.monotonic() - last[0] >= FILL_SECONDS:
                     flush()
 
+        color_threads: list[threading.Thread] = []
+
+        def read_colors(loaded: LoadedSequence, indices: list[int]) -> None:
+            """The cached frames' colours, in a few updates of `FILL_COLORS` frames (a complete
+            `scope.color` each; `project.rev` stays)."""
+            for start in range(0, len(indices), FILL_COLORS):
+                if context.cancelled():
+                    return
+                part = indices[start : start + FILL_COLORS]
+                colors = self.colors_fn(job.project_dir, [loaded.frames[i].path.name for i in part])
+                context.publish(("colors", dict(zip(part, colors, strict=True))))
+
         def on_info(loaded: LoadedSequence) -> None:
             nonlocal project
             first = not seen
             seen[:] = [loaded]
-            # the cache's frames come with the rows, in the one push that shows them
+            # the cache's brightness comes with the rows, in the one push that shows them; its
+            # colours (a JPEG read each) follow from a thread, the metering does not wait for them
             found = cached_lums(job.project_dir, loaded.frames)
-            names = [loaded.frames[i].path.name for i in found]
-            colors = self.colors_fn(job.project_dir, names) if names else []
             known.clear()
             known.update(found)
-            context.publish(
-                (
-                    "info",
-                    loaded,
-                    dict(zip(found, zip(found.values(), colors, strict=True), strict=True)),
-                )
-            )
+            context.publish(("info", loaded, dict(found)))
             last[0] = time.monotonic()
+            if found:
+                reader_thread = threading.Thread(target=read_colors, args=(loaded, list(found)))
+                color_threads.append(reader_thread)
+                reader_thread.start()
             if self.browse_only or not first:
                 return
             if context.cancelled():  # stopped: nothing is written into the folder being left
@@ -1183,6 +1193,9 @@ class Session:
                     store=store,
                 )
             finally:  # the values still waiting always arrive, before the end
+                for reader_thread in color_threads:
+                    reader_thread.join()
+                color_threads.clear()
                 with gate:
                     flush()
 
@@ -1459,11 +1472,13 @@ class Session:
             self.loaded = partial[1]
             self._shown = None
             self._start_fill(partial[2])
-        elif partial[0] == "fill":
-            self._apply_fill(partial[1])
             if self._info_seen != run_id:  # the first write made `.lapse`
                 self._info_seen = run_id
                 self.refresh_folders()
+        elif partial[0] == "fill":
+            self._apply_fill(partial[1])
+        elif partial[0] == "colors":
+            self._apply_colors(partial[1])
         elif partial[0] == "project":
             self.project = partial[1]
         elif partial[0] in ("refused", "notice"):
@@ -1599,15 +1614,13 @@ class Session:
             else:
                 self._base = read_table(self.project_dir, self.project)
 
-    def _start_fill(self, known: dict[int, tuple[float, Any]]) -> None:
+    def _start_fill(self, known: dict[int, float]) -> None:
         """The load's info is here: one row per photo, with what the cache already knows (the
         brightness and colour of its frames) in the same state; `_table` is built again (one
         `project.rev`) and later batches only change values in place of copies."""
         assert self.loaded is not None
-        self.fill = {i: lum for i, (lum, _) in known.items()}
+        self.fill = dict(known)
         self.colors = [None] * len(self.loaded.frames)
-        for i, (_, color) in known.items():
-            self.colors[i] = color
         self._reload_table()
 
     def _apply_fill(self, batch: dict[int, tuple[float, Any]]) -> None:
@@ -1632,6 +1645,18 @@ class Session:
                 raw[i] = _ev(lum)
                 colors[i] = None if color is None else [int(c) for c in color]
             self._scope = scope | {"raw": raw, "color": colors, "front": self._front()}
+
+    def _apply_colors(self, found: dict[int, Any]) -> None:
+        """The colours of cached frames, read after the info: a copy of `scope.color`."""
+        if self.fill is None or self.colors is None:
+            return
+        for i, color in found.items():
+            self.colors[i] = color
+        if self._table is not None and self._scope is not None:
+            colors = list(self._scope["color"])
+            for i, color in found.items():
+                colors[i] = None if color is None else [int(c) for c in color]
+            self._scope = self._scope | {"color": colors}
 
     def _front(self) -> int | None:
         """The highest metered row once 10 rows have a value, while a load meters."""
