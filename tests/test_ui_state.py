@@ -289,6 +289,7 @@ def test_every_step_has_a_two_line_tip_with_its_state_word():
     p.workflow.set_input(Change.KEYFRAMES, ["b"])
     p.workflow.complete(1)
     p.workflow.mark_not_needed(6)
+    p.keyframes = {"a.ARW": {}}  # steps 3 and 4 need key frames (WF-R6a)
     seen = set()
     for state in (
         build_state(p, CONFIGURED, {2}, progress={2: 35}),
@@ -600,7 +601,7 @@ def test_unconfigured_steps_name_the_missing_variables():
 
 
 def test_cancelled_step_is_unfinished_with_its_progress_except_a_done_step_3():
-    p = opened(1)
+    p = opened(1, keyframes={"a.ARW": {}})
     state = build_state(p, CONFIGURED, cancelled={4: 35, 1: (87, 285)})
     assert (step(state, 4)["state"], step(state, 4)["small"]) == ("未完成", "未完成 35%")
     assert step(state, 4)["display"]["text"].startswith("未完成 35%")
@@ -649,8 +650,10 @@ def test_blocked_flag_follows_whether_a_step_ever_completed():
         assert step(no_project, n)["blocked"] == 1
     running = build_state(opened(1, 4, 5), CONFIGURED, {1})
     assert [step(running, n)["blocked"] for n in range(2, 8)] == [1] * 6
-    only_one = build_state(opened(1), CONFIGURED)
+    only_one = build_state(opened(1, keyframes={"a.ARW": {}}), CONFIGURED)
     assert [step(only_one, n)["blocked"] for n in range(2, 8)] == [None, None, None, 4, 4, None]
+    no_keys = build_state(opened(1), CONFIGURED)  # WF-R6a: 3 and 4 need key frames or step 2
+    assert [step(no_keys, n)["blocked"] for n in range(2, 8)] == [None, 2, 2, 4, 4, None]
     step_four = build_state(opened(1, 4), CONFIGURED)
     assert (step(step_four, 5)["blocked"], step(step_four, 6)["blocked"]) == (None, 5)
     assert step(build_state(opened(1, 4, 5), CONFIGURED), 6)["blocked"] is None
@@ -669,7 +672,7 @@ def test_a_stale_upstream_step_does_not_block():
 
 
 def test_defaults_and_step_sizes_clamp_at_both_ends():
-    state = build_state(opened(1), CONFIGURED)
+    state = build_state(opened(1, keyframes={"a.ARW": {}}), CONFIGURED)
     level = {p["key"]: p for p in step(state, 4)["display"]["parameters"]}
     assert (level["level_enabled"]["value"], level["level_strength"]["value"]) == (True, 100)
     assert level["level_enabled"]["text"] == "开" and level["level_strength"]["text"] == "100%"
@@ -732,13 +735,13 @@ def execute(state, n) -> tuple:
 
 def test_execute_key_table_rows():
     # runnable: 可用 / 过期 / 未完成 / 建议 -> orange "运行步骤 N" or "重跑步骤 N" with the reason
-    state = build_state(opened(1), CONFIGURED)
+    state = build_state(opened(1, keyframes={"a.ARW": {}}), CONFIGURED)
     assert execute(state, 4) == ("运行步骤 4", "", True, "orange", "run")
     p = opened(1, 3, 4, 5)
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     state = build_state(p, CONFIGURED)
     assert execute(state, 4) == ("重跑步骤 4", "关键帧有改动", True, "orange", "run")
-    state = build_state(opened(1), CONFIGURED, cancelled={4: 10})
+    state = build_state(opened(1, keyframes={"a.ARW": {}}), CONFIGURED, cancelled={4: 10})
     assert execute(state, 4) == ("运行步骤 4", "上次没有跑完", True, "orange", "run")
     q = opened(1, 3, 4)
     q.workflow.reset_to_available(4)
@@ -768,10 +771,19 @@ def test_execute_key_table_rows():
     )
     # step 1 done: placeholder until UI-R20
     assert execute(build_state(opened(1), CONFIGURED), 1) == ("已完成", "", False, "plain", None)
-    # step 2: nothing to run
-    assert execute(build_state(opened(1), CONFIGURED), 2) == ("—", "", False, "plain", None)
+    # step 2: nothing to run once key frames exist (WF-R6a: with none, the adopt key)
+    keyed = opened(1)
+    keyed.keyframes = {"a.ARW": {}}
+    assert execute(build_state(keyed, CONFIGURED), 2) == ("—", "", False, "plain", None)
+    assert execute(build_state(opened(1), CONFIGURED, suggested_keys=3), 2) == (
+        "采用建议关键帧",
+        "3 个",
+        True,
+        "orange",
+        "adopt_keys",
+    )
     # step 3
-    assert execute(build_state(opened(1), CONFIGURED), 3) == (
+    assert execute(build_state(keyed, CONFIGURED), 3) == (
         "在 LightCraft 中打开",
         "",
         True,
