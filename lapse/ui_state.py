@@ -1285,10 +1285,13 @@ def film_clock(n: int, fps: int) -> str:
 
 
 def clock_is_dim(
-    frame: int, row: int, clip_range: Sequence[int] | None, table: Mapping[str, Any]
+    frame: int, row: int, clip_range: Sequence[int] | None, table: Mapping[str, Any], fps: int
 ) -> bool:
     """The clock is dim outside the clip range; with no range, when the frame is not in the table
-    (an empty table too), as there is nothing to count from."""
+    (an empty table too), as there is nothing to count from; and with an unusable fps (a
+    hand-edited project.json)."""
+    if not isinstance(fps, int) or fps <= 0:
+        return True
     if clip_range is not None:
         return not clip_range[0] <= frame <= clip_range[1]
     return row < 0 or not table["frames"]
@@ -1305,7 +1308,7 @@ def build_readout(
     """The `project.readout` value (UI-R22): the film clock (at the export fps) and the three text
     lines of the frame (帧, 曝光, 拍摄)."""
     cells = table["cells"]
-    dim = clock_is_dim(frame, row, clip_range, table)
+    dim = clock_is_dim(frame, row, clip_range, table, fps)
     first = clip_range[0] if clip_range is not None else (table["frames"] or [frame])[0]
     clock = CLOCK_DIM if dim else film_clock(frame - first, fps)
     shoot_value = cells["time"][row] if row >= 0 and cells["time"][row] else "--"

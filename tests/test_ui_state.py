@@ -1203,6 +1203,18 @@ def test_a_new_export_fps_changes_the_clock_as_a_patch():
     sent = json.loads(state_payload(None, old))
     payload = json.loads(state_payload(sent, new))
     assert "patch" in payload
+    assert "00:01:06" in json.dumps(payload["patch"], ensure_ascii=False)
+
+
+def test_an_unusable_export_fps_dims_the_clock_instead_of_failing():
+    from lapse.ui_state import build_readout
+
+    table = monitor_table()
+    for fps in (0, -30, 2.5):
+        got = build_readout(table, 2, 2, (1, 4), 6, fps)
+        assert (got["clock"], got["clock_dim"]) == ("--:--:--", True)
+        assert got["shoot"] == "拍摄 17:02:07"
+    state_json({"readout": got})
 
 
 def test_browse_only_and_held_states_carry_the_readout_fields():
