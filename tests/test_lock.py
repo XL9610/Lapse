@@ -223,6 +223,40 @@ def test_a_holder_appearing_before_the_removal_is_not_deleted(tmp_path, monkeypa
         other.wait()
 
 
+def test_non_utf8_lock_is_invalid_and_cleared(tmp_path):
+    (tmp_path / lock.LOCK_FILE).write_bytes(b'{"pid": \xff\xfe')
+    assert lock.check(tmp_path) is None
+    lock.acquire(tmp_path, "cli")
+    assert lock.check(tmp_path) == (os.getpid(), "cli")
+
+
+@pytest.mark.parametrize("failing", ["reread", "delete"])
+def test_a_stale_lock_that_cannot_be_removed_is_held_by_unknown(tmp_path, monkeypatch, failing):
+    text = live(dead_pid())
+    write(tmp_path, text)
+    if failing == "reread":
+        real = lock._read_text
+        reads = []
+
+        def read(path):
+            reads.append(path)
+            if len(reads) == 2:  # the re-read right before the removal
+                raise PermissionError("locked")
+            return real(path)
+
+        monkeypatch.setattr(lock, "_read_text", read)
+    else:
+
+        def refuse(path):
+            raise PermissionError("locked")
+
+        monkeypatch.setattr(lock, "delete", refuse)
+    with pytest.raises(lock.ProjectLocked) as refused:
+        lock.acquire(tmp_path, "ui")
+    assert (refused.value.pid, refused.value.opener) == (lock.UNKNOWN_PID, lock.UNKNOWN_OPENER)
+    assert (tmp_path / lock.LOCK_FILE).read_text(encoding="utf-8") == text
+
+
 def test_release_leaves_an_unreadable_or_invalid_lock(tmp_path, monkeypatch):
     write(tmp_path, live())
     scripted_reads(monkeypatch, PermissionError("busy"))

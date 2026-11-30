@@ -97,7 +97,7 @@ def process_alive(pid: int) -> bool:
 
 
 def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    return path.read_text(encoding="utf-8", errors="surrogateescape")
 
 
 def _read_once(project_dir: Path) -> tuple[str, tuple[int, str] | None, str]:
@@ -109,9 +109,10 @@ def _read_once(project_dir: Path) -> tuple[str, tuple[int, str] | None, str]:
     except OSError:
         return "unreadable", None, ""
     try:
+        text.encode("utf-8")  # bytes that are not UTF-8 stay as surrogates: invalid content
         data = json.loads(text)
         pid, opener = data["pid"], data["opener"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):  # UnicodeError is a ValueError
         return "invalid", None, text
     if type(pid) is not int or not isinstance(opener, str):
         return "invalid", None, text
@@ -174,7 +175,10 @@ def acquire(project_dir: Path, opener: str) -> None:
             raise ProjectLocked(*holder)
         make_project_dir(project_dir)
         if stale is not None:
-            _remove_if_unchanged(project_dir / LOCK_FILE, stale)
+            try:
+                _remove_if_unchanged(project_dir / LOCK_FILE, stale)
+            except OSError:  # the file cannot be read or removed: its holder is unknown
+                raise ProjectLocked(UNKNOWN_PID, UNKNOWN_OPENER) from None
         try:
             create_text(project_dir / LOCK_FILE, json.dumps({"pid": os.getpid(), "opener": opener}))
         except FileExistsError:
