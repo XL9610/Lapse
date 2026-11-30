@@ -2692,7 +2692,7 @@ def exporting_window(tmp_path, monkeypatch, size):
     session = window.session
     for step in (2, 3, 4, 5):
         session.project.workflow.complete(step)
-    session.project.keyframes = {"a.ARW": {}}  # the export chain re-runs 4 (WF-R6a)
+    session.project.keyframes = {"F0.ARW": {}}  # the export chain re-runs 4 (WF-R6a)
     save(session.project_dir, session.project)
     task = ExportTask()
     session.work = task

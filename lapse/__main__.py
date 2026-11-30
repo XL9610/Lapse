@@ -30,6 +30,10 @@ states, the clip range, the keyframes and the latest output; it only reads, take
 ignores one. `run` holds the project lock `lapse.lock` (opener `cli`, PRJ-R7) while it runs.
 Ctrl+C cancels: the running program is stopped, rendered frames stay, no MP4 is left and the
 lock is released.
+`python -m lapse repair FOOTAGE [--project PROJECT]` repairs a project.json with invalid values
+(PRJ-R11): it takes the project lock, saves the original as `project.damaged.json` and puts safe
+values in the invalid items only. `run` and the MCP tools refuse such a project (exit 2, code
+`project_damaged`) before anything is written; `status` lists the invalid items and exits 2.
 `python -m lapse mcp` serves the WF-R8 MCP tools `status`, `run`, `cancel`, `scores` and `frame`
 over stdio (see `lapse.mcp_server`); `mcp` is imported only on that path.
 Exit status: 0 success, 1 a step failed, 2 bad arguments or refused (project locked, an earlier
@@ -47,6 +51,7 @@ from typing import Any
 
 from lapse import __version__
 from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINES, FRAME_RATES
+from lapse.core.visual import STRENGTH_MAX, STRENGTH_MIN
 from lapse.env import load_env_local
 from lapse.guard import init
 from lapse.headless import (
@@ -58,6 +63,7 @@ from lapse.headless import (
     RunOptions,
     StepFailed,
     check_options,
+    check_project_file,
     check_ready,
     check_region,
     find_project,
@@ -67,7 +73,7 @@ from lapse.headless import (
     run_headless,
 )
 from lapse.lock import ProjectLocked, lock
-from lapse.project import read_project
+from lapse.project import PROJECT_FILE, ProjectDamaged, read_project, repair_project
 
 CANCELLED = 130
 
@@ -87,7 +93,7 @@ def _level(text: str) -> int:
         value = int(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text!r} 不是整数") from None
-    if not 0 <= value <= 100:
+    if not STRENGTH_MIN <= value <= STRENGTH_MAX:
         raise argparse.ArgumentTypeError(f"{value} 不在 0 到 100 之间")
     return value
 
@@ -169,6 +175,13 @@ def _parser() -> argparse.ArgumentParser:
     status = commands.add_parser("status", help="show the step states of a project (read-only)")
     status.add_argument("project", help="project folder, or a photo folder (its .lapse is read)")
     status.add_argument("--json", action="store_true", help="print one JSON object")
+    repair = commands.add_parser(
+        "repair", help="put safe values in the invalid items of project.json (PRJ-R11)"
+    )
+    repair.add_argument("footage", help="folder of ARW files")
+    repair.add_argument(
+        "--project", help="project folder outside FOOTAGE (default: FOOTAGE/.lapse)"
+    )
     ui = commands.add_parser("ui", help="open the workbench window")
     ui.add_argument(
         "folder",
@@ -190,6 +203,13 @@ def _status(args: argparse.Namespace) -> int:
     folder = found
     try:
         project = read_project(folder)
+    except ProjectDamaged as damaged:
+        if args.json:
+            items = [item.as_dict() for item in damaged.items]
+            print(json.dumps({"damaged": True, "items": items}, ensure_ascii=False))
+        else:
+            print(damaged, file=sys.stderr)
+        return 2
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"无法读取项目 {folder}: {error}", file=sys.stderr)
         return 2
@@ -208,6 +228,33 @@ def _status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _repair(args: argparse.Namespace) -> int:
+    footage = Path(args.footage).resolve()
+    try:
+        project = resolve_project(footage, args.project)
+    except BadArgs as bad:
+        print(bad, file=sys.stderr)
+        return 2
+    if not (project / PROJECT_FILE).is_file():
+        print(f"没有找到 project.json：{project}", file=sys.stderr)
+        return 2
+    try:
+        result = repair_project(project, "cli")
+    except ProjectLocked as locked:
+        print(locked, file=sys.stderr)
+        return 2
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"无法读取项目 {project}: {error}", file=sys.stderr)
+        return 2
+    if not result.changed:
+        print("项目文件没有问题")
+        return 0
+    for item in result.changed:
+        print(item.text)
+    print(f"原文件已另存为 {result.damaged_path}")
+    return 0
+
+
 def _refuse(args: argparse.Namespace, step: int | None, code: str, message: str, exit_code: int):
     if args.json:
         _error_event(step, code, message)
@@ -221,6 +268,7 @@ def _run(args: argparse.Namespace, options: RunOptions) -> int:
         return _refuse(args, step, code, message, exit_code)
 
     try:
+        check_project_file(options)
         check_options(options)
     except BadArgs as bad:
         return refuse(bad.step, bad.code, str(bad), 2)
@@ -265,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "status":
         return _status(args)
+    if args.command == "repair":
+        return _repair(args)
     if args.command == "mcp":
         from lapse.mcp_server import serve
 

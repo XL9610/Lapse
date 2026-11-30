@@ -13,6 +13,7 @@ footage as the folder's parent); any other project folder records the footage pa
 """
 
 import copy
+import csv
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,7 +22,9 @@ from typing import Any
 
 from lapse import guard
 from lapse.core.frames import list_arw
-from lapse.core.project import Project, from_dict, to_dict
+from lapse.core.project import Project, _encode, check_schema, from_dict, to_dict
+from lapse.core.project_check import InvalidItem, ProjectDamaged, check_data, safe_data, value_text
+from lapse.core.workflow import Change, Status
 from lapse.guard import (
     init,
     make_dir,
@@ -29,6 +32,7 @@ from lapse.guard import (
     remove_tree,
     replace,
     run,
+    write_bytes,
     write_text,
 )
 from lapse.lightcraft import (
@@ -42,8 +46,11 @@ from lapse.lightcraft import (
     lightcraft_config,
     set_autowrite_off,
 )
+from lapse.lock import lock
+from lapse.sequence_cache import CACHE_FILE, cache_names
 
 PROJECT_FILE = "project.json"
+DAMAGED_FILE = "project.damaged.json"
 BASE_FILE = "base.json"
 THROWAWAY_LIBRARY = "lightcraft-base-tmp"
 DATA_DIR = ".lapse"
@@ -119,23 +126,210 @@ def is_inside(project_dir: Path, footage: Path) -> bool:
     return folder[: len(root)] == root
 
 
+@dataclass(frozen=True)
+class _Inspection:
+    data: Any
+    items: list[InvalidItem]
+    frame_names: list[str] | None
+    first_keyframes: dict[str, Any]
+
+
+def _frame_names(project_dir: Path, data: dict, footage: Path) -> list[str] | None:
+    """The `file` column of `cache/frames.csv` when step 1 is DONE in ``data`` and the file is
+    readable and has one row per photo of ``footage`` (step 1 writes it progressively, so a short
+    file is not trusted), else None."""
+    try:
+        done = data["workflow"]["steps"]["1"]["status"] == Status.DONE.name
+    except (KeyError, TypeError):
+        return None
+    if not done or not (project_dir / CACHE_FILE).is_file():
+        return None
+    try:
+        names = cache_names(project_dir)
+    except (OSError, ValueError, csv.Error):
+        return None
+    if not names or not all(isinstance(name, str) and name for name in names):
+        return None
+    try:
+        photos = len(list_arw(footage))
+    except OSError:
+        return None
+    return names if len(names) == photos else None
+
+
+class _Object(dict):
+    """A decoded JSON object that remembers the keys given twice and their first values."""
+
+    first: dict[str, Any]
+
+
+def _object(pairs: list[tuple[str, Any]]) -> _Object:
+    result = _Object(pairs)
+    firsts: dict[str, Any] = {}
+    result.first = {}
+    for key, value in pairs:
+        if key not in firsts:
+            firsts[key] = value
+        else:
+            result.first[key] = firsts[key]
+    return result
+
+
+def _plain(value: Any) -> Any:
+    """``value`` with every `_Object` turned back into a plain dict."""
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return value
+
+
+def _parse(project_dir: Path, text: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The decoded project.json (one parse) and the keyframe names given twice with the raw
+    first entry of each; a top level that is not an object is a `ValueError`."""
+    loaded = json.loads(text, object_pairs_hook=_object)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{project_dir / PROJECT_FILE} 的顶层不是对象")
+    keyframes = loaded.get("keyframes")
+    if isinstance(keyframes, _Object) and set(keyframes) == {"$dict"}:
+        keyframes = keyframes["$dict"]
+    first = dict(keyframes.first) if isinstance(keyframes, _Object) else {}
+    return _plain(loaded), first
+
+
+def _inspect(project_dir: Path, text: str) -> _Inspection:
+    data, first = _parse(project_dir, text)
+    check_schema(data)
+    footage = _footage_of(project_dir, data) or Path(data["footage"])
+    names = _frame_names(project_dir, data, footage)
+    return _Inspection(data, check_data(data, names, duplicate_keyframes=list(first)), names, first)
+
+
+def _read_text(project_dir: Path) -> str:
+    return (project_dir / PROJECT_FILE).read_text(encoding="utf-8")
+
+
+def check_project(project_dir: Path) -> list[InvalidItem]:
+    """The invalid items of project.json (PRJ-R11), `[]` when healthy. Reads only: no guard, no
+    write. Unreadable files and schema problems raise as `read_project` does."""
+    project_dir = Path(project_dir)
+    return _inspect(project_dir, _read_text(project_dir)).items
+
+
+def _footage_of(project_dir: Path, data: dict) -> Path | None:
+    if "footage" in data:
+        return None
+    resolved = project_dir.resolve()
+    if _fold(Path(resolved.name)) != _fold(Path(DATA_DIR)):
+        raise ValueError(f"项目文件夹 {project_dir} 的 project.json 没有素材文件夹,且它不是 .lapse")
+    return resolved.parent
+
+
+def _safe_project(inspection: _Inspection, footage: Path | None) -> tuple[Project, dict[str, Any]]:
+    data, new = safe_data(
+        inspection.data, inspection.items, inspection.frame_names, inspection.first_keyframes
+    )
+    return from_dict(_encode(data), footage), new
+
+
 def read_project(project_dir: Path) -> Project:
     """Read project.json without touching the guard.
 
     Without a `footage` key the footage folder is the parent of ``project_dir``, which must be
-    named `.lapse`; any other folder without the key is a `ValueError`.
+    named `.lapse`; any other folder without the key is a `ValueError`. Invalid values (PRJ-R11)
+    raise `ProjectDamaged`.
     """
     project_dir = Path(project_dir)
-    data = json.loads((project_dir / PROJECT_FILE).read_text(encoding="utf-8"))
-    footage = None
-    if "footage" not in data:
-        resolved = project_dir.resolve()
-        if _fold(Path(resolved.name)) != _fold(Path(DATA_DIR)):
-            raise ValueError(
-                f"项目文件夹 {project_dir} 的 project.json 没有素材文件夹,且它不是 .lapse"
-            )
-        footage = resolved.parent
+    inspection = _inspect(project_dir, _read_text(project_dir))
+    data = inspection.data
+    footage = _footage_of(project_dir, data)
+    if inspection.items:
+        try:
+            safe = _safe_project(inspection, footage)[0]
+        except (ValueError, KeyError, TypeError):
+            safe = None
+        raise ProjectDamaged(inspection.items, project_dir, safe)
     return from_dict(data, footage)
+
+
+@dataclass(frozen=True)
+class RepairedItem:
+    key: str
+    name: str
+    old: Any
+    new: Any  # the safe value, None when the entry is removed
+    text: str
+
+
+@dataclass(frozen=True)
+class RepairResult:
+    changed: list[RepairedItem]
+    damaged_path: Path | None
+
+
+def _group_inputs(project: Project) -> dict[str, tuple[Change, Any]]:
+    export, level, deflicker = project.export, project.level, project.deflicker
+    return {
+        "export": (
+            Change.EXPORT_SETTINGS,
+            (
+                export.size,
+                export.fps,
+                export.crf,
+                export.apply_deflicker,
+                export.engine,
+                export.output,
+            ),
+        ),
+        "level": (Change.LEVEL, (level.enabled, level.strength)),
+        "deflicker": (Change.DEFLICKER_PARAMS, (deflicker.radius, deflicker.strength)),
+        "clip_range": (Change.CLIP_RANGE, project.clip_range),
+        "keyframes": (Change.KEYFRAMES, project.keyframes),
+        "region": (Change.REGION, project.region),
+    }
+
+
+def repair_project(project_dir: Path, opener: str = "cli") -> RepairResult:
+    """Repair the invalid values of project.json (PRJ-R11); takes the project lock itself.
+
+    Under the lock: with no invalid item nothing is written. Else the original bytes are saved as
+    `project.damaged.json` (overwritten), each invalid item gets its safe value and the project is
+    saved (PRJ-R3). The workflow inputs of the changed groups are set, so staleness follows WF-R2;
+    no step result, cache or LightCraft library is touched. Raises `ProjectLocked` when another
+    process holds the project (the caller must not hold the lock), and the errors `read_project`
+    raises for an unreadable file or a schema problem, writing nothing.
+    """
+    project_dir = Path(project_dir)
+    stored = _parse(project_dir, _read_text(project_dir))[0]
+    footage = _footage_of(project_dir, stored)
+    guard.init([footage or Path(stored["footage"])])
+    with lock(project_dir, opener):
+        original = (project_dir / PROJECT_FILE).read_bytes()
+        inspection = _inspect(project_dir, original.decode("utf-8"))
+        if not inspection.items:
+            return RepairResult([], None)
+        project, new = _safe_project(inspection, footage)
+        groups = _group_inputs(project)
+        for key in {item.key.split(".")[0] for item in inspection.items}:
+            change, value = groups[key]
+            project.workflow.set_input(change, value)
+        changed = []
+        for item in inspection.items:
+            now = new[item.key]
+            shown = "去掉" if item.key.startswith("keyframes.") and now is None else value_text(now)
+            changed.append(
+                RepairedItem(
+                    item.key,
+                    item.name,
+                    item.value,
+                    now,
+                    f"{item.name}：{item.value_text} → {shown}",
+                )
+            )
+        damaged = project_dir / DAMAGED_FILE
+        write_bytes(damaged, original)
+        save(project_dir, project)
+    return RepairResult(changed, damaged)
 
 
 def open_project(project_dir: Path) -> OpenedProject:
