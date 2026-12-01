@@ -343,6 +343,49 @@ def render_preview(
     )
 
 
+def delete_old_key_images(
+    project_dir: PathArg, frames: Sequence[FrameResult], size: int, quality: int, folder: str
+) -> None:
+    """Delete the image, stamp and `.part.jpg` of each key frame that is not up to date.
+
+    Only files of key frames in `folder` go, through `guard.delete`; nothing is rendered and
+    `settings/` is not touched.
+    """
+    project_dir = Path(project_dir).absolute()
+    keys = [f for f in frames if f.is_keyframe]
+    for frame in _pending(project_dir, keys, size, quality, folder):
+        stem = Path(frame.file).stem
+        for suffix in (".jpg", ".stamp", ".part.jpg"):
+            old = project_dir / folder / f"{stem}{suffix}"
+            if old.exists():
+                delete(old)
+
+
+def render_key_frames(
+    project_dir: PathArg,
+    project: Project,
+    frames: Sequence[FrameResult],
+    *,
+    cancelled: Callable[[], bool] = lambda: False,
+    runner: Callable[..., Any] = run,
+    progress: Callable[[int, int], None] | None = None,
+) -> None:
+    """Render only the key frames of `frames` like `render_preview` (step 4 task's last stage).
+
+    The key frame images that are not up to date are deleted first, so no old picture stays if
+    the render stops early.
+    """
+    delete_old_key_images(project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
+    render_preview(
+        project_dir,
+        project,
+        [f for f in frames if f.is_keyframe],
+        cancelled=cancelled,
+        runner=runner,
+        progress=progress,
+    )
+
+
 def render_export_frames(
     project_dir: PathArg,
     project: Project,
