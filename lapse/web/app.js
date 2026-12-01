@@ -1189,10 +1189,10 @@
     // The frame under the pointer while the scope is dragged, until the state for it arrives.
     const [drag, setDrag] = React.useState(null);
     // The requests of a drag: `drag` the newest drag, `busy` while a set_frame waits for the state
-    // after it, `release` that the released frame was sent (`closing`: that request is the one in flight),
+    // after it, `release` that the released frame was sent,
     // `sent` and `got` the frame last requested and the frame the state after it held (a frame the
     // backend answers with another one, a clamp, is not asked again until the state changes).
-    const sending = React.useRef({ drag: null, busy: false, release: false, closing: false, sent: null, got: null });
+    const sending = React.useRef({ drag: null, busy: false, release: false, sent: null, got: null });
     const layout = useLayout();
     const tip = useTips();
     const latest = React.useRef(null);
@@ -1210,7 +1210,6 @@
         s.busy = true;
         s.sent = s.drag.frame;
         s.release = s.drag.released;
-        s.closing = s.drag.released;
         call('set_frame', s.drag.frame);
       }
     };
@@ -1224,6 +1223,16 @@
       }
       s.drag = d;
       setDrag(d);
+      if (d.released) {
+        // safety net: a released drag never outlives 500 ms, whatever states arrive
+        setTimeout(() => {
+          if (sending.current.drag === d) {
+            sending.current.drag = null;
+            sending.current.busy = false;
+            setDrag(null);
+          }
+        }, 500);
+      }
       pump();
     };
     // Space plays or pauses, ArrowLeft/Right step one frame, 1 and 0 add and remove a key frame; not in a text control, not with
@@ -1293,14 +1302,18 @@
     React.useEffect(() => {
       apply = (next) => {
         const s = sending.current;
-        // a released drag ends with the state that answers its release request, whatever frame that
-        // holds (a state still answering an earlier request does not end it); no folder ends it too
-        const ends = s.drag !== null && (next.project === null || (s.drag.released && s.closing && s.busy));
+        // a released drag ends with the first state that holds the released frame (a tick or a
+        // progress patch for another frame does not end it), at once when there is no folder or the
+        // frame is not in the table
+        const ends =
+          s.drag !== null &&
+          (next.project === null ||
+            (s.drag.released &&
+              (next.project.frame === s.drag.frame || !next.project.table.frames.includes(s.drag.frame))));
         if (s.busy) {
           s.got = next.project === null ? null : next.project.frame;
         }
         s.busy = false;
-        s.closing = false;
         if (ends) {
           s.drag = null;
         }

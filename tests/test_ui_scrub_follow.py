@@ -3,22 +3,33 @@ asks `set_frame` for the newest dragged frame, one request at a time. Run with `
 
 import pytest
 
+from lapse import guard
 from tests.test_ui_shell import (
     SCOPE_COUNT,
     evaluate,
     open_window,
     pointer,
     push,
+    release_windows,
     scope_info,
     scope_state,
     scope_x,
     wait,
+    write_photo,
 )
 
 pytestmark = pytest.mark.gui
 
+
+@pytest.fixture(autouse=True)
+def window_teardown():
+    yield
+    guard.reset()
+    release_windows()
+
+
 BADGE = "(document.querySelector('[data-overlay=tl] [data-tag]') || {textContent: ''}).textContent"
-MISSING = "(document.querySelector('[data-missing]') || {textContent: ''}).textContent"
+REASON = "(document.querySelector('[data-reason]') || {textContent: ''}).textContent"
 
 
 def badge(app, window) -> str:
@@ -33,22 +44,40 @@ def at(row: int) -> float:
     return row / (SCOPE_COUNT - 1)
 
 
-def quiet_window(frame: int = 30):
-    """A window on the scope state whose own session pushes nothing."""
-    app, window = open_window(scope_state(frame), (1600, 1000))
+def state_at(frame: int, photo=None) -> dict:
+    """The scope state with the cursor on `frame`. With a photo the monitor draws it, with its
+    badge (source and frame); without one it reads 未生成 and its reason names the frame."""
+    state = scope_state(frame)
+    monitor = state["project"]["monitor"]
+    if photo is None:
+        monitor["reason"] = f"帧 {frame:04d}"
+    else:
+        monitor.update(image=photo.as_uri(), size=[300, 200], aspect=1.5, missing=None, reason=None)
+    return state
+
+
+def emit(app, window, state: dict) -> None:
+    window.state_changed.emit(state)
+    wait(app, 0.05)
+
+
+def quiet_window(tmp_path, frame: int = 30, *, image: bool = True):
+    """A window on the scope state whose own session pushes nothing; returns the photo too."""
+    photo = write_photo(tmp_path / "a.jpg", (300, 200)) if image else None
+    app, window = open_window(state_at(frame, photo), (1600, 1000))
     window.session.on_change = None
-    push(app, window, scope_state(frame))
-    return app, window
+    push(app, window, state_at(frame, photo))
+    return app, window, photo
 
 
-def test_scrub_the_monitor_badge_follows_the_pointer_before_release():
-    app, window = quiet_window()
+def test_scrub_the_monitor_badge_follows_the_pointer_before_release(tmp_path):
+    app, window, photo = quiet_window(tmp_path)
     info = scope_info(app, window)
     calls: list = []
 
     def answer(n):
         calls.append(n)
-        window.state_changed.emit(scope_state(n))
+        window.state_changed.emit(state_at(n, photo))
 
     window.set_frame = answer
     assert badge(app, window).endswith("0030")
@@ -69,10 +98,10 @@ def test_scrub_the_monitor_badge_follows_the_pointer_before_release():
     window.close()
 
 
-def test_scrub_a_slow_state_leaves_one_request_in_flight_for_the_newest_frame():
+def test_scrub_a_slow_state_leaves_one_request_in_flight_for_the_newest_frame(tmp_path):
     from PySide6.QtCore import QTimer
 
-    app, window = quiet_window()
+    app, window, photo = quiet_window(tmp_path)
     info = scope_info(app, window)
     rows = [50, 60, 70, 80, 90, 100, 110, 120]
     calls: list = []
@@ -89,7 +118,7 @@ def test_scrub_a_slow_state_leaves_one_request_in_flight_for_the_newest_frame():
 
         def answer():
             open_requests[0] -= 1
-            window.state_changed.emit(scope_state(n))
+            window.state_changed.emit(state_at(n, photo))
 
         QTimer.singleShot(500, window, answer)
 
@@ -116,8 +145,8 @@ def test_scrub_a_slow_state_leaves_one_request_in_flight_for_the_newest_frame():
     window.close()
 
 
-def test_scrub_release_sends_the_released_frame_last_and_the_playhead_never_moves_back():
-    app, window = quiet_window()
+def test_scrub_release_sends_the_released_frame_last_and_the_playhead_never_moves_back(tmp_path):
+    app, window, photo = quiet_window(tmp_path)
     info = scope_info(app, window)
     calls: list = []
     window.set_frame = lambda n: calls.append(n)  # the test answers by hand
@@ -130,46 +159,44 @@ def test_scrub_release_sends_the_released_frame_last_and_the_playhead_never_move
     wait(app, 0.2)
     assert calls == [40]  # one request in flight: nothing more until a state arrives
     assert playhead(app, window) == pytest.approx(at(80), abs=0.003)
-    push(app, window, scope_state(40))  # the answer to the first request, an older frame
+    emit(app, window, state_at(40, photo))  # the answer to the first request, an older frame
     assert playhead(app, window) == pytest.approx(at(80), abs=0.003)
     assert scope_info(app, window)["current"] == "80"
     assert calls == [40, 80]
     pointer(app, window, "release", x, y)
-    wait(app, 0.2)
     assert calls == [40, 80]  # the release waits for the request in flight
-    push(app, window, scope_state(60))  # a state for an older frame does not end the drag
+    # a tick or a progress patch for another frame must not end the drag (it ends 500 ms after
+    # the release at the latest, so these checks are quick)
+    emit(app, window, state_at(60, photo))
     assert playhead(app, window) == pytest.approx(at(80), abs=0.003)
     assert scope_info(app, window)["current"] == "80"
     assert calls == [40, 80, 80]
-    push(app, window, scope_state(30))  # the answer to the released frame ends the drag
-    assert scope_info(app, window)["current"] == "30"
-    push(app, window, scope_state(80))
+    emit(app, window, state_at(80, photo))  # the released frame ends the drag
     assert badge(app, window).endswith("0080")
     assert playhead(app, window) == pytest.approx(at(80), abs=0.003)
     window.close()
 
 
-def test_scrub_a_frame_without_an_image_is_drawn_and_the_drag_goes_on():
-    app, window = quiet_window()
+def test_scrub_a_frame_without_an_image_is_drawn_and_the_drag_goes_on(tmp_path):
+    app, window, photo = quiet_window(tmp_path, image=False)
     info = scope_info(app, window)
     calls: list = []
 
     def answer(n):
         calls.append(n)
-        window.state_changed.emit(scope_state(n))
+        window.state_changed.emit(state_at(n))
 
     window.set_frame = answer
     x, y = scope_x(info, 40)
     pointer(app, window, "press", x, y)
     wait(app, 0.3)
-    assert "未生成" in evaluate(app, window, MISSING)
+    assert evaluate(app, window, REASON) == "帧 0040"  # drawn as 未生成, no picture
     x, y = scope_x(info, 70)
     pointer(app, window, "move", x, y)
     wait(app, 0.3)
-    assert "未生成" in evaluate(app, window, MISSING)
-    assert badge(app, window).endswith("0070")
+    assert evaluate(app, window, REASON) == "帧 0070"
     assert calls[-1] == 70
     pointer(app, window, "release", x, y)
     wait(app, 0.3)
-    assert badge(app, window).endswith("0070")
+    assert evaluate(app, window, REASON) == "帧 0070"
     window.close()

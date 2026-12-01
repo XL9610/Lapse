@@ -1118,8 +1118,8 @@ def test_scope_drag_ends_with_the_first_state_even_when_the_frame_is_clamped():
     pointer(app, window, "release", x, y)
     assert scope_info(app, window)["current"] == "120"
     push(app, window, scope_state(150))  # answers the press; the release request follows
-    assert scope_info(app, window)["current"] == "120"
-    push(app, window, scope_state(150))
+    # a clamped frame never matches the released one: the drag ends 500 ms after the release
+    wait(app, 0.8)
     assert scope_info(app, window)["current"] == "150"
     # a clamp back to the frame shown before the press ends the drag too
     x, y = scope_x(info, 60)
@@ -1127,7 +1127,7 @@ def test_scope_drag_ends_with_the_first_state_even_when_the_frame_is_clamped():
     pointer(app, window, "release", x, y)
     assert scope_info(app, window)["current"] == "60"
     push(app, window, scope_state(150))
-    push(app, window, scope_state(150))
+    wait(app, 0.8)
     assert scope_info(app, window)["current"] == "150"
     window.close()
 
@@ -3174,15 +3174,22 @@ def test_noselect_keeps_text_inputs_selectable(tmp_path):
 
 def test_noselect_scope_drag_and_slider_still_work_with_the_real_mouse(tmp_path, monkeypatch):
     app, window = open_window(scope_state(30), (1600, 1000))
+    window.session.on_change = None
     info = scope_info(app, window)
     calls: list = []
-    window.set_frame = lambda n: calls.append(n)
+
+    def answer(n):
+        calls.append(n)
+        window.state_changed.emit(scope_state(n))
+
+    window.set_frame = answer
     x, y = scope_x(info, 40)
     pointer(app, window, "press", x, y)
     x, y = scope_x(info, 90)
     pointer(app, window, "move", x, y)
     pointer(app, window, "release", x, y)
-    assert calls == [90] and scope_info(app, window)["current"] == "90"
+    wait(app, 0.3)
+    assert calls[-1] == 90 and scope_info(app, window)["current"] == "90"
     assert_no_selection(app, window, "scope drag")
     window.close()
 
