@@ -1792,8 +1792,8 @@ def test_the_source_setter_rejects_unknown_ids_and_non_strings(made, tmp_path):
     assert pushed == []
     assert session.set_source("deflick") and pushed == ["deflick"]
     for bad in (26, "25", None, 25.0, True):
-        assert not session.set_fps(bad) and session.fps == 25
-    assert session.set_fps(30) and session.fps == 30
+        assert not session.set_fps(bad) and session.export_fps == 30
+    assert session.set_fps(24) and session.export_fps == 24
     session.close()
 
 
@@ -1801,13 +1801,23 @@ def test_choices_and_play_state_reset_when_the_folder_closes_or_another_opens(ma
     session = monitor_session(made, tmp_path)
     assert session.set_source("visual") and session.set_fps(24) and session.play()
     state = session.state(CONFIG)["project"]
-    assert state["play"] == {"playing": True, "fps": 24, "fps_choices": [24, 25, 30]}
+    assert state["play"] == {
+        "playing": True,
+        "fps": 24,
+        "fps_choices": [24, 25, 30],
+        "can_set": True,
+    }
     footage = made[0].parent / "other"
     footage.mkdir()
     guard.init([footage])
     create(footage / ".lapse", footage)
     assert session.open_dir(footage / ".lapse")
-    assert (session.source, session.fps, session.playing, session.frame) == ("browse", 25, False, 0)
+    assert (session.source, session.export_fps, session.playing, session.frame) == (
+        "browse",
+        30,
+        False,
+        0,
+    )
     assert session.state(CONFIG)["project"]["play"]["playing"] is False
     session.close()
 
@@ -3140,3 +3150,98 @@ def test_damaged_notice_lines_drop_the_prefix():
     assert notice["title"] == "项目文件损坏"
     assert notice["text"] == "导出帧率是 0，要大于 0\n导出 CRF是 99，要在 0 到 51\n别的消息"
     assert notice["action"] == {"label": "一键修复", "key": "repair"}
+
+
+# One frame rate per project (UI-R22, #248): the play row's keys are `export.fps`.
+def rates(session):
+    project = session.state(CONFIG)["project"]
+    return project["play"]["fps"], project["export"]["fps"]["value"]
+
+
+def test_play_fps_is_the_export_fps_in_both_directions_and_is_saved(made, tmp_path):
+    session = monitor_session(made, tmp_path)
+    assert rates(session) == (30, 30)
+
+    def saved():
+        return json.loads((made[1] / "project.json").read_text(encoding="utf-8"))["export"]["fps"]
+
+    assert session.set_export_fps(24) and rates(session) == (24, 24) and saved() == 24
+    assert session.set_fps(25) and rates(session) == (25, 25) and saved() == 25
+    session.close()
+    again = monitor_session(made, tmp_path)
+    assert rates(again) == (25, 25)
+    again.close()
+
+
+def test_a_play_key_leaves_step_seven_exactly_as_the_dialog_does(made, tmp_path):
+    # the core marks step 7 stale for an engine change only (`STALE_TABLE`), so a rate change
+    # (dialog or key) leaves it done; both paths must give the same workflow state
+    from lapse.ui_session import _export_inputs
+
+    session = monitor_session(made, tmp_path)
+    flow = session.project.workflow
+    flow.set_input(Change.EXPORT_SETTINGS, _export_inputs(session.project))
+    done_project(session, (1, 2, 3, 4, 5, 6, 7))
+    assert session.set_fps(30) and not flow.is_stale(7)
+    assert session.set_fps(24)
+    by_key = (flow.is_stale(7), flow.inputs[Change.EXPORT_SETTINGS])
+    assert session.set_export_fps(25) and session.set_export_fps(24)
+    assert (flow.is_stale(7), flow.inputs[Change.EXPORT_SETTINGS]) == by_key
+    for bad in (0, 27, True, "30"):
+        before = (made[1] / "project.json").read_bytes()
+        assert not session.set_fps(bad) and (made[1] / "project.json").read_bytes() == before
+    assert rates(session) == (24, 24)
+    session.close()
+
+
+def test_the_keys_cannot_be_pressed_while_a_step_runs_and_say_why(made, tmp_path):
+    session = monitor_session(made, tmp_path)
+    for step in (4, 7):
+        session.running = step
+        before = (made[1] / "project.json").read_bytes()
+        project = session.state(CONFIG)["project"]
+        assert project["play"]["can_set"] is False
+        assert not session.set_fps(24)
+        assert (made[1] / "project.json").read_bytes() == before and rates(session) == (30, 30)
+        tip = session.state(CONFIG)["tips"]["transport"]["speed"]
+        assert tip["alert"] and tip["text"].endswith(f"正在运行步骤 {step}")
+    session.running = None
+    session.close()
+
+
+def test_a_held_folder_cannot_change_the_rate_and_playback_still_runs(tmp_path):
+    from tests.test_held_folder import Rig, holder, listing, make_folder, put
+
+    rig = Rig(tmp_path)
+    try:
+        folder = make_folder(tmp_path, "a", 4)
+        put(folder, 0, 1, 2, 3)
+        with holder(folder, tmp_path):
+            assert rig.session.load_folder(folder)
+            rig.settle()
+            assert rig.session.held is not None
+            before = listing(folder)
+            state = rig.session.state(CONFIG)
+            assert state["project"]["play"]["can_set"] is False
+            assert not rig.session.set_fps(24)
+            assert listing(folder) == before
+            tip = state["tips"]["transport"]["speed"]
+            assert tip["alert"] and tip["text"].endswith("被 命令行 使用")
+            assert state["project"]["play"]["fps"] == 30
+            assert rig.session.play() and rig.session.tick() is not None
+    finally:
+        rig.release.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
+
+
+def test_a_damaged_folder_cannot_change_the_rate(damaged):
+    rig, folder = damaged
+    session = rig.session
+    assert session.load_folder(folder)
+    before = (folder / ".lapse" / "project.json").read_bytes()
+    state = session.state(CONFIG)
+    assert state["project"]["play"]["can_set"] is False and state["project"]["play"]["fps"] == 30
+    assert not session.set_fps(24) and (folder / ".lapse" / "project.json").read_bytes() == before
+    tip = state["tips"]["transport"]["speed"]
+    assert tip["alert"] and tip["text"].endswith("项目文件损坏，先修复")

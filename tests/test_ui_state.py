@@ -1251,7 +1251,7 @@ def test_play_steps_one_frame_per_tick_over_the_clip_range_at_each_rate():
 
     frames = list(range(100, 140))
     clip = (105, 130)
-    assert FPS_CHOICES == (24, 25, 30)  # the window ticks every 1000 / fps ms
+    assert FPS_CHOICES == (24, 25, 30)  # the window ticks every 1000 / export fps ms
     frame = play_start(105, clip, frames)
     visited = [frame]
     while True:
@@ -1622,3 +1622,35 @@ def test_only_a_notice_with_an_action_has_one_and_a_patch_carries_it():
     ):
         payload = json.loads(state_payload(old, new))
         assert apply_patch(old, payload["patch"]) == new
+
+
+def speed_of(state):
+    return state["project"]["play"]["can_set"], state["tips"]["transport"]["speed"]
+
+
+def test_the_rate_keys_follow_the_export_fps_and_the_tip_says_when_they_cannot_be_pressed():
+    p = project()
+    p.export.fps = 24
+    from lapse.ui_state import MonitorInput
+
+    def build(**kwargs):
+        return build_state(p, CONFIGURED, monitor=MonitorInput(fps=24), **kwargs)
+
+    state = build()
+    can, tip = speed_of(state)
+    assert state["project"]["play"]["fps"] == 24
+    assert can and tip == {"text": "成片帧率，播放也按它走\n当前 24 帧/秒", "alert": False}
+    reasons = {
+        "只能浏览": {"browse_only": True},
+        "被 命令行 使用": {"held": (123, "命令行")},
+        "项目文件损坏，先修复": {"damaged": ["x"]},
+        "正在运行步骤 5": {"running": {5}},
+        "正在运行步骤 7": {"running": {7}},
+    }
+    for reason, kwargs in reasons.items():
+        can, tip = speed_of(build(**kwargs))
+        assert not can and tip == {"text": f"成片帧率，播放也按它走\n{reason}", "alert": True}
+        assert not any(word in tip["text"] for word in BANNED)
+    none = build_state(None, CONFIGURED)
+    assert none["project"] is None
+    assert none["tips"]["transport"]["speed"]["alert"]

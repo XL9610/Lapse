@@ -819,7 +819,7 @@
           open, playing, () => call('toggle_play'))}
         ${key('next', tips.next, '', arrow('M6 3.5 10.5 8 6 12.5'), open, false, () => call('step_frame', 1))}
         ${[24, 25, 30].map((n) =>
-          key('fps-' + n, tips.speed, 'fps', n, open, open && play.fps === n, () => call('set_fps', n))
+          key('fps-' + n, tips.speed, 'fps', n, open && play.can_set === true, open && play.fps === n, () => call('set_fps', n))
         )}
         <span class="lbl">fps</span>
         ${key('add_key', tips.add_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
