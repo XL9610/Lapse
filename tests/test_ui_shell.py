@@ -980,27 +980,39 @@ def test_scope_diamond_click_jumps_to_its_frame():
     window.close()
 
 
-def test_scope_click_calls_set_frame_once_with_the_frame_under_the_pointer():
+def test_scope_click_calls_set_frame_with_the_frame_under_the_pointer():
     app, window = open_window(scope_state(30), (1600, 1000))
+    window.session.on_change = None
     info = scope_info(app, window)
     calls: list = []
-    window.set_frame = lambda n: calls.append(n)
+
+    def answer(n):
+        calls.append(n)
+        window.state_changed.emit(scope_state(n))
+
+    window.set_frame = answer
     x, y = scope_x(info, 77)
     pointer(app, window, "press", x, y)
     pointer(app, window, "release", x, y)
     wait(app, 0.3)
-    assert calls == [77]
+    assert calls and set(calls) == {77} and calls[-1] == 77
     window.close()
 
 
-def test_scope_drag_follows_live_and_calls_set_frame_only_on_release():
+def test_scope_drag_follows_live_and_asks_set_frame_for_the_newest_frame():
     app, window = open_window(scope_state(30), (1600, 1000))
+    window.session.on_change = None
     info = scope_info(app, window)
     calls: list = []
-    window.set_frame = lambda n: calls.append(n)
+
+    def answer(n):
+        calls.append(n)
+        window.state_changed.emit(scope_state(n))
+
+    window.set_frame = answer
     x, y = scope_x(info, 40)
     pointer(app, window, "press", x, y)
-    assert scope_info(app, window)["current"] == "40" and calls == []
+    assert scope_info(app, window)["current"] == "40"
     for row in (60, 90, 120):
         x, y = scope_x(info, row)
         pointer(app, window, "move", x, y)
@@ -1008,11 +1020,10 @@ def test_scope_drag_follows_live_and_calls_set_frame_only_on_release():
         assert now["current"] == str(row)  # the log row follows
         assert now["follow"] == "on"
         assert now["playhead"] == pytest.approx(row / (SCOPE_COUNT - 1), abs=0.003)
-        assert calls == []
+        assert calls[-1] == row
     pointer(app, window, "release", x, y)
     wait(app, 0.3)
-    assert calls == [120]
-    # the dragged frame stays until the backend state for it arrives
+    assert calls[-1] == 120
     assert scope_info(app, window)["current"] == "120"
     push(app, window, scope_state(120))
     assert scope_info(app, window)["current"] == "120"
@@ -1099,13 +1110,16 @@ def test_scope_last_tick_stays_inside_the_screen():
 
 def test_scope_drag_ends_with_the_first_state_even_when_the_frame_is_clamped():
     app, window = open_window(scope_state(30), (1600, 1000))
+    window.session.on_change = None
     info = scope_info(app, window)
     window.set_frame = lambda n: None
     x, y = scope_x(info, 120)
     pointer(app, window, "press", x, y)
     pointer(app, window, "release", x, y)
     assert scope_info(app, window)["current"] == "120"
-    push(app, window, scope_state(150))
+    push(app, window, scope_state(150))  # answers the press; the release request follows
+    # a clamped frame never matches the released one: the drag ends 500 ms after the release
+    wait(app, 0.8)
     assert scope_info(app, window)["current"] == "150"
     # a clamp back to the frame shown before the press ends the drag too
     x, y = scope_x(info, 60)
@@ -1113,6 +1127,7 @@ def test_scope_drag_ends_with_the_first_state_even_when_the_frame_is_clamped():
     pointer(app, window, "release", x, y)
     assert scope_info(app, window)["current"] == "60"
     push(app, window, scope_state(150))
+    wait(app, 0.8)
     assert scope_info(app, window)["current"] == "150"
     window.close()
 
@@ -3159,15 +3174,22 @@ def test_noselect_keeps_text_inputs_selectable(tmp_path):
 
 def test_noselect_scope_drag_and_slider_still_work_with_the_real_mouse(tmp_path, monkeypatch):
     app, window = open_window(scope_state(30), (1600, 1000))
+    window.session.on_change = None
     info = scope_info(app, window)
     calls: list = []
-    window.set_frame = lambda n: calls.append(n)
+
+    def answer(n):
+        calls.append(n)
+        window.state_changed.emit(scope_state(n))
+
+    window.set_frame = answer
     x, y = scope_x(info, 40)
     pointer(app, window, "press", x, y)
     x, y = scope_x(info, 90)
     pointer(app, window, "move", x, y)
     pointer(app, window, "release", x, y)
-    assert calls == [90] and scope_info(app, window)["current"] == "90"
+    wait(app, 0.3)
+    assert calls[-1] == 90 and scope_info(app, window)["current"] == "90"
     assert_no_selection(app, window, "scope drag")
     window.close()
 
