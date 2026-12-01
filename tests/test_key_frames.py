@@ -471,3 +471,37 @@ def test_the_window_shows_the_key_frame_picture_and_the_no_preview_text(key_rig)
         assert reason == NO_IMAGE
     finally:
         release_windows()
+
+
+def test_a_cancelled_step_5_leaves_no_old_key_frame_picture(staged, monkeypatch):
+    stage(staged)
+    run_steps(staged, 5, 5)
+    stems = key_stems(staged)
+    change_grade(staged)
+    run_steps(staged, 3, 4)  # step 5 is DONE: 4a deletes nothing
+    preview = staged.options.project / "preview"
+    assert (preview / f"{stems[1]}.jpg").exists()
+    kept = (preview / f"{stems[0]}.jpg").read_bytes()
+    deleted, real = [], render.delete
+    monkeypatch.setattr(render, "delete", lambda path: deleted.append(path) or real(path))
+    before = len(staged.rig.calls_of("render"))
+    with pytest.raises(headless.RunCancelledError):  # cancelled once the old pictures went
+        run_steps(staged, 5, 5, cancelled=lambda: bool(deleted))
+    assert len(staged.rig.calls_of("render")) == before
+    assert not (preview / f"{stems[1]}.jpg").exists()
+    assert not (preview / f"{stems[1]}.stamp").exists()
+    assert (preview / f"{stems[0]}.jpg").read_bytes() == kept
+    assert len(list(preview.glob("*.jpg"))) == 29
+
+
+def test_an_oserror_of_the_deletion_after_step_4_does_not_escape(staged, monkeypatch):
+    stage(staged)
+    change_grade(staged)
+
+    def locked(path):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(render, "delete", locked)
+    result = run_steps(staged, 3, 4)
+    assert result.key_frame_failure is None
+    assert open_project(staged.options.project).project.workflow.status(4) is Status.DONE

@@ -109,9 +109,11 @@ from lapse.render import (
     build_frames,
     delete_old_key_images,
     render_export_frames,
-    render_key_frames,
     render_preview,
     write_frames_csv,
+)
+from lapse.render import (
+    render_key_frames as render_key_frame_images,
 )
 from lapse.sequence_cache import NeedsRemeter, compare_cache, effective_lum, set_region
 from lapse.sequence_cache import check_region as check_cached_region
@@ -822,6 +824,8 @@ class _Run:
         return phase and (lambda done, total: phase(name, done, total))
 
     def preview(self) -> str:
+        # a step 5 that stops early must not leave a key frame picture it would render again
+        delete_old_key_images(self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
         render_preview(
             self.folder,
             self.project,
@@ -850,12 +854,15 @@ class _Run:
         """
         if not render:
             if self.project.workflow.status(5) is not Status.DONE:
-                delete_old_key_images(
-                    self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview"
-                )
+                try:
+                    delete_old_key_images(
+                        self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview"
+                    )
+                except OSError:  # a locked file: step 4 is saved, the run still ends normally
+                    pass
             return None
         try:
-            render_key_frames(
+            render_key_frame_images(
                 self.folder,
                 self.project,
                 self.frames,
