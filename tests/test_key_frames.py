@@ -457,6 +457,8 @@ def test_the_window_shows_the_key_frame_picture_and_the_no_preview_text(key_rig)
     key_rig.run()
     try:
         app, window = open_window(session.state(CONFIG))
+        window.session.on_change = None  # the window's own empty session must not push standby
+        push(app, window, session.state(CONFIG))
         shown = js_json(
             app,
             window,
