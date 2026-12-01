@@ -103,7 +103,19 @@ from lapse.project import (
     open_project,
     save,
 )
-from lapse.render import build_frames, render_export_frames, render_preview, write_frames_csv
+from lapse.reconcile import reconcile_project
+from lapse.render import (
+    PREVIEW_QUALITY,
+    PREVIEW_SIZE,
+    build_frames,
+    delete_old_key_images,
+    render_export_frames,
+    render_preview,
+    write_frames_csv,
+)
+from lapse.render import (
+    render_key_frames as render_key_frame_images,
+)
 from lapse.sequence_cache import NeedsRemeter, compare_cache, effective_lum, set_region
 from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
@@ -165,6 +177,7 @@ class RunResult:
     region: tuple[float, float, float, float] | None = None
     grade_changes: list[GradeChange] = field(default_factory=list)
     skipped: list[int] = field(default_factory=list)
+    key_frame_failure: Exception | None = None
 
 
 class StepFailed(Exception):
@@ -595,8 +608,6 @@ class _Run:
                             "文件夹里的照片和上次不一样了，请从步骤 1 重新运行",
                             code="stale_step",
                         )
-                    from lapse.ui_session import reconcile_project  # the one copy of the rule
-
                     reconcile_project(self.project, loaded.frames, diff)
 
         result = run_step1(
@@ -812,6 +823,8 @@ class _Run:
         return phase and (lambda done, total: phase(name, done, total))
 
     def preview(self) -> str:
+        # a step 5 that stops early must not leave a key frame picture it would render again
+        delete_old_key_images(self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
         render_preview(
             self.folder,
             self.project,
@@ -831,6 +844,36 @@ class _Run:
         self.store()
         top = _top(self.before, self.frames)
         return f"最高分 {top.score:.4f} (帧 {top.frame})"
+
+    def key_frame_images(self, render: bool) -> Exception | None:
+        """Step 4's last stage after it is saved; the failure (not a cancel) is returned.
+
+        With `render` the key frames are rendered into `preview/`. Without it, and while step 5 is
+        not DONE, the key frame images that are not up to date are deleted (nothing is rendered).
+        """
+        if not render:
+            if self.project.workflow.status(5) is not Status.DONE:
+                try:
+                    delete_old_key_images(
+                        self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview"
+                    )
+                except OSError:  # a locked file: step 4 is saved, the run still ends normally
+                    pass
+            return None
+        try:
+            render_key_frame_images(
+                self.folder,
+                self.project,
+                self.frames,
+                cancelled=self.cancelled,
+                runner=self.runner,
+                progress=self.report("keyframes"),
+            )
+        except (RunCancelled, ExportCancelled):
+            return None
+        except Exception as error:
+            return None if self.cancelled() else error
+        return None
 
     def report_empty(self) -> None:
         """The deflicker stage has nothing to do: it leaves the weighted sum."""
@@ -968,6 +1011,7 @@ def run_headless(
     export_progress: Callable[[str, int, int | None], None] | None = None,
     fallback_decoder: FallbackDecoder = RAW_DECODER,
     phase: Callable[[str, int, int | None], None] | None = None,
+    render_key_frames: bool = False,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -984,6 +1028,12 @@ def run_headless(
     rendered now, step 5), `score` (frames scored, step 5, or the restore's before step 6) and
     `deflicker` (LUTs fitted, step 6; `(0, 0)` when none is needed); `total` is None while
     unknown. The restore pass never calls a four-argument `progress`.
+    `render_key_frames` (the window's step 4 task only; default off) adds a last stage to a run that
+    ends at step 4: the key frames are rendered into `preview/` as step 5 renders them
+    (`keyframes` phase, frames rendered now). Step 4 is already saved then, so a cancel or a
+    failure of the stage does not raise: the run returns, and `RunResult.key_frame_failure` holds
+    the exception of a failure. Without it, a run ending at step 4 while step 5 is not DONE deletes
+    the key frame images in `preview/` that are not up to date (nothing is rendered).
     `export_progress(phase, done, total)` is the progress of step 7 (`export_sequence`).
     """
     started = time.monotonic()
@@ -1023,6 +1073,7 @@ def run_headless(
         state.export,
     )
     skipped: list[int] = []
+    key_frame_failure: Exception | None = None
     restored = options.from_step == 1
     fallback = _fallback_run(options)
     for number in range(options.from_step, options.to_step + 1):
@@ -1058,6 +1109,8 @@ def run_headless(
             emit({"event": "done", "step": number, "name": name, "details": details})
         else:
             out(f"步骤 {number}/7 {name}: 完成 {details}")
+        if number == 4 and options.to_step == 4:
+            key_frame_failure = state.key_frame_images(render_key_frames)
     project = state.project
     first, last = state.first_last
     frames = getattr(state, "frames", None)
@@ -1082,6 +1135,7 @@ def run_headless(
         region=project.region,
         grade_changes=state.grade_changes,
         skipped=skipped,
+        key_frame_failure=key_frame_failure,
     )
     if emit:
         emit(summary_event(result))

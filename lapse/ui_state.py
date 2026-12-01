@@ -118,13 +118,19 @@ once, in the background task of the rendered brightness, and `build_scope` only 
 
 The monitor (UI-R5, UI-R22): with a project open `project.sources` lists the three picture sources
 `browse`, `visual` and `deflick` as `{"id", "name", "state", "current"}` (state 正常, 过期 or 未生成
-for the cursor's frame) and `project.monitor` is what the black screen shows for the current frame
-of the chosen source: `source` (its name), `frame` ("帧 NNNN"), `shutter`, `aperture`, `iso` and
+for the cursor's frame; while step 5 is not done, step 4 is and some key frame of the clip range
+has an image in `preview/`, 视觉预览 reads 只有关键帧, or 过期 while step 4 is stale, for the whole
+project: `MonitorInput.key_images`) and `project.monitor` is what the black screen shows for the
+current frame of the chosen source: `source` (its name), `frame` ("帧 NNNN"), `shutter`,
+`aperture`, `iso` and
 `exposure` (the table's display strings, "--" where missing), `image` (a URL, or None), `aspect`
 and `size` (of the photo), `stale` (the source is 过期), `output` ("16:9 输出" or "9:16 输出") with
 `crop` (`{"x0", "x1", "y0", "y1"}` as fractions of the photo, EXP-R4) when the photo's ratio differs
 from the export's, and, without an image, `missing` ("未生成") with one `reason` line (never another
-source's image). `Session` finds the files and passes a `MonitorInput`; this module only decides.
+source's image). For 视觉预览 while step 5 is not done only the key frames of the clip range have
+an image, and a frame without one reads 未生成 with
+"这一帧还没有预览图。执行“视觉预览”会渲染整段画面。" (`NO_KEY_PREVIEW_REASON`). `Session` finds
+the files and passes a `MonitorInput`; this module only decides.
 `project.readout` has the dot-matrix `clock`, the film time "MM:SS:FF" at the export fps
 (`film_clock`; 00:00:00 on the clip range's first frame, the table's first frame without a range),
 "--:--:--" with `clock_dim` true outside the range or with nothing to count from (`clock_is_dim`;
@@ -1126,6 +1132,7 @@ class MonitorInput:
     size: tuple[int, int] | None = None
     playing: bool = False
     fps: int = DEFAULT_FPS
+    key_images: bool = False  # step 5 is not done and some key frame of the clip range has an image
 
 
 def _last_in_clip(clip_range: Sequence[int] | None, frames: Sequence[int]) -> int | None:
@@ -1178,11 +1185,14 @@ def build_sources(
     available: Mapping[str, bool] | None,
     browse_only: bool = False,
     importing: bool = False,
+    key_images: bool = False,
 ) -> list[dict[str, Any]]:
     """The three picture sources and their state for the cursor's frame (UI-R5). `available` None
     means nothing is known and no source is marked 未生成. In ``browse_only`` the browse source is
     the 快速预览 and always 正常. While step 1 runs (``importing``) the browse source keeps its name
-    with the state 快速预览 and the other two are 未生成, whatever files exist."""
+    with the state 快速预览 and the other two are 未生成, whatever files exist. While step 5 is not
+    done, step 4 is and ``key_images`` (some key frame has an image), the 视觉预览 key reads
+    只有关键帧 (过期 while step 4 is stale), for the whole project and not the cursor's frame."""
     stale = {"browse": False, "visual": workflow.is_stale(5), "deflick": workflow.is_stale(6)}
     sources = []
     for source_id, name in SOURCES:
@@ -1190,6 +1200,8 @@ def build_sources(
             name, state = "快速预览", "正常"
         elif importing:
             state = "快速预览" if source_id == "browse" else "未生成"
+        elif source_id == "visual" and key_images and workflow.status(5) is not Status.DONE:
+            state = "过期" if workflow.is_stale(4) else "只有关键帧"
         elif available is not None and not available.get(source_id, False):
             state = "未生成"
         else:
@@ -1220,8 +1232,15 @@ def output_range(size: tuple[int, int] | None) -> tuple[str, dict[str, float]] |
     return label, crop
 
 
+NO_KEY_PREVIEW_REASON = "这一帧还没有预览图。执行“视觉预览”会渲染整段画面。"
+
+
 def _missing_reason(
-    source: str, workflow: Workflow, advice: Mapping[str, Any] | None, importing: bool = False
+    source: str,
+    workflow: Workflow,
+    advice: Mapping[str, Any] | None,
+    importing: bool = False,
+    key_only: bool = False,
 ) -> str:
     if source == "browse":
         return "浏览图还没有生成。步骤 1 还没有处理这一帧。"
@@ -1229,6 +1248,8 @@ def _missing_reason(
         what = "视觉预览还没有生成。" if source == "visual" else "视觉去闪还没有执行。"
         return what + "步骤 1 正在运行。"
     if source == "visual":
+        if key_only:
+            return NO_KEY_PREVIEW_REASON
         if workflow.status(5) is not Status.DONE:
             return "视觉预览还没有生成。步骤 5 还没有执行。"
         return "这一帧的视觉预览文件缺失，需要重跑步骤 5。"
@@ -1283,7 +1304,15 @@ def build_monitor(
         "missing": None if has_image else "未生成",
         "reason": None
         if has_image
-        else _missing_reason(current["id"], workflow, advice, importing),
+        else _missing_reason(
+            current["id"],
+            workflow,
+            advice,
+            importing,
+            current["id"] == "visual"
+            and current["state"] in ("只有关键帧", "过期")
+            and workflow.status(5) is not Status.DONE,
+        ),
     }
 
 
@@ -1952,7 +1981,14 @@ def build_state(
         row = at if at < len(table["frames"]) and table["frames"][at] == frame else -1
         advice = steps[5]["advice"]
         importing = 1 in running and not browse_only
-        sources = build_sources(workflow, monitor.source, monitor.available, browse_only, importing)
+        sources = build_sources(
+            workflow,
+            monitor.source,
+            monitor.available,
+            browse_only,
+            importing,
+            monitor.key_images,
+        )
         output = build_export_output(project, export_dir, export_portrait)
         dialog = build_export_dialog(
             project,

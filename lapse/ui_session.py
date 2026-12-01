@@ -256,10 +256,10 @@ from lapse.project import (
 )
 from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
+from lapse.reconcile import Notice, _notice, changed_notice, reconcile_project  # noqa: F401
 from lapse.sequence_cache import (
     BROWSE_DIR,
     CACHE_FILE,
-    CacheDiff,
     NeedsRemeter,
     cached_lums,
     compare_cache,
@@ -307,7 +307,6 @@ RUNNABLE_STEPS = (1, 3, 4, 5, 6)
 LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
-Notice = dict[str, Any]
 BROWSE_ONLY_NOTICE: Notice = {
     "title": "只能浏览",
     "text": "这个文件夹不能写入，只能浏览。把照片拷到硬盘上再处理",
@@ -387,38 +386,6 @@ def project_unsaved_notice(error: OSError) -> Notice:
     )
 
 
-def _notice(title: str, text: str) -> Notice:
-    """A UI-R11 notice: a short title and one sentence that says what happened and what to do."""
-    return {"title": title, "text": text}
-
-
-KEY_NAMES_SHOWN = 5
-
-
-def changed_notice(
-    diff: CacheDiff,
-    new_range: tuple[int, int] | None,
-    dropped: Sequence[str],
-) -> Notice:
-    """The SEQ-R12 item 5 notice: the counts, the replaced range (``new_range``, else None) and
-    the dropped key frames (file names, already in the old frame order, then by name)."""
-    counts = f"多了 {len(diff.added)} 张，少了 {len(diff.removed)} 张"
-    if diff.replaced:
-        counts += f"，换了 {len(diff.replaced)} 张"
-    sentences = [f"这个文件夹里的照片和上次不一样了：{counts}"]
-    if new_range is not None:
-        sentences.append(
-            f"原来的剪辑范围有一端的照片不在了，已改为建议范围 {new_range[0]}–{new_range[1]}"
-        )
-    if dropped:
-        if len(dropped) > KEY_NAMES_SHOWN:
-            names = f"{'、'.join(dropped[:KEY_NAMES_SHOWN])} 等共 {len(dropped)} 个"
-            sentences.append(f"关键帧 {names}的照片不在了，已移除")
-        else:
-            sentences.append(f"关键帧 {'、'.join(dropped)} 的照片不在了，已移除")
-    return _notice("照片有变化", "。".join(sentences) + "。")
-
-
 STALE_RESTORED_TEXT = "文件夹里的照片刚才有变化，现在和上次测光时一致。请重新运行刚才的操作。"
 STALE_METERING_TEXT = "窗口已重新测光，完成后再运行刚才的操作。"
 
@@ -436,42 +403,6 @@ def stale_refused(error: BaseException) -> bool:
     return isinstance(error, BadArgs) and error.code == "stale_step"
 
 
-def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: CacheDiff) -> Notice:
-    """Bring the in-memory ``project`` in line with the photos (SEQ-R12 item 5); returns the notice.
-
-    The clip range follows its in and out photos by file name, key frames of photos that are
-    gone are dropped, step 1 goes to 未完成 and the finished steps 4-6 stale. Writes nothing.
-    ``range_chosen`` is never touched, also when a lost range is replaced by the suggestion.
-    """
-    suggested = detect_step1(list(frames))[2]
-    position = {name_key(f.path.name): i for i, f in enumerate(frames)}
-    spelling = {name_key(f.path.name): f.path.name for f in frames}
-    new_range, replaced = project.clip_range, False
-    if project.clip_range is None:
-        new_range = suggested
-    else:
-        ends = [diff.order.get(i) for i in project.clip_range]
-        if all(name is not None and name_key(name) in position for name in ends):
-            at = [position[name_key(name)] for name in ends]
-            new_range = (min(at), max(at))
-        else:
-            new_range, replaced = suggested, True
-    set_clip_range(project, new_range, len(frames))
-    before = project.keyframes
-    old_at = {name: i for i, name in diff.order.items()}
-    gone = sorted(
-        (name for name in before if name_key(name) not in position),
-        key=lambda name: (old_at.get(name, len(old_at)), name),
-    )
-    kept = {spelling[name_key(k)]: v for k, v in before.items() if name_key(k) in position}
-    if kept != before:  # photos gone, or a name now spelled in another case (written with it)
-        project.workflow.adopt_unrecorded(Change.KEYFRAMES, before)
-        project.keyframes = kept
-        project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
-    project.workflow.reset_to_available(1)
-    return changed_notice(diff, new_range if replaced else None, gone)
-
-
 @dataclass(frozen=True)
 class StepJob:
     """The inputs of one run, copied when it is submitted (UI-R1b)."""
@@ -483,6 +414,7 @@ class StepJob:
     keyframes: tuple[str, ...]
     output: Path | None = None  # step 7: the MP4
     deflicker: bool = False  # step 7: 套用 is on
+    key_frames: bool = False  # step 4: the task also renders the key frames
 
 
 @dataclass(frozen=True)
@@ -585,6 +517,18 @@ def failure_notice(error: BaseException, step: int, reason: str | None) -> Notic
     return _notice("步骤没有完成", f"{name}没有完成：{cause}。可以再运行一次")
 
 
+def key_frames_notice(error: BaseException, cli: Path | None) -> Notice:
+    """The notice of a failed key frame stage: step 4 is saved, only the pictures are missing."""
+    reason = known_reason(error, cli, True)
+    if reason is None:
+        found = lightcraft_failure(error)
+        reason = found[1] if found is not None else "LightCraft 渲染出错"
+    return _notice(
+        "关键帧图片没有生成",
+        f"读回和过渡已经保存。关键帧的调色图片没有渲染：{reason.rstrip('。')}。运行“视觉预览”会渲染整段画面。",
+    )
+
+
 def export_job(job: StepJob, context: TaskContext) -> None:
     """Step 7 (EXP-R3 to R5, WF-R6): `run_headless` from step 7, which runs `export_sequence`.
 
@@ -630,7 +574,13 @@ def export_job(job: StepJob, context: TaskContext) -> None:
         raise RuntimeError(f"{what}失败，没有生成视频") from error
 
 
-STEP4_STAGES = (("restore", 35), ("readback", 5), ("whitebalance", 55), ("transition", 5))
+STEP4_STAGES = (
+    ("restore", 30),
+    ("readback", 5),
+    ("whitebalance", 40),
+    ("transition", 5),
+    ("keyframes", 20),
+)
 STEP5_STAGES = (("restore", 15), ("whitebalance", 15), ("preview", 60), ("score", 10))
 STEP6_STAGES = (("restore", 25), ("whitebalance", 30), ("score", 15), ("deflicker", 30))
 PROGRESS_STAGES = {4: STEP4_STAGES, 5: STEP5_STAGES, 6: STEP6_STAGES}
@@ -638,6 +588,7 @@ STAGE_TEXTS = {
     "readback": "读回关键帧",
     "whitebalance": "求白平衡",
     "transition": "计算过渡",
+    "keyframes": "渲染关键帧",
     "preview": "渲染预览",
     "score": "打分",
     "deflicker": "计算去闪",
@@ -651,13 +602,17 @@ class StepProgress:
     timings). A stage that reported total 0 leaves the sum; the percent is capped at 99 (100 is
     published by `run_job` when the step has ended). No Qt, no I/O."""
 
-    def __init__(self, step: int = 4) -> None:
+    def __init__(self, step: int = 4, key_frames: bool = True) -> None:
         self.stages = PROGRESS_STAGES[step]
         self.percent = 0
         self.text = RESTORE_TEXT
         self._latest = -1
         self._fractions = [0.0] * len(self.stages)
         self._empty: set[int] = set()
+        if not key_frames:  # the stage does not run: it is not part of the sum
+            self._empty.update(
+                i for i, (stage, _) in enumerate(self.stages) if stage == "keyframes"
+            )
 
     def feed(self, name: str, done: int, total: int | None) -> tuple[int, str]:
         """Take one event; the percent and the text now."""
@@ -750,7 +705,7 @@ def run_job(job: StepJob, context: TaskContext) -> None:
 
     phase = None
     if job.step in PROGRESS_STAGES:
-        steps, shown = StepProgress(job.step), (0, RESTORE_TEXT)
+        steps, shown = StepProgress(job.step, job.key_frames), (0, RESTORE_TEXT)
 
         def phase(name: str, done: int, total: int | None) -> None:
             nonlocal shown
@@ -765,7 +720,11 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         cancelled=context.cancelled,
         progress=progress,
         phase=phase,
+        render_key_frames=job.key_frames,
     )
+    if job.step == 4 and result.key_frame_failure is not None:
+        cli = lightcraft_config().cli
+        context.publish(("notice", key_frames_notice(result.key_frame_failure, cli)))
     if job.step in PROGRESS_STAGES:
         context.publish(100)
     if job.step == 4:
@@ -1157,6 +1116,7 @@ class Session:
         self._focus_token = 0
         self._focus_refine = False
         self._refine_pending = False
+        self._key_frames_run = False  # the running step 4 task also renders the key frames
         self._counts: dict[Path, int] = {}
         self._previews_forgotten = 0.0  # when the preview count was last dropped for a progress
         self._shown: tuple[tuple, MonitorInput] | None = None
@@ -1693,7 +1653,8 @@ class Session:
             return False
         if not self._keys_ready((step,)):
             return False
-        self._launch(self._step_job(step))
+        job = self._step_job(step)
+        self._launch(replace(job, key_frames=True) if step == 4 else job)
         return True
 
     def _keys_ready(self, steps: Sequence[int]) -> bool:
@@ -1752,6 +1713,7 @@ class Session:
         self.cancelled.pop(job.step, None)
         self.stopped_phase.pop(job.step, None)
         self._cancel_asked = False
+        self._key_frames_run = job.key_frames
         self._run_id += 1
         run_id = self._run_id
         self._task = self.scheduler.submit_heavy(
@@ -1886,7 +1848,7 @@ class Session:
     def _end(self) -> None:
         if self.notice is not None and self.notice == self._refusal:
             self.notice = None
-        if self._cancel_asked:
+        if self._cancel_asked and not self._step_saved(self.running):
             if self.running == 1:
                 self.cancelled[1] = None if self.metering is None else self.metering[:2]
             else:
@@ -1925,14 +1887,55 @@ class Session:
                 self.on_change()
             return
         self._chain = None
+        key_frames = self._key_frames_run and step == 4
         self.running = self._task = self.percent = self.metering = self.fill = self.phase = None
+        self._key_frames_run = False
         self._reload_table()
+        if key_frames and self.held is None and self.damaged is None and not stale:
+            self._show_key_frames()
         self._refresh_scores()
         if stale:  # the photos changed under the open project: check the folder like a load
             assert self.project is not None
             self.load_folder(self.project.footage, recheck=True)
         if self.on_change is not None:
             self.on_change()
+
+    def _step_saved(self, step: int | None) -> bool:
+        """Step 4 only: the run saved it as done (a cancel in the key frame stage leaves it so),
+        so there is no cancelled or stopped step to show. Reads the saved project."""
+        if step != 4 or self.project_dir is None:
+            return False
+        try:
+            return open_project(self.project_dir).project.workflow.status(4) is Status.DONE
+        except (OSError, ValueError):
+            return False
+
+    def _show_key_frames(self) -> None:
+        """After the step 4 task: the source is 视觉预览 and, unless the cursor is on a key frame
+        of the clip range, the cursor goes to the first one that has an image. Nothing changes when
+        no key frame has an image."""
+        base, project_dir, project = self._base, self.project_dir, self.project
+        if base is None or project_dir is None or project is None:
+            return
+        if project.workflow.status(4) is not Status.DONE:
+            return
+        keys = [
+            (frame, name)
+            for frame, name, key, inside in zip(
+                base.frames, base.files, base.key, base.inside, strict=True
+            )
+            if key and inside
+        ]
+        shown = [
+            frame
+            for frame, name in keys
+            if self._is_file(project_dir / "preview" / f"{Path(name).stem}.jpg")
+        ]
+        if not shown:
+            return
+        self.source = "visual"
+        if self.frame not in {frame for frame, _ in keys}:
+            self._place(shown[0])
 
     def _jump_to_range(self) -> None:
         """UI-R20 item 6: step 1 has ended, the cursor goes to the first frame of the suggested
@@ -2621,8 +2624,11 @@ class Session:
         key = (
             self.frame,
             self.source,
-            None if workflow is None else (workflow.status(5), workflow.status(6)),
+            None
+            if workflow is None
+            else (workflow.status(4), workflow.status(5), workflow.status(6)),
             self._importing(),
+            self._run_id,
         )
         if self._shown is None or self._shown[0] != key:
             self._read_failed = False
@@ -2654,9 +2660,20 @@ class Session:
             "visual": project_dir / "preview" / f"{stem}.jpg",
         }
         lut = lut_path(project_dir / "deflicker", self.frame)
+        # step 5 not done: only the key frames of the clip range show an image (step 4's stage)
+        key_files = self._clip_key_files() if self._only_key_frames() else None
+        key_images = key_files is not None and any(
+            self._is_file(project_dir / "preview" / f"{Path(n).stem}.jpg") for n in key_files
+        )
         available = {
             "browse": not self.browse_only and self._is_file(files["browse"]),
-            "visual": workflow.status(5) is Status.DONE and self._is_file(files["visual"]),
+            "visual": (
+                (
+                    workflow.status(5) is Status.DONE
+                    or (key_files is not None and named in key_files)
+                )
+                and self._is_file(files["visual"])
+            ),
             "deflick": workflow.status(6) is Status.DONE
             and self._is_file(files["visual"])
             and self._is_file(lut),
@@ -2689,7 +2706,29 @@ class Session:
                     image, size = _file_image(files[self.source])
             except (OSError, ValueError, EOFError):  # missing, partial or in use: no image
                 available[self.source], self._read_failed = False, True
-        return MonitorInput(self.source, available, image, size)
+        return MonitorInput(
+            self.source, available, image, size, key_images=key_images and not self._importing()
+        )
+
+    def _only_key_frames(self) -> bool:
+        """Step 4 is done and step 5 is not: `preview/` may hold only key frame images."""
+        project = self.project
+        return (
+            project is not None
+            and project.workflow.status(4) is Status.DONE
+            and project.workflow.status(5) is not Status.DONE
+        )
+
+    def _clip_key_files(self) -> set[str]:
+        """The RAW file names of the key frames inside the clip range."""
+        base = self._base
+        if base is None:
+            return set()
+        return {
+            n
+            for n, key, inside in zip(base.files, base.key, base.inside, strict=True)
+            if key and inside
+        }
 
     def _is_file(self, path: Path) -> bool:
         """`Path.is_file` where the holder may be renaming the file: unreadable is not a file."""
