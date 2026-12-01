@@ -1156,7 +1156,7 @@ class MonitorInput:
     image: str | None = None
     size: tuple[int, int] | None = None
     playing: bool = False
-    fps: int = 30  # the open project's export fps (`Session.monitor_input` fills it)
+    fps: int = ExportSettings().fps  # the open project's export fps (`Session.monitor_input`)
     key_images: bool = False  # step 5 is not done and some key frame of the clip range has an image
 
 

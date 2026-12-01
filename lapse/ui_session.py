@@ -106,18 +106,18 @@ brightness (`colors_fn`, `deflick_fn`), are kept in `Session` and dropped with i
 The monitor (UI-R5, UI-R22): `source` (the chosen picture source, `set_source`) and `playing` are
 memory-only like the frame cursor and reset with the folder. The rate is the project's
 `export.fps` (`export_fps`, saved), changed by `set_export_fps`; `set_fps` is its alias.
-`monitor_input`
-finds, for the cursor's frame only, which of the three sources can show it and the chosen one's
-image: 浏览图 and 视觉预览 are files shown by URL (`cache/browse/<stem>.jpg`, `preview/<stem>.jpg`),
-去闪后 is the frame's preview with its stored LUT applied, made in memory and shown as a data URL,
-never written. It is looked up once per (frame, source, task end) and kept, so a state push for the
-same frame reads no file. The frame count and the preview count are remembered (`_count`): a state
-push lists no folder. They are listed again at a load, a reconcile, the end of a task,
-`refresh_folders` and `close` (`_forget_counts`), and the preview count also at most once a second
-while a step reports progress, so "已有 N 张预览" follows step 5. `play`, `pause`, `toggle_play`,
-`step` and `tick` drive playback by the stepping rules of `lapse.ui_state`; the window's timer
-calls `tick` every 1000 / fps ms, and a tick that finds play stopped, or reaches the clip's last
-frame, stops it. `set_frame` while playing keeps playing.
+`monitor_input` finds, for the cursor's frame only, which of the three sources can show it
+and the chosen one's image: 浏览图 and 视觉预览 are files shown by URL (`cache/browse/<stem>.jpg`,
+`preview/<stem>.jpg`), 去闪后 is the frame's preview with its stored LUT applied, made in
+memory and shown as a data URL, never written. It is looked up once per (frame, source, task
+end) and kept, so a state push for the same frame reads no file. The frame count and the
+preview count are remembered (`_count`): a state push lists no folder. They are listed again
+at a load, a reconcile, the end of a task, `refresh_folders` and `close` (`_forget_counts`),
+and the preview count also at most once a second while a step reports progress, so "已有 N
+张预览" follows step 5. `play`, `pause`, `toggle_play`, `step` and `tick` drive playback by the
+stepping rules of `lapse.ui_state`; the window's timer calls `tick` every 1000 / fps ms, and
+a tick that finds play stopped, or reaches the clip's last frame, stops it. `set_frame`
+while playing keeps playing.
 
 Loading a photo folder (SEQ-R12): `load_folder` is the one entry. It checks the folder (with ARW
 files), stops a running step 1 and waits until it has really stopped (the measured frames stay
@@ -208,7 +208,7 @@ from lapse.core.frames import (
 from lapse.core.grading import GradeChange
 from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
-from lapse.core.project import Project
+from lapse.core.project import ExportSettings, Project
 from lapse.core.project_check import InvalidItem, ProjectDamaged
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition_frames import FrameResult
@@ -2614,7 +2614,7 @@ class Session:
     @property
     def export_fps(self) -> int:
         """The one frame rate of the project: the film's, the monitor's and the play timer's."""
-        return 30 if self.project is None else self.project.export.fps
+        return ExportSettings().fps if self.project is None else self.project.export.fps
 
     def monitor_input(self) -> MonitorInput:
         """The sources and the chosen image for the cursor's frame, found once and kept."""
