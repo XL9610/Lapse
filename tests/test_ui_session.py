@@ -1311,6 +1311,38 @@ def test_set_frame_clamps_keeps_memory_only_and_pushes_the_state(made, tmp_path)
     assert session.frame == 0
 
 
+def test_set_frame_only_moves_the_cursor_in_every_state(made, tmp_path, monkeypatch):
+    """The scope drag calls it for each dragged frame: no save, lock, task or play change."""
+    footage = made[0]
+    for n in range(10):
+        (footage / f"F{n}.ARW").write_bytes(b"")
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    before = listing(made[1])
+
+    def refused(*args, **kwargs):
+        raise AssertionError("set_frame must not write, lock or launch")
+
+    monkeypatch.setattr(ui_session, "save", refused)
+    monkeypatch.setattr(lock, "acquire", refused)
+    monkeypatch.setattr(session, "_launch", refused)
+    project = session.project
+    for state in ("project", "browse_only", "playing", "running"):
+        session.browse_only = state == "browse_only"
+        session.playing = state == "playing"
+        session.running = 5 if state == "running" else None
+        assert session.set_frame(7) and session.frame == 7
+        assert session.set_frame(500) and session.frame == 9
+        assert session.set_frame(-4) and session.frame == 0
+        assert session.playing == (state == "playing")
+        assert session.running == (5 if state == "running" else None)
+        assert session.project is project
+    session.browse_only = session.playing = False
+    session.running = None
+    assert listing(made[1]) == before
+    session.close()
+
+
 # The per-frame table (UI-R3, UI-R14).
 TABLE_KEYS = [
     "index",

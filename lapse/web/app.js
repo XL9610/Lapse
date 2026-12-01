@@ -890,7 +890,8 @@
   }
 
   // `drag` is the frame under the pointer while the scope is being dragged (front-end transient
-  // state, UI-R1); `set_frame` is called once, on release (UI-R18).
+  // state, UI-R1); the App sends it with `set_frame` while it is dragged (one request at a time)
+  // and once more on release.
   function Scope({ state, setDrag }) {
     const tips = state.tips.legend;
     const project = state.project;
@@ -965,7 +966,6 @@
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
       setDrag({ frame: lastFrame.current, released: true });
-      call('set_frame', lastFrame.current);
     };
     const clip = project === null ? null : project.clip_range;
     const first = clip === null || n === 0 ? -1 : frames.findIndex((f) => f >= clip[0]);
@@ -1188,10 +1188,53 @@
     const touched = React.useRef(false);
     // The frame under the pointer while the scope is dragged, until the state for it arrives.
     const [drag, setDrag] = React.useState(null);
+    // The requests of a drag: `drag` the newest drag, `busy` while a set_frame waits for the state
+    // after it, `release` that the released frame was sent,
+    // `sent` and `got` the frame last requested and the frame the state after it held (a frame the
+    // backend answers with another one, a clamp, is not asked again until the state changes).
+    const sending = React.useRef({ drag: null, busy: false, release: false, sent: null, got: null });
     const layout = useLayout();
     const tip = useTips();
     const latest = React.useRef(null);
     latest.current = current;
+    // Sends the newest dragged frame when no request is in flight and the state holds another one;
+    // a released drag always sends its frame once, last.
+    const pump = () => {
+      const s = sending.current;
+      const backend = latest.current;
+      if (s.drag === null || s.busy || backend === null || backend.project === null) {
+        return;
+      }
+      const same = s.sent === s.drag.frame && s.got === backend.project.frame;
+      if (s.drag.released ? !s.release : s.drag.frame !== backend.project.frame && !same) {
+        s.busy = true;
+        s.sent = s.drag.frame;
+        s.release = s.drag.released;
+        call('set_frame', s.drag.frame);
+      }
+    };
+    const dragTo = (d) => {
+      const s = sending.current;
+      if (latest.current === null || latest.current.project === null) {
+        return;
+      }
+      if (s.drag === null || (s.drag.released && !d.released)) {
+        s.release = false;
+      }
+      s.drag = d;
+      setDrag(d);
+      if (d.released) {
+        // safety net: a released drag never outlives 500 ms, whatever states arrive
+        setTimeout(() => {
+          if (sending.current.drag === d) {
+            sending.current.drag = null;
+            sending.current.busy = false;
+            setDrag(null);
+          }
+        }, 500);
+      }
+      pump();
+    };
     // Space plays or pauses, ArrowLeft/Right step one frame, 1 and 0 add and remove a key frame; not in a text control, not with
     // Ctrl/Alt/Meta, and Space on a button presses that button. A held Space toggles only once.
     React.useEffect(() => {
@@ -1257,12 +1300,31 @@
       return () => document.removeEventListener('click', onClick);
     }, []);
     React.useEffect(() => {
-      apply = (next) =>
+      apply = (next) => {
+        const s = sending.current;
+        // a released drag ends with the first state that holds the released frame (a tick or a
+        // progress patch for another frame does not end it), at once when there is no folder or the
+        // frame is not in the table
+        const ends =
+          s.drag !== null &&
+          (next.project === null ||
+            (s.drag.released &&
+              (next.project.frame === s.drag.frame || !next.project.table.frames.includes(s.drag.frame))));
+        if (s.busy) {
+          s.got = next.project === null ? null : next.project.frame;
+        }
+        s.busy = false;
+        if (ends) {
+          s.drag = null;
+        }
         ReactDOM.flushSync(() => {
-          // a released drag ends with the first state after it, whatever frame that holds
-          setDrag((d) => (d === null || d.released ? null : d));
+          if (ends) {
+            setDrag(null);
+          }
           setCurrent(next);
         });
+        pump();
+      };
       if (pending !== null) {
         apply(pending);
         pending = null;
@@ -1345,7 +1407,7 @@
             <${FrameReadout} state=${view} />
             <${Transport} state=${current} />
             <div class="groove" style=${{ gridRow: 5 }}></div>
-            <${Scope} state=${view} setDrag=${setDrag} />
+            <${Scope} state=${view} setDrag=${dragTo} />
             <${Footer} state=${current} />
           </div>
           ${dialogOpen ? html`<${ExportDialog} state=${current} />` : null}
