@@ -103,6 +103,7 @@ from lapse.project import (
     open_project,
     save,
 )
+from lapse.reconcile import reconcile_project
 from lapse.render import (
     PREVIEW_QUALITY,
     PREVIEW_SIZE,
@@ -607,8 +608,6 @@ class _Run:
                             "文件夹里的照片和上次不一样了，请从步骤 1 重新运行",
                             code="stale_step",
                         )
-                    from lapse.ui_session import reconcile_project  # the one copy of the rule
-
                     reconcile_project(self.project, loaded.frames, diff)
 
         result = run_step1(
