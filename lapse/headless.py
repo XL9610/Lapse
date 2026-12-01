@@ -103,6 +103,7 @@ from lapse.project import (
     open_project,
     save,
 )
+from lapse.reconcile import reconcile_project
 from lapse.render import build_frames, render_export_frames, render_preview, write_frames_csv
 from lapse.sequence_cache import NeedsRemeter, compare_cache, effective_lum, set_region
 from lapse.sequence_cache import check_region as check_cached_region
@@ -595,8 +596,6 @@ class _Run:
                             "文件夹里的照片和上次不一样了，请从步骤 1 重新运行",
                             code="stale_step",
                         )
-                    from lapse.ui_session import reconcile_project  # the one copy of the rule
-
                     reconcile_project(self.project, loaded.frames, diff)
 
         result = run_step1(
