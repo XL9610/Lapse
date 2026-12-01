@@ -13,9 +13,10 @@ The page talks back through a QWebChannel object `bridge` (`Bridge`): dismiss th
 `set_level_strength`, `set_deflicker_threshold`, `set_deflicker_radius` and
 `set_deflicker_strength` for the - / + keys of the step display (UI-R8, UI-R9). `set_frame`,
 `set_source`, `set_fps`, `toggle_play` and `step_frame` drive the monitor and the transport
-(UI-R5, UI-R22); `add_key` and `remove_key` change the key frame of the cursor frame (KF-R2).
+(UI-R5, UI-R22); `set_fps` is `Session.set_export_fps`, the project's one frame rate. `add_key`
+and `remove_key` change the key frame of the cursor frame (KF-R2).
 Playback is a `QTimer` of the window (not a page timer) that calls
-`Session.tick` every 1000 / fps ms and stops with the session's play state, the window or the
+`Session.tick` every 1000 / export fps ms and stops with the session's play state, the window or the
 project. Each setting goes to the matching `Session` setter, which validates it; the state is
 pushed again either way, so a refused value snaps back on the page.
 Steps run as heavy tasks of a `TaskScheduler` whose dispatcher (`UiDispatcher`) hands every
@@ -297,7 +298,7 @@ class MainWindow(QMainWindow):
         if not self.session.playing:
             self._ticker.stop()
             return
-        interval = round(1000 / self.session.fps)
+        interval = round(1000 / self.session.export_fps)
         if not self._ticker.isActive() or self._ticker.interval() != interval:
             self._ticker.start(interval)
 
@@ -349,7 +350,7 @@ class MainWindow(QMainWindow):
         self.session.set_source(source)
 
     def set_fps(self, fps: int) -> None:
-        self.session.set_fps(fps)
+        self.session.set_export_fps(fps)
 
     def add_key(self) -> None:
         self.session.add_key()

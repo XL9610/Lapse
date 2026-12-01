@@ -136,7 +136,9 @@ the files and passes a `MonitorInput`; this module only decides.
 "--:--:--" with `clock_dim` true outside the range or with nothing to count from (`clock_is_dim`;
 both are provisional owner choices), `frame` ("帧 0017 / 1061"), `exposure` ("曝光 1/100 · f/8 ·
 ISO 100"), `shoot` ("拍摄 17:02:07", the frame's capture time, "拍摄 --" without one) and their
-values without the label. `project.play` is `{"playing", "fps", "fps_choices"}`. `play_start`,
+values without the label. `project.play` is `{"playing", "fps", "fps_choices", "can_set"}`: `fps`
+is the project's `export.fps` and `can_set` is false when a rate change is refused (held, damaged,
+browse-only, a step running); the tip then names the reason. `play_start`,
 `play_step` and `step_frame` are the stepping rules (frame numbers in table order, no frame
 skipped); the timer that calls them lives in the window. `project.rev` changes when the table and
 scope were rebuilt.
@@ -251,7 +253,7 @@ TIPS = {
         "previous": "上一帧（←）",
         "play": "播放 / 暂停（空格）",
         "next": "下一帧（→）",
-        "speed": "预览播放速度；导出帧率在导出对话框里另选",
+        "speed": "成片帧率，播放也按它走",
         "add_key": "在当前帧添加关键帧（1）",
         "remove_key": "移除当前帧的关键帧（0）",
     },
@@ -306,7 +308,6 @@ def held_line(opener: str, pid: int) -> str:
 
 SOURCE_IDS = tuple(source_id for source_id, _ in SOURCES)
 FPS_CHOICES = (24, 25, 30)
-DEFAULT_FPS = 25
 OUTPUT_RATIOS = {"16:9 输出": 16 / 9, "9:16 输出": 9 / 16}
 STATES = ("可用", "运行中", "已完成", "过期", "未完成", "不需要", "未配置")
 ACTION_STATES = ("过期", "未完成", "未配置")
@@ -456,8 +457,28 @@ def _key_tip(keys: Mapping[str, Any], which: str) -> tuple[str, bool]:
     return keys["reason"], needs_action
 
 
+def _speed_reason(
+    running: Collection[int],
+    browse_only: bool,
+    held: tuple[int, str] | None,
+    damaged: Sequence[str] | None,
+) -> str | None:
+    """UI-R22: why the play row's rate keys cannot be pressed, or None when they can."""
+    if held is not None:
+        return f"被 {held[1]} 使用"
+    if damaged is not None:
+        return "项目文件损坏，先修复"
+    if browse_only:
+        return "只能浏览"
+    if running:
+        return f"正在运行步骤 {min(running)}"
+    return None
+
+
 def _fixed_tips(
-    steps: Sequence[Mapping[str, Any]], info: Mapping[str, Any] | None
+    steps: Sequence[Mapping[str, Any]],
+    info: Mapping[str, Any] | None,
+    speed_reason: str | None = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """The fixed tips (UI-R12), each `{"text", "alert"}`: `text` is two lines, the `TIPS` text and
     the state of the open project, `alert` is true when that state needs action."""
@@ -506,7 +527,11 @@ def _fixed_tips(
             "previous": frame_text,
             "next": frame_text,
             "play": ("正在播放" if play["playing"] else "已暂停", False),
-            "speed": (f"当前 {play['fps']} 帧/秒", False),
+            "speed": (
+                (f"当前 {play['fps']} 帧/秒", False)
+                if speed_reason is None
+                else (speed_reason, True)
+            ),
             "add_key": _key_tip(info["keys"], "add"),
             "remove_key": _key_tip(info["keys"], "remove"),
         }
@@ -1131,7 +1156,7 @@ class MonitorInput:
     image: str | None = None
     size: tuple[int, int] | None = None
     playing: bool = False
-    fps: int = DEFAULT_FPS
+    fps: int = 30  # the open project's export fps (`Session.monitor_input` fills it)
     key_images: bool = False  # step 5 is not done and some key frame of the clip range has an image
 
 
@@ -1973,6 +1998,7 @@ def build_state(
         entry["display"]["text"] = why
         entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{why}"
         entry["execute"]["tip"] = f"执行键：做选中步骤现在能做的那一个动作\n{why}"
+    speed_reason = _speed_reason(running, browse_only, held, damaged)
     info = None
     if project is not None:
         table = _empty_table() if table is None else table
@@ -2051,6 +2077,7 @@ def build_state(
                 "playing": monitor.playing,
                 "fps": monitor.fps,
                 "fps_choices": list(FPS_CHOICES),
+                "can_set": speed_reason is None,
             },
         }
     current = None if project is None else _folder_key(project.footage)
@@ -2092,7 +2119,7 @@ def build_state(
         if notice is None
         else {"title": notice["title"], "text": notice["text"]}
         | ({"action": dict(notice["action"])} if "action" in notice else {}),
-        "tips": _fixed_tips(steps, info),
+        "tips": _fixed_tips(steps, info, speed_reason),
         "tools": {
             "lightcraft": {
                 "on": lightcraft.configured,
