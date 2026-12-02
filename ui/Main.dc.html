@@ -262,7 +262,7 @@ a{color:#22221f}a:hover{color:#000000}
   </sc-if>
   <sc-if value="{{isExport}}" hint-placeholder-val="{{false}}">
     <div class="plate" role="dialog" aria-label="渲染导出" style="position: absolute; left: 500px; top: 150px; width: 600px; box-sizing: border-box; padding: 22px 24px 24px; display: flex; flex-direction: column; gap: 16px">
-      <div style="display: flex; align-items: center; gap: 12px"><span class="lbl">EXPORT <b>渲染导出</b></span><span style="flex: 1"></span><span class="mono" style="font-size: 11px; color: #7b7a72">富士山日落 · 1,045 帧 · 0017–1061</span></div>
+      <div style="display: flex; align-items: center; gap: 12px"><span class="lbl">EXPORT <b>渲染导出</b></span><span style="flex: 1"></span><span class="mono" style="font-size: 11px; color: #7b7a72">Sunset · 1,045 帧 · 0017–1061</span></div>
       <div class="scr" style="border-radius: 6px; padding: 10px 14px; display: flex; flex-direction: column; gap: 3px">
         <span style="font-size: 12px; font-weight: 600; color: #ffb84d">需要先重跑 2 个步骤</span>
         <span class="wrap" style="font-size: 12px; line-height: 17px; color: #b9f0c9">读回并过渡、视觉预览已过期：关键帧有改动。直接导出会用旧的每帧参数。</span>
@@ -284,7 +284,7 @@ a{color:#22221f}a:hover{color:#000000}
         <span style="font-size: 12px; color: #4a4943">视觉去闪</span>
         <div style="display: flex; align-items: center; gap: 10px"><button class="key off" style="height: 34px; padding: 0 14px; font-size: 12px; font-weight: 600">套用</button><span style="font-size: 12px; color: #7b7a72">步骤 6 当前不需要，没有可套用的结果</span></div>
         <span style="font-size: 12px; color: #4a4943">输出文件</span>
-        <div style="display: flex; gap: 12px"><div class="scr mono" style="flex: 1; height: 36px; border-radius: 6px; display: flex; align-items: center; padding: 0 12px; font-size: 12px; color: #b9f0c9">fuji-sunset_1080p25.mp4</div><button class="key" style="height: 34px; padding: 0 14px; font-size: 12px; font-weight: 500">选择位置…</button></div>
+        <div style="display: flex; gap: 12px"><div class="scr mono" style="flex: 1; height: 36px; border-radius: 6px; display: flex; align-items: center; padding: 0 12px; font-size: 12px; color: #b9f0c9">sunset_1080p25.mp4</div><button class="key" style="height: 34px; padding: 0 14px; font-size: 12px; font-weight: 500">选择位置…</button></div>
       </div>
       <div style="display: flex; align-items: center; gap: 12px; padding-top: 4px">
         <span class="mono" style="font-size: 10px; color: #7b7a72; flex: 1; letter-spacing: 0.04em">H.264 · yuv420p · BT.709 · 中心裁成 16:9</span>
@@ -533,19 +533,19 @@ class Component extends DCLogic {
     const base = 'linear-gradient(90deg, #26302a 0%, #26302a ' + pct(IN) + '%, ' + stops[0] + ' ' + pct(IN) + '%, ' + stops.slice(1).join(', ') + ')';
     const ribbon = standby ? '#131915' : measured < N ? 'linear-gradient(90deg, transparent ' + mp + '%, #131915 ' + mp + '%), ' + base : base;
 
-    const curFolder = standby ? '' : disney ? '20260126 迪士尼日出' : '20261012 富士山日落';
+    const curFolder = standby ? '' : disney ? '20260126 Sunrise' : '20261012 Sunset';
     const T = (level, label, count, opt) => Object.assign({ level, label, count: count || '' }, opt || {});
     const treeDef = [
       T(0, '最近', '', { head: true }),
-      T(0, '20261012 富士山日落', '1062', { saved: true }), T(0, '20260126 迪士尼日出', '285', { saved: disney ? scene === 'import-done' : true }), T(0, '20261121 晴空树日出', '302', { saved: true }),
+      T(0, '20261012 Sunset', '1062', { saved: true }), T(0, '20260126 Sunrise', '285', { saved: disney ? scene === 'import-done' : true }), T(0, '20261121 Dawn', '302', { saved: true }),
       T(0, '', '', { gap: true }),
-      T(0, 'F:\\Photo Projects', '', { open: true, head2: true }),
+      T(0, 'D:\\Timelapse', '', { open: true, head2: true }),
       T(1, '2025', '', { closed: true }),
       T(1, '2026', '', { open: true }),
-      T(2, '20260126 迪士尼日出', '285', { saved: disney ? scene === 'import-done' : true }), T(2, '20260214 横滨夜景', '640'), T(2, '20260503 富士山月落', '1180', { saved: true }),
-      T(2, '20260718 花火', '96'), T(2, '20261012 富士山日落', '1062', { saved: true }), T(2, '20261121 晴空树日出', '302', { saved: true }),
-      T(2, '导出', '', { dim: true }), T(2, '说明文档', '', { dim: true }),
-      T(1, '客户素材', '', { closed: true }), T(1, '试拍', '', { closed: true })
+      T(2, '20260126 Sunrise', '285', { saved: disney ? scene === 'import-done' : true }), T(2, '20260214 City Night', '640'), T(2, '20260503 Moonset', '1180', { saved: true }),
+      T(2, '20260718 Fireworks', '96'), T(2, '20261012 Sunset', '1062', { saved: true }), T(2, '20261121 Dawn', '302', { saved: true }),
+      T(2, 'Export', '', { dim: true }), T(2, 'Docs', '', { dim: true }),
+      T(1, 'Clients', '', { closed: true }), T(1, 'Tests', '', { closed: true })
     ];
     const selAt = treeDef.map((t) => t.label).lastIndexOf(curFolder);
     const tree = treeDef.map((t, ti) => {
@@ -560,7 +560,7 @@ class Component extends DCLogic {
     const tkey = standby ? 'key off' : 'key';
     const clock = hms(f.sec);
     return {
-      pathDir: standby ? '' : 'F:\\Photo Projects\\', name: standby ? '没有选择文件夹' : disney ? '20260126 迪士尼日出' : '20261012 富士山日落', nameColor: standby ? '#5d7b67' : '#d8ffe4',
+      pathDir: standby ? '' : 'D:\\Timelapse\\', name: standby ? '没有选择文件夹' : disney ? '20260126 Sunrise' : '20261012 Sunset', nameColor: standby ? '#5d7b67' : '#d8ffe4',
       nameMeta: standby ? '' : disney ? (scene === 'import-done' ? '285 帧 · 06:28–07:17 · 8 s 间隔' : '285 张 · 正在读取') : '1,045 帧 · 剪辑 0017–1061 · 17:02–18:11',
       logMeta: standby ? '' : importing ? '已测光 ' + measured + ' / ' + N : (disney ? 0 : s.keys.length) + ' 个关键帧',
       rows, noRows: standby,
