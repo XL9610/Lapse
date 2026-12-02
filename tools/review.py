@@ -1215,9 +1215,9 @@ def ui_ac20() -> Path:
         if lapse:
             (folder / ".lapse").mkdir()
 
-    photos("20260126 迪士尼日出", 285, lapse=True)
-    photos("20260214 横滨夜景", 6)
-    photos("20260503 富士山月落 with a very long folder name that has to be cut", 4, lapse=True)
+    photos("20260126 Sunrise", 285, lapse=True)
+    photos("20260214 City Night", 6)
+    photos("20260503 Moonset with a very long folder name that has to be cut", 4, lapse=True)
     photos("客户素材/2025 样片", 3)
     photos("试拍/备份")
     photos("说明文档")

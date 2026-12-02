@@ -48,7 +48,7 @@ def fresh(*steps: int, **export) -> Project:
 
 def dialog(p: Project, **kwargs) -> dict:
     kwargs.setdefault("ffmpeg", True)
-    state = build_state(p, CONFIG, name="富士山日落", frame_count=1062, **kwargs)
+    state = build_state(p, CONFIG, name="Sunset", frame_count=1062, **kwargs)
     return state["project"]["export"]
 
 
