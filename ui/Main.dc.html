@@ -539,7 +539,7 @@ class Component extends DCLogic {
       T(0, '最近', '', { head: true }),
       T(0, '20261012 富士山日落', '1062', { saved: true }), T(0, '20260126 迪士尼日出', '285', { saved: disney ? scene === 'import-done' : true }), T(0, '20261121 晴空树日出', '302', { saved: true }),
       T(0, '', '', { gap: true }),
-      T(0, 'F:\\Photo Projects', '', { open: true, head2: true }),
+      T(0, 'D:\\Timelapse', '', { open: true, head2: true }),
       T(1, '2025', '', { closed: true }),
       T(1, '2026', '', { open: true }),
       T(2, '20260126 迪士尼日出', '285', { saved: disney ? scene === 'import-done' : true }), T(2, '20260214 横滨夜景', '640'), T(2, '20260503 富士山月落', '1180', { saved: true }),
@@ -560,7 +560,7 @@ class Component extends DCLogic {
     const tkey = standby ? 'key off' : 'key';
     const clock = hms(f.sec);
     return {
-      pathDir: standby ? '' : 'F:\\Photo Projects\\', name: standby ? '没有选择文件夹' : disney ? '20260126 迪士尼日出' : '20261012 富士山日落', nameColor: standby ? '#5d7b67' : '#d8ffe4',
+      pathDir: standby ? '' : 'D:\\Timelapse\\', name: standby ? '没有选择文件夹' : disney ? '20260126 迪士尼日出' : '20261012 富士山日落', nameColor: standby ? '#5d7b67' : '#d8ffe4',
       nameMeta: standby ? '' : disney ? (scene === 'import-done' ? '285 帧 · 06:28–07:17 · 8 s 间隔' : '285 张 · 正在读取') : '1,045 帧 · 剪辑 0017–1061 · 17:02–18:11',
       logMeta: standby ? '' : importing ? '已测光 ' + measured + ' / ' + N : (disney ? 0 : s.keys.length) + ' 个关键帧',
       rows, noRows: standby,
