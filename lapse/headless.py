@@ -178,6 +178,7 @@ class RunResult:
     grade_changes: list[GradeChange] = field(default_factory=list)
     skipped: list[int] = field(default_factory=list)
     key_frame_failure: Exception | None = None
+    photos_changed: str | None = None
 
 
 class StepFailed(Exception):
@@ -564,6 +565,7 @@ class _Run:
     phase: Callable[[str, int, int | None], None] | None = None
     fallback_decoder: FallbackDecoder = RAW_DECODER
     grade_changes: list[GradeChange] = field(default_factory=list)
+    photos_changed: str | None = None
 
     @property
     def folder(self) -> Path:
@@ -608,7 +610,8 @@ class _Run:
                             "文件夹里的照片和上次不一样了，请从步骤 1 重新运行",
                             code="stale_step",
                         )
-                    reconcile_project(self.project, loaded.frames, diff)
+                    notice = reconcile_project(self.project, loaded.frames, diff)
+                    self.photos_changed = notice["text"]
 
         result = run_step1(
             o.footage,
@@ -976,6 +979,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
         top = getattr(result, key)
         event[key] = None if top is None else {"score": top.score, "frame": top.frame}
     event["skipped"] = result.skipped
+    event["photos_changed"] = result.photos_changed
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -1012,6 +1016,7 @@ def run_headless(
     fallback_decoder: FallbackDecoder = RAW_DECODER,
     phase: Callable[[str, int, int | None], None] | None = None,
     render_key_frames: bool = False,
+    on_photos_changed: Callable[[str], None] | None = None,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -1035,6 +1040,9 @@ def run_headless(
     the exception of a failure. Without it, a run ending at step 4 while step 5 is not DONE deletes
     the key frame images in `preview/` that are not up to date (nothing is rendered).
     `export_progress(phase, done, total)` is the progress of step 7 (`export_sequence`).
+    When step 1 reconciled photos that changed (SEQ-R12 item 5), the notice's text goes to
+    `on_photos_changed` at once, is printed as one line after step 1 and is
+    `RunResult.photos_changed` (the summary's `photos_changed`, else None).
     """
     started = time.monotonic()
     current = 0
@@ -1109,6 +1117,10 @@ def run_headless(
             emit({"event": "done", "step": number, "name": name, "details": details})
         else:
             out(f"步骤 {number}/7 {name}: 完成 {details}")
+            if number == 1 and state.photos_changed:
+                out(f"照片有变化：{state.photos_changed}")
+        if number == 1 and state.photos_changed and on_photos_changed:
+            on_photos_changed(state.photos_changed)
         if number == 4 and options.to_step == 4:
             key_frame_failure = state.key_frame_images(render_key_frames)
     project = state.project
@@ -1136,6 +1148,7 @@ def run_headless(
         grade_changes=state.grade_changes,
         skipped=skipped,
         key_frame_failure=key_frame_failure,
+        photos_changed=state.photos_changed,
     )
     if emit:
         emit(summary_event(result))
