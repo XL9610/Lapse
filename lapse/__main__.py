@@ -23,7 +23,10 @@ CRF 18, lightcraft); given ones override and are saved.
 nothing, when a step before N is not done or is stale. `run --json` prints one JSON object per
 stdout line instead of the text lines: `start` and `done` per step, an `error` line on failure or
 refusal (code `step_failed`, `not_run`, `stale_step`, `locked`, `bad_args` or `cancelled`) and a
-final `summary` on success. `python -m lapse status PATH [--json]` (PATH is a project folder, or
+final `summary` on success; when step 1 reconciled changed photos (SEQ-R12 item 5) the text
+mode prints one line `照片有变化：<notice text>` after step 1 and the summary (and MCP
+`status`) carries the same text as `photos_changed` (null when the photos did not change).
+`python -m lapse status PATH [--json]` (PATH is a project folder, or
 a photo folder, whose only project data is its `.lapse`; a `project.json` in the photo folder
 itself is never read) lists the seven step
 states, the clip range, the keyframes and the latest output; it only reads, takes no lock and

@@ -82,6 +82,7 @@ class _Active:
     step: int = 0
     frame: int | None = None
     total: int | None = None
+    photos_changed: str | None = None
 
     def progress(self) -> dict[str, Any]:
         step = self.step
@@ -294,7 +295,11 @@ def build_server(
             mine = active is not None and active.project == folder
             result["running"] = mine
             result["progress"] = active.progress() if mine and active else None
+            result["photos_changed"] = active.photos_changed if mine and active else None
             result["outcome"] = last if last and last["project"] == str(folder) else None
+            if result["photos_changed"] is None and result["outcome"]:
+                summary = result["outcome"].get("summary") or {}
+                result["photos_changed"] = summary.get("photos_changed")
         return result
 
     @server.tool()
@@ -429,6 +434,10 @@ def _work(
             active.frame, active.total = frames_done, total
         notify(f"步骤 {step}/7 帧 {frames_done}/{total if total is not None else '?'}")
 
+    def on_photos_changed(text: str) -> None:
+        with state.lock:
+            active.photos_changed = text
+
     summary: dict[str, Any] = {}
 
     def collect(event: dict[str, Any]) -> None:
@@ -446,6 +455,7 @@ def _work(
             emit=collect,
             cancelled=active.cancel.is_set,
             progress=on_progress,
+            on_photos_changed=on_photos_changed,
         )
         outcome = {"state": "done", "summary": summary}
     except StepFailed as failure:
