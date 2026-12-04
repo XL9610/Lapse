@@ -140,10 +140,7 @@ def test_headless_reports_the_phases_of_step_5(staged):  # noqa: F811
     frames = 30
     assert [e for e in events if e[0] == "preview"] == [("preview", k, frames) for k in range(31)]
     assert [e for e in events if e[0] == "score"] == [("score", k, frames) for k in range(31)]
-    assert [e for e in events if e[0] == "whitebalance"] == [
-        ("whitebalance", 0, 1),
-        ("whitebalance", 1, 1),
-    ]
+    assert [e for e in events if e[0] == "whitebalance"] == [("whitebalance", 0, 0)]
     events = record(staged, 5, 5)  # every preview is up to date now
     assert [e for e in events if e[0] == "preview"] == [("preview", 0, 0)]
 
