@@ -10,14 +10,10 @@ from PIL import Image
 
 from lapse import guard
 from lapse.lightcraft import (
-    Grading,
     ImportResult,
     LightCraftFormatError,
-    RenderRequest,
-    WhiteBalance,
     edit_in_lightcraft,
     import_frames,
-    make_render,
     read_back,
     set_autowrite_off,
 )
@@ -105,21 +101,11 @@ def test_only_in_range_files(cli, tmp_path):
     assert runner.calls[-1][0][3:] == clip[1:3]
 
 
-def test_cli_calls_carry_library_and_render_does_not(cli, tmp_path):
+def test_cli_calls_carry_library(cli, tmp_path):
     runner = Runner()
     edit_in_lightcraft(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
     for args, _ in runner.calls[:-1]:
         assert args[1:4] == ["run", "--library", LIB]
-    grading = Grading(1, "a.ARW", 0, 0, WhiteBalance("asShot", 6500, 0), {})
-    render_runner = Runner()
-    guard.init([tmp_path / "footage"])
-    try:
-        render = make_render(grading, tmp_path / "work", runner=render_runner)
-        with pytest.raises(FileNotFoundError):  # no image is written by the stand-in
-            render(RenderRequest(tmp_path / "a.ARW"))
-    finally:
-        guard.reset()
-    assert "--library" not in render_runner.calls[0][0]
 
 
 @pytest.mark.parametrize("unset", [["LAPSE_LIGHTCRAFT_APP"], ["LAPSE_LIGHTCRAFT_CLI"], ["both"]])

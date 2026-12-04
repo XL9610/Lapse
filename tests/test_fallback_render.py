@@ -230,7 +230,7 @@ def test_no_keyframe_no_base_no_lightcraft(env, monkeypatch):
     def refuse(*args, **kwargs):
         raise boom
 
-    for name in ("lightcraft_config", "make_render", "build_frames"):
+    for name in ("lightcraft_config", "build_frames"):
         for module in ("lapse.render", "lapse.headless"):
             if hasattr(__import__(module, fromlist=["x"]), name):
                 monkeypatch.setattr(f"{module}.{name}", refuse)

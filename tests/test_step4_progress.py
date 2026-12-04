@@ -9,9 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from lapse import headless, lightcraft, render, ui_session
+from lapse import headless, ui_session
 from lapse.headless import RunCancelledError, RunOptions
-from lapse.lightcraft import WhiteBalance
 from lapse.project import open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import StepProgress
@@ -103,7 +102,7 @@ def test_an_empty_stage_text_is_skipped_and_a_stale_restore_is_ignored():
 
 
 @pytest.fixture
-def staged(rig, tmp_path, monkeypatch):  # noqa: F811
+def staged(rig, tmp_path):  # noqa: F811
     """A project of step 1 and 2 with two key frames, one of them "asShot", in the stand-in rig."""
     project_dir = tmp_path / "proj"
     options = RunOptions(rig.footage, project_dir, tmp_path / "x.mp4", from_step=1, to_step=2)
@@ -119,11 +118,6 @@ def staged(rig, tmp_path, monkeypatch):  # noqa: F811
     as_shot = copy.deepcopy(BASE)
     as_shot["wb"]["mode"] = "asShot"
     rig.gradings = {10: as_shot}  # read back as "asShot"; the other key frame stays as it was
-    monkeypatch.setattr(
-        render,
-        "resolve_white_balance",
-        lambda *args: WhiteBalance("custom", 5000.0, 1.0),
-    )
     return SimpleNamespace(options=options, run=run, names=names, rig=rig)
 
 
@@ -153,10 +147,7 @@ def test_headless_reports_the_phases_of_steps_3_and_4_in_order(staged):
         ("readback", 2, 2),
     ]
     assert len(staged.rig.calls_of("develop.get")) == 3  # the base once and two read back
-    assert [e for e in events if e[0] == "whitebalance"] == [
-        ("whitebalance", 0, 1),
-        ("whitebalance", 1, 1),
-    ]
+    assert [e for e in events if e[0] == "whitebalance"] == [("whitebalance", 0, 0)]
     assert events[-1] == ("transition", 0, None)
 
 
@@ -189,14 +180,8 @@ def test_progress_sequences_are_the_same_with_and_without_a_phase(staged):
     assert seen[0] == [(5, n, 30) for n in range(1, 31)]
 
 
-def test_trial_renders_give_the_same_progress_sequence_with_and_without_a_phase(
-    staged, monkeypatch
-):
-    monkeypatch.setattr(render, "resolve_white_balance", lightcraft.resolve_white_balance)
+def test_as_shot_key_frames_give_the_same_progress_sequence_with_and_without_a_phase(staged):
     project_dir = staged.options.project
-    cache = project_dir / "cache" / lightcraft._WB_CACHE
-    run_steps(staged, 3, 4)  # solves the first "asShot" key frame and caches it
-    one_cached = cache.read_bytes()
     project = open_project(project_dir).project
     as_shot = copy.deepcopy(BASE)
     as_shot["wb"]["mode"] = "asShot"
@@ -205,9 +190,7 @@ def test_trial_renders_give_the_same_progress_sequence_with_and_without_a_phase(
     staged.rig.gradings = {10: as_shot, 11: as_shot}
     seen = []
     for phase in (None, lambda *event: None):
-        cache.write_bytes(one_cached)  # the second key frame needs its trial renders each time
         got = []
-        before = len(staged.rig.calls_of("render"))
         run_steps(
             staged,
             3,
@@ -215,9 +198,22 @@ def test_trial_renders_give_the_same_progress_sequence_with_and_without_a_phase(
             progress=lambda step, done, total, got=got: got.append((step, done, total)),
             phase=phase,
         )
-        assert len(staged.rig.calls_of("render")) > before
         seen.append(got)
-    assert seen[0] and seen[0] == seen[1]
+    assert seen[0] == seen[1]
+    assert not staged.rig.calls_of("render")  # nothing is rendered for an as-shot key frame
+    assert not list(project_dir.rglob("wb_cache.json"))
+
+
+def test_the_white_balance_stage_has_no_share_of_the_step_4_percent(staged):
+    events = []
+    run_steps(staged, 3, 4, phase=lambda *event: events.append(event))
+    assert ("whitebalance", 0, 0) in events
+    steps = StepProgress(4)
+    got = [steps.feed(*event)[0] for event in events]
+    assert got == sorted(got) and got[-1] < 100
+    # restore, readback, transition and keyframes: the 求白平衡 weight of 40 is left out of the sum
+    index = events.index(("whitebalance", 0, 0))
+    assert got[index] == 100 * (30 + 5) // (30 + 5 + 5 + 20) == got[index + 1]
 
 
 def test_a_four_argument_progress_gets_step_1_only_from_step_1(staged):
