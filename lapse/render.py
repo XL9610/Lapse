@@ -1,8 +1,8 @@
 """Per-frame LightCraft render and the transition output (TR-R8, LC-R3, LC-R7).
 
 `build_frames` computes the complete `develop.get` parameters of every clip-range frame. Before
-that, the as-shot white balance of each in-range keyframe is resolved one keyframe at a time in
-the calling thread (`resolve_white_balance` shares probe files, so it never runs in parallel).
+that, each in-range "asShot" keyframe becomes a custom white balance with the temp and tint of its
+own read-back (LC-R6); nothing is rendered or cached for it.
 `render_frames` writes `settings/<stem>.json` and runs `lightcraft-cli render` for each frame,
 at most 4 at a time, into `render/<stem>.jpg` through a `<stem>.part.jpg` sibling. A frame is
 up to date when its image exists, its settings file is byte-identical to the new parameters and
@@ -40,14 +40,10 @@ from lapse.export import (
 from lapse.guard import PathArg, delete, make_dir, replace, run, write_text
 from lapse.lightcraft import (
     _DEVELOP_FIELDS,
-    Grading,
     LightCraftFormatError,
     LightCraftNotConfigured,
     LightCraftRenderError,
-    WhiteBalance,
     lightcraft_config,
-    make_render,
-    resolve_white_balance,
 )
 from lapse.project import read_base
 
@@ -65,45 +61,26 @@ def _check_complete(params: Mapping, where: str) -> None:
 
 
 def _resolved_keyframes(
-    project_dir: Path,
     project: Project,
     names: Sequence[str],
     first: int,
     last: int,
-    runner: Callable[..., Any],
     on_phase: Callable[[str, int, int | None], None] | None = None,
 ) -> dict[str, dict]:
-    """The keyframes with every in-range "asShot" white balance replaced by a custom one.
+    """The keyframes with every in-range "asShot" white balance replaced by a custom one (LC-R6).
 
-    `on_phase("whitebalance", done, total)` reports before the first and after each one.
+    The read-back's `wb.temp` and `wb.tint` are the effective values; every other field,
+    `scale` included, is carried unchanged. Nothing is solved, so `on_phase` gets one
+    ("whitebalance", 0, 0).
     """
     keyframes = dict(project.keyframes)
-    as_shot = [
-        k.name
-        for k in resolve_keyframes(project.keyframes, names, first, last)
-        if k.in_range and project.keyframes[k.name]["wb"]["mode"] == "asShot"
-    ]
+    for k in resolve_keyframes(project.keyframes, names, first, last):
+        if k.in_range and project.keyframes[k.name]["wb"]["mode"] == "asShot":
+            resolved = json.loads(json.dumps(project.keyframes[k.name]))
+            resolved["wb"]["mode"] = "custom"
+            keyframes[k.name] = resolved
     if on_phase:
-        on_phase("whitebalance", 0, len(as_shot))
-    for done, name in enumerate(as_shot, start=1):
-        params = project.keyframes[name]
-        grading = Grading(
-            0,
-            name,
-            params["light"]["exposure"],
-            params["light"]["contrast"],
-            WhiteBalance(params["wb"]["mode"], params["wb"]["temp"], params["wb"]["tint"]),
-            params,
-        )
-        work = project_dir / "cache"
-        wb = resolve_white_balance(
-            project.footage / name, grading, make_render(grading, work, runner=runner), work
-        )
-        resolved = json.loads(json.dumps(params))
-        resolved["wb"].update(mode=wb.mode, temp=wb.temp, tint=wb.tint)
-        keyframes[name] = resolved
-        if on_phase:
-            on_phase("whitebalance", done, len(as_shot))
+        on_phase("whitebalance", 0, 0)
     return keyframes
 
 
@@ -136,7 +113,7 @@ def build_frames(
     for k in resolve_keyframes(project.keyframes, names, first, last):
         if k.in_range:
             _check_complete(project.keyframes[k.name], f"关键帧 {k.name}")
-    keyframes = _resolved_keyframes(project_dir, project, names, first, last, runner, on_phase)
+    keyframes = _resolved_keyframes(project, names, first, last, on_phase)
     if on_phase:
         on_phase("transition", 0, None)
     return transition_frames(
