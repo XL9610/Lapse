@@ -36,6 +36,12 @@ temp photo folder, imports them into a temp library, rates them 4 and then 0 wit
 `lightcraft.rate_keyframes`, prints the `catalog.query` ratings each time and whether the photo
 folder (file list, sizes, mtimes, XMP) changed; it starts no LightCraft window and exits 1 on any
 mismatch.
+LC-AC5 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_SKYTREE_SUNRISE, LAPSE_FOOTAGE_FUJI_SUNSET,
+LAPSE_FOOTAGE_FUJI_MOONSET) takes the first and last suggested key frame of each set, reads back
+its white balance, renders it at 480 px as "asShot" and as "custom" with the read-back temp and
+tint, and prints and writes (a CSV in a temp folder) log2(R/G) and log2(B/G) of the mean linear
+channels, overexposed pixels left out; PASS when both differences are under 0.01. It writes nothing
+into a footage folder.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
@@ -1635,6 +1641,140 @@ def kf_ac4() -> Path:
 
 
 RECIPES["KF-AC4"] = kf_ac4
+
+
+LC_AC5_LIMIT = 0.01
+LC_AC5_SETS = (
+    ("skytree_sunrise", "LAPSE_FOOTAGE_SKYTREE_SUNRISE"),
+    ("fuji_sunset", "LAPSE_FOOTAGE_FUJI_SUNSET"),
+    ("fuji_moonset", "LAPSE_FOOTAGE_FUJI_MOONSET"),
+)
+LC_AC5_SIZE = 480
+LC_AC5_OVEREXPOSED = 250
+
+
+def lc_ac5_differences(as_shot, custom) -> tuple[float, float]:
+    """(log2 R/G, log2 B/G) of the mean linear channels of `custom` minus those of `as_shot`.
+
+    Both are RGB arrays of 0 to 255 of one size; a pixel with a channel at or above
+    `LC_AC5_OVEREXPOSED` in either one is left out of both means.
+    """
+    import numpy as np
+
+    a, b = np.asarray(as_shot, dtype=float), np.asarray(custom, dtype=float)
+    keep = ~((a >= LC_AC5_OVEREXPOSED).any(-1) | (b >= LC_AC5_OVEREXPOSED).any(-1))
+    if not keep.any():
+        raise SystemExit("LC-AC5: every pixel is overexposed")
+
+    def ratios(image) -> tuple[float, float]:
+        mean = ((image[keep] / 255) ** 2.2).mean(0)
+        return math.log2(mean[0] / mean[1]), math.log2(mean[2] / mean[1])
+
+    (r0, b0), (r1, b1) = ratios(a), ratios(b)
+    return r1 - r0, b1 - b0
+
+
+def _lc_ac5_render(cli: Path, source: Path, settings: dict, out: Path, work: Path):
+    """Render `source` at `LC_AC5_SIZE` px with `settings` as `--settings` through the guard."""
+    import json
+
+    import numpy as np
+    from PIL import Image
+
+    from lapse import guard
+
+    settings_file = work / "settings.json"
+    guard.write_text(settings_file, json.dumps(settings))
+    args = [cli, "render", source, "-o", out, "--size", str(LC_AC5_SIZE)]
+    result = guard.run([*args, "--settings", settings_file], outputs=[out], cwd=work)
+    if result.returncode != 0:
+        raise SystemExit(f"LC-AC5: render of {source.name} exited with {result.returncode}")
+    with Image.open(out) as image:
+        return np.asarray(image.convert("RGB"), dtype=float)
+
+
+def lc_ac5() -> Path:
+    """The read-back temp and tint render like "asShot" (LC-R6, LC-AC5).
+
+    For the first and last suggested key frame of three sets, in a temp work folder (copies of the
+    two ARW files, a temp library, a temp project): renders the read-back settings as they are
+    ("asShot") and with `wb.mode` "custom" at the read-back `wb.temp` and `wb.tint`, prints the
+    log2(R/G) and log2(B/G) differences and writes them to `lc-ac5.csv`; PASS when both are under
+    `LC_AC5_LIMIT`. Returns the CSV path.
+    """
+    import copy
+    import csv
+    import io
+
+    from lapse import guard, lightcraft
+    from lapse.env import load_env_local
+    from lapse.headless import RunOptions, run_headless
+    from lapse.project import open_project
+
+    load_env_local()
+    config = lightcraft.lightcraft_config()
+    if not config.cli:
+        raise SystemExit("LC-AC5 needs LAPSE_LIGHTCRAFT_CLI (set it in .env.local)")
+    footages = []
+    for label, env_name in LC_AC5_SETS:
+        text = os.environ.get(env_name)
+        if not text:
+            raise SystemExit(f"LC-AC5 needs {env_name} (set it in .env.local)")
+        footages.append((label, Path(text).resolve()))
+    work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac5-"))
+    guard.init([footage for _, footage in footages])
+    rows = []
+    for label, footage in footages:
+        folder = work / label
+        guard.make_dir(folder / "photos", parents=True)
+        options = RunOptions(
+            footage, folder / "project", folder / "out.mp4", from_step=1, to_step=2
+        )
+        run_headless(options, out=lambda line: None)
+        names = sorted(open_project(folder / "project").project.keyframes)
+        if len(names) < 2:
+            raise SystemExit(f"LC-AC5: {label} has fewer than 2 suggested key frames")
+        picked = [names[0], names[-1]]
+        files = []
+        for name in picked:
+            guard.write_bytes(folder / "photos" / name, (footage / name).read_bytes())
+            files.append(folder / "photos" / name)
+        library = folder / "library"
+        lightcraft.set_autowrite_off(library, folder)
+        lightcraft.import_frames(library, files, folder)
+        grading = lightcraft.read_back(library, picked, folder).gradings
+        for name, file in zip(picked, files, strict=True):
+            wb = grading[name].wb
+            as_shot = copy.deepcopy(grading[name].result)
+            custom = copy.deepcopy(as_shot)
+            custom["wb"].update(mode="custom", temp=wb.temp, tint=wb.tint)
+            image_as_shot = _lc_ac5_render(
+                config.cli, file, as_shot, folder / "as-shot.jpg", folder
+            )
+            image_custom = _lc_ac5_render(config.cli, file, custom, folder / "custom.jpg", folder)
+            d_rg, d_bg = lc_ac5_differences(image_as_shot, image_custom)
+            ok = abs(d_rg) < LC_AC5_LIMIT and abs(d_bg) < LC_AC5_LIMIT
+            rows.append(
+                (label, name, wb.mode, wb.temp, wb.tint, d_rg, d_bg, "PASS" if ok else "FAIL")
+            )
+            print(
+                f"LC-AC5 {label} {name}: read-back {wb.mode} {wb.temp:g} / {wb.tint:g}, "
+                f"log2(R/G) diff {d_rg:+.4f}, log2(B/G) diff {d_bg:+.4f}, {rows[-1][-1]}"
+            )
+    text = io.StringIO()
+    writer = csv.writer(text, lineterminator="\n")
+    writer.writerow(
+        ["set", "file", "mode", "temp", "tint", "log2_rg_diff", "log2_bg_diff", "result"]
+    )
+    writer.writerows(rows)
+    csv_path = work / "lc-ac5.csv"
+    guard.write_text(csv_path, text.getvalue())
+    failed = [row for row in rows if row[-1] == "FAIL"]
+    print(f"LC-AC5 {'FAIL' if failed else 'PASS'} (limit {LC_AC5_LIMIT}): {csv_path}")
+    return csv_path
+
+
+RECIPES["LC-AC5"] = lc_ac5
 
 
 def main(argv: list[str]) -> int:

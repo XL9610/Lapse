@@ -1028,10 +1028,11 @@ def run_headless(
     metered frame of step 1 (`remaining_s` None until known).
     `phase(name, done, total)` (only the UI passes it, never `progress`) reports where steps 3 to
     6 are: `restore` (the metering that re-reads the project before steps 3 to 6), `readback` (key
-    frames read back), `whitebalance` (the trial renders of "asShot" key frames, a cached one
-    counted; also the restore's before step 5 or 6), `transition` (step 4 only), `preview` (frames
-    rendered now, step 5), `score` (frames scored, step 5, or the restore's before step 6) and
-    `deflicker` (LUTs fitted, step 6; `(0, 0)` when none is needed); `total` is None while
+    frames read back), `whitebalance` (`(0, 0)` once: "asShot" key frames take the read-back
+    values, nothing is solved; also the restore's before step 5 or 6), `transition` (step 4
+    only), `preview` (frames rendered now, step 5), `score` (frames scored, step 5, or the
+    restore's before step 6) and `deflicker` (LUTs fitted, step 6; `(0, 0)` when none is needed);
+    `total` is None while
     unknown. The restore pass never calls a four-argument `progress`.
     `render_key_frames` (the window's step 4 task only; default off) adds a last stage to a run that
     ends at step 4: the key frames are rendered into `preview/` as step 5 renders them

@@ -298,83 +298,86 @@ def test_level_disabled_keeps_interpolated_exposure(env):
     assert on[6].params["light"]["exposure"] != off[6].params["light"]["exposure"]
 
 
-def test_as_shot_resolved_sequentially_before_renders(env):
+class NoRender:
+    """A runner that fails the test on any call (LC-AC12: nothing is rendered for as-shot)."""
+
+    def __call__(self, args, **kwargs):
+        raise AssertionError(f"unexpected program call: {args}")
+
+
+# (temp, tint, scale) of the recorded read-backs: skytree sunrise and fuji sunset (no scale)
+AS_SHOT_READBACKS = [(4695, 11, "kelvin"), (6500, 0, None)]
+
+
+@pytest.mark.parametrize(("temp", "tint", "scale"), AS_SHOT_READBACKS)
+def test_as_shot_takes_the_read_back_values_without_a_render(env, temp, tint, scale):
     footage, proj = env
     n = 6
     names = [f"s{i}.ARW" for i in range(n)]
-    keys = {
-        names[0]: make_params(0.0, mode="asShot", temp=6500, tint=0),
-        names[5]: make_params(0.0, mode="asShot", temp=6500, tint=0),
-    }
-    for name in keys:
-        (footage / name).write_bytes(b"raw")
+    keys = {}
+    for name in (names[0], names[5]):
+        params = make_params(0.0, mode="asShot", temp=temp, tint=tint)
+        if scale is None:
+            params["wb"].pop("scale", None)
+        else:
+            params["wb"]["scale"] = scale
+        keys[name] = params
     project = Project(footage=footage, clip_range=(0, 5), keyframes=keys)
-    from PIL import Image
-
-    class WbRunner(Runner):
-        def __call__(self, args, *, outputs, cwd, cancelled=None):
-            if (
-                args[1] == "render"
-                and "-o" in args
-                and Path(args[args.index("-o") + 1]).name == ("_wb_probe.jpg")
-            ):
-                temp = 6500.0
-                for a in args:
-                    if str(a).startswith("wb.temp="):
-                        temp = float(a.split("=")[1])
-                shade = int(min(255, max(0, temp / 100)))
-                with self.lock:
-                    self.calls.append((list(args), {"outputs": list(outputs), "cwd": cwd}))
-                    self.running += 1
-                    self.peak = max(self.peak, self.running)
-                try:
-                    time.sleep(0.002)
-                    Image.new("RGB", (4, 4), (shade, 128, 100)).save(args[args.index("-o") + 1])
-                finally:
-                    with self.lock:
-                        self.running -= 1
-                return subprocess.CompletedProcess(args, 0, b"", b"")
-            return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
-
-    runner = WbRunner()
-    frames = build_frames(proj, project, names, [0.0] * n, [0.0] * n, runner=runner)
-    assert runner.peak == 1
-    assert runner.calls
-    assert all(f.params["wb"]["mode"] == "custom" for f in frames if f.is_keyframe)
-    render_frames(proj, project, frames, size=1080, quality=90, runner=runner)
-    first_final = next(
-        i
-        for i, c in enumerate(runner.calls)
-        if Path(c[0][c[0].index("-o") + 1]).name.endswith(".part.jpg")
+    events = []
+    frames = build_frames(
+        proj,
+        project,
+        names,
+        [0.0] * n,
+        [0.0] * n,
+        runner=NoRender(),
+        on_phase=lambda *event: events.append(event),
     )
-    assert all(
-        Path(c[0][c[0].index("-o") + 1]).name == "_wb_probe.jpg" for c in runner.calls[:first_final]
-    )
-    assert frames[0].params["wb"]["mode"] == "custom"
+    assert [e for e in events if e[0] == "whitebalance"] == [("whitebalance", 0, 0)]
+    for frame in frames:
+        wb = frame.params["wb"]
+        assert (wb["mode"], wb["temp"], wb["tint"]) == ("custom", temp, tint)
+        assert wb.get("scale") == scale
+        assert ("scale" in wb) == (scale is not None)
+        assert set(frame.params) == set(BASE)
+    assert project.keyframes[names[0]]["wb"]["mode"] == "asShot"  # the stored key frame is intact
+    assert not list(proj.rglob("wb_cache.json"))
+    assert not list(proj.rglob("_wb_*"))
+
+
+def test_as_shot_leaves_an_existing_wb_cache_alone_and_unused(env):
+    footage, proj = env
+    names = [f"s{i}.ARW" for i in range(3)]
+    keys = {
+        names[0]: make_params(0.0, mode="asShot", temp=4695, tint=11),
+        names[2]: make_params(0.0, mode="asShot", temp=4695, tint=11),
+    }
+    cache = proj / "cache" / "wb_cache.json"
+    old = json.dumps({names[0]: {"size": 3, "mtime_ns": 1, "temp": 9000.0, "tint": -50.0}})
+    cache.write_text(old, encoding="utf-8")
+    before = cache.read_bytes()
+    project = Project(footage=footage, clip_range=(0, 2), keyframes=keys)
+    frames = build_frames(proj, project, names, [0.0] * 3, [0.0] * 3, runner=NoRender())
+    assert [(f.params["wb"]["temp"], f.params["wb"]["tint"]) for f in frames] == [(4695, 11)] * 3
+    assert cache.read_bytes() == before
+    assert [p.name for p in proj.rglob("wb_cache.json")] == ["wb_cache.json"]
 
 
 @pytest.mark.parametrize("windows", [True, False])
 def test_case_renamed_keyframe_is_resolved_and_checked(env, monkeypatch, windows):
     """A keyframe stored as `S0.ARW` on a photo now named `s0.arw` is still in range."""
-    from lapse import render
-    from lapse.lightcraft import WhiteBalance
-
     footage, proj = env
     monkeypatch.setattr(guard, "WINDOWS", windows)
     names = ["s0.arw", "s1.ARW", "s2.ARW"]
     stored = "S0.ARW"
-    seen = []
-
-    def fake(path, grading, make, work):
-        seen.append(Path(path).name)
-        return WhiteBalance("custom", 5000.0, 7.0)
-
-    monkeypatch.setattr(render, "resolve_white_balance", fake)
-    keys = {stored: make_params(0.0, mode="asShot", temp=6500, tint=0), "s2.ARW": make_params(1.0)}
+    keys = {
+        stored: make_params(0.0, mode="asShot", temp=5000, tint=7),
+        "s2.ARW": make_params(1.0),
+    }
     project = Project(footage=footage, clip_range=(0, 2), keyframes=keys)
-    frames = build_frames(proj, project, names, [0.0] * 3, [0.0] * 3, runner=Runner())
-    assert seen == [stored]
+    frames = build_frames(proj, project, names, [0.0] * 3, [0.0] * 3, runner=NoRender())
     assert frames[0].params["wb"]["mode"] == "custom"
+    assert (frames[0].params["wb"]["temp"], frames[0].params["wb"]["tint"]) == (5000, 7)
     broken = copy.deepcopy(keys)
     del broken[stored]["wb"]
     with pytest.raises(LightCraftFormatError, match=stored):
