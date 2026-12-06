@@ -66,6 +66,14 @@ def _lightcraft_guard(request):
 
 
 @pytest.fixture(autouse=True)
+def _temp_home(tmp_path_factory, monkeypatch):
+    """The home folder is a per-test temp folder, for the test and every child process it starts."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
+@pytest.fixture(autouse=True)
 def _temp_recent_file(tmp_path_factory, monkeypatch):
     """The recent list is a per-test temp file, never the user's `~/.lapse/recent.json`."""
     from lapse import recent

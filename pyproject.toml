@@ -37,6 +37,7 @@ select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--strict-markers"
 norecursedirs = ["reference", ".venv"]
 markers = [
     "footage: needs the RAW footage named in .env.local (spec 92); skipped when not configured",
