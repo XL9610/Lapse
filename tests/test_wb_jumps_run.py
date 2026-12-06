@@ -57,7 +57,7 @@ def test_relative_read_back_and_a_change_print_the_line(rig, tmp_path, capsys): 
         f"{LINE} 1 处（第 {JUMP_AT} 帧 DSC{JUMP_AT:04d}.ARW），成片在这些位置可能跳色。"
         "LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
     ]
-    assert out.index("步骤 3/7") < out.index(LINE) < out.index("步骤 4/7")
+    assert out.index("步骤 4/7 过渡: 完成") < out.index(LINE)
     jumps = rig.result.wb_jumps
     assert [(j["frame"], j["file"]) for j in jumps] == [(JUMP_AT, f"DSC{JUMP_AT:04d}.ARW")]
     assert jumps[0]["delta"] == pytest.approx(0.1)
@@ -157,3 +157,20 @@ def test_mcp_status_carries_the_same_list(bench):  # noqa: F811
             assert again["wb_jumps"] == jumps
 
     drive(scenario())
+
+
+def test_the_line_waits_for_step_4_and_a_run_to_step_3_prints_none(rig, tmp_path, capsys):  # noqa: F811
+    jumpy(rig, JUMP_AT)
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "3", "--to", "3") == 0
+    assert LINE not in capsys.readouterr().out
+
+
+def test_a_record_with_one_recorded_frame_in_range_is_not_unrecorded(rig, tmp_path, capsys):  # noqa: F811
+    prepare(rig, tmp_path)
+    assert go(rig, tmp_path, "--range", "4,4", "--from", "1", "--to", "1") == 0
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "3", "--to", "4") == 0
+    assert WB_UNRECORDED not in capsys.readouterr().out
+    assert rig.result.wb_jumps == []

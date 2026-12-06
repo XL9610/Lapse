@@ -144,7 +144,8 @@ class RunOptions:
     `None` in `clip_range`, `level`, `curve`, `resolution`, `fps`, `crf` or `engine` keeps the
     stored value; `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
     `region` is the normalised box x0,y0,x1,y1 (SEQ-R9), the text `"none"` to clear the stored one,
-    or `None` to keep it. `remeter` decodes again the frames that have no metering grid row.
+    or `None` to keep it. `remeter` decodes again the frames that have no metering grid row or no
+    camera white balance record (SEQ-R14).
     """
 
     footage: Path
@@ -812,10 +813,10 @@ class _Run:
         first, last = self.first_last
         rows = camera_wb_rows(self.folder, self.metas)
         numbers = list(range(first, last + 1))
-        recorded = [None if rows is None else rows[i] for i in numbers]
-        if all(row is None for row in recorded):
+        if rows is None:  # no file that matches frames.csv: an older project
             self.wb_unrecorded = True
             return
+        recorded = [rows[i] for i in numbers]
         self.wb_jumps = [
             {"frame": jump.frame, "file": self.names[jump.frame], "delta": jump.delta}
             for jump in find_wb_jumps(numbers, recorded)
@@ -1100,8 +1101,8 @@ def run_headless(
     After the read-back of step 3 (LC-R14), when a key frame of the clip range has a relative white
     balance, the jumps of the camera white balance (SEQ-R14) are `RunResult.wb_jumps` (a list of
     ``{"frame", "file", "delta"}``, empty when none; the summary's `wb_jumps`, else None) and go
-    to `on_wb_jumps` at once; the text output prints one line for them, or `WB_UNRECORDED` when
-    the project has no record to check with.
+    to `on_wb_jumps` at once; the text output prints one line for them after step 4's line, or
+    `WB_UNRECORDED` when the project has no record to check with.
     """
     started = time.monotonic()
     current = 0
@@ -1178,7 +1179,7 @@ def run_headless(
             out(f"步骤 {number}/7 {name}: 完成 {details}")
             if number == 1 and state.photos_changed:
                 out(f"照片有变化：{state.photos_changed}")
-            if number == 3:
+            if number == 4:  # after the step 4 line; a run that stops at step 3 prints none
                 if state.wb_jumps:
                     out(wb_jumps_line(state.wb_jumps))
                 elif state.wb_unrecorded:
