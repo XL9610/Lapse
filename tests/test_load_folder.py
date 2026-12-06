@@ -482,6 +482,15 @@ def test_added_and_removed_photos_decode_only_the_new_ones(rig, tmp_path):
     assert (data / "cache" / "browse" / "F002.jpg").is_file()
 
 
+def test_the_load_writes_the_camera_white_balance_record(rig, tmp_path):
+    """SEQ-R14: the window's load stores each frame's camera white balance with the metering."""
+    folder = done_folder(rig, tmp_path, range(6))
+    wb = np.load(folder / ".lapse" / "cache" / "camera_wb.npy")
+    assert wb.shape == (6, 3)
+    assert (wb == [2.0, 1.0, 1.5]).all()
+    assert rig.decoder.calls == 6
+
+
 def test_key_frame_of_a_removed_photo_is_dropped_and_named(rig, tmp_path):
     def edit(project):
         project.keyframes = {"F002.ARW": {"a": 1}, "F004.ARW": {"b": [2, 3]}}

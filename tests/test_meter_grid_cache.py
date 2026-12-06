@@ -267,7 +267,9 @@ def test_reopening_a_complete_project_does_not_rewrite_the_grid(proj, monkeypatc
     assert decoder.calls == 0 and not saved
     assert (proj / GRID_FILE).stat().st_mtime_ns == before
     meter_frames(proj, make_frames(7), decoder=decoder)  # a new frame is a change
-    assert len(saved) == 1 and decoder.calls == 1
+    # the grid and the camera white balance record (SEQ-R14) are each written once
+    assert sorted(Path(a[0]).name for a in saved) == ["camera_wb.npy.tmp", "meter_grid.npy.tmp"]
+    assert decoder.calls == 1
 
 
 def test_grid_is_float32_and_a_float64_file_needs_a_remeter(proj):

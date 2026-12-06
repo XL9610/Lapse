@@ -14,7 +14,8 @@ footage other than its `.lapse` is refused as `bad_args`); the other tools take 
 or a photo folder whose `.lapse` is the project. Refusals are tool errors whose text starts with
 the CLI's code (`bad_args`, `not_run`, `stale_step`, `locked`, `busy`, `not_found`). The tool
 reads never call `open_project`, which would re-initialise the guard for another footage folder
-in the middle of a run.
+in the middle of a run. `status` has top-level `photos_changed` and `wb_jumps` (LC-R14; the
+active run's, else the last run's of that project, else null).
 """
 
 import asyncio
@@ -83,6 +84,7 @@ class _Active:
     frame: int | None = None
     total: int | None = None
     photos_changed: str | None = None
+    wb_jumps: list[dict[str, Any]] | None = None
 
     def progress(self) -> dict[str, Any]:
         step = self.step
@@ -297,9 +299,13 @@ def build_server(
             result["progress"] = active.progress() if mine and active else None
             result["photos_changed"] = active.photos_changed if mine and active else None
             result["outcome"] = last if last and last["project"] == str(folder) else None
+            result["wb_jumps"] = active.wb_jumps if mine and active else None
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")
+            if result["wb_jumps"] is None and result["outcome"]:
+                summary = result["outcome"].get("summary") or {}
+                result["wb_jumps"] = summary.get("wb_jumps")
         return result
 
     @server.tool()
@@ -438,6 +444,10 @@ def _work(
         with state.lock:
             active.photos_changed = text
 
+    def on_wb_jumps(jumps: list[dict[str, Any]]) -> None:
+        with state.lock:
+            active.wb_jumps = jumps
+
     summary: dict[str, Any] = {}
 
     def collect(event: dict[str, Any]) -> None:
@@ -456,6 +466,7 @@ def _work(
             cancelled=active.cancel.is_set,
             progress=on_progress,
             on_photos_changed=on_photos_changed,
+            on_wb_jumps=on_wb_jumps,
         )
         outcome = {"state": "done", "summary": summary}
     except StepFailed as failure:
