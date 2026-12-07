@@ -798,17 +798,20 @@ class _Run:
         project.workflow.complete(3)
         self.store()
         self.grade_changes = changed
-        self.check_wb_jumps(graded)
+        self.check_wb_jumps(in_range)
         text = f"图库中有 {len(graded)} 个关键帧,读回后有变化 {len(changed)} 个"
         return f"{text}：{grade_summary(changed)}" if changed else text
 
-    def check_wb_jumps(self, graded: list[str]) -> None:
+    def check_wb_jumps(self, in_range: list[str]) -> None:
         """LC-R14: after the read-back, a camera white balance that changes inside the clip range
-        is listed in `wb_jumps`, only when a read-back key frame's white balance is relative
-        (no ``scale: kelvin``). Without a record (an older project) nothing is checked and
-        `wb_unrecorded` is set. Warning only: nothing is saved or changed."""
+        is listed in `wb_jumps`, only when the white balance of a key frame of the clip range is
+        relative (no ``scale: kelvin``): the one that takes part in the interpolation, the
+        read-back values of a graded key frame and the camera default (`base.json`) of one that was
+        not read back. No key frame in the clip range: nothing is checked. Without a record (an
+        older project) nothing is checked and `wb_unrecorded` is set. Warning only: nothing is
+        saved or changed."""
         keyframes = self.project.keyframes
-        if all(keyframes[name].get("wb", {}).get("scale") == "kelvin" for name in graded):
+        if all(keyframes[name].get("wb", {}).get("scale") == "kelvin" for name in in_range):
             return
         first, last = self.first_last
         rows = camera_wb_rows(self.folder, self.metas)
@@ -1099,10 +1102,11 @@ def run_headless(
     `on_photos_changed` at once, is printed as one line after step 1 and is
     `RunResult.photos_changed` (the summary's `photos_changed`, else None).
     After the read-back of step 3 (LC-R14), when a key frame of the clip range has a relative white
-    balance, the jumps of the camera white balance (SEQ-R14) are `RunResult.wb_jumps` (a list of
-    ``{"frame", "file", "delta"}``, empty when none; the summary's `wb_jumps`, else None) and go
-    to `on_wb_jumps` at once; the text output prints one line for them after step 4's line, or
-    `WB_UNRECORDED` when the project has no record to check with.
+    balance (read back, or the camera default for one not read back), the jumps of the camera white
+    balance (SEQ-R14) are `RunResult.wb_jumps` (a list of ``{"frame", "file", "delta"}``, empty
+    when none; the summary's `wb_jumps`, else None) and go to `on_wb_jumps` at once; the text
+    output prints one line for them after step 4's line, or `WB_UNRECORDED` when the project has no
+    record to check with.
     """
     started = time.monotonic()
     current = 0

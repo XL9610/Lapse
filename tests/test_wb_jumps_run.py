@@ -174,3 +174,29 @@ def test_a_record_with_one_recorded_frame_in_range_is_not_unrecorded(rig, tmp_pa
     assert go(rig, tmp_path, "--from", "3", "--to", "4") == 0
     assert WB_UNRECORDED not in capsys.readouterr().out
     assert rig.result.wb_jumps == []
+
+
+def test_a_fresh_project_with_no_graded_key_frame_reports_the_jumps(rig, tmp_path, capsys):  # noqa: F811
+    """The key frames take the camera default; its relative scale is what is checked."""
+    jumpy(rig, JUMP_AT)
+    assert go(rig, tmp_path, "--range", CLIP, "--to", "2") == 0
+    capsys.readouterr()
+    assert rig.catalog == {}
+    assert go(rig, tmp_path, "--from", "3", "--to", "4") == 0
+    out = capsys.readouterr().out
+    assert "图库中有 0 个关键帧" in out
+    assert f"第 {JUMP_AT} 帧 DSC{JUMP_AT:04d}.ARW" in out
+    assert [j["frame"] for j in rig.result.wb_jumps] == [JUMP_AT]
+
+
+def test_a_kelvin_camera_default_with_no_graded_key_frame_checks_nothing(rig, tmp_path, capsys):  # noqa: F811
+    jumpy(rig, JUMP_AT)
+    scaled = copy.deepcopy(BASE)
+    scaled["wb"]["scale"] = "kelvin"
+    rig.gradings = {7: scaled}  # the id the stand-in gives the camera-default import
+    assert go(rig, tmp_path, "--range", CLIP, "--to", "2") == 0
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "3", "--to", "4") == 0
+    out = capsys.readouterr().out
+    assert LINE not in out and WB_UNRECORDED not in out
+    assert rig.result.wb_jumps is None
