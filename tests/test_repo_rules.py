@@ -125,3 +125,13 @@ def test_the_home_folder_is_a_temp_folder_in_every_test():
     home = Path.home().resolve()
     assert home == Path(os.environ["HOME"]).resolve() == Path(os.environ["USERPROFILE"]).resolve()
     assert not (home / ".lapse").exists() and "pytest" in home.as_posix()
+
+
+def test_claude_md_stays_short():
+    """Root instructions hold only what no check can catch; a rule that can be tested is a test.
+
+    A blinded ablation on 2026-12-07 (two real tickets, three replicates each) found no gain from
+    the 44 KB of module descriptions or from a 2 KB rule list over these few lines.
+    """
+    size = len((ROOT / "CLAUDE.md").read_bytes())
+    assert size <= 1024, f"CLAUDE.md is {size} bytes: turn the rule into a test or put it in spec/"
