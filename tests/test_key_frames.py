@@ -432,8 +432,8 @@ def test_progress_text_and_percent_of_the_stage():
         steps.feed(*event)
     steps.feed("transition", 0, None)
     low = steps.percent
-    assert low == 75
-    assert steps.feed("keyframes", 0, 3) == (80, "渲染关键帧 1 / 3")
+    assert low == 58
+    assert steps.feed("keyframes", 0, 3) == (66, "渲染关键帧 1 / 3")
     percent, text = steps.feed("keyframes", 2, 3)
     assert text == "渲染关键帧 3 / 3" and low < percent < 100
     empty = ui_session.StepProgress(4)
@@ -445,8 +445,8 @@ def test_progress_text_and_percent_of_the_stage():
     chain = ui_session.StepProgress(4, key_frames=False)
     for event in (("restore", 10, 10), ("readback", 3, 3), ("whitebalance", 2, 2)):
         chain.feed(*event)
-    assert chain.feed("transition", 0, None)[0] == 93  # 75 of 80, no key frame stage
-    assert [w for _, w in ui_session.STEP4_STAGES] == [30, 5, 40, 5, 20]
+    assert chain.feed("transition", 0, None)[0] == 87  # 35 of 40, no key frame stage
+    assert [w for _, w in ui_session.STEP4_STAGES] == [30, 5, 5, 20]
 
 
 @pytest.mark.gui

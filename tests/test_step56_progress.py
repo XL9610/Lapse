@@ -18,9 +18,7 @@ EVENTS5 = [
     ("restore", 0, None),
     ("restore", 5, 10),
     ("restore", 10, 10),
-    ("whitebalance", 0, 2),
-    ("whitebalance", 1, 2),
-    ("whitebalance", 2, 2),
+    ("whitebalance", 0, 0),
     ("preview", 0, 100),
     ("preview", 50, 100),
     ("preview", 100, 100),
@@ -30,8 +28,7 @@ EVENTS5 = [
 ]
 EVENTS6 = [
     ("restore", 10, 10),
-    ("whitebalance", 0, 2),
-    ("whitebalance", 2, 2),
+    ("whitebalance", 0, 0),
     ("score", 0, 10),
     ("score", 5, 10),
     ("score", 10, 10),
@@ -48,31 +45,44 @@ def percents(step, events):
 
 def test_step_5_weighted_percent_follows_the_stages():
     got = percents(5, EVENTS5)
-    assert got == [0, 7, 15, 15, 22, 30, 30, 60, 90, 90, 95, 99]
+    assert got == [0, 8, 17, 17, 17, 52, 88, 88, 94, 99]
     assert all(p < 100 for p in got) and got == sorted(got)
 
 
 def test_step_6_weighted_percent_follows_the_stages():
-    assert percents(6, EVENTS6) == [25, 25, 55, 55, 62, 70, 70, 85, 99]
+    assert percents(6, EVENTS6) == [35, 35, 35, 46, 57, 57, 78, 99]
 
 
 def test_empty_stages_collapse_in_steps_5_and_6():
     steps = StepProgress(5)
-    for event in EVENTS5[:6]:
+    for event in EVENTS5[:4]:
         steps.feed(*event)
-    assert steps.feed("preview", 0, 0)[0] == 75  # floor(100 * 30 / 40)
-    assert steps.feed("score", 0, 10)[0] == 75
+    assert steps.feed("preview", 0, 0)[0] == 60  # floor(100 * 15 / 25)
+    assert steps.feed("score", 0, 10)[0] == 60
     steps = StepProgress(6)
-    for event in EVENTS6[:6]:
+    for event in EVENTS6[:5]:
         steps.feed(*event)
     assert steps.feed("deflicker", 0, 0)[0] == 99
-    cached = StepProgress(5)
-    rendered = StepProgress(5)
-    for steps in (cached, rendered):
-        steps.feed("restore", 4, 4)
-    cached.feed("whitebalance", 0, 1)
-    rendered.feed("whitebalance", 0, 1)
-    assert cached.feed("whitebalance", 1, 1)[0] == rendered.feed("whitebalance", 1, 1)[0] == 30
+
+
+@pytest.mark.parametrize("step", [5, 6])
+def test_a_whitebalance_event_anywhere_changes_neither_percent_nor_text(step):
+    events = EVENTS5 if step == 5 else EVENTS6
+    plain = [e for e in events if e[0] != "whitebalance"]
+    for position in range(len(plain) + 1):
+        steps = StepProgress(step)
+        for event in plain[:position]:
+            steps.feed(*event)
+        before = (steps.percent, steps.text)
+        for done, total in ((0, 0), (0, 2), (2, 2)):
+            assert steps.feed("whitebalance", done, total) == before
+        rest = [steps.feed(*event) for event in plain[position:]]
+        clean = StepProgress(step)
+        expected = [clean.feed(*event) for event in plain][position:]
+        assert rest == expected
+    got = percents(step, events)
+    assert got[0] == 0 or step == 6
+    assert got == sorted(got) and max(got) <= 99
 
 
 def test_a_name_outside_the_table_changes_nothing():
@@ -93,9 +103,7 @@ def test_phase_texts_of_steps_5_and_6():
         [
             ("restore", 0, None),
             ("restore", 3, 8),
-            ("whitebalance", 0, 2),
-            ("whitebalance", 1, 2),
-            ("whitebalance", 2, 2),
+            ("whitebalance", 0, 0),
             ("preview", 0, 2),
             ("preview", 1, 2),
             ("preview", 2, 2),
@@ -106,9 +114,7 @@ def test_phase_texts_of_steps_5_and_6():
         "读取项目",
         "读取项目",
         "读取项目 3 / 8",
-        "求白平衡 1 / 2",
-        "求白平衡 2 / 2",
-        "求白平衡 2 / 2",
+        "读取项目 3 / 8",
         "渲染预览 1 / 2",
         "渲染预览 2 / 2",
         "渲染预览 2 / 2",
@@ -279,12 +285,12 @@ def test_a_three_argument_render_count_is_not_a_percent_for_steps_5_and_6(rig4):
 def test_a_cancel_in_the_preview_phase_of_step_5(rig4):  # noqa: F811
     marks = Marks(rig4, 5)
     marks.start(EVENTS5)
-    rig4.step(8)  # up to ("preview", 50, 100)
+    rig4.step(6)  # up to ("preview", 50, 100)
     assert rig4.session.cancel_step(5)
     rig4.wait(lambda: rig4.session.running is None)
     now = marks.now()
-    assert now["state"] == "未完成" and now["small"] == "未完成 60%"
-    assert now["display"]["text"] == "未完成 60% · 停在渲染预览"
+    assert now["state"] == "未完成" and now["small"] == "未完成 52%"
+    assert now["display"]["text"] == "未完成 52% · 停在渲染预览"
     assert rig4.session.run_step(5)
     assert rig4.session.cancelled == {} and rig4.session.stopped_phase == {}
 
@@ -292,12 +298,12 @@ def test_a_cancel_in_the_preview_phase_of_step_5(rig4):  # noqa: F811
 def test_a_cancel_in_the_deflicker_phase_of_step_6(rig4):  # noqa: F811
     marks = Marks(rig4, 6)
     marks.start(EVENTS6)
-    rig4.step(8)  # up to ("deflicker", 50, 100)
+    rig4.step(7)  # up to ("deflicker", 50, 100)
     assert rig4.session.cancel_step(6)
     rig4.wait(lambda: rig4.session.running is None)
     now = marks.now()
-    assert now["small"] == "未完成 85%"
-    assert now["display"]["text"] == "未完成 85% · 停在计算去闪"
+    assert now["small"] == "未完成 78%"
+    assert now["display"]["text"] == "未完成 78% · 停在计算去闪"
 
 
 @pytest.mark.parametrize("step", [5, 6])
