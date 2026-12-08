@@ -577,16 +577,14 @@ def export_job(job: StepJob, context: TaskContext) -> None:
 STEP4_STAGES = (
     ("restore", 30),
     ("readback", 5),
-    ("whitebalance", 40),
     ("transition", 5),
     ("keyframes", 20),
 )
-STEP5_STAGES = (("restore", 15), ("whitebalance", 15), ("preview", 60), ("score", 10))
-STEP6_STAGES = (("restore", 25), ("whitebalance", 30), ("score", 15), ("deflicker", 30))
+STEP5_STAGES = (("restore", 15), ("preview", 60), ("score", 10))
+STEP6_STAGES = (("restore", 25), ("score", 15), ("deflicker", 30))
 PROGRESS_STAGES = {4: STEP4_STAGES, 5: STEP5_STAGES, 6: STEP6_STAGES}
 STAGE_TEXTS = {
     "readback": "读回关键帧",
-    "whitebalance": "求白平衡",
     "transition": "计算过渡",
     "keyframes": "渲染关键帧",
     "preview": "渲染预览",
