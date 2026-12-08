@@ -23,9 +23,7 @@ EVENTS = [
     ("restore", 10, 10),
     ("readback", 0, 3),
     ("readback", 3, 3),
-    ("whitebalance", 0, 2),
-    ("whitebalance", 1, 2),
-    ("whitebalance", 2, 2),
+    ("whitebalance", 0, 0),
     ("transition", 0, None),
 ]
 
@@ -33,29 +31,38 @@ EVENTS = [
 def test_weighted_percent_follows_the_stages():
     steps = StepProgress()
     percents = [steps.feed(*event)[0] for event in EVENTS]
-    assert percents == [0, 15, 30, 30, 35, 35, 55, 75, 75]
+    assert percents == [0, 25, 50, 50, 58, 58, 58]
     assert all(p < 100 for p in percents) and percents == sorted(percents)
+
+
+def test_a_whitebalance_event_changes_neither_percent_nor_text():
+    steps = StepProgress()
+    for event in EVENTS[:5]:
+        steps.feed(*event)
+    before = (steps.percent, steps.text)
+    assert before == (58, "读回关键帧 3 / 3")
+    for done, total in ((0, 0), (0, 2), (2, 2)):
+        assert steps.feed("whitebalance", done, total) == before
+    assert steps.feed("transition", 0, None) == (58, "计算过渡")
+    got = [steps.feed("keyframes", k, 4)[0] for k in range(5)]
+    assert got == sorted(got) and got[0] >= 58 and got[-1] == 99
 
 
 def test_an_empty_stage_collapses_and_the_percent_never_goes_back():
     steps = StepProgress()
     for event in EVENTS[:5]:
         steps.feed(*event)
-    assert steps.feed("whitebalance", 0, 0)[0] == 58  # floor(100 * 35 / 60)
-    assert steps.feed("transition", 0, None)[0] == 58
-    cached = StepProgress()
-    for event in EVENTS[:5]:
-        cached.feed(*event)
-    cached.feed("whitebalance", 0, 1)
-    assert cached.feed("whitebalance", 1, 1)[0] == 75
+    assert steps.feed("transition", 0, 0)[0] == 63  # floor(100 * 35 / 55)
+    assert steps.feed("keyframes", 0, 4)[0] == 63
+    assert steps.feed("keyframes", 2, 4)[0] == 81  # floor(100 * 45 / 55)
 
 
 def test_an_empty_stage_below_the_percent_keeps_it_where_it_was():
     steps = StepProgress()
-    for event in EVENTS[:7]:
+    for event in EVENTS[:5]:
         steps.feed(*event)
-    assert steps.percent == 55
-    assert steps.feed("readback", 0, 0)[0] == 55  # an earlier stage: ignored
+    assert steps.percent == 58
+    assert steps.feed("readback", 0, 0)[0] == 58  # an earlier stage: ignored
 
 
 def test_phase_texts():
@@ -70,9 +77,7 @@ def test_phase_texts():
         ("readback", 1, 3),
         ("readback", 2, 3),
         ("readback", 3, 3),
-        ("whitebalance", 0, 2),
-        ("whitebalance", 1, 2),
-        ("whitebalance", 2, 2),
+        ("whitebalance", 0, 0),
         ("transition", 0, None),
     ]:
         texts.append(steps.feed(*event)[1])
@@ -86,9 +91,7 @@ def test_phase_texts():
         "读回关键帧 2 / 3",
         "读回关键帧 3 / 3",
         "读回关键帧 3 / 3",
-        "求白平衡 1 / 2",
-        "求白平衡 2 / 2",
-        "求白平衡 2 / 2",
+        "读回关键帧 3 / 3",
         "计算过渡",
     ]
     assert "运行中" not in " ".join(texts)
@@ -211,9 +214,9 @@ def test_the_white_balance_stage_has_no_share_of_the_step_4_percent(staged):
     steps = StepProgress(4)
     got = [steps.feed(*event)[0] for event in events]
     assert got == sorted(got) and got[-1] < 100
-    # restore, readback, transition and keyframes: the 求白平衡 weight of 40 is left out of the sum
+    assert got[0] == 0 and max(got) <= 99
     index = events.index(("whitebalance", 0, 0))
-    assert got[index] == 100 * (30 + 5) // (30 + 5 + 5 + 20) == got[index + 1]
+    assert got[index] == got[index - 1] == got[index + 1]  # the event moves nothing
 
 
 def test_a_four_argument_progress_gets_step_1_only_from_step_1(staged):
@@ -327,8 +330,8 @@ def test_step_4_shows_the_phase_and_the_weighted_percent(rig4):
         assert step["small"] == f"运行中 {step['progress']}%"
         assert step["display"]["bar"]["text"] == f"{step['progress']}%"
         seen.append((step["progress"], step["display"]["text"]))
-    assert [p for p, _ in seen] == [0, 15, 30, 30, 35, 35, 55, 75, 75]
-    assert seen[4][1] == "读回关键帧 3 / 3" and seen[6][1] == "求白平衡 2 / 2"
+    assert [p for p, _ in seen] == [0, 25, 50, 50, 58, 58, 58]
+    assert seen[4][1] == "读回关键帧 3 / 3" and seen[5][1] == "读回关键帧 3 / 3"
     assert seen[-1][1] == "计算过渡"
     rig4.script.gate.release()  # the run ends
     rig4.wait(lambda: session.running is None)
@@ -336,16 +339,16 @@ def test_step_4_shows_the_phase_and_the_weighted_percent(rig4):
     assert rig4.step4()["state"] != "运行中"
 
 
-def test_a_cancel_in_the_white_balance_phase_keeps_the_honest_percent(rig4):
+def test_a_cancel_after_the_whitebalance_event_stops_in_the_last_real_stage(rig4):
     session = rig4.session
     rig4.script.events = list(EVENTS)
     assert session.run_step(4)
-    rig4.step(6)  # up to ("whitebalance", 0, 2)
+    rig4.step(6)  # up to ("whitebalance", 0, 0)
     assert session.cancel_step(4)
     rig4.wait(lambda: session.running is None)
     step = rig4.step4()
-    assert step["state"] == "未完成" and step["small"] == "未完成 35%"
-    assert step["display"]["text"] == "未完成 35% · 停在求白平衡"
+    assert step["state"] == "未完成" and step["small"] == "未完成 58%"
+    assert step["display"]["text"] == "未完成 58% · 停在读回关键帧"
     assert session.run_step(4)
     assert session.cancelled == {} and session.stopped_phase == {}
 
