@@ -99,9 +99,11 @@ def test_create_text_refuses_footage_and_never_overwrites(ready):
     with pytest.raises(FileExistsError):
         guard.create_text(existing, "second")
     assert existing.read_text(encoding="utf-8") == "first"
+    assert sorted(p.name for p in project.iterdir()) == ["a.bin", "lapse.lock"]  # no temp file
     fresh = project / "new.lock"
     assert guard.create_text(fresh, "ok") == fresh.resolve()
     assert fresh.read_text(encoding="utf-8") == "ok"
+    assert sorted(p.name for p in project.iterdir()) == ["a.bin", "lapse.lock", "new.lock"]
 
 
 # PRJ-AC1

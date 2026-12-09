@@ -6,7 +6,8 @@ process is refused with `ProjectLocked` (UI-R11 text: `refusal_message`); a lock
 longer exists is stale and is cleared by `acquire`. A lock file that cannot be read is held, not
 stale: it is read again every 50 ms for up to 1 s, then counts as held by an unknown holder
 (`UNKNOWN_PID`, `UNKNOWN_OPENER`) and `acquire` leaves it alone. Content that stays invalid for
-1 s counts as no lock. `acquire` creates the file exclusively (`guard.create_text`), so of two
+1 s counts as no lock. `acquire` publishes the file complete and exclusively (`guard.create_text`
+writes a temp file and hard-links it to `lapse.lock`), so a reader never sees it empty and of two
 simultaneous callers exactly one wins. The lock is released on success, failure and cancel.
 `lapse status` only reads and never takes the lock.
 The file is written and deleted through `lapse.guard` (PRJ-R5), so call `guard.init` first.

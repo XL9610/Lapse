@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
@@ -153,10 +154,21 @@ def write_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
 
 def create_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
     """Create the new file `target` with `text` after `check_write` approves it; raises
-    `FileExistsError` and changes nothing when it exists. Parents must exist."""
+    `FileExistsError` and changes nothing when it exists. Parents must exist.
+
+    The file appears at `target` already complete: `text` is written to a uniquely named temp
+    file beside it, which is then hard-linked to `target` (an atomic step that fails when
+    `target` exists) and removed, so a reader sees no file or the full text, and of several
+    simultaneous callers exactly one wins. A crash in between may leave the temp file behind.
+    """
     resolved = check_write(target)
-    with open(resolved, "x", encoding=encoding) as file:
-        file.write(text)
+    temp = check_write(resolved.with_name(f".{resolved.name}.{uuid.uuid4().hex}.tmp"))
+    try:
+        with open(temp, "x", encoding=encoding) as file:
+            file.write(text)
+        os.link(temp, resolved)
+    finally:
+        temp.unlink(missing_ok=True)
     return resolved
 
 
