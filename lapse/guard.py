@@ -18,6 +18,7 @@ Given a `cancelled` check, `run` polls it while the program runs and on cancel t
 program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`.
 """
 
+import errno
 import io
 import os
 import re
@@ -26,6 +27,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
@@ -137,6 +139,9 @@ def _check_source(source: PathArg) -> Path:
     return resolved
 
 
+_NO_HARD_LINKS = (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV)
+
+
 def write_bytes(target: PathArg, data: bytes) -> Path:
     """Write `data` to `target` after `check_write` approves it. Parents must exist."""
     resolved = check_write(target)
@@ -153,10 +158,39 @@ def write_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
 
 def create_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
     """Create the new file `target` with `text` after `check_write` approves it; raises
-    `FileExistsError` and changes nothing when it exists. Parents must exist."""
+    `FileExistsError` and changes nothing when it exists. Parents must exist.
+
+    `text` is written to a uniquely named temp file beside `target`, which is then published
+    with an atomic step that fails when `target` exists: `os.rename` on Windows (works on NTFS,
+    exFAT and FAT) or `os.link` elsewhere. On those paths `target` appears already complete, so
+    a reader sees no file or the full text, and of several simultaneous callers exactly one wins.
+    Where a POSIX filesystem has no hard links (exFAT, FAT), it falls back to an exclusive
+    create followed by the write, and there a reader can briefly see an empty file. A crash in
+    between may leave the temp file behind; a temp file that cannot be removed after publishing
+    is left alone.
+    """
     resolved = check_write(target)
-    with open(resolved, "x", encoding=encoding) as file:
-        file.write(text)
+    temp = check_write(resolved.with_name(f".{resolved.name}.{uuid.uuid4().hex}.tmp"))
+    try:
+        with open(temp, "x", encoding=encoding) as file:
+            file.write(text)
+        if WINDOWS:
+            os.rename(temp, resolved)
+        else:
+            try:
+                os.link(temp, resolved)
+            except FileExistsError:
+                raise
+            except OSError as error:
+                if error.errno not in _NO_HARD_LINKS:
+                    raise
+                with open(resolved, "x", encoding=encoding) as file:
+                    file.write(text)
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return resolved
 
 

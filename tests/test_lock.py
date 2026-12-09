@@ -299,6 +299,74 @@ def test_two_threads_acquire_exactly_one_wins(tmp_path):
         assert data == {"pid": os.getpid(), "opener": won}
 
 
+def pause_first_write(monkeypatch, hook):
+    """Run `hook` once, when the first exclusive create is about to write its content."""
+    real_open = open
+    fired = []
+
+    class Paused:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.file.close()
+
+        def write(self, text):
+            if not fired:
+                fired.append(True)
+                hook()
+            return self.file.write(text)
+
+    def fake_open(path, mode="r", *args, **kwargs):
+        file = real_open(path, mode, *args, **kwargs)
+        return Paused(file) if mode == "x" else file
+
+    monkeypatch.setattr(guard, "open", fake_open, raising=False)
+
+
+def test_second_caller_never_replaces_a_lock_being_created(tmp_path, monkeypatch, clock):
+    folder = tmp_path / "proj"
+    seen = []
+    second = []
+
+    def hook():
+        seen.append((folder / lock.LOCK_FILE).exists())
+        try:
+            lock.acquire(folder, "cli")
+            second.append("won")
+        except lock.ProjectLocked:
+            second.append("refused")
+
+    pause_first_write(monkeypatch, hook)
+    try:
+        lock.acquire(folder, "ui")
+        first = "won"
+    except lock.ProjectLocked:
+        first = "refused"
+    # The lock file is not visible while its content is being written (never an empty file).
+    assert seen == [False]
+    assert clock.sleeps == []  # nobody saw an invalid file, so nobody waited on the fake clock
+    assert sorted([first, second[0]]) == ["refused", "won"]
+    data = json.loads((folder / lock.LOCK_FILE).read_text(encoding="utf-8"))
+    assert data == {"pid": os.getpid(), "opener": "cli" if second[0] == "won" else "ui"}
+    assert [p.name for p in folder.iterdir()] == [lock.LOCK_FILE]
+
+
+def test_acquire_leaves_no_temp_file(tmp_path):
+    folder = tmp_path / "proj"
+    lock.acquire(folder, "ui")
+    assert [p.name for p in folder.iterdir()] == [lock.LOCK_FILE]
+    (folder / lock.LOCK_FILE).write_text(
+        json.dumps({"pid": os.getpid(), "opener": "ui"}), encoding="utf-8"
+    )
+    with pytest.raises(lock.ProjectLocked):
+        lock.acquire(folder, "cli")
+    assert [p.name for p in folder.iterdir()] == [lock.LOCK_FILE]
+
+
 def test_lock_module_writes_through_the_guard_only():
     source = Path(lock.__file__).read_text(encoding="utf-8")
     for word in ("open(", "write_text", "os.open", "os.write"):
