@@ -3,6 +3,7 @@ PRJ-AC6 default deny, PRJ-AC7 NTFS data streams, PRJ-AC8 every filesystem operat
 
 import ast
 import builtins
+import errno
 import io
 import os
 import pathlib
@@ -1484,3 +1485,73 @@ def test_remove_tree_refuses_a_dotdot_path_to_a_sibling(ready):
         with pytest.raises(PermissionError):
             remove_tree(target, inside)
     assert _snapshot(project) == before
+
+
+def test_create_text_falls_back_when_hard_links_are_missing(ready, monkeypatch):
+    _, project = ready
+    monkeypatch.setattr(guard, "WINDOWS", False)
+
+    def no_link(source, target):
+        raise PermissionError(errno.EPERM, "no hard links")
+
+    monkeypatch.setattr(guard.os, "link", no_link)
+    target = project / "new.lock"
+    assert guard.create_text(target, "ok") == target.resolve()
+    assert target.read_text(encoding="utf-8") == "ok"
+    assert sorted(p.name for p in project.iterdir()) == ["a.bin", "new.lock"]
+    with pytest.raises(FileExistsError):
+        guard.create_text(target, "second")
+    assert target.read_text(encoding="utf-8") == "ok"
+    assert sorted(p.name for p in project.iterdir()) == ["a.bin", "new.lock"]
+
+
+def test_create_text_other_link_errors_propagate(ready, monkeypatch):
+    _, project = ready
+    monkeypatch.setattr(guard, "WINDOWS", False)
+
+    def broken(source, target):
+        raise OSError(errno.EIO, "io error")
+
+    monkeypatch.setattr(guard.os, "link", broken)
+    with pytest.raises(OSError):
+        guard.create_text(project / "new.lock", "ok")
+    assert sorted(p.name for p in project.iterdir()) == ["a.bin"]
+
+
+def test_create_text_on_windows_renames_and_never_overwrites(ready, monkeypatch):
+    _, project = ready
+    monkeypatch.setattr(guard, "WINDOWS", True)
+
+    def no_link(source, target):
+        raise AssertionError("os.link must not be used on Windows")
+
+    monkeypatch.setattr(guard.os, "link", no_link)
+    real_rename = os.rename
+
+    def rename(source, target):
+        if Path(target).exists():  # what Windows does: refuse to replace
+            raise FileExistsError(target)
+        real_rename(source, target)
+
+    monkeypatch.setattr(guard.os, "rename", rename)
+    target = project / "new.lock"
+    guard.create_text(target, "ok")
+    with pytest.raises(FileExistsError):
+        guard.create_text(target, "second")
+    assert target.read_text(encoding="utf-8") == "ok"
+    assert sorted(p.name for p in project.iterdir()) == ["a.bin", "new.lock"]
+
+
+def test_create_text_ignores_a_temp_file_that_cannot_be_removed(ready, monkeypatch):
+    _, project = ready
+    real_unlink = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self.name.endswith(".tmp"):
+            raise PermissionError(errno.EACCES, "held open")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    target = project / "new.lock"
+    assert guard.create_text(target, "ok") == target.resolve()
+    assert target.read_text(encoding="utf-8") == "ok"

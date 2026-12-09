@@ -327,7 +327,7 @@ def pause_first_write(monkeypatch, hook):
     monkeypatch.setattr(guard, "open", fake_open, raising=False)
 
 
-def test_second_caller_never_replaces_a_lock_being_created(tmp_path, monkeypatch):
+def test_second_caller_never_replaces_a_lock_being_created(tmp_path, monkeypatch, clock):
     folder = tmp_path / "proj"
     seen = []
     second = []
@@ -348,6 +348,7 @@ def test_second_caller_never_replaces_a_lock_being_created(tmp_path, monkeypatch
         first = "refused"
     # The lock file is not visible while its content is being written (never an empty file).
     assert seen == [False]
+    assert clock.sleeps == []  # nobody saw an invalid file, so nobody waited on the fake clock
     assert sorted([first, second[0]]) == ["refused", "won"]
     data = json.loads((folder / lock.LOCK_FILE).read_text(encoding="utf-8"))
     assert data == {"pid": os.getpid(), "opener": "cli" if second[0] == "won" else "ui"}
