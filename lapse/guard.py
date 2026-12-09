@@ -160,13 +160,14 @@ def create_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
     """Create the new file `target` with `text` after `check_write` approves it; raises
     `FileExistsError` and changes nothing when it exists. Parents must exist.
 
-    The file appears at `target` already complete: `text` is written to a uniquely named temp
-    file beside it, which is then published with an atomic step that fails when `target` exists
-    (`os.rename` on Windows, which works on NTFS, exFAT and FAT; `os.link` elsewhere), so a
-    reader sees no file or the full text, and of several simultaneous callers exactly one wins.
-    Where the filesystem has no hard links (exFAT, FAT), the POSIX path falls back to an
-    exclusive create followed by the write. A crash in between may leave the temp file behind;
-    a temp file that cannot be removed after publishing is left alone.
+    `text` is written to a uniquely named temp file beside `target`, which is then published
+    with an atomic step that fails when `target` exists: `os.rename` on Windows (works on NTFS,
+    exFAT and FAT) or `os.link` elsewhere. On those paths `target` appears already complete, so
+    a reader sees no file or the full text, and of several simultaneous callers exactly one wins.
+    Where a POSIX filesystem has no hard links (exFAT, FAT), it falls back to an exclusive
+    create followed by the write, and there a reader can briefly see an empty file. A crash in
+    between may leave the temp file behind; a temp file that cannot be removed after publishing
+    is left alone.
     """
     resolved = check_write(target)
     temp = check_write(resolved.with_name(f".{resolved.name}.{uuid.uuid4().hex}.tmp"))
