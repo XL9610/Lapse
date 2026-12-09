@@ -284,6 +284,7 @@ class KeyRig:
             (footage / f"F{n}.ARW").write_bytes(b"")
         write_cache(self.project_dir, count=6)
         self.write, self.failure, self.options = write, failure, []
+        self.wb_jumps = None
         self.dispatcher = QueueDispatcher()
         self.scheduler = TaskScheduler(self.dispatcher)
         self.session = Session(
@@ -309,7 +310,9 @@ class KeyRig:
         save(self.project_dir, project)
         for name in self.write:
             write_preview(self.project_dir, name)
-        return SimpleNamespace(grade_changes=[], key_frame_failure=self.failure)
+        return SimpleNamespace(
+            grade_changes=[], key_frame_failure=self.failure, wb_jumps=self.wb_jumps
+        )
 
     def run(self, step=4):
         assert self.session.run_step(step)
@@ -507,3 +510,76 @@ def test_an_oserror_of_the_deletion_after_step_4_does_not_escape(staged, monkeyp
     result = run_steps(staged, 3, 4)
     assert result.key_frame_failure is None
     assert open_project(staged.options.project).project.workflow.status(4) is Status.DONE
+
+
+def jump(frame, file="DSC06090.ARW"):
+    return {"frame": frame, "file": file, "delta": 0.1}
+
+
+WB_TAIL = (
+    "，成片在这些位置可能跳色。LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
+)
+
+
+def test_wb_jumps_give_one_notice_with_four_digit_frames(key_rig):
+    key_rig.wb_jumps = [jump(261), jump(480, "DSC06309.ARW")]
+    key_rig.run()
+    notice = key_rig.session.notice
+    assert notice["title"] == "白平衡跳变"
+    assert notice["text"] == (
+        "相机白平衡在剪辑范围内变了 2 处（第 0261 帧 DSC06090.ARW、第 0480 帧 DSC06309.ARW）"
+        + WB_TAIL
+    )
+
+
+def test_more_than_five_jumps_list_the_first_five_and_the_total(key_rig):
+    key_rig.wb_jumps = [jump(n, f"F{n}.ARW") for n in (7, 20, 30, 40, 1234, 5000, 6000)]
+    key_rig.run()
+    text = key_rig.session.notice["text"]
+    assert (
+        "变了 7 处" in text and "第 0007 帧 F7.ARW" in text and "第 1234 帧 F1234.ARW等）" in text
+    )
+    assert "5000" not in text and "6000" not in text
+
+
+@pytest.mark.parametrize("jumps", [[], None])
+def test_no_jumps_show_nothing(key_rig, jumps):
+    key_rig.wb_jumps = jumps
+    key_rig.run()
+    assert key_rig.session.notice is None
+
+
+def keys_of(session):
+    state = session.state(CONFIG)
+    return state["steps"], session.project.workflow.upstream_causes(5)
+
+
+def test_jumps_change_no_state(key_rig):
+    key_rig.run()  # the first run saves step 4; compare two runs from the same done state
+    seen = []
+    for jumps in (None, [jump(261)]):
+        key_rig.wb_jumps = jumps
+        before = dict(key_rig.session.project.workflow.runs)
+        key_rig.run()
+        workflow = key_rig.session.project.workflow
+        steps, causes = keys_of(key_rig.session)
+        assert steps[3]["state"] == "已完成"
+        assert workflow.runs[4] == before[4] + 1  # the run key moves as for any run
+        state = {k: v for k, v in vars(workflow).items() if k != "runs"}
+        seen.append((steps, causes, copy.deepcopy(state)))
+    assert seen[0] == seen[1]
+
+
+def test_a_key_frame_failure_and_jumps_give_one_notice(key_rig):
+    key_rig.failure = subprocess.SubprocessError("boom")
+    key_rig.run()
+    only_failure = key_rig.session.notice["text"]
+    key_rig.session.notice = None
+    key_rig.wb_jumps = [jump(261)]
+    key_rig.run()
+    notice = key_rig.session.notice
+    assert notice["title"] == "关键帧图片没有生成"
+    assert (
+        notice["text"]
+        == only_failure + "\n相机白平衡在剪辑范围内变了 1 处（第 0261 帧 DSC06090.ARW）" + WB_TAIL
+    )

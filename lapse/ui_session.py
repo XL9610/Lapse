@@ -228,6 +228,7 @@ from lapse.export import (
 )
 from lapse.guard import init
 from lapse.headless import (
+    WB_JUMPS_LISTED,
     BadArgs,
     RunCancelledError,
     RunOptions,
@@ -529,6 +530,20 @@ def key_frames_notice(error: BaseException, cli: Path | None) -> Notice:
     )
 
 
+def wb_jumps_text(jumps: list[dict[str, Any]]) -> str:
+    """The LC-R14 item 3 sentence for the window: the first 5 jumps with 4-digit frames (UI-R14)."""
+    listed = "、".join(f"第 {j['frame']:04d} 帧 {j['file']}" for j in jumps[:WB_JUMPS_LISTED])
+    more = "等" if len(jumps) > WB_JUMPS_LISTED else ""
+    return (
+        f"相机白平衡在剪辑范围内变了 {len(jumps)} 处（{listed}{more}），成片在这些位置可能跳色。"
+        "LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
+    )
+
+
+def wb_jumps_notice(jumps: list[dict[str, Any]]) -> Notice:
+    return _notice("白平衡跳变", wb_jumps_text(jumps))
+
+
 def export_job(job: StepJob, context: TaskContext) -> None:
     """Step 7 (EXP-R3 to R5, WF-R6): `run_headless` from step 7, which runs `export_sequence`.
 
@@ -720,9 +735,20 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         phase=phase,
         render_key_frames=job.key_frames,
     )
-    if job.step == 4 and result.key_frame_failure is not None:
-        cli = lightcraft_config().cli
-        context.publish(("notice", key_frames_notice(result.key_frame_failure, cli)))
+    if job.step == 4:
+        notice = None
+        if result.key_frame_failure is not None:
+            cli = lightcraft_config().cli
+            notice = key_frames_notice(result.key_frame_failure, cli)
+        if result.wb_jumps:
+            if notice is None:
+                notice = wb_jumps_notice(result.wb_jumps)
+            else:
+                notice = _notice(
+                    notice["title"], f"{notice['text']}\n{wb_jumps_text(result.wb_jumps)}"
+                )
+        if notice is not None:
+            context.publish(("notice", notice))
     if job.step in PROGRESS_STAGES:
         context.publish(100)
     if job.step == 4:
