@@ -22,7 +22,13 @@ Reference region (SEQ-R9): `RunOptions.region` sets (aligned to the metering gri
 step sees the same `lum` (`sequence_cache.effective_lum`); a too-small region is refused as a bad
 argument (`BadArgs`). A region without a usable grid stops the run with `NeedsRemeter` (step
 failure) before the project is saved, and `RunOptions.remeter` (`--remeter`) decodes the frames
-that lack a grid row again.
+that lack a grid row or a camera white balance record again (SEQ-R14).
+
+Camera white balance (LC-R14): after the read-back, when a key frame of the clip range has a
+relative white balance (no ``scale: kelvin``), the changes of the recorded camera white balance
+inside the clip range are reported as `RunResult.wb_jumps`, one text line and the summary's
+`wb_jumps`; a project with no record gets one line and null. Only a warning: no parameter, file or
+step state changes.
 
 Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
 steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
@@ -72,6 +78,7 @@ from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, Project
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
+from lapse.core.wb_jumps import find_wb_jumps
 from lapse.core.workflow import Change, Status, Workflow
 from lapse.deflicker import load_lut
 from lapse.export import (
@@ -116,7 +123,13 @@ from lapse.render import (
 from lapse.render import (
     render_key_frames as render_key_frame_images,
 )
-from lapse.sequence_cache import NeedsRemeter, compare_cache, effective_lum, set_region
+from lapse.sequence_cache import (
+    NeedsRemeter,
+    camera_wb_rows,
+    compare_cache,
+    effective_lum,
+    set_region,
+)
 from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
 
@@ -131,7 +144,8 @@ class RunOptions:
     `None` in `clip_range`, `level`, `curve`, `resolution`, `fps`, `crf` or `engine` keeps the
     stored value; `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
     `region` is the normalised box x0,y0,x1,y1 (SEQ-R9), the text `"none"` to clear the stored one,
-    or `None` to keep it. `remeter` decodes again the frames that have no metering grid row.
+    or `None` to keep it. `remeter` decodes again the frames that have no metering grid row or no
+    camera white balance record (SEQ-R14).
     """
 
     footage: Path
@@ -179,6 +193,7 @@ class RunResult:
     skipped: list[int] = field(default_factory=list)
     key_frame_failure: Exception | None = None
     photos_changed: str | None = None
+    wb_jumps: list[dict[str, Any]] | None = None
 
 
 class StepFailed(Exception):
@@ -566,6 +581,8 @@ class _Run:
     fallback_decoder: FallbackDecoder = RAW_DECODER
     grade_changes: list[GradeChange] = field(default_factory=list)
     photos_changed: str | None = None
+    wb_jumps: list[dict[str, Any]] | None = None
+    wb_unrecorded: bool = False
 
     @property
     def folder(self) -> Path:
@@ -781,8 +798,32 @@ class _Run:
         project.workflow.complete(3)
         self.store()
         self.grade_changes = changed
+        self.check_wb_jumps(in_range)
         text = f"图库中有 {len(graded)} 个关键帧,读回后有变化 {len(changed)} 个"
         return f"{text}：{grade_summary(changed)}" if changed else text
+
+    def check_wb_jumps(self, in_range: list[str]) -> None:
+        """LC-R14: after the read-back, a camera white balance that changes inside the clip range
+        is listed in `wb_jumps`, only when the white balance of a key frame of the clip range is
+        relative (no ``scale: kelvin``): the one that takes part in the interpolation, the
+        read-back values of a graded key frame and the camera default (`base.json`) of one that was
+        not read back. No key frame in the clip range: nothing is checked. Without a record (an
+        older project) nothing is checked and `wb_unrecorded` is set. Warning only: nothing is
+        saved or changed."""
+        keyframes = self.project.keyframes
+        if all(keyframes[name].get("wb", {}).get("scale") == "kelvin" for name in in_range):
+            return
+        first, last = self.first_last
+        rows = camera_wb_rows(self.folder, self.metas)
+        numbers = list(range(first, last + 1))
+        if rows is None:  # no file that matches frames.csv: an older project
+            self.wb_unrecorded = True
+            return
+        recorded = [rows[i] for i in numbers]
+        self.wb_jumps = [
+            {"frame": jump.frame, "file": self.names[jump.frame], "delta": jump.delta}
+            for jump in find_wb_jumps(numbers, recorded)
+        ]
 
     def transition(self) -> str:
         o, project = self.options, self.project
@@ -969,6 +1010,20 @@ def summary_lines(result: RunResult) -> list[str]:
     return lines
 
 
+WB_UNRECORDED = "这个项目没有相机白平衡记录，无法检查跳色；加 --remeter 重新测光后可以检查。"
+WB_JUMPS_LISTED = 5
+
+
+def wb_jumps_line(jumps: list[dict[str, Any]]) -> str:
+    """The one text line for `wb_jumps` (LC-R14 item 3): the first 5 and the total."""
+    listed = "、".join(f"第 {j['frame']} 帧 {j['file']}" for j in jumps[:WB_JUMPS_LISTED])
+    more = "等" if len(jumps) > WB_JUMPS_LISTED else ""
+    return (
+        f"相机白平衡在剪辑范围内变了 {len(jumps)} 处（{listed}{more}），成片在这些位置可能跳色。"
+        "LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
+    )
+
+
 def summary_event(result: RunResult) -> dict[str, Any]:
     """The `--json` summary line: the fields of `summary_lines` as one object."""
     event: dict[str, Any] = {"event": "summary", "clip_range": list(result.clip_range)}
@@ -980,6 +1035,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
         event[key] = None if top is None else {"score": top.score, "frame": top.frame}
     event["skipped"] = result.skipped
     event["photos_changed"] = result.photos_changed
+    event["wb_jumps"] = result.wb_jumps
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -1017,6 +1073,7 @@ def run_headless(
     phase: Callable[[str, int, int | None], None] | None = None,
     render_key_frames: bool = False,
     on_photos_changed: Callable[[str], None] | None = None,
+    on_wb_jumps: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -1044,6 +1101,12 @@ def run_headless(
     When step 1 reconciled photos that changed (SEQ-R12 item 5), the notice's text goes to
     `on_photos_changed` at once, is printed as one line after step 1 and is
     `RunResult.photos_changed` (the summary's `photos_changed`, else None).
+    After the read-back of step 3 (LC-R14), when a key frame of the clip range has a relative white
+    balance (read back, or the camera default for one not read back), the jumps of the camera white
+    balance (SEQ-R14) are `RunResult.wb_jumps` (a list of ``{"frame", "file", "delta"}``, empty
+    when none; the summary's `wb_jumps`, else None) and go to `on_wb_jumps` at once; the text
+    output prints one line for them after step 4's line, or `WB_UNRECORDED` when the project has no
+    record to check with.
     """
     started = time.monotonic()
     current = 0
@@ -1120,8 +1183,15 @@ def run_headless(
             out(f"步骤 {number}/7 {name}: 完成 {details}")
             if number == 1 and state.photos_changed:
                 out(f"照片有变化：{state.photos_changed}")
+            if number == 4:  # after the step 4 line; a run that stops at step 3 prints none
+                if state.wb_jumps:
+                    out(wb_jumps_line(state.wb_jumps))
+                elif state.wb_unrecorded:
+                    out(WB_UNRECORDED)
         if number == 1 and state.photos_changed and on_photos_changed:
             on_photos_changed(state.photos_changed)
+        if number == 3 and state.wb_jumps is not None and on_wb_jumps:
+            on_wb_jumps(state.wb_jumps)
         if number == 4 and options.to_step == 4:
             key_frame_failure = state.key_frame_images(render_key_frames)
     project = state.project
@@ -1150,6 +1220,7 @@ def run_headless(
         skipped=skipped,
         key_frame_failure=key_frame_failure,
         photos_changed=state.photos_changed,
+        wb_jumps=state.wb_jumps,
     )
     if emit:
         emit(summary_event(result))

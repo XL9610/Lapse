@@ -3,14 +3,16 @@
 Started with `python -c`; the settings arrive in environment variables: `RIG_FOOTAGE` is the
 footage folder, `RIG_HOLD` a file that holds every export render (step 7) while it exists (the
 stand-in then runs a sleeper program through the guard, which writes its pid into `RIG_PIDS`), and
-`RIG_PORTRAIT` is set for portrait frames.
+`RIG_PORTRAIT` is set for portrait frames. `RIG_WB_JUMP` (a frame number) makes the decoder give
+the frames from there on a camera white balance that differs by 0.1 in log2(R/B), and every frame
+of the folder is in the catalog (so the read-back covers the key frames).
 """
 
 import os
 import sys
 from pathlib import Path
 
-from test_run import Rig
+from test_run import FOLDER_FRAMES, Rig
 
 from lapse import guard
 from lapse.mcp_server import serve
@@ -42,6 +44,18 @@ class HeldRig(Rig):
 def main() -> None:
     rig = HeldRig(Path(os.environ["RIG_FOOTAGE"]))
     rig.portrait = bool(os.environ.get("RIG_PORTRAIT"))
+    if os.environ.get("RIG_WB_JUMP"):
+        at = int(os.environ["RIG_WB_JUMP"])
+        plain = rig.decoder
+
+        def decoder(path):
+            image, wb = plain(path)
+            if int(Path(path).stem[3:]) >= at:
+                wb = [wb[0] * 2**0.1, *wb[1:]]
+            return image, wb
+
+        rig.decoder = decoder
+        rig.catalog = {f"DSC{i:04d}.ARW": 100 + i for i in range(FOLDER_FRAMES)}
     serve(reader=rig.reader, decoder=rig.decoder, runner=rig)
 
 

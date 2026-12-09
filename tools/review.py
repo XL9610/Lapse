@@ -42,6 +42,10 @@ its white balance, renders it at 480 px as "asShot" and as "custom" with the rea
 tint, and prints and writes (a CSV in a temp folder) log2(R/G) and log2(B/G) of the mean linear
 channels, overexposed pixels left out; PASS when both differences are under 0.01. It writes nothing
 into a footage folder.
+LC-AC18 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1 to 4 on the Fuji
+moonset in a temp project and prints the text output and the summary's `wb_jumps`; PASS when the
+suggested range is 244-521 and there are 2 jumps, at frames 261 and 480, with `delta` about -0.137
+and -0.049. It writes `lc-ac18.json` in the temp folder and nothing into a footage folder.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
@@ -1775,6 +1779,60 @@ def lc_ac5() -> Path:
 
 
 RECIPES["LC-AC5"] = lc_ac5
+
+
+LC_AC18_RANGE = (244, 521)
+LC_AC18_JUMPS = ((261, -0.137), (480, -0.049))
+LC_AC18_TOLERANCE = 0.005
+
+
+def lc_ac18() -> Path:
+    """Camera white balance jumps of the Moonset clip range (LC-R14, LC-AC18).
+
+    Runs steps 1 to 4 on the Moonset in a temp project (`--project` folder outside the footage),
+    prints the text output, then the `wb_jumps` of the summary, and writes them with the verdict to
+    `lc-ac18.json`. PASS when the suggested range is 244-521 and the jumps are at frames 261 and
+    480 with a `delta` within `LC_AC18_TOLERANCE` of -0.137 and -0.049. Returns the JSON path.
+    """
+    import json
+
+    from lapse import guard, lightcraft
+    from lapse.env import load_env_local
+    from lapse.headless import RunOptions, run_headless
+
+    load_env_local()
+    if not lightcraft.lightcraft_config().cli:
+        raise SystemExit("LC-AC18 needs LAPSE_LIGHTCRAFT_CLI (set it in .env.local)")
+    text = os.environ.get("LAPSE_FOOTAGE_FUJI_MOONSET")
+    if not text:
+        raise SystemExit("LC-AC18 needs LAPSE_FOOTAGE_FUJI_MOONSET (set it in .env.local)")
+    footage = Path(text).resolve()
+    work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac18-"))
+    guard.init([footage])
+    options = RunOptions(footage, work / "project", work / "out.mp4", from_step=1, to_step=4)
+    result = run_headless(options, out=print)
+    jumps = result.wb_jumps
+    ok = (
+        result.suggested_range == LC_AC18_RANGE
+        and jumps is not None
+        and [j["frame"] for j in jumps] == [frame for frame, _ in LC_AC18_JUMPS]
+        and all(
+            abs(j["delta"] - delta) <= LC_AC18_TOLERANCE
+            for j, (_, delta) in zip(jumps, LC_AC18_JUMPS, strict=True)
+        )
+    )
+    report = {
+        "suggested_range": list(result.suggested_range),
+        "wb_jumps": jumps,
+        "result": "PASS" if ok else "FAIL",
+    }
+    path = work / "lc-ac18.json"
+    guard.write_text(path, json.dumps(report, ensure_ascii=False, indent=2))
+    print(f"LC-AC18 {report['result']}: range {result.suggested_range}, wb_jumps {jumps}: {path}")
+    return path
+
+
+RECIPES["LC-AC18"] = lc_ac18
 
 
 def main(argv: list[str]) -> int:

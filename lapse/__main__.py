@@ -12,7 +12,8 @@ made by the first write; a `--project` inside FOOTAGE other than its `.lapse` is
 code `bad_args`) before anything is written. Options: `--range FIRST,LAST`, `--level 0-100`,
 `--curve {linear,smooth}`, `--region X0,Y0,X1,Y1|none` (SEQ-R9 reference region, 0 to 1, snapped
 to the metering grid; omitted keeps the stored one), `--remeter` (decode again the frames that
-have no metering grid row, needed once for a project metered before the grid existed),
+have no metering grid row or camera white balance record, needed once for a project metered
+before they existed),
 `--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
 `--fps {24,25,30}`, `--crf 14-28`, `--engine {lightcraft,fallback}`. Options left out keep an
 existing project's stored values (a new project gets level 100, curve linear, 1080p, 30 fps,
@@ -26,6 +27,10 @@ refusal (code `step_failed`, `not_run`, `stale_step`, `locked`, `bad_args` or `c
 final `summary` on success; when step 1 reconciled changed photos (SEQ-R12 item 5) the text
 mode prints one line `照片有变化：<notice text>` after step 1 and the summary (and MCP
 `status`) carries the same text as `photos_changed` (null when the photos did not change).
+After the read-back of step 3 the text mode prints one line when the camera white balance changed
+inside the clip range on a camera with relative white balance (LC-R14), or one line saying the
+project has no `cache/camera_wb.npy` record; the summary (and MCP `status`) has `wb_jumps` (a list
+of `{frame, file, delta}`, null when nothing was checked).
 `python -m lapse status PATH [--json]` (PATH is a project folder, or
 a photo folder, whose only project data is its `.lapse`; a `project.json` in the photo folder
 itself is never read) lists the seven step
@@ -161,7 +166,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--level", type=_level, metavar="0-100")
     run.add_argument("--curve", choices=("linear", "smooth"))
     run.add_argument("--region", type=_region, metavar="X0,Y0,X1,Y1|none")
-    run.add_argument("--remeter", action="store_true", help="decode again frames without a grid")
+    run.add_argument(
+        "--remeter",
+        action="store_true",
+        help="decode again frames without a grid or white balance record",
+    )
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
     run.add_argument("--fps", type=int, choices=FRAME_RATES)

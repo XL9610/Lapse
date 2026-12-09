@@ -15,11 +15,13 @@ BROWSE_QUALITY = 88
 
 def make_browse_grid(
     path, target, locked_wb, decoder=decode_frame, write_image=True
-) -> tuple[float, np.ndarray | None]:
-    """`make_browse` that also returns the frame's metering grid (SEQ-R9), from the same decode.
+) -> tuple[float, np.ndarray | None, list[float] | None]:
+    """`make_browse` that also returns the frame's metering grid (SEQ-R9) and its camera white
+    balance (SEQ-R14), from the same decode.
 
-    The grid is None when the decode failed. With ``write_image`` false only the metering is
-    done and ``target`` is left alone.
+    The grid and the white balance are None when the decode failed (the white balance also when
+    the file has none). With ``write_image`` false only the metering is done and ``target`` is
+    left alone.
     """
     try:
         lin, frame_wb = decoder(path)
@@ -28,7 +30,7 @@ def make_browse_grid(
             small = _resize_linear(lin, BROWSE_MAX_SIDE)
             rgb8 = linear_to_srgb8(apply_look(small, wb_lock_gains(locked_wb, frame_wb)))
     except Exception:
-        return float("nan"), None
+        return float("nan"), None, None
     if write_image:
         target = Path(target)
         try:
@@ -37,9 +39,9 @@ def make_browse_grid(
                 Image.fromarray(np.ascontiguousarray(rgb8), "RGB"), target, quality=BROWSE_QUALITY
             )
         except OSError as error:
-            error.metering = (lum, grid)  # the decode was done; the caller may keep it
+            error.metering = (lum, grid, frame_wb)  # the decode was done; the caller may keep it
             raise
-    return lum, grid
+    return lum, grid, frame_wb
 
 
 def make_browse(path, target, locked_wb, decoder=decode_frame) -> float:

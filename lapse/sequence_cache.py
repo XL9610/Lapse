@@ -18,6 +18,14 @@ not decoded again on a normal run; the grid is then left out, and only ``remeter
 frames again. A ``remeter`` that is cancelled keeps the grids it already has in
 ``cache/meter_grid_part.npy`` (file names and their grids); the full file only exists when every
 row in ``frames.csv`` has a grid.
+
+``cache/camera_wb.npy`` (SEQ-R14) holds, row for row as in ``frames.csv``, each frame's camera
+white balance (the R, G, B multipliers of the RAW file) from the same decode: a float64 array of
+shape ``(rows, 3)``, a NaN row for a frame whose decoder gave none. Frames reused from the cache
+keep their stored row. A file that is missing or does not match ``frames.csv`` (an older project)
+is not filled by a normal run, and a run that cannot give every row a value deletes it rather
+than leave rows that do not match; ``remeter`` decodes again the cached frames that lack it, in
+the same decode as the missing grids. Nothing computed from it reaches ``lum`` or a render.
 """
 
 import csv
@@ -53,6 +61,7 @@ MIN_DECODED_FOR_ESTIMATE = 10
 CACHE_FILE = "cache/frames.csv"
 GRID_FILE = "cache/meter_grid.npy"
 PART_FILE = "cache/meter_grid_part.npy"
+WB_FILE = "cache/camera_wb.npy"
 BROWSE_DIR = "cache/browse"
 COLUMNS = (
     "index",
@@ -364,6 +373,46 @@ def _write_grid(project_dir: Path, array: np.ndarray) -> None:
     replace(temp, target)
 
 
+def _load_wb(project_dir: Path, names: list[str]) -> np.ndarray | None:
+    """The camera white balance file when it is a usable ``(len(names), 3)`` array, else None."""
+    try:
+        wb = np.load(Path(project_dir) / WB_FILE, allow_pickle=False)
+    except (OSError, ValueError):
+        return None
+    if wb.dtype != np.float64 or wb.ndim != 2 or wb.shape != (len(names), 3):
+        return None
+    return wb
+
+
+def camera_wb_rows(
+    project_dir: Path, frames: Sequence[FrameMeta]
+) -> list[np.ndarray | None] | None:
+    """The stored camera white balance (SEQ-R14) of each frame, None for a frame with no
+    ``frames.csv`` row or no value; None for the whole list when there is no file that matches
+    ``frames.csv`` (an older project). Reads only."""
+    names = cache_names(project_dir)
+    wb = _load_wb(project_dir, names)
+    if wb is None:
+        return None
+    row = {name_key(name): i for i, name in enumerate(names)}
+    found = [wb[row[k]] if (k := name_key(f.path.name)) in row else None for f in frames]
+    return [None if w is None or np.isnan(w).any() else w for w in found]
+
+
+def _wb_row(wb: Sequence[float] | None) -> np.ndarray:
+    """The R, G, B multipliers of a decoder's answer; NaN where it gave none."""
+    if wb is None or len(wb) < 3:
+        return np.full(3, math.nan)
+    return np.asarray(wb[:3], np.float64)
+
+
+def _write_wb(project_dir: Path, array: np.ndarray) -> None:
+    target = Path(project_dir) / WB_FILE
+    temp = target.with_name(target.name + ".tmp")
+    save_npy(temp, array)
+    replace(temp, target)
+
+
 def _write_part(project_dir: Path, known: dict[str, np.ndarray]) -> None:
     """Keep ``known`` (file name to grid) for the next run; with none, delete the partial file."""
     target = Path(project_dir) / PART_FILE
@@ -420,8 +469,9 @@ def meter_frames(
     ``cancelled`` is checked right before each decode; once true no new frame starts and frames
     in flight finish. ``progress(index, lum)`` is called from a worker thread for each frame done,
     cached or not. The cache is rewritten at the end, also after a cancel. ``remeter`` decodes
-    again the cached frames that have no grid row (their browse JPEG is kept) so the grid is
-    complete; without it such frames are not decoded and no grid is written. ``on_progress`` gets
+    again the cached frames that have no grid row or no camera white balance record (their browse
+    JPEG is kept) so both files are complete; without it such frames are not decoded and no grid
+    or record is written for them. ``on_progress`` gets
     one `MeterProgress` per frame, serialised: cached frames first (``done`` counts up from 1),
     then decoded ones; the estimate comes from the frames decoded in this run (SEQ-R5).
     With ``store`` false nothing is written or deleted (no folder, cache file, grid or browse JPEG);
@@ -437,6 +487,12 @@ def meter_frames(
         known = {name_key(name): old_grid[i] for i, name in enumerate(old_names)}
     else:
         known = {name_key(n): g for n, g in _load_part(project_dir).items()}
+    old_wb = _load_wb(project_dir, old_names)
+    known_wb = (
+        {name_key(name): old_wb[i] for i, name in enumerate(old_names)}
+        if old_wb is not None
+        else {}
+    )
     result = MeterResult()
     todo: list[int] = []
     lock = threading.Lock()
@@ -458,7 +514,9 @@ def meter_frames(
 
     regrid: set[int] = set()
     carried: dict[int, np.ndarray] = {}
+    carried_wb: dict[int, np.ndarray] = {}
     gridless = False
+    wbless = False
     stamps = {i: file_stamp(frame.path) for i, frame in enumerate(frames)}
     for i, frame in enumerate(frames):
         key = name_key(frame.path.name)
@@ -467,12 +525,14 @@ def meter_frames(
             result.lum[i] = cached
             if key in known:
                 carried[i] = known[key]
-            elif remeter:
+            if key in known_wb:
+                carried_wb[i] = known_wb[key]
+            if remeter and (key not in known or key not in known_wb):
                 todo.append(i)
                 regrid.add(i)
                 continue
-            else:
-                gridless = True
+            gridless = gridless or key not in known
+            wbless = wbless or key not in known_wb
             if progress:
                 progress(i, cached)
             report(False)
@@ -481,14 +541,14 @@ def meter_frames(
 
     failed: list[OSError] = []
 
-    def work(i: int) -> tuple[float, np.ndarray | None] | None:
+    def work(i: int) -> tuple[float, np.ndarray | None, list[float] | None] | None:
         if cancelled():
             return None
         with lock:
             if state["start"] is None:
                 state["start"] = time.monotonic()
         try:
-            lum, grid = make_browse_grid(
+            lum, grid, wb = make_browse_grid(
                 frames[i].path,
                 browse_path(project_dir, frames[i]),
                 locked_wb,
@@ -499,25 +559,27 @@ def meter_frames(
             if isinstance(error, FootageWriteError | GuardNotInitialisedError):
                 raise
             failed.append(error)  # keep the decoded frame; later frames are only metered
-            lum, grid = error.metering
+            lum, grid, wb = error.metering
         if progress:
             progress(i, lum)
         report(True)
-        return lum, grid
+        return lum, grid, wb
 
     decoded: dict[int, np.ndarray | None] = {}
+    decoded_wb: dict[int, list[float] | None] = {}
     try:
         if todo and store:
             _make_cache_dir(project_dir)
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             for i, done in zip(todo, pool.map(work, todo), strict=True):
                 if done is None:
-                    if i in regrid:  # cancelled before its grid row was made: keep the cached row
-                        gridless = True
+                    if i in regrid:  # cancelled before its rows were made: keep the cached ones
+                        gridless = gridless or i not in carried
+                        wbless = wbless or i not in carried_wb
                     else:
                         result.not_processed.append(i)
                 else:
-                    result.lum[i], decoded[i] = done
+                    result.lum[i], decoded[i], decoded_wb[i] = done
     except OSError as error:
         error.metered = None  # a write before any decode (the folders)
         raise
@@ -549,8 +611,21 @@ def meter_frames(
         target = project_dir / GRID_FILE
         if not unchanged and target.exists():
             delete(target)  # never leave rows that no longer match frames.csv
+        wb_complete = not wbless and all(i in carried_wb or i in decoded_wb for i in order)
+        wb_unchanged = (
+            wb_complete
+            and not decoded_wb
+            and old_wb is not None
+            and [frames[i].path.name for i in order] == old_names
+        )
+        wb_target = project_dir / WB_FILE
+        if not wb_unchanged and wb_target.exists():
+            delete(wb_target)
         _make_cache_dir(project_dir)
         _write_cache(project_dir, frames, result.lum, stamps)
+        if wb_complete and not wb_unchanged:
+            rows = [carried_wb[i] if i in carried_wb else _wb_row(decoded_wb[i]) for i in order]
+            _write_wb(project_dir, np.stack(rows) if rows else np.zeros((0, 3), np.float64))
         if complete:
             if not unchanged:
                 zero = np.zeros((2, *shape), np.float32)
