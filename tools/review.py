@@ -47,8 +47,9 @@ moonset in a temp project and prints the text output and the summary's `wb_jumps
 suggested range is 244-521 and there are 2 jumps, at frames 261 and 480, with `delta` about -0.137
 and -0.049. It writes `lc-ac18.json` in the temp folder and nothing into a footage folder.
 LC-AC21 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1 to 4 with
-`wb_compensate` on the Fuji moonset in a temp project, then renders frames 260/261, 457/458 and
-479/480 at 960 px with the per-frame parameters step 4 wrote and prints their `(Δrg, Δbg)`; PASS
+`wb_compensate` on the Fuji moonset in a temp project, runs step 5 on its own (it writes the
+per-frame settings), then renders frames 260/261, 457/458 and 479/480 at 960 px with the settings
+files of the project and prints their `(Δrg, Δbg)`; PASS
 when `wb_compensation` has 3 items at frames 261, 458 and 480, all applied, every difference is at
 most 0.015 and the footage folder is unchanged. It writes `lc-ac21.json` in the temp folder and
 nothing into a footage folder.
@@ -1852,19 +1853,21 @@ def lc_ac21() -> Path:
     """Compensation of the camera white balance changes of the Moonset clip range (LC-R15, LC-AC21).
 
     Runs steps 1 to 4 with `wb_compensate` on the Moonset in a temp project (`--project` folder
-    outside the footage) and prints the text output. Then renders the frame pairs 260/261,
-    457/458 and 479/480 at 960 px with the per-frame parameters step 4 wrote (the frames it handed
-    to `frames.csv`), measures each pair as LC-R15 item 4 does and prints `(Δrg, Δbg)`. PASS when
+    outside the footage) and prints the text output, then runs step 5 on its own (no option), which
+    writes `settings/<stem>.json`. Renders the frame pairs 260/261, 457/458 and 479/480 at 960 px
+    with those per-frame settings read back from the project, measures each pair as LC-R15 item 4
+    does and prints `(Δrg, Δbg)`. PASS when
     `wb_compensation` has items at frames 261, 458 and 480, all `applied`, every `|Δrg|` and
     `|Δbg|` is at most `LC_AC21_LIMIT` and the footage folder's files (sizes, mtimes) are the same
     before and after. Writes `lc-ac21.json` in the temp folder, nothing into the footage folder.
     Returns the JSON path; the last printed line is PASS or FAIL.
     """
+    import csv
     import json
+    from dataclasses import replace
 
     import numpy as np
 
-    import lapse.headless as headless
     from lapse import guard, lightcraft
     from lapse.core.wb_compensation import chroma_difference
     from lapse.env import load_env_local
@@ -1882,34 +1885,29 @@ def lc_ac21() -> Path:
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac21-"))
     guard.init([footage])
     before = _lc_ac10_listing(footage)
-    written: list = []
-    write_frames_csv = headless.write_frames_csv
-
-    def keep(folder, frames):
-        written[:] = frames
-        return write_frames_csv(folder, frames)
-
     options = RunOptions(
         footage, work / "project", work / "out.mp4", from_step=1, to_step=4, wb_compensate=True
     )
-    headless.write_frames_csv = keep
-    try:
-        result = run_headless(options, out=print)
-    finally:
-        headless.write_frames_csv = write_frames_csv
+    result = run_headless(options, out=print)
     places = result.wb_compensation
-    by_position = {frame.position: frame for frame in written}
+    # step 5 on its own, without the option, writes `settings/<stem>.json` (and the previews)
+    run_headless(replace(options, from_step=5, to_step=5, wb_compensate=False), out=print)
     project = open_project(work / "project").project
+    with open(work / "project" / "frames.csv", encoding="utf-8", newline="") as stream:
+        file_at = {int(row["position"]): row["file"] for row in csv.DictReader(stream)}
     pairs = []
     for place in LC_AC21_PLACES:
         images = []
         for position in (place - 1, place):
-            frame = by_position[position]
+            name = file_at[position]
             out = work / f"frame-{position}.jpg"
+            settings = json.loads(
+                (work / "project" / "settings" / f"{Path(name).stem}.json").read_text("utf-8")
+            )
             image = _lc_ac5_render(
                 config.cli,
-                project.footage / frame.file,
-                frame.params,
+                project.footage / name,
+                settings,
                 out,
                 work,
                 size=LC_AC21_SIZE,
