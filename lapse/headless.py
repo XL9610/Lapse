@@ -735,7 +735,9 @@ class _Run:
                 on_phase=phase
                 and (lambda *event: phase(*event) if event[0] == "whitebalance" else None),
             )
-            self.frames, fits = apply_record(self.folder, self.frames, self.names, self.first_last)
+            self.frames, fits = apply_record(
+                self.folder, self.frames, self.names, self.first_last, self.key_positions()
+            )
             if not fits:  # LC-R15 item 10: the record is for other photos; step 4 is out of date
                 self.project.workflow.steps[4].upstream = (4,)
                 self.wb_record_note = WB_RECORD_IGNORED
@@ -883,6 +885,12 @@ class _Run:
         low, high = self.level_range()
         return f"{len(self.frames)} 帧,level 修正 {low:.3f} 到 {high:.3f}"
 
+    def key_positions(self) -> list[int]:
+        """The positions of the key frames inside the clip range (LC-R15 item 6)."""
+        first, last = self.first_last
+        keys = resolve_keyframes(self.project.keyframes, self.names, first, last)
+        return [k.position for k in keys if k.in_range and k.position is not None]
+
     def compensate_white_balance(self) -> list[dict[str, Any]]:
         """LC-R15: with the gate of LC-R14 (a relative white balance and a camera record), fold
         the camera white balance changes of the clip range into `self.frames` before they are
@@ -906,6 +914,7 @@ class _Run:
             self.project,
             self.frames,
             places,
+            self.key_positions(),
             runner=self.trial_runner,
             cancelled=self.cancelled,
         )

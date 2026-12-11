@@ -16,7 +16,7 @@ temperature and tint that cancel a measured shift; both take numbers and arrays 
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -160,6 +160,42 @@ def apply_ratio(temp: float, tint: float, ratio: np.ndarray) -> tuple[float, flo
     xyz = _BRADFORD_INVERSE @ (cone(temp, tint) * ratio)
     x, y = xyz[0] / xyz.sum(), xyz[1] / xyz.sum()
     return clamp(*(float(v) for v in from_uv(*_uv(x, y))))
+
+
+def spread(
+    positions: Sequence[int], ratios: Mapping[int, np.ndarray], keys: Sequence[int]
+) -> list[np.ndarray]:
+    """``G(t)`` for each of ``positions`` (ascending, one per frame): the ratio to multiply onto
+    the white point of that frame, per cone component (LC-R15 item 6). ``ratios`` are the places'
+    ratios by position, ``keys`` the positions of the key frames inside the clip. ``C(t)`` is the
+    product of the ratios at positions up to ``t``; ``G = 1`` on every key frame, before the first
+    and after the last key frame ``G = C(t) / C(key)``, between two the change between them is
+    spread linearly by frame position. Without key frames ``G = C(t)``."""
+    c: list[np.ndarray] = []
+    current = np.ones(3)
+    for t in positions:
+        if t in ratios:
+            current = current * ratios[t]
+        c.append(current)
+    at = dict(zip(positions, c, strict=True))
+    ks = sorted(set(keys) & set(at))
+    result = []
+    for t, ct in zip(positions, c, strict=True):
+        if not ks:
+            g = ct
+        elif t in ks:
+            g = np.ones(3)
+        elif t < ks[0]:
+            g = ct / at[ks[0]]
+        elif t > ks[-1]:
+            g = ct / at[ks[-1]]
+        else:
+            low = max(k for k in ks if k < t)
+            high = min(k for k in ks if k > t)
+            w = (t - low) / (high - low)
+            g = ct / at[low] * (at[low] / at[high]) ** w
+        result.append(g)
+    return result
 
 
 def grey_response(temp: float, tint: float) -> tuple[float, float]:

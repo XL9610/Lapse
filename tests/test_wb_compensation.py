@@ -203,3 +203,113 @@ def test_more_than_five_places_list_five_and_the_total():
     line = compensation_line([item(10 * n) for n in range(1, 8)], {})
     assert line.startswith("已补偿 7 处相机白平衡变化（")
     assert line.count("第 ") == 5 and "第 60 帧" not in line and "第 50 帧" in line
+
+
+def ratio_of(temp, tint=0.0):
+    return wbc.white_ratio((6500.0, 0.0), (temp, tint))
+
+
+def spread_of(frames, ratios, keys):
+    return dict(zip(frames, wbc.spread(frames, ratios, keys), strict=True))
+
+
+FRAMES = list(range(10, 41))
+RATIOS = {18: ratio_of(7000.0, 5.0), 30: ratio_of(6100.0, -9.0)}
+LAYOUTS = {
+    "before": [11, 14],
+    "between": [10, 24, 40],
+    "after": [34, 38],
+    "around": [12, 20, 36],
+    "one": [24],
+    "on a place": [18, 30],
+}
+
+
+def cumulative(t):
+    out = np.ones(3)
+    for place, ratio in RATIOS.items():
+        if place <= t:
+            out = out * ratio
+    return out
+
+
+@pytest.mark.parametrize("layout", list(LAYOUTS))
+def test_spread_is_one_on_every_key_frame(layout):
+    keys = LAYOUTS[layout]
+    g = spread_of(FRAMES, RATIOS, keys)
+    for key in keys:
+        assert g[key] == pytest.approx(np.ones(3), abs=1e-9)
+
+
+@pytest.mark.parametrize("layout", list(LAYOUTS))
+def test_spread_cancels_each_place_where_it_is(layout):
+    """G of the frame before and at a place differ by the place's ratio times one frame's share."""
+    keys = sorted(LAYOUTS[layout])
+    g = spread_of(FRAMES, RATIOS, keys)
+    for place, ratio in RATIOS.items():
+        inside = keys[0] <= place - 1 and place <= keys[-1]
+        if not inside:  # outside the keys nothing is spread: exactly the place's ratio
+            assert g[place] / g[place - 1] == pytest.approx(ratio, rel=1e-12)
+            continue
+        low = max(k for k in keys if k <= place - 1)
+        high = min(k for k in keys if k >= place)
+        if low == place - 1 and high == place:  # the two frames are both key frames
+            continue
+        share = (cumulative(low) / cumulative(high)) ** (1 / (high - low))
+        assert g[place] / g[place - 1] == pytest.approx(ratio * share, rel=1e-9)
+
+
+@pytest.mark.parametrize("layout", ["between", "around", "one"])
+def test_spread_inside_a_segment_without_a_place_is_geometric(layout):
+    keys = sorted(LAYOUTS[layout])
+    g = spread_of(FRAMES, RATIOS, keys)
+    for low, high in zip(keys, keys[1:], strict=False):
+        steps = [
+            np.log(g[t + 1] / g[t])
+            for t in range(low, high)
+            if t + 1 not in RATIOS and t + 1 <= high
+        ]
+        for step in steps:
+            assert step == pytest.approx(steps[0], abs=1e-9)
+
+
+def test_spread_before_the_first_and_after_the_last_key_frame_is_only_cancelling():
+    g = spread_of(FRAMES, RATIOS, [22, 26])
+    for t in (10, 17, 21):  # no place in 19..21: the frames are one
+        assert g[t] == pytest.approx(cumulative(t) / cumulative(22), rel=1e-12)
+    assert np.array_equal(g[19], g[20]) and np.array_equal(g[20], g[21])
+    for t in (27, 30, 40):
+        assert g[t] == pytest.approx(cumulative(t) / cumulative(26), rel=1e-12)
+
+
+def test_spread_with_one_key_frame_anchors_on_it():
+    g = spread_of(FRAMES, RATIOS, [24])
+    for t in FRAMES:
+        assert g[t] == pytest.approx(cumulative(t) / cumulative(24), rel=1e-12)
+
+
+def test_spread_without_a_key_frame_anchors_on_the_first_frame():
+    g = spread_of(FRAMES, RATIOS, [])
+    for t in FRAMES:
+        assert g[t] == pytest.approx(cumulative(t), rel=1e-12)
+    assert g[10] == pytest.approx(np.ones(3))
+
+
+def test_spread_without_places_changes_nothing():
+    g = spread_of(FRAMES, {}, [12, 30])
+    assert all(np.all(v == 1.0) for v in g.values())
+
+
+def test_spread_weight_is_linear_in_the_frame_position():
+    g = spread_of(FRAMES, {18: ratio_of(7000.0)}, [10, 40])
+    total = np.log(ratio_of(7000.0))
+    # before the place: -w * total, after: (1 - w) * total
+    assert np.log(g[25]) == pytest.approx(total - total * 15 / 30, abs=1e-12)
+    assert np.log(g[14]) == pytest.approx(-total * 4 / 30, abs=1e-12)
+
+
+def test_the_grey_response_matches_the_measured_table():
+    """The 2026-12-11 table: Δbg of the grey at 5500 to 7500 K against 6500 K."""
+    measured = {5500: 0.233, 6000: 0.108, 6500: 0.0, 7000: -0.089, 7500: -0.170}
+    for temp, delta in measured.items():
+        assert wbc.grey_response(temp, 0.0)[1] == pytest.approx(delta, abs=0.015)

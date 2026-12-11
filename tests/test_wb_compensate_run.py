@@ -74,6 +74,35 @@ def white(folder):
     return {int(r[0]): (float(r[5]), float(r[6])) for r in csv_rows(folder)}
 
 
+def step_at(rows, n):
+    """The (rg, bg) step of the stand-in render from frame ``n - 1`` to ``n`` as written."""
+    before, after = colour(n - 1, *rows[n - 1]), colour(n, *rows[n])
+    return after[0] - before[0], after[1] - before[1]
+
+
+SLACK = 0.008  # the stand-in's response is not linear in the cone ratios; a place that sits far
+# from the white balance it was solved at (every frame before a late key frame carries the
+# ratios of the later places) lands a little off
+
+
+def places_are_cancelled(rows):
+    """The step at each place is within 0.01 plus the share spread over every frame (LC-AC20)."""
+    for place in (FIRST, SECOND):
+        share = step_at(rows, place + 1)
+        step = step_at(rows, place)
+        assert abs(step[0]) <= 0.01 + SLACK + abs(share[0])
+        assert abs(step[1]) <= 0.01 + SLACK + abs(share[1])
+
+
+def set_keys(stand_in, tmp_path, positions):
+    """Make the key frames of the project the photos at ``positions`` (after steps 1 and 2)."""
+    path = tmp_path / "proj" / "project.json"
+    data = json.loads(path.read_text("utf-8"))
+    data["keyframes"] = {f"DSC{n:04d}.ARW": {} for n in positions}
+    path.write_text(json.dumps(data), "utf-8")
+    stand_in.catalog = {name: 11 + i for i, name in enumerate(sorted(data["keyframes"]))}
+
+
 def step4(stand_in, tmp_path, *extra):
     return go(stand_in, tmp_path, "--from", "3", "--to", "4", *extra)
 
@@ -141,16 +170,9 @@ def test_both_places_are_compensated(rig, tmp_path, capsys):  # noqa: F811
 
     rows = white(folder)
     base = (BASE["wb"]["temp"], BASE["wb"]["tint"])
-    assert all(rows[n] == base for n in range(4, FIRST))
-    for n in range(FIRST, 31):
-        assert rows[n] != base
-    # the frames between the places and after the second one carry the ratios of the places
-    assert rows[FIRST + 1] == pytest.approx(rows[FIRST], abs=1)
-    assert rows[SECOND + 1] == pytest.approx(rows[SECOND], abs=1)
-    # rendering the stand-in with the written white balance leaves no shift across the places
-    for place in (FIRST, SECOND):
-        before, after = colour(place - 1, *rows[place - 1]), colour(place, *rows[place])
-        assert abs(after[0] - before[0]) <= 0.01 and abs(after[1] - before[1]) <= 0.01
+    assert rows[4] == base and rows[30] == base  # the key frames are as graded
+    assert any(rows[n] != base for n in range(5, 30))
+    places_are_cancelled(rows)
 
     calls = rig.calls_of("render")
     assert calls and all("--library" not in a for a in calls)
@@ -233,8 +255,8 @@ def test_a_failed_trial_render_leaves_that_place_alone(rig, tmp_path, capsys):  
     line = next(x for x in out.splitlines() if x.startswith("已补偿"))
     assert f"其中 1 处没有完全补偿：第 {FIRST} 帧 试渲染失败" in line
     rows = white(tmp_path / "proj")
-    base = (BASE["wb"]["temp"], BASE["wb"]["tint"])
-    assert rows[FIRST] == base and rows[SECOND] != base
+    assert abs(step_at(rows, SECOND)[0]) <= 0.01 + abs(step_at(rows, SECOND + 1)[0]) + 1e-9
+    assert abs(step_at(rows, FIRST)[0]) > 0.1  # the place left alone still jumps
     assert not (tmp_path / "proj" / "cache" / "wb-compensate").exists()
 
 
@@ -246,8 +268,9 @@ def test_the_place_after_a_failed_one_is_measured_against_the_frame_as_written( 
     code, _ = compensated_run(rig, tmp_path, capsys, fail_at=FIRST)
     assert code == 0
     rows = white(tmp_path / "proj")
-    before, after = colour(SECOND - 1, *rows[SECOND - 1]), colour(SECOND, *rows[SECOND])
-    assert abs(after[0] - before[0]) <= 0.01 and abs(after[1] - before[1]) <= 0.01
+    step, share = step_at(rows, SECOND), step_at(rows, SECOND + 1)
+    assert abs(step[0]) <= 0.01 + abs(share[0]) + 1e-9
+    assert abs(step[1]) <= 0.01 + abs(share[1]) + 1e-9
 
 
 def test_too_few_usable_pixels_skips_the_place(rig, tmp_path, capsys):  # noqa: F811
@@ -358,12 +381,8 @@ def test_varied_base_temperatures_are_carried_across_the_places(rig, tmp_path, c
     assert all(i["applied"] and i["residual"] is None for i in rig.result.wb_compensation)
     rows = white(tmp_path / "proj")
     assert rows[4][0] != rows[30][0]  # the base white balance is not the same everywhere
-    for n in range(5, 31):
-        before, after = colour(n - 1, *rows[n - 1]), colour(n, *rows[n])
-        assert abs(after[0] - before[0]) <= 0.02 and abs(after[1] - before[1]) <= 0.02
-    for place in (FIRST, SECOND):
-        before, after = colour(place - 1, *rows[place - 1]), colour(place, *rows[place])
-        assert abs(after[0] - before[0]) <= 0.01 and abs(after[1] - before[1]) <= 0.01
+    assert rows[4] == (4800.0, BASE["wb"]["tint"]) and rows[30] == (5000.0, BASE["wb"]["tint"])
+    places_are_cancelled(rows)
 
 
 @pytest.mark.parametrize("varied", [False, True])
@@ -449,6 +468,7 @@ def bad_records(good):
         "negative": edit(lambda d: d["places"][0]["ratio"].__setitem__(2, -1.0)),
         "float frame": edit(lambda d: d["places"][0].update(frame=float(FIRST))),
         "outside": edit(lambda d: d["places"][0].update(frame=999)),
+        "huge integer": edit(lambda d: d["places"][0]["ratio"].__setitem__(0, 10**400)),
         "string temp": edit(lambda d: d["places"][0].update(temp="6500")),
         "nested": "[" * 100000 + "]" * 100000,
         "top level list": "[1, 2]",
@@ -469,6 +489,7 @@ def bad_records(good):
         "negative",
         "float frame",
         "outside",
+        "huge integer",
         "string temp",
         "nested",
         "top level list",
@@ -493,17 +514,18 @@ def test_an_invalid_record_is_rejected_as_a_whole(rig, tmp_path, capsys, name): 
     assert open_project(folder).project.workflow.upstream_causes(4) == [4]
 
 
-def test_recorded_values_are_clamped_to_the_slider_range(rig, tmp_path, capsys):  # noqa: F811
+def test_spread_values_are_clamped_to_the_slider_range(rig, tmp_path, capsys):  # noqa: F811
     code, _ = compensated_run(rig, tmp_path, capsys)
     assert code == 0
     folder = tmp_path / "proj"
     record = folder / "cache" / "wb_compensation.json"
     data = json.loads(record.read_text("utf-8"))
-    data["places"][0].update(temp=1e9, tint=-1e9)
+    data["places"][0].update(ratio=[1e-6, 1.0, 1e6])
     record.write_text(json.dumps(data), "utf-8")
     assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
-    wb = json.loads((folder / "settings" / f"DSC{FIRST:04d}.json").read_text("utf-8"))["wb"]
-    assert (wb["temp"], wb["tint"]) == (50000.0, -150.0)
+    for n in range(5, 30):
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert 2000.0 <= wb["temp"] <= 50000.0 and -150.0 <= wb["tint"] <= 150.0
 
 
 def test_an_unstartable_program_or_unreadable_image_leaves_the_place_alone(  # noqa: F811
@@ -528,3 +550,44 @@ def test_an_unstartable_program_or_unreadable_image_leaves_the_place_alone(  # n
     first, second = rig.result.wb_compensation
     assert first["applied"] is False and second["applied"] is True
     assert not (tmp_path / "proj" / "cache" / "wb-compensate").exists()
+
+
+LAYOUTS = {
+    "before": [5, 8],
+    "between": [4, 17, 30],
+    "after": [26, 29],
+    "one": [17],
+    "one before": [6],
+    "one after": [28],
+}
+
+
+@pytest.mark.parametrize("layout", list(LAYOUTS))
+def test_key_frames_keep_their_values_and_the_places_are_cancelled(  # noqa: F811
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+    layout,
+):
+    keys = LAYOUTS[layout]
+    with_camera(rig)
+    with_render(rig)
+    prepare(rig, tmp_path)
+    set_keys(rig, tmp_path, keys)
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    folder = tmp_path / "proj"
+    rows = white(folder)
+    assert [i["applied"] for i in rig.result.wb_compensation] == [True, True]
+    places_are_cancelled(rows)
+    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0  # the same project without the option
+    plain = white(folder)
+    assert all(rows[k] == plain[k] for k in keys)
+    assert any(rows[n] != plain[n] for n in range(4, 31) if n not in keys)
+    # with the option again and a step 5 alone: the same values, no trial render
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    rig.calls.clear()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert trial_calls(rig) == []
+    for n in range(4, 31):
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert (wb["temp"], wb["tint"]) == rows[n]

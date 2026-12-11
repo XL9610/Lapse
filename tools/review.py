@@ -48,11 +48,12 @@ suggested range is 244-521 and there are 2 jumps, at frames 261 and 480, with `d
 and -0.049. It writes `lc-ac18.json` in the temp folder and nothing into a footage folder.
 LC-AC21 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1 to 4 with
 `wb_compensate` on the Fuji moonset in a temp project, runs step 5 on its own (it writes the
-per-frame settings), then renders frames 260/261, 457/458 and 479/480 at 960 px with the settings
-files of the project and prints their `(Δrg, Δbg)`; PASS
-when `wb_compensation` has 3 items at frames 261, 458 and 480, all applied, every difference is at
-most 0.015 and the footage folder is unchanged. It writes `lc-ac21.json` in the temp folder and
-nothing into a footage folder.
+per-frame settings), then renders frames f-1, f and f+1 of each place at 960 px with the settings
+files of the project and prints the step at the place and the following one; PASS when
+`wb_compensation` has 3 items at frames 261, 458 and 480, all applied, the step at each place
+exceeds the following step by at most 0.015 on rg and bg, the key frames' temperature and tint in
+`frames.csv` equal those of step 4 re-run without the option, and the footage folder is
+unchanged. It writes `lc-ac21.json` in the temp folder and nothing into a footage folder.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
@@ -1849,17 +1850,32 @@ LC_AC21_LIMIT = 0.015
 LC_AC21_SIZE = 960
 
 
+def _lc_ac21_key_rows(csv_path: Path) -> dict[str, list[str]]:
+    """File name -> [temperature, tint] of the key frames in a `frames.csv`."""
+    import csv
+
+    with open(csv_path, encoding="utf-8", newline="") as stream:
+        return {
+            row["file"]: [row["temperature"], row["tint"]]
+            for row in csv.DictReader(stream)
+            if row["is_keyframe"] == "true"
+        }
+
+
 def lc_ac21() -> Path:
     """Compensation of the camera white balance changes of the Moonset clip range (LC-R15, LC-AC21).
 
     Runs steps 1 to 4 with `wb_compensate` on the Moonset in a temp project (`--project` folder
     outside the footage) and prints the text output, then runs step 5 on its own (no option), which
-    writes `settings/<stem>.json`. Renders the frame pairs 260/261, 457/458 and 479/480 at 960 px
-    with those per-frame settings read back from the project, measures each pair as LC-R15 item 4
-    does and prints `(Δrg, Δbg)`. PASS when
-    `wb_compensation` has items at frames 261, 458 and 480, all `applied`, every `|Δrg|` and
-    `|Δbg|` is at most `LC_AC21_LIMIT` and the footage folder's files (sizes, mtimes) are the same
-    before and after. Writes `lc-ac21.json` in the temp folder, nothing into the footage folder.
+    writes `settings/<stem>.json`. Renders frames f-1, f and f+1 of each place (260/261/262,
+    457/458/459, 479/480/481) at 960 px with those per-frame settings read back from the project,
+    measures the two steps as LC-R15 item 4 does and prints both with the verdict. Then runs step 4
+    again without the option and compares the temperature and tint of every key frame in
+    `frames.csv` with those of the compensated run. PASS when `wb_compensation` has items at frames
+    261, 458 and 480, all `applied`, at every place `|Δrg|` and `|Δbg|` of the step at the place
+    are at most those of the following step plus `LC_AC21_LIMIT`, the key frames are equal and the
+    footage folder's files (sizes, mtimes) are the same before and after. Writes `lc-ac21.json` in
+    the temp folder, nothing into the footage folder.
     Returns the JSON path; the last printed line is PASS or FAIL.
     """
     import csv
@@ -1895,10 +1911,12 @@ def lc_ac21() -> Path:
     project = open_project(work / "project").project
     with open(work / "project" / "frames.csv", encoding="utf-8", newline="") as stream:
         file_at = {int(row["position"]): row["file"] for row in csv.DictReader(stream)}
-    pairs = []
+    csv_path = work / "project" / "frames.csv"
+    compensated = _lc_ac21_key_rows(csv_path)
+    steps = []
     for place in LC_AC21_PLACES:
-        images = []
-        for position in (place - 1, place):
+        images = {}
+        for position in (place - 1, place, place + 1):
             name = file_at[position]
             out = work / f"frame-{position}.jpg"
             settings = json.loads(
@@ -1912,33 +1930,47 @@ def lc_ac21() -> Path:
                 work,
                 size=LC_AC21_SIZE,
             )
-            images.append(np.clip(image, 0, 255).astype(np.uint8))
-        found = chroma_difference(*images)
-        pairs.append(
+            images[position] = np.clip(image, 0, 255).astype(np.uint8)
+        at = chroma_difference(images[place - 1], images[place])
+        after = chroma_difference(images[place], images[place + 1])
+        ok_place = (
+            at is not None
+            and after is not None
+            and abs(at[0]) <= abs(after[0]) + LC_AC21_LIMIT
+            and abs(at[1]) <= abs(after[1]) + LC_AC21_LIMIT
+        )
+        steps.append(
             {
-                "frames": [place - 1, place],
-                "delta_rg": None if found is None else found[0],
-                "delta_bg": None if found is None else found[1],
-                "share": None if found is None else found[2],
+                "frame": place,
+                "step_at": None if at is None else [at[0], at[1]],
+                "step_after": None if after is None else [after[0], after[1]],
+                "ok": ok_place,
             }
         )
-        print(f"LC-AC21 frames {place - 1}/{place}: {pairs[-1]}")
+        print(
+            f"LC-AC21 frame {place}: step at {steps[-1]['step_at']}, "
+            f"following step {steps[-1]['step_after']}: {'PASS' if ok_place else 'FAIL'}"
+        )
+    # the same project without the option: step 4 again rewrites frames.csv without the compensation
+    run_headless(replace(options, from_step=4, to_step=4, wb_compensate=False), out=print)
+    plain = _lc_ac21_key_rows(csv_path)
+    keys_equal = bool(compensated) and compensated == plain
+    print(f"LC-AC21 key frames in frames.csv: {len(compensated)} compared, equal {keys_equal}")
+    for name in sorted(set(compensated) | set(plain)):
+        print(f"LC-AC21 key frame {name}: {compensated.get(name)} / {plain.get(name)}")
     unchanged = _lc_ac10_listing(footage) == before
     ok = (
         places is not None
         and [p["frame"] for p in places] == list(LC_AC21_PLACES)
         and all(p["applied"] for p in places)
-        and all(
-            p["delta_rg"] is not None
-            and abs(p["delta_rg"]) <= LC_AC21_LIMIT
-            and abs(p["delta_bg"]) <= LC_AC21_LIMIT
-            for p in pairs
-        )
+        and all(step["ok"] for step in steps)
+        and keys_equal
         and unchanged
     )
     report = {
         "wb_compensation": places,
-        "pairs": pairs,
+        "steps": steps,
+        "key_frames": {"with": compensated, "without": plain, "equal": keys_equal},
         "footage_unchanged": unchanged,
         "result": "PASS" if ok else "FAIL",
     }

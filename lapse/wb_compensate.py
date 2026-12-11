@@ -4,7 +4,8 @@
 changed (`find_wb_jumps` with `WB_COMPENSATE_THRESHOLD`). For each place, in frame order, it
 renders the previous frame and the place's frame with `lightcraft-cli render` at long edge 960,
 solves the temperature and tint that remove the colour shift (`lapse.core.wb_compensation`) and
-carries the change to the later frames as a ratio of white points. Only `wb.temp` and `wb.tint`
+carries the change to the later frames as a ratio of white points (the solve), then spreads
+the ratios between the key frames (`spread`, item 6). Only `wb.temp` and `wb.tint`
 change, in new `FrameResult`s; nothing is written to the project except the trial renders in
 `cache/wb-compensate/`, which are removed when `compensate` ends, however it ends. Like the step 6
 render calls (LC-AC11) the trial renders carry no `--library`.
@@ -57,6 +58,7 @@ def compensate(
     project: Project,
     frames: Sequence[FrameResult],
     places: Sequence[WbJump],
+    keys: Sequence[int],
     *,
     runner: Callable[..., Any] = run,
     cancelled: Callable[[], bool] = lambda: False,
@@ -65,7 +67,9 @@ def compensate(
     later frame of each change; never the first frame), one report item per place
     (``{"frame", "file", "delta", "residual", "applied"}``) and the reason of each place that was
     skipped (frame number to `NOT_ENOUGH` or `RENDER_FAILED`), and the record of the places that
-    changed a value (``{"frame", "file", "temp", "tint", "ratio"}``, for `write_record`)."""
+    changed a value (``{"frame", "file", "temp", "tint", "ratio"}``, for `write_record`). The
+    solve runs on frames that carry the ratios of the places before them; the frames returned have
+    the ratios spread between the key frames at ``keys`` (`spread`, LC-R15 item 6)."""
     config = lightcraft_config()
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
@@ -158,7 +162,25 @@ def compensate(
             )
     finally:
         remove_tree(trial, cache)
-    return done, items, reasons, record
+    steps = {r["frame"]: np.array(r["ratio"]) for r in record}
+    return _spread_frames(frames, steps, keys), items, reasons, record
+
+
+def _spread_frames(
+    frames: Sequence[FrameResult], steps: dict[int, np.ndarray], keys: Sequence[int]
+) -> list[FrameResult]:
+    """``frames`` with the ratios of ``steps`` (by position) spread between the key frames."""
+    if not steps:
+        return list(frames)
+    done = []
+    spread = wbc.spread([f.position for f in frames], steps, keys)
+    for frame, g in zip(frames, spread, strict=True):
+        wb = frame.params["wb"]
+        temp, tint = wbc.apply_ratio(wb["temp"], wb["tint"], g)
+        done.append(
+            frame if (temp, tint) == (wb["temp"], wb["tint"]) else _with_wb(frame, temp, tint)
+        )
+    return done
 
 
 def _solve(render: Callable[[FrameResult], np.ndarray], before: FrameResult, start: FrameResult):
@@ -244,7 +266,7 @@ def _read_record(
                 return None
             temp, tint = wbc.clamp(_number(p["temp"]), _number(p["tint"]))
             places[frame] = (p["file"], temp, tint, np.array(ratio))
-    except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError, OverflowError):
         return None
     return places
 
@@ -254,33 +276,23 @@ def apply_record(
     frames: Sequence[FrameResult],
     names: Sequence[str],
     clip_range: tuple[int, int],
+    keys: Sequence[int],
 ) -> tuple[list[FrameResult], bool]:
-    """``frames`` with the recorded compensation applied again, without a render, to the same
-    values step 4 wrote, and True; no record gives the frames and True. A record that is not
-    valid, or does not fit the clip range or the photos, is not applied: the frames and False."""
+    """``frames`` with the recorded ratios spread between the key frames at ``keys`` again,
+    without a render, to the very values step 4 wrote, and True; no record gives the frames and
+    True. A record that is not valid, or does not fit the clip range or the photos, is not
+    applied: the frames and False."""
     target = Path(project_dir) / "cache" / RECORD_FILE
     if not target.exists():
         return list(frames), True
     places = _read_record(target, names, clip_range)
     if places is None:
         return list(frames), False
-    done: list[FrameResult] = []
-    ratio = np.ones(3)
+    steps = {frame: place[3] for frame, place in places.items()}
     try:
         with np.errstate(all="raise"):
-            for frame in frames:
-                wb = frame.params["wb"]
-                temp, tint = wbc.apply_ratio(wb["temp"], wb["tint"], ratio)
-                if frame.position in places:
-                    _, temp, tint, step = places[frame.position]
-                    ratio = ratio * step
-                if not (math.isfinite(temp) and math.isfinite(tint)):
-                    return list(frames), False
-                done.append(
-                    frame
-                    if (temp, tint) == (wb["temp"], wb["tint"])
-                    else _with_wb(frame, temp, tint)
-                )
+            done = _spread_frames(frames, steps, keys)
+        finite = all(math.isfinite(f.params["wb"]["temp"] + f.params["wb"]["tint"]) for f in done)
     except (ArithmeticError, ValueError, np.linalg.LinAlgError):
         return list(frames), False
-    return done, True
+    return (done, True) if finite else (list(frames), False)
