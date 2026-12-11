@@ -18,6 +18,7 @@ nothing was compensated). Steps 5 to 7 that rebuild the frames on their own appl
 """
 
 import json
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -29,7 +30,7 @@ from PIL import Image
 from lapse.core import wb_compensation as wbc
 from lapse.core.project import Project
 from lapse.core.transition_frames import FrameResult
-from lapse.core.wb_jumps import WbJump
+from lapse.core.wb_jumps import WB_JUMP_THRESHOLD, WbJump
 from lapse.guard import PathArg, delete, make_dir, remove_tree, run, write_text
 from lapse.lightcraft import LightCraftNotConfigured, LightCraftRenderError, lightcraft_config
 from lapse.render import settings_text
@@ -179,7 +180,9 @@ def compensation_line(items: list[dict[str, Any]], reasons: dict[int, str]) -> s
     """The one text line for the places (LC-R15 item 8): the first 5 and the total."""
     listed = "、".join(f"第 {i['frame']} 帧 {i['file']}" for i in items[:LISTED])
     more = "等" if len(items) > LISTED else ""
-    line = f"已补偿 {len(items)} 处相机白平衡变化（{listed}{more}）。"
+    small = sum(1 for i in items if abs(i["delta"]) <= WB_JUMP_THRESHOLD)
+    note = f"；其中 {small} 处变化较小，上面没有提示" if small else ""
+    line = f"已补偿 {len(items)} 处相机白平衡变化（{listed}{more}{note}）。"
     short = [i for i in items if not i["applied"] or i["residual"] is not None]
     if short:
         parts = []
@@ -212,6 +215,40 @@ def write_record(
     write_text(target, text)
 
 
+def _number(value: Any) -> float:
+    """A finite float from a JSON number; anything else is a `ValueError`."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("not a finite number")
+    return float(value)
+
+
+def _read_record(
+    target: Path, names: Sequence[str], clip_range: tuple[int, int]
+) -> dict[int, tuple[str, float, float, np.ndarray]] | None:
+    """The places of ``target`` when the whole record is valid and fits the clip range and the
+    photos, else None (a record is never applied in part)."""
+    first, last = clip_range
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if data["clip_range"] != [first, last]:
+            return None
+        places: dict[int, tuple[str, float, float, np.ndarray]] = {}
+        for p in data["places"]:
+            frame = p["frame"]
+            ratio = [_number(x) for x in p["ratio"]]
+            if isinstance(frame, bool) or not isinstance(frame, int):
+                return None
+            if len(ratio) != 3 or min(ratio) <= 0 or not first < frame <= last:
+                return None
+            if not isinstance(p["file"], str) or names[frame] != p["file"]:
+                return None
+            temp, tint = wbc.clamp(_number(p["temp"]), _number(p["tint"]))
+            places[frame] = (p["file"], temp, tint, np.array(ratio))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
+        return None
+    return places
+
+
 def apply_record(
     project_dir: PathArg,
     frames: Sequence[FrameResult],
@@ -219,39 +256,31 @@ def apply_record(
     clip_range: tuple[int, int],
 ) -> tuple[list[FrameResult], bool]:
     """``frames`` with the recorded compensation applied again, without a render, to the same
-    values step 4 wrote, and True; no record gives the frames and True. A record that does not
-    fit the clip range or the photos is not applied: the frames and False."""
+    values step 4 wrote, and True; no record gives the frames and True. A record that is not
+    valid, or does not fit the clip range or the photos, is not applied: the frames and False."""
     target = Path(project_dir) / "cache" / RECORD_FILE
     if not target.exists():
         return list(frames), True
-    first, last = clip_range
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-        places = {
-            int(p["frame"]): (
-                p["file"],
-                float(p["temp"]),
-                float(p["tint"]),
-                np.array([float(x) for x in p["ratio"]]),
-            )
-            for p in data["places"]
-        }
-        fits = data["clip_range"] == [first, last] and all(
-            first < n <= last and names[n] == file for n, (file, *_) in places.items()
-        )
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
-        fits = False
-    if not fits:
+    places = _read_record(target, names, clip_range)
+    if places is None:
         return list(frames), False
     done: list[FrameResult] = []
     ratio = np.ones(3)
-    for frame in frames:
-        wb = frame.params["wb"]
-        temp, tint = wbc.apply_ratio(wb["temp"], wb["tint"], ratio)
-        if frame.position in places:
-            _, temp, tint, step = places[frame.position]
-            ratio = ratio * step
-        done.append(
-            frame if (temp, tint) == (wb["temp"], wb["tint"]) else _with_wb(frame, temp, tint)
-        )
+    try:
+        with np.errstate(all="raise"):
+            for frame in frames:
+                wb = frame.params["wb"]
+                temp, tint = wbc.apply_ratio(wb["temp"], wb["tint"], ratio)
+                if frame.position in places:
+                    _, temp, tint, step = places[frame.position]
+                    ratio = ratio * step
+                if not (math.isfinite(temp) and math.isfinite(tint)):
+                    return list(frames), False
+                done.append(
+                    frame
+                    if (temp, tint) == (wb["temp"], wb["tint"])
+                    else _with_wb(frame, temp, tint)
+                )
+    except (ArithmeticError, ValueError, np.linalg.LinAlgError):
+        return list(frames), False
     return done, True

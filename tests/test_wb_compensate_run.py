@@ -16,6 +16,7 @@ from test_run import BASE, go, listing, rig  # noqa: F401
 from test_wb_jumps_run import prepare, summary_of
 
 from lapse.core import wb_compensation as wbc
+from lapse.project import open_project
 
 LINE = "相机白平衡在剪辑范围内变了"
 FIRST, SECOND = 12, 22  # the frames after which the camera multipliers differ
@@ -132,7 +133,9 @@ def test_both_places_are_compensated(rig, tmp_path, capsys):  # noqa: F811
     assert all(i["applied"] and i["residual"] is None for i in items)
     lines = out.splitlines()
     line = next(x for x in lines if x.startswith("已补偿 2 处"))
-    assert f"第 {FIRST} 帧 DSC{FIRST:04d}.ARW" in line and "其中" not in line
+    assert f"第 {FIRST} 帧 DSC{FIRST:04d}.ARW" in line and "其中 1 处没有" not in line
+    assert line.endswith("；其中 1 处变化较小，上面没有提示）。")
+    assert "相机白平衡在剪辑范围内变了 1 处" in out  # the other place is not in the LC-R14 line
     jumps = next(i for i, x in enumerate(lines) if x.startswith("步骤 4/7 过渡: 完成"))
     assert jumps < lines.index(line)
 
@@ -155,6 +158,22 @@ def test_both_places_are_compensated(rig, tmp_path, capsys):  # noqa: F811
         assert Path(args[args.index("-o") + 1]).parent == folder / "cache" / "wb-compensate"
     assert not (folder / "cache" / "wb-compensate").exists()
     assert not [p for p in folder.rglob("*") if p.name.startswith("DSC") and "-" in p.stem]
+
+
+def test_the_line_has_no_small_change_remark_when_all_places_are_above_the_threshold(  # noqa: F811
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+):
+    with_camera(rig, {FIRST: 0.137, SECOND: 0.1})
+    with_render(rig, {FIRST: 0.137, SECOND: 0.1})
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if x.startswith("已补偿 2 处"))
+    assert "变化较小" not in line and line.endswith("DSC0022.ARW）。")
+    assert "相机白平衡在剪辑范围内变了 2 处" in out
 
 
 def test_only_temp_and_tint_change_and_the_first_frame_stays(rig, tmp_path, capsys, monkeypatch):  # noqa: F811
@@ -390,7 +409,101 @@ def test_a_record_for_other_photos_is_ignored_and_step_4_is_stale(rig, tmp_path,
     assert (wb["temp"], wb["tint"]) == (BASE["wb"]["temp"], BASE["wb"]["tint"])
     capsys.readouterr()
     assert go(rig, tmp_path, "--from", "5", "--to", "5") == 2  # step 4 is out of date now
-    assert "已过期" in capsys.readouterr().err
+    assert "步骤 4 过渡 已过期,需要先执行步骤 4" in capsys.readouterr().err
+
+
+def test_an_ignored_record_is_reported_and_names_step_4(rig, tmp_path, capsys):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    record = folder / "cache" / "wb_compensation.json"
+    data = json.loads(record.read_text("utf-8"))
+    data["places"][0]["file"] = "DSC0099.ARW"
+    record.write_text(json.dumps(data), "utf-8")
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    out = capsys.readouterr().out
+    assert "步骤 4 的白平衡补偿记录" in out and "步骤 1" not in out.split("步骤 4 的")[1]
+    project = open_project(folder).project
+    assert project.workflow.upstream_causes(4) == [4]
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "6", "--to", "6") == 2
+    err = capsys.readouterr().err
+    assert "步骤 4" in err and "步骤 1" not in err and "需要先执行步骤 4" in err
+    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+
+
+def bad_records(good):
+    def edit(change):
+        data = json.loads(json.dumps(good))
+        change(data)
+        return json.dumps(data)
+
+    return {
+        "nan": edit(lambda d: d["places"][0].update(temp=float("nan"))),
+        "infinity": edit(lambda d: d["places"][0]["ratio"].__setitem__(0, float("inf"))),
+        "ratio2": edit(lambda d: d["places"][0].update(ratio=[1.0, 1.0])),
+        "ratio4": edit(lambda d: d["places"][0].update(ratio=[1.0, 1.0, 1.0, 1.0])),
+        "zero": edit(lambda d: d["places"][0]["ratio"].__setitem__(1, 0)),
+        "negative": edit(lambda d: d["places"][0]["ratio"].__setitem__(2, -1.0)),
+        "float frame": edit(lambda d: d["places"][0].update(frame=float(FIRST))),
+        "outside": edit(lambda d: d["places"][0].update(frame=999)),
+        "string temp": edit(lambda d: d["places"][0].update(temp="6500")),
+        "nested": "[" * 100000 + "]" * 100000,
+        "top level list": "[1, 2]",
+        "top level number": "7",
+        "truncated": json.dumps(good)[:-9],
+        "empty": "",
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "nan",
+        "infinity",
+        "ratio2",
+        "ratio4",
+        "zero",
+        "negative",
+        "float frame",
+        "outside",
+        "string temp",
+        "nested",
+        "top level list",
+        "top level number",
+        "truncated",
+        "empty",
+    ],
+)
+def test_an_invalid_record_is_rejected_as_a_whole(rig, tmp_path, capsys, name):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    record = folder / "cache" / "wb_compensation.json"
+    record.write_text(bad_records(json.loads(record.read_text("utf-8")))[name], "utf-8")
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    out = capsys.readouterr().out
+    assert "步骤 4 的白平衡补偿记录" in out
+    for n in (FIRST, FIRST + 1, SECOND + 1):  # not applied, not even in part
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert (wb["temp"], wb["tint"]) == (BASE["wb"]["temp"], BASE["wb"]["tint"])
+    assert open_project(folder).project.workflow.upstream_causes(4) == [4]
+
+
+def test_recorded_values_are_clamped_to_the_slider_range(rig, tmp_path, capsys):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    record = folder / "cache" / "wb_compensation.json"
+    data = json.loads(record.read_text("utf-8"))
+    data["places"][0].update(temp=1e9, tint=-1e9)
+    record.write_text(json.dumps(data), "utf-8")
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    wb = json.loads((folder / "settings" / f"DSC{FIRST:04d}.json").read_text("utf-8"))["wb"]
+    assert (wb["temp"], wb["tint"]) == (50000.0, -150.0)
 
 
 def test_an_unstartable_program_or_unreadable_image_leaves_the_place_alone(  # noqa: F811

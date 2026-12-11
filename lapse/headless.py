@@ -603,6 +603,7 @@ class _Run:
     wb_unrecorded: bool = False
     wb_compensation: list[dict[str, Any]] | None = None
     wb_compensation_line: str | None = None
+    wb_record_note: str | None = None  # step 4's compensation record was present but not applied
 
     @property
     def folder(self) -> Path:
@@ -736,7 +737,8 @@ class _Run:
             )
             self.frames, fits = apply_record(self.folder, self.frames, self.names, self.first_last)
             if not fits:  # LC-R15 item 10: the record is for other photos; step 4 is out of date
-                self.project.workflow.steps[4].upstream = (1,)
+                self.project.workflow.steps[4].upstream = (4,)
+                self.wb_record_note = WB_RECORD_IGNORED
                 self.store()
         if first >= 6:
             self.before = score_previews(
@@ -1076,6 +1078,12 @@ WB_UNRECORDED = "这个项目没有相机白平衡记录，无法检查跳色；
 WB_JUMPS_LISTED = 5
 
 
+WB_RECORD_IGNORED = (
+    "步骤 4 的白平衡补偿记录（cache/wb_compensation.json）无效或和当前范围、照片对不上，"
+    "没有施加；步骤 4 已过期，需要重新执行步骤 4"
+)
+
+
 def wb_jumps_line(jumps: list[dict[str, Any]]) -> str:
     """The one text line for `wb_jumps` (LC-R14 item 3): the first 5 and the total."""
     listed = "、".join(f"第 {j['frame']} 帧 {j['file']}" for j in jumps[:WB_JUMPS_LISTED])
@@ -1253,6 +1261,9 @@ def run_headless(
             emit({"event": "done", "step": number, "name": name, "details": details})
         else:
             out(f"步骤 {number}/7 {name}: 完成 {details}")
+            if state.wb_record_note:
+                out(state.wb_record_note)
+                state.wb_record_note = None
             if number == 1 and state.photos_changed:
                 out(f"照片有变化：{state.photos_changed}")
             if number == 4:  # after the step 4 line; a run that stops at step 3 prints none
