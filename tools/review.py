@@ -46,6 +46,12 @@ LC-AC18 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1
 moonset in a temp project and prints the text output and the summary's `wb_jumps`; PASS when the
 suggested range is 244-521 and there are 2 jumps, at frames 261 and 480, with `delta` about -0.137
 and -0.049. It writes `lc-ac18.json` in the temp folder and nothing into a footage folder.
+LC-AC21 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1 to 4 with
+`wb_compensate` on the Fuji moonset in a temp project, then renders frames 260/261, 457/458 and
+479/480 at 960 px with the per-frame parameters step 4 wrote and prints their `(Δrg, Δbg)`; PASS
+when `wb_compensation` has 3 items at frames 261, 458 and 480, all applied, every difference is at
+most 0.015 and the footage folder is unchanged. It writes `lc-ac21.json` in the temp folder and
+nothing into a footage folder.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
@@ -1678,8 +1684,10 @@ def lc_ac5_differences(as_shot, custom) -> tuple[float, float]:
     return r1 - r0, b1 - b0
 
 
-def _lc_ac5_render(cli: Path, source: Path, settings: dict, out: Path, work: Path):
-    """Render `source` at `LC_AC5_SIZE` px with `settings` as `--settings` through the guard."""
+def _lc_ac5_render(
+    cli: Path, source: Path, settings: dict, out: Path, work: Path, size: int = LC_AC5_SIZE
+):
+    """Render `source` at `size` px with `settings` as `--settings` through the guard."""
     import json
 
     import numpy as np
@@ -1689,7 +1697,7 @@ def _lc_ac5_render(cli: Path, source: Path, settings: dict, out: Path, work: Pat
 
     settings_file = work / "settings.json"
     guard.write_text(settings_file, json.dumps(settings))
-    args = [cli, "render", source, "-o", out, "--size", str(LC_AC5_SIZE)]
+    args = [cli, "render", source, "-o", out, "--size", str(size)]
     result = guard.run([*args, "--settings", settings_file], outputs=[out], cwd=work)
     if result.returncode != 0:
         raise SystemExit(f"LC-AC5: render of {source.name} exited with {result.returncode}")
@@ -1833,6 +1841,116 @@ def lc_ac18() -> Path:
 
 
 RECIPES["LC-AC18"] = lc_ac18
+
+
+LC_AC21_PLACES = (261, 458, 480)
+LC_AC21_LIMIT = 0.015
+LC_AC21_SIZE = 960
+
+
+def lc_ac21() -> Path:
+    """Compensation of the camera white balance changes of the Moonset clip range (LC-R15, LC-AC21).
+
+    Runs steps 1 to 4 with `wb_compensate` on the Moonset in a temp project (`--project` folder
+    outside the footage) and prints the text output. Then renders the frame pairs 260/261,
+    457/458 and 479/480 at 960 px with the per-frame parameters step 4 wrote (the frames it handed
+    to `frames.csv`), measures each pair as LC-R15 item 4 does and prints `(Δrg, Δbg)`. PASS when
+    `wb_compensation` has items at frames 261, 458 and 480, all `applied`, every `|Δrg|` and
+    `|Δbg|` is at most `LC_AC21_LIMIT` and the footage folder's files (sizes, mtimes) are the same
+    before and after. Writes `lc-ac21.json` in the temp folder, nothing into the footage folder.
+    Returns the JSON path; the last printed line is PASS or FAIL.
+    """
+    import json
+
+    import numpy as np
+
+    import lapse.headless as headless
+    from lapse import guard, lightcraft
+    from lapse.core.wb_compensation import chroma_difference
+    from lapse.env import load_env_local
+    from lapse.headless import RunOptions, run_headless
+    from lapse.project import open_project
+
+    load_env_local()
+    config = lightcraft.lightcraft_config()
+    if not config.cli:
+        raise SystemExit("LC-AC21 needs LAPSE_LIGHTCRAFT_CLI (set it in .env.local)")
+    text = os.environ.get("LAPSE_FOOTAGE_FUJI_MOONSET")
+    if not text:
+        raise SystemExit("LC-AC21 needs LAPSE_FOOTAGE_FUJI_MOONSET (set it in .env.local)")
+    footage = Path(text).resolve()
+    work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac21-"))
+    guard.init([footage])
+    before = _lc_ac10_listing(footage)
+    written: list = []
+    write_frames_csv = headless.write_frames_csv
+
+    def keep(folder, frames):
+        written[:] = frames
+        return write_frames_csv(folder, frames)
+
+    options = RunOptions(
+        footage, work / "project", work / "out.mp4", from_step=1, to_step=4, wb_compensate=True
+    )
+    headless.write_frames_csv = keep
+    try:
+        result = run_headless(options, out=print)
+    finally:
+        headless.write_frames_csv = write_frames_csv
+    places = result.wb_compensation
+    by_position = {frame.position: frame for frame in written}
+    project = open_project(work / "project").project
+    pairs = []
+    for place in LC_AC21_PLACES:
+        images = []
+        for position in (place - 1, place):
+            frame = by_position[position]
+            out = work / f"frame-{position}.jpg"
+            image = _lc_ac5_render(
+                config.cli,
+                project.footage / frame.file,
+                frame.params,
+                out,
+                work,
+                size=LC_AC21_SIZE,
+            )
+            images.append(np.clip(image, 0, 255).astype(np.uint8))
+        found = chroma_difference(*images)
+        pairs.append(
+            {
+                "frames": [place - 1, place],
+                "delta_rg": None if found is None else found[0],
+                "delta_bg": None if found is None else found[1],
+                "share": None if found is None else found[2],
+            }
+        )
+        print(f"LC-AC21 frames {place - 1}/{place}: {pairs[-1]}")
+    unchanged = _lc_ac10_listing(footage) == before
+    ok = (
+        places is not None
+        and [p["frame"] for p in places] == list(LC_AC21_PLACES)
+        and all(p["applied"] for p in places)
+        and all(
+            p["delta_rg"] is not None
+            and abs(p["delta_rg"]) <= LC_AC21_LIMIT
+            and abs(p["delta_bg"]) <= LC_AC21_LIMIT
+            for p in pairs
+        )
+        and unchanged
+    )
+    report = {
+        "wb_compensation": places,
+        "pairs": pairs,
+        "footage_unchanged": unchanged,
+        "result": "PASS" if ok else "FAIL",
+    }
+    path = work / "lc-ac21.json"
+    guard.write_text(path, json.dumps(report, ensure_ascii=False, indent=2))
+    print(f"LC-AC21 {report['result']}: {path}")
+    return path
+
+
+RECIPES["LC-AC21"] = lc_ac21
 
 
 def main(argv: list[str]) -> int:
