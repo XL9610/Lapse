@@ -9,8 +9,12 @@ change, in new `FrameResult`s; nothing is written to the project except the tria
 `cache/wb-compensate/`, which are removed when `compensate` ends, however it ends. Like the step 6
 render calls (LC-AC11) the trial renders carry no `--library`.
 
-A trial render that fails or has too few usable pixels leaves its place uncompensated and step 4
-goes on; a cancel stops it.
+A trial render that fails (the program, the image) or has too few usable pixels leaves its place
+uncompensated and step 4 goes on; a cancel stops it.
+
+Step 4 keeps the places it changed in `cache/wb_compensation.json` (`write_record`, removed when
+nothing was compensated). Steps 5 to 7 that rebuild the frames on their own apply it again with
+`apply_record`, no render, to the very values step 4 wrote.
 """
 
 import json
@@ -26,8 +30,9 @@ from lapse.core import wb_compensation as wbc
 from lapse.core.project import Project
 from lapse.core.transition_frames import FrameResult
 from lapse.core.wb_jumps import WbJump
-from lapse.guard import PathArg, make_dir, remove_tree, run, write_text
+from lapse.guard import PathArg, delete, make_dir, remove_tree, run, write_text
 from lapse.lightcraft import LightCraftNotConfigured, LightCraftRenderError, lightcraft_config
+from lapse.render import settings_text
 
 TRIAL_FOLDER = "wb-compensate"  # inside the project's `cache/`
 TRIAL_SIZE = 960
@@ -54,11 +59,12 @@ def compensate(
     *,
     runner: Callable[..., Any] = run,
     cancelled: Callable[[], bool] = lambda: False,
-) -> tuple[list[FrameResult], list[dict[str, Any]], dict[int, str]]:
+) -> tuple[list[FrameResult], list[dict[str, Any]], dict[int, str], list[dict[str, Any]]]:
     """The frames with their `wb.temp` and `wb.tint` compensated at ``places`` (ascending, the
     later frame of each change; never the first frame), one report item per place
     (``{"frame", "file", "delta", "residual", "applied"}``) and the reason of each place that was
-    skipped (frame number to `NOT_ENOUGH` or `RENDER_FAILED`)."""
+    skipped (frame number to `NOT_ENOUGH` or `RENDER_FAILED`), and the record of the places that
+    changed a value (``{"frame", "file", "temp", "tint", "ratio"}``, for `write_record`)."""
     config = lightcraft_config()
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
@@ -73,7 +79,7 @@ def compensate(
         counter += 1
         stem = f"{Path(frame.file).stem}-{counter}"
         settings, out = trial / f"{stem}.json", trial / f"{stem}.jpg"
-        write_text(settings, json.dumps(frame.params, sort_keys=True, ensure_ascii=False))
+        write_text(settings, settings_text(frame.params))
         args: list[PathArg] = [
             cli,
             "render",
@@ -87,18 +93,25 @@ def compensate(
             "--quality",
             str(TRIAL_QUALITY),
         ]
-        result = runner(args, outputs=[out], cwd=project_dir, cancelled=cancelled)
+        try:
+            result = runner(args, outputs=[out], cwd=project_dir, cancelled=cancelled)
+        except OSError as error:  # the program cannot be started
+            raise LightCraftRenderError(f"render {frame.file}: 无法启动 {cli}") from error
         if result.returncode != 0:
             raise LightCraftRenderError(f"render {frame.file}: 退出码为 {result.returncode}")
         if not out.exists():
             raise LightCraftRenderError(f"render {frame.file}: 退出码为 0 但没有输出文件")
-        with Image.open(fp=out) as image:
-            return np.asarray(image.convert("RGB"))
+        try:
+            with Image.open(fp=out) as image:
+                return np.asarray(image.convert("RGB"))
+        except OSError as error:  # an image that cannot be read counts as a failed render
+            raise LightCraftRenderError(f"render {frame.file}: 图像无法读取") from error
 
     place_at = {place.frame: place for place in places}
     done: list[FrameResult] = []
     items: list[dict[str, Any]] = []
     reasons: dict[int, str] = {}
+    record: list[dict[str, Any]] = []
     ratio = np.ones(3)
     make_dir(trial, parents=True, exist_ok=True)
     try:
@@ -127,14 +140,24 @@ def compensate(
                         }
                     )
                     if solved.changed:
-                        ratio = ratio * wbc.white_ratio((temp, tint), (solved.temp, solved.tint))
+                        step = wbc.white_ratio((temp, tint), (solved.temp, solved.tint))
+                        ratio = ratio * step
                         temp, tint = solved.temp, solved.tint
+                        record.append(
+                            {
+                                "frame": place.frame,
+                                "file": frame.file,
+                                "temp": temp,
+                                "tint": tint,
+                                "ratio": [float(x) for x in step],
+                            }
+                        )
             done.append(
                 frame if (temp, tint) == (wb["temp"], wb["tint"]) else _with_wb(frame, temp, tint)
             )
     finally:
         remove_tree(trial, cache)
-    return done, items, reasons
+    return done, items, reasons, record
 
 
 def _solve(render: Callable[[FrameResult], np.ndarray], before: FrameResult, start: FrameResult):
@@ -169,3 +192,66 @@ def compensation_line(items: list[dict[str, Any]], reasons: dict[int, str]) -> s
         etc = "等" if len(short) > LISTED else ""
         line += f"其中 {len(short)} 处没有完全补偿：{'；'.join(parts)}{etc}。"
     return line
+
+
+RECORD_FILE = "wb_compensation.json"
+
+
+def write_record(
+    project_dir: PathArg, clip_range: tuple[int, int], record: list[dict[str, Any]]
+) -> None:
+    """Keep the places step 4 compensated in `cache/wb_compensation.json` (LC-R15 item 10) for
+    the steps that rebuild the frames; with no place the file is removed."""
+    target = Path(project_dir) / "cache" / RECORD_FILE
+    if not record:
+        if target.exists():
+            delete(target)
+        return
+    make_dir(target.parent, parents=True, exist_ok=True)
+    text = json.dumps({"clip_range": list(clip_range), "places": record}, ensure_ascii=False)
+    write_text(target, text)
+
+
+def apply_record(
+    project_dir: PathArg,
+    frames: Sequence[FrameResult],
+    names: Sequence[str],
+    clip_range: tuple[int, int],
+) -> tuple[list[FrameResult], bool]:
+    """``frames`` with the recorded compensation applied again, without a render, to the same
+    values step 4 wrote, and True; no record gives the frames and True. A record that does not
+    fit the clip range or the photos is not applied: the frames and False."""
+    target = Path(project_dir) / "cache" / RECORD_FILE
+    if not target.exists():
+        return list(frames), True
+    first, last = clip_range
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        places = {
+            int(p["frame"]): (
+                p["file"],
+                float(p["temp"]),
+                float(p["tint"]),
+                np.array([float(x) for x in p["ratio"]]),
+            )
+            for p in data["places"]
+        }
+        fits = data["clip_range"] == [first, last] and all(
+            first < n <= last and names[n] == file for n, (file, *_) in places.items()
+        )
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        fits = False
+    if not fits:
+        return list(frames), False
+    done: list[FrameResult] = []
+    ratio = np.ones(3)
+    for frame in frames:
+        wb = frame.params["wb"]
+        temp, tint = wbc.apply_ratio(wb["temp"], wb["tint"], ratio)
+        if frame.position in places:
+            _, temp, tint, step = places[frame.position]
+            ratio = ratio * step
+        done.append(
+            frame if (temp, tint) == (wb["temp"], wb["tint"]) else _with_wb(frame, temp, tint)
+        )
+    return done, True

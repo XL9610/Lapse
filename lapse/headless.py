@@ -34,7 +34,9 @@ Camera white balance compensation (LC-R15): `RunOptions.wb_compensate` (`--wb-co
 default, never stored) lets step 4 fold the changes of the camera white balance (above 0.01 in
 log2(R/B)) into `wb.temp` and `wb.tint` of the later frames (`lapse.wb_compensate`), under the same
 gate as LC-R14; the summary's `wb_compensation` lists the places. Without the option step 4 is
-unchanged and renders nothing.
+unchanged and renders nothing. Step 4 writes (or removes) `cache/wb_compensation.json`; the rebuild
+for steps 5 to 7 applies it again without a render, and a record that does not fit the clip range
+or photos is ignored and makes step 4 stale.
 
 Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
 steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
@@ -138,7 +140,12 @@ from lapse.sequence_cache import (
 )
 from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
-from lapse.wb_compensate import compensate, compensation_line
+from lapse.wb_compensate import (
+    apply_record,
+    compensate,
+    compensation_line,
+    write_record,
+)
 
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
@@ -727,6 +734,10 @@ class _Run:
                 on_phase=phase
                 and (lambda *event: phase(*event) if event[0] == "whitebalance" else None),
             )
+            self.frames, fits = apply_record(self.folder, self.frames, self.names, self.first_last)
+            if not fits:  # LC-R15 item 10: the record is for other photos; step 4 is out of date
+                self.project.workflow.steps[4].upstream = (1,)
+                self.store()
         if first >= 6:
             self.before = score_previews(
                 self.folder,
@@ -862,19 +873,19 @@ class _Run:
             runner=self.runner,
             on_phase=self.phase,
         )
-        if o.wb_compensate:
-            self.compensate_white_balance()
+        record = self.compensate_white_balance() if o.wb_compensate else []
+        write_record(self.folder, self.first_last, record)
         write_frames_csv(self.folder, self.frames)
         project.workflow.complete(4)
         self.store()
         low, high = self.level_range()
         return f"{len(self.frames)} 帧,level 修正 {low:.3f} 到 {high:.3f}"
 
-    def compensate_white_balance(self) -> None:
+    def compensate_white_balance(self) -> list[dict[str, Any]]:
         """LC-R15: with the gate of LC-R14 (a relative white balance and a camera record), fold
         the camera white balance changes of the clip range into `self.frames` before they are
         written. Evaluated here, not taken from step 3, so a run from step 4 works. Without the
-        gate `wb_compensation` stays None."""
+        gate `wb_compensation` stays None. Returns the record of the places that changed a value."""
         first, last = self.first_last
         in_range = [
             k.name
@@ -883,12 +894,12 @@ class _Run:
         ]
         numbers, recorded, _ = self.wb_records(in_range)
         if recorded is None:
-            return
+            return []
         places = find_wb_jumps(numbers, recorded, WB_COMPENSATE_THRESHOLD)
         self.wb_compensation = []
         if not places:
-            return
-        self.frames, self.wb_compensation, reasons = compensate(
+            return []
+        self.frames, self.wb_compensation, reasons, record = compensate(
             self.folder,
             self.project,
             self.frames,
@@ -897,6 +908,7 @@ class _Run:
             cancelled=self.cancelled,
         )
         self.wb_compensation_line = compensation_line(self.wb_compensation, reasons)
+        return record
 
     def apply_level(self) -> None:
         """Store `--level` (else keep the stored level) and record it as the level input."""
