@@ -28,9 +28,24 @@ def camera(index, changes=CHANGES):
     return sum(c for at, c in changes.items() if index >= at)
 
 
+def _response_matrix():
+    """The fixed linear response of the stand-in: (rg, bg) of a neutral grey as a linear map of the
+    log of the white's cone responses, the derivative of `wbc.grey_response` at 6500 K / tint 0."""
+    to_rgb = wbc._XYZ_TO_REC2020 @ wbc._BRADFORD_INVERSE
+    grey = wbc._BRADFORD @ (wbc._REC2020_TO_XYZ @ np.ones(3))
+    rgb = to_rgb @ grey
+    d_log_rgb = to_rgb * grey[None, :] / rgb[:, None]  # d log(rgb) / d log(cone ratio)
+    rows = np.array([[1, -1, 0], [0, -1, 1]])
+    return rows @ d_log_rgb / np.log(2)
+
+
+RESPONSE = _response_matrix()
+
+
 def colour(index, temp, tint, changes=CHANGES):
-    """The (rg, bg) of the stand-in render: the camera's shift and the white balance's response."""
-    drg, dbg = wbc.grey_response(temp, tint)
+    """The (rg, bg) of the stand-in render: the camera's shift and the white balance's response,
+    linear in the log of the cone responses of the white (so a ratio of cone responses adds)."""
+    drg, dbg = RESPONSE @ (np.log(wbc.cone(6500.0, 0.0)) - np.log(wbc.cone(temp, tint)))
     return 1.8 * camera(index, changes) + drg, -0.5 * camera(index, changes) + dbg
 
 
@@ -80,18 +95,13 @@ def step_at(rows, n):
     return after[0] - before[0], after[1] - before[1]
 
 
-SLACK = 0.008  # the stand-in's response is not linear in the cone ratios; a place that sits far
-# from the white balance it was solved at (every frame before a late key frame carries the
-# ratios of the later places) lands a little off
-
-
 def places_are_cancelled(rows):
     """The step at each place is within 0.01 plus the share spread over every frame (LC-AC20)."""
     for place in (FIRST, SECOND):
         share = step_at(rows, place + 1)
         step = step_at(rows, place)
-        assert abs(step[0]) <= 0.01 + SLACK + abs(share[0])
-        assert abs(step[1]) <= 0.01 + SLACK + abs(share[1])
+        assert abs(step[0]) <= 0.01 + abs(share[0]) + 1e-9
+        assert abs(step[1]) <= 0.01 + abs(share[1]) + 1e-9
 
 
 def set_keys(stand_in, tmp_path, positions):
