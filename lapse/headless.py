@@ -30,6 +30,14 @@ inside the clip range are reported as `RunResult.wb_jumps`, one text line and th
 `wb_jumps`; a project with no record gets one line and null. Only a warning: no parameter, file or
 step state changes.
 
+Camera white balance compensation (LC-R15): `RunOptions.wb_compensate` (`--wb-compensate`, off by
+default, never stored) lets step 4 fold the changes of the camera white balance (above 0.01 in
+log2(R/B)) into `wb.temp` and `wb.tint` of the later frames (`lapse.wb_compensate`), under the same
+gate as LC-R14; the summary's `wb_compensation` lists the places. Without the option step 4 is
+unchanged and renders nothing. Step 4 writes (or removes) `cache/wb_compensation.json`; the rebuild
+for steps 5 to 7 applies it again without a render, and a record that does not fit the clip range
+or photos is ignored and makes step 4 stale.
+
 Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
 steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
 `mark_not_needed`). `check_ready` refuses before anything is written when a step before
@@ -78,7 +86,7 @@ from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, Project
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
-from lapse.core.wb_jumps import find_wb_jumps
+from lapse.core.wb_jumps import WB_COMPENSATE_THRESHOLD, find_wb_jumps
 from lapse.core.workflow import Change, Status, Workflow
 from lapse.deflicker import load_lut
 from lapse.export import (
@@ -132,6 +140,12 @@ from lapse.sequence_cache import (
 )
 from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
+from lapse.wb_compensate import (
+    apply_record,
+    compensate,
+    compensation_line,
+    write_record,
+)
 
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
@@ -145,7 +159,8 @@ class RunOptions:
     stored value; `None` in `deflicker` means the option was left out (`auto` when step 6 runs).
     `region` is the normalised box x0,y0,x1,y1 (SEQ-R9), the text `"none"` to clear the stored one,
     or `None` to keep it. `remeter` decodes again the frames that have no metering grid row or no
-    camera white balance record (SEQ-R14).
+    camera white balance record (SEQ-R14). `wb_compensate` (`--wb-compensate`) makes step 4
+    compensate the camera white balance changes (LC-R15); it is not stored.
     """
 
     footage: Path
@@ -163,6 +178,7 @@ class RunOptions:
     to_step: int = 7
     region: tuple[float, float, float, float] | str | None = None
     remeter: bool = False
+    wb_compensate: bool = False
 
 
 @dataclass(frozen=True)
@@ -194,6 +210,7 @@ class RunResult:
     key_frame_failure: Exception | None = None
     photos_changed: str | None = None
     wb_jumps: list[dict[str, Any]] | None = None
+    wb_compensation: list[dict[str, Any]] | None = None
 
 
 class StepFailed(Exception):
@@ -564,6 +581,7 @@ class _Run:
     decoder: Callable[..., Any]
     runner: Callable[..., Any]
     cancelled: Callable[[], bool]
+    trial_runner: Callable[..., Any]  # `runner` without the progress count (LC-R15)
     project: Project = field(init=False)
     metas: list[FrameMeta] = field(init=False)
     names: list[str] = field(init=False)
@@ -583,6 +601,9 @@ class _Run:
     photos_changed: str | None = None
     wb_jumps: list[dict[str, Any]] | None = None
     wb_unrecorded: bool = False
+    wb_compensation: list[dict[str, Any]] | None = None
+    wb_compensation_line: str | None = None
+    wb_record_note: str | None = None  # step 4's compensation record was present but not applied
 
     @property
     def folder(self) -> Path:
@@ -714,6 +735,13 @@ class _Run:
                 on_phase=phase
                 and (lambda *event: phase(*event) if event[0] == "whitebalance" else None),
             )
+            self.frames, fits = apply_record(
+                self.folder, self.frames, self.names, self.first_last, self.key_positions()
+            )
+            if not fits:  # LC-R15 item 10: the record is for other photos; step 4 is out of date
+                self.project.workflow.steps[4].upstream = (4,)
+                self.wb_record_note = WB_RECORD_IGNORED
+                self.store()
         if first >= 6:
             self.before = score_previews(
                 self.folder,
@@ -810,20 +838,27 @@ class _Run:
         not read back. No key frame in the clip range: nothing is checked. Without a record (an
         older project) nothing is checked and `wb_unrecorded` is set. Warning only: nothing is
         saved or changed."""
-        keyframes = self.project.keyframes
-        if all(keyframes[name].get("wb", {}).get("scale") == "kelvin" for name in in_range):
+        numbers, recorded, self.wb_unrecorded = self.wb_records(in_range)
+        if recorded is None:
             return
-        first, last = self.first_last
-        rows = camera_wb_rows(self.folder, self.metas)
-        numbers = list(range(first, last + 1))
-        if rows is None:  # no file that matches frames.csv: an older project
-            self.wb_unrecorded = True
-            return
-        recorded = [rows[i] for i in numbers]
         self.wb_jumps = [
             {"frame": jump.frame, "file": self.names[jump.frame], "delta": jump.delta}
             for jump in find_wb_jumps(numbers, recorded)
         ]
+
+    def wb_records(self, in_range: list[str]) -> tuple[list[int], list | None, bool]:
+        """The clip range's frame numbers and their camera white balance records, or None for the
+        records when the check does not apply (all key frames of the clip range are ``scale:
+        kelvin``, or there is no record, which the third value says)."""
+        keyframes = self.project.keyframes
+        first, last = self.first_last
+        numbers = list(range(first, last + 1))
+        if all(keyframes[name].get("wb", {}).get("scale") == "kelvin" for name in in_range):
+            return numbers, None, False
+        rows = camera_wb_rows(self.folder, self.metas)
+        if rows is None:  # no file that matches frames.csv: an older project
+            return numbers, None, True
+        return numbers, [rows[i] for i in numbers], False
 
     def transition(self) -> str:
         o, project = self.options, self.project
@@ -842,11 +877,49 @@ class _Run:
             runner=self.runner,
             on_phase=self.phase,
         )
+        record = self.compensate_white_balance() if o.wb_compensate else []
+        write_record(self.folder, self.first_last, record)
         write_frames_csv(self.folder, self.frames)
         project.workflow.complete(4)
         self.store()
         low, high = self.level_range()
         return f"{len(self.frames)} 帧,level 修正 {low:.3f} 到 {high:.3f}"
+
+    def key_positions(self) -> list[int]:
+        """The positions of the key frames inside the clip range (LC-R15 item 6)."""
+        first, last = self.first_last
+        keys = resolve_keyframes(self.project.keyframes, self.names, first, last)
+        return [k.position for k in keys if k.in_range and k.position is not None]
+
+    def compensate_white_balance(self) -> list[dict[str, Any]]:
+        """LC-R15: with the gate of LC-R14 (a relative white balance and a camera record), fold
+        the camera white balance changes of the clip range into `self.frames` before they are
+        written. Evaluated here, not taken from step 3, so a run from step 4 works. Without the
+        gate `wb_compensation` stays None. Returns the record of the places that changed a value."""
+        first, last = self.first_last
+        in_range = [
+            k.name
+            for k in resolve_keyframes(self.project.keyframes, self.names, first, last)
+            if k.in_range
+        ]
+        numbers, recorded, _ = self.wb_records(in_range)
+        if recorded is None:
+            return []
+        places = find_wb_jumps(numbers, recorded, WB_COMPENSATE_THRESHOLD)
+        self.wb_compensation = []
+        if not places:
+            return []
+        self.frames, self.wb_compensation, reasons, record = compensate(
+            self.folder,
+            self.project,
+            self.frames,
+            places,
+            self.key_positions(),
+            runner=self.trial_runner,
+            cancelled=self.cancelled,
+        )
+        self.wb_compensation_line = compensation_line(self.wb_compensation, reasons)
+        return record
 
     def apply_level(self) -> None:
         """Store `--level` (else keep the stored level) and record it as the level input."""
@@ -1014,6 +1087,12 @@ WB_UNRECORDED = "这个项目没有相机白平衡记录，无法检查跳色；
 WB_JUMPS_LISTED = 5
 
 
+WB_RECORD_IGNORED = (
+    "步骤 4 的白平衡补偿记录（cache/wb_compensation.json）无效或和当前范围、照片对不上，"
+    "没有施加；步骤 4 已过期，需要重新执行步骤 4"
+)
+
+
 def wb_jumps_line(jumps: list[dict[str, Any]]) -> str:
     """The one text line for `wb_jumps` (LC-R14 item 3): the first 5 and the total."""
     listed = "、".join(f"第 {j['frame']} 帧 {j['file']}" for j in jumps[:WB_JUMPS_LISTED])
@@ -1036,6 +1115,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     event["skipped"] = result.skipped
     event["photos_changed"] = result.photos_changed
     event["wb_jumps"] = result.wb_jumps
+    event["wb_compensation"] = result.wb_compensation
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -1074,6 +1154,7 @@ def run_headless(
     render_key_frames: bool = False,
     on_photos_changed: Callable[[str], None] | None = None,
     on_wb_jumps: Callable[[list[dict[str, Any]]], None] | None = None,
+    on_wb_compensation: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -1107,6 +1188,13 @@ def run_headless(
     when none; the summary's `wb_jumps`, else None) and go to `on_wb_jumps` at once; the text
     output prints one line for them after step 4's line, or `WB_UNRECORDED` when the project has no
     record to check with.
+    With `RunOptions.wb_compensate` (LC-R15) step 4 compensates the places where the camera white
+    balance changed by more than 0.01 (same gate as LC-R14, evaluated by step 4 itself): trial
+    renders go through `runner` without the progress count, `RunResult.wb_compensation` (the
+    summary's `wb_compensation`) is a list of ``{"frame", "file", "delta", "residual",
+    "applied"}`` (empty when no place needs it; None without the option or the gate), it goes to
+    `on_wb_compensation` after step 4, and the text output prints one line for it after the LC-R14
+    one.
     """
     started = time.monotonic()
     current = 0
@@ -1130,6 +1218,7 @@ def run_headless(
         decoder,
         cancellable_runner,
         cancelled,
+        runner,
         export_progress=export_progress,
         meter_progress=_meter_report(progress),
         fallback_decoder=fallback_decoder,
@@ -1181,6 +1270,9 @@ def run_headless(
             emit({"event": "done", "step": number, "name": name, "details": details})
         else:
             out(f"步骤 {number}/7 {name}: 完成 {details}")
+            if state.wb_record_note:
+                out(state.wb_record_note)
+                state.wb_record_note = None
             if number == 1 and state.photos_changed:
                 out(f"照片有变化：{state.photos_changed}")
             if number == 4:  # after the step 4 line; a run that stops at step 3 prints none
@@ -1188,10 +1280,14 @@ def run_headless(
                     out(wb_jumps_line(state.wb_jumps))
                 elif state.wb_unrecorded:
                     out(WB_UNRECORDED)
+                if state.wb_compensation_line:
+                    out(state.wb_compensation_line)
         if number == 1 and state.photos_changed and on_photos_changed:
             on_photos_changed(state.photos_changed)
         if number == 3 and state.wb_jumps is not None and on_wb_jumps:
             on_wb_jumps(state.wb_jumps)
+        if number == 4 and state.wb_compensation is not None and on_wb_compensation:
+            on_wb_compensation(state.wb_compensation)
         if number == 4 and options.to_step == 4:
             key_frame_failure = state.key_frame_images(render_key_frames)
     project = state.project
@@ -1221,6 +1317,7 @@ def run_headless(
         key_frame_failure=key_frame_failure,
         photos_changed=state.photos_changed,
         wb_jumps=state.wb_jumps,
+        wb_compensation=state.wb_compensation,
     )
     if emit:
         emit(summary_event(result))

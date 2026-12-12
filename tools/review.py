@@ -46,6 +46,14 @@ LC-AC18 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1
 moonset in a temp project and prints the text output and the summary's `wb_jumps`; PASS when the
 suggested range is 244-521 and there are 2 jumps, at frames 261 and 480, with `delta` about -0.137
 and -0.049. It writes `lc-ac18.json` in the temp folder and nothing into a footage folder.
+LC-AC21 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1 to 4 with
+`wb_compensate` on the Fuji moonset in a temp project, runs step 5 on its own (it writes the
+per-frame settings), then renders frames f-1, f and f+1 of each place at 960 px with the settings
+files of the project and prints the step at the place and the following one; PASS when
+`wb_compensation` has 3 items at frames 261, 458 and 480, all applied, the step at each place
+exceeds the following step by at most 0.015 on rg and bg, the key frames' temperature and tint in
+`frames.csv` equal those of step 4 re-run without the option, and the footage folder is
+unchanged. It writes `lc-ac21.json` in the temp folder and nothing into a footage folder.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
@@ -1678,8 +1686,10 @@ def lc_ac5_differences(as_shot, custom) -> tuple[float, float]:
     return r1 - r0, b1 - b0
 
 
-def _lc_ac5_render(cli: Path, source: Path, settings: dict, out: Path, work: Path):
-    """Render `source` at `LC_AC5_SIZE` px with `settings` as `--settings` through the guard."""
+def _lc_ac5_render(
+    cli: Path, source: Path, settings: dict, out: Path, work: Path, size: int = LC_AC5_SIZE
+):
+    """Render `source` at `size` px with `settings` as `--settings` through the guard."""
     import json
 
     import numpy as np
@@ -1689,7 +1699,7 @@ def _lc_ac5_render(cli: Path, source: Path, settings: dict, out: Path, work: Pat
 
     settings_file = work / "settings.json"
     guard.write_text(settings_file, json.dumps(settings))
-    args = [cli, "render", source, "-o", out, "--size", str(LC_AC5_SIZE)]
+    args = [cli, "render", source, "-o", out, "--size", str(size)]
     result = guard.run([*args, "--settings", settings_file], outputs=[out], cwd=work)
     if result.returncode != 0:
         raise SystemExit(f"LC-AC5: render of {source.name} exited with {result.returncode}")
@@ -1833,6 +1843,155 @@ def lc_ac18() -> Path:
 
 
 RECIPES["LC-AC18"] = lc_ac18
+
+
+LC_AC21_PLACES = (261, 458, 480)
+LC_AC21_LIMIT = 0.015
+LC_AC21_SIZE = 960
+
+
+def _lc_ac21_key_rows(csv_path: Path) -> dict[str, list[str]]:
+    """File name -> [temperature, tint] of the key frames in a `frames.csv`."""
+    import csv
+
+    with open(csv_path, encoding="utf-8", newline="") as stream:
+        return {
+            row["file"]: [row["temperature"], row["tint"]]
+            for row in csv.DictReader(stream)
+            if row["is_keyframe"] == "true"
+        }
+
+
+def lc_ac21() -> Path:
+    """Compensation of the camera white balance changes of the Moonset clip range (LC-R15, LC-AC21).
+
+    Runs steps 1 to 4 with `wb_compensate` on the Moonset in a temp project (`--project` folder
+    outside the footage) and prints the text output, then runs step 5 on its own (no option), which
+    writes `settings/<stem>.json`. Renders frames f-1, f and f+1 of each place (260/261/262,
+    457/458/459, 479/480/481) at 960 px with those per-frame settings read back from the project,
+    measures the two steps as LC-R15 item 4 does and prints both with the verdict. Then runs step 4
+    again without the option and compares the temperature and tint of every key frame in
+    `frames.csv` with those of the compensated run. PASS when `wb_compensation` has items at frames
+    261, 458 and 480, all `applied`, with `|residual|` at most 0.01 on both components (printed),
+    at every place `|Δrg|` and `|Δbg|` of the step at the place
+    are at most those of the following step plus `LC_AC21_LIMIT`, the key frames are equal and the
+    footage folder's files (sizes, mtimes) are the same before and after. Writes `lc-ac21.json` in
+    the temp folder, nothing into the footage folder.
+    Returns the JSON path; the last printed line is PASS or FAIL.
+    """
+    import csv
+    import json
+    from dataclasses import replace
+
+    import numpy as np
+
+    from lapse import guard, lightcraft
+    from lapse.core.wb_compensation import chroma_difference
+    from lapse.env import load_env_local
+    from lapse.headless import RunOptions, run_headless
+    from lapse.project import open_project
+
+    load_env_local()
+    config = lightcraft.lightcraft_config()
+    if not config.cli:
+        raise SystemExit("LC-AC21 needs LAPSE_LIGHTCRAFT_CLI (set it in .env.local)")
+    text = os.environ.get("LAPSE_FOOTAGE_FUJI_MOONSET")
+    if not text:
+        raise SystemExit("LC-AC21 needs LAPSE_FOOTAGE_FUJI_MOONSET (set it in .env.local)")
+    footage = Path(text).resolve()
+    work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac21-"))
+    guard.init([footage])
+    before = _lc_ac10_listing(footage)
+    options = RunOptions(
+        footage, work / "project", work / "out.mp4", from_step=1, to_step=4, wb_compensate=True
+    )
+    result = run_headless(options, out=print)
+    places = result.wb_compensation
+
+    def residual_ok(place):
+        return place["residual"] is not None and max(map(abs, place["residual"])) <= 0.01
+
+    for place in places or []:
+        print(
+            f"LC-AC21 frame {place['frame']} residual {place['residual']}: "
+            f"{'PASS' if residual_ok(place) else 'FAIL'}"
+        )
+    # step 5 on its own, without the option, writes `settings/<stem>.json` (and the previews)
+    run_headless(replace(options, from_step=5, to_step=5, wb_compensate=False), out=print)
+    project = open_project(work / "project").project
+    with open(work / "project" / "frames.csv", encoding="utf-8", newline="") as stream:
+        file_at = {int(row["position"]): row["file"] for row in csv.DictReader(stream)}
+    csv_path = work / "project" / "frames.csv"
+    compensated = _lc_ac21_key_rows(csv_path)
+    steps = []
+    for place in LC_AC21_PLACES:
+        images = {}
+        for position in (place - 1, place, place + 1):
+            name = file_at[position]
+            out = work / f"frame-{position}.jpg"
+            settings = json.loads(
+                (work / "project" / "settings" / f"{Path(name).stem}.json").read_text("utf-8")
+            )
+            image = _lc_ac5_render(
+                config.cli,
+                project.footage / name,
+                settings,
+                out,
+                work,
+                size=LC_AC21_SIZE,
+            )
+            images[position] = np.clip(image, 0, 255).astype(np.uint8)
+        at = chroma_difference(images[place - 1], images[place])
+        after = chroma_difference(images[place], images[place + 1])
+        ok_place = (
+            at is not None
+            and after is not None
+            and abs(at[0]) <= abs(after[0]) + LC_AC21_LIMIT
+            and abs(at[1]) <= abs(after[1]) + LC_AC21_LIMIT
+        )
+        steps.append(
+            {
+                "frame": place,
+                "step_at": None if at is None else [at[0], at[1]],
+                "step_after": None if after is None else [after[0], after[1]],
+                "ok": ok_place,
+            }
+        )
+        print(
+            f"LC-AC21 frame {place}: step at {steps[-1]['step_at']}, "
+            f"following step {steps[-1]['step_after']}: {'PASS' if ok_place else 'FAIL'}"
+        )
+    # the same project without the option: step 4 again rewrites frames.csv without the compensation
+    run_headless(replace(options, from_step=4, to_step=4, wb_compensate=False), out=print)
+    plain = _lc_ac21_key_rows(csv_path)
+    keys_equal = bool(compensated) and compensated == plain
+    print(f"LC-AC21 key frames in frames.csv: {len(compensated)} compared, equal {keys_equal}")
+    for name in sorted(set(compensated) | set(plain)):
+        print(f"LC-AC21 key frame {name}: {compensated.get(name)} / {plain.get(name)}")
+    unchanged = _lc_ac10_listing(footage) == before
+    ok = (
+        places is not None
+        and [p["frame"] for p in places] == list(LC_AC21_PLACES)
+        and all(p["applied"] for p in places)
+        and all(residual_ok(p) for p in places)
+        and all(step["ok"] for step in steps)
+        and keys_equal
+        and unchanged
+    )
+    report = {
+        "wb_compensation": places,
+        "steps": steps,
+        "key_frames": {"with": compensated, "without": plain, "equal": keys_equal},
+        "footage_unchanged": unchanged,
+        "result": "PASS" if ok else "FAIL",
+    }
+    path = work / "lc-ac21.json"
+    guard.write_text(path, json.dumps(report, ensure_ascii=False, indent=2))
+    print(f"LC-AC21 {report['result']}: {path}")
+    return path
+
+
+RECIPES["LC-AC21"] = lc_ac21
 
 
 def main(argv: list[str]) -> int:

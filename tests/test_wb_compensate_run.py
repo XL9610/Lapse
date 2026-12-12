@@ -1,0 +1,665 @@
+"""LC-AC20: `lapse run --wb-compensate` (LC-R15) with the stand-in CLI, decoder and render of
+`test_run`. The stand-in render makes a flat-ish picture whose colour is a fixed response to the
+white balance in the settings plus the shift the camera multipliers of that frame cause."""
+
+import copy
+import json
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+from mcp import Client
+from PIL import Image
+from test_mcp import bench, call, complete_run, drive  # noqa: F401
+from test_run import BASE, go, listing, rig  # noqa: F401
+from test_wb_jumps_run import prepare, summary_of
+
+from lapse import wb_compensate
+from lapse.core import wb_compensation as wbc
+from lapse.project import open_project
+
+LINE = "相机白平衡在剪辑范围内变了"
+FIRST, SECOND = 12, 22  # the frames after which the camera multipliers differ
+CHANGES = {FIRST: 0.137, SECOND: 0.02}
+
+
+def camera(index, changes=CHANGES):
+    """The cumulative change of log2(R/B) of the camera multipliers at frame ``index``."""
+    return sum(c for at, c in changes.items() if index >= at)
+
+
+def _response_matrix():
+    """The fixed linear response of the stand-in: (rg, bg) of a neutral grey as a linear map of the
+    log of the white's cone responses, the derivative of `wbc.grey_response` at 6500 K / tint 0."""
+    to_rgb = wbc._XYZ_TO_REC2020 @ wbc._BRADFORD_INVERSE
+    grey = wbc._BRADFORD @ (wbc._REC2020_TO_XYZ @ np.ones(3))
+    rgb = to_rgb @ grey
+    d_log_rgb = to_rgb * grey[None, :] / rgb[:, None]  # d log(rgb) / d log(cone ratio)
+    rows = np.array([[1, -1, 0], [0, -1, 1]])
+    return rows @ d_log_rgb / np.log(2)
+
+
+RESPONSE = _response_matrix()
+
+
+def colour(index, temp, tint, changes=CHANGES, nonlinear=False):
+    """The (rg, bg) of the stand-in render: the camera's shift and the white balance's response,
+    linear in the log of the cone responses of the white (so a ratio of cone responses adds), or
+    with ``nonlinear`` the response of a neutral grey (`wbc.grey_response`, not multiplicative)."""
+    if nonlinear:
+        drg, dbg = wbc.grey_response(temp, tint)
+    else:
+        drg, dbg = RESPONSE @ (np.log(wbc.cone(6500.0, 0.0)) - np.log(wbc.cone(temp, tint)))
+    return 1.8 * camera(index, changes) + drg, -0.5 * camera(index, changes) + dbg
+
+
+def with_camera(stand_in, changes=CHANGES):
+    plain = stand_in.decoder
+
+    def decoder(path):
+        image, wb = plain(path)
+        return image, [wb[0] * 2 ** camera(int(path.stem[3:]), changes), *wb[1:]]
+
+    stand_in.decoder = decoder
+
+
+def with_render(stand_in, changes=CHANGES, fail_at=None, nonlinear=False):
+    """The stand-in render reads the settings file it is given."""
+
+    def render(args):
+        out = Path(args[args.index("-o") + 1])
+        index = int(Path(args[2]).stem[3:])
+        if index == fail_at:
+            return subprocess.CompletedProcess(args, 1, b"", b"boom")
+        wb = json.loads(Path(args[args.index("--settings") + 1]).read_text("utf-8"))["wb"]
+        rg, bg = colour(index, wb["temp"], wb["tint"], changes, nonlinear)
+        level = np.linspace(0.1, 0.4, 96)[None, :, None] * np.ones((64, 1, 1))
+        linear = level * np.array([2**rg, 1.0, 2**bg])
+        srgb = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055)
+        data = np.round(np.clip(srgb, 0, 1) * 255).astype(np.uint8)
+        Image.fromarray(data, "RGB").save(out, format="PNG")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    stand_in.render = render
+
+
+def csv_rows(folder):
+    lines = (folder / "frames.csv").read_text("utf-8").splitlines()[1:]
+    return [line.split(",") for line in lines]
+
+
+def white(folder):
+    """frame number -> (temp, tint) in `frames.csv`."""
+    return {int(r[0]): (float(r[5]), float(r[6])) for r in csv_rows(folder)}
+
+
+def step_at(rows, n, nonlinear=False):
+    """The (rg, bg) step of the stand-in render from frame ``n - 1`` to ``n`` as written."""
+    before = colour(n - 1, *rows[n - 1], nonlinear=nonlinear)
+    after = colour(n, *rows[n], nonlinear=nonlinear)
+    return after[0] - before[0], after[1] - before[1]
+
+
+def worst_excess(rows, nonlinear=False):
+    """How far the step at the places is over 0.01 plus the share spread over every frame."""
+    excess = []
+    for place in (FIRST, SECOND):
+        share = step_at(rows, place + 1, nonlinear)
+        step = step_at(rows, place, nonlinear)
+        excess += [abs(step[i]) - 0.01 - abs(share[i]) for i in (0, 1)]
+    return max(excess)
+
+
+def places_are_cancelled(rows, nonlinear=False):
+    """The step at each place is within 0.01 plus the share spread over every frame (LC-AC20)."""
+    assert worst_excess(rows, nonlinear) <= 1e-9
+
+
+def set_keys(stand_in, tmp_path, positions):
+    """Make the key frames of the project the photos at ``positions`` (after steps 1 and 2)."""
+    path = tmp_path / "proj" / "project.json"
+    data = json.loads(path.read_text("utf-8"))
+    data["keyframes"] = {f"DSC{n:04d}.ARW": {} for n in positions}
+    path.write_text(json.dumps(data), "utf-8")
+    stand_in.catalog = {name: 11 + i for i, name in enumerate(sorted(data["keyframes"]))}
+
+
+def step4(stand_in, tmp_path, *extra):
+    return go(stand_in, tmp_path, "--from", "3", "--to", "4", *extra)
+
+
+def test_without_the_option_nothing_changes_and_nothing_is_rendered(rig, tmp_path, capsys):  # noqa: F811
+    plain_folder = tmp_path / "plain"
+    plain_folder.mkdir()
+    prepare(rig, plain_folder)
+    assert step4(rig, plain_folder) == 0
+    with_camera(rig)
+    with_render(rig)
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert step4(rig, tmp_path) == 0
+    assert rig.result.wb_compensation is None
+    assert rig.calls_of("render") == []
+    assert "已补偿" not in capsys.readouterr().out
+    for rel in ("frames.csv", "cache/frames.csv"):
+        assert (tmp_path / "proj" / rel).read_bytes() == (plain_folder / "proj" / rel).read_bytes()
+    assert step4(rig, tmp_path, "--json") == 0
+    assert summary_of(capsys)["wb_compensation"] is None
+
+
+def ramp(stand_in, tmp_path):
+    """The key frames have different base temperatures (4800 K at the first, 5000 K at the last)."""
+    folder = tmp_path / "proj"
+    names = sorted(json.loads((folder / "project.json").read_text("utf-8"))["keyframes"])
+    for i, name in enumerate(names):
+        graded = copy.deepcopy(BASE)
+        graded["wb"]["temp"] = 4800.0 + 200.0 * i / (len(names) - 1)
+        stand_in.gradings[stand_in.catalog[name]] = graded
+
+
+def compensated_run(stand_in, tmp_path, capsys, varied=False, **render):
+    with_camera(stand_in)
+    with_render(stand_in, **render)
+    prepare(stand_in, tmp_path)
+    if varied:
+        ramp(stand_in, tmp_path)
+    before = listing(stand_in.footage)
+    capsys.readouterr()
+    code = step4(stand_in, tmp_path, "--wb-compensate")
+    assert listing(stand_in.footage) == before
+    return code, capsys.readouterr().out
+
+
+def test_both_places_are_compensated(rig, tmp_path, capsys):  # noqa: F811
+    code, out = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    items = rig.result.wb_compensation
+    assert [(i["frame"], i["file"]) for i in items] == [
+        (FIRST, f"DSC{FIRST:04d}.ARW"),
+        (SECOND, f"DSC{SECOND:04d}.ARW"),
+    ]
+    assert [i["delta"] for i in items] == pytest.approx([0.137, 0.02])
+    assert all(i["applied"] and max(map(abs, i["residual"])) <= 0.01 for i in items)
+    lines = out.splitlines()
+    line = next(x for x in lines if x.startswith("已补偿 2 处"))
+    assert f"第 {FIRST} 帧 DSC{FIRST:04d}.ARW" in line and "其中 1 处没有" not in line
+    assert line.endswith("；其中 1 处变化较小，上面没有提示）。")
+    assert "相机白平衡在剪辑范围内变了 1 处" in out  # the other place is not in the LC-R14 line
+    jumps = next(i for i, x in enumerate(lines) if x.startswith("步骤 4/7 过渡: 完成"))
+    assert jumps < lines.index(line)
+
+    rows = white(folder)
+    base = (BASE["wb"]["temp"], BASE["wb"]["tint"])
+    assert rows[4] == base and rows[30] == base  # the key frames are as graded
+    assert any(rows[n] != base for n in range(5, 30))
+    places_are_cancelled(rows)
+
+    calls = rig.calls_of("render")
+    assert calls and all("--library" not in a for a in calls)
+    for args in calls:
+        assert Path(args[args.index("-o") + 1]).parent == folder / "cache" / "wb-compensate"
+    assert not (folder / "cache" / "wb-compensate").exists()
+    assert not [p for p in folder.rglob("*") if p.name.startswith("DSC") and "-" in p.stem]
+
+
+def test_the_line_has_no_small_change_remark_when_all_places_are_above_the_threshold(  # noqa: F811
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+):
+    with_camera(rig, {FIRST: 0.137, SECOND: 0.1})
+    with_render(rig, {FIRST: 0.137, SECOND: 0.1})
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if x.startswith("已补偿 2 处"))
+    assert "变化较小" not in line and line.endswith("DSC0022.ARW）。")
+    assert "相机白平衡在剪辑范围内变了 2 处" in out
+
+
+def test_only_temp_and_tint_change_and_the_first_frame_stays(rig, tmp_path, capsys, monkeypatch):  # noqa: F811
+    from lapse.headless import _Run
+
+    seen = {}
+    original = _Run.compensate_white_balance
+
+    def spy(self):
+        seen["before"] = copy.deepcopy([f.params for f in self.frames])
+        original(self)
+        seen["after"] = [f.params for f in self.frames]
+
+    monkeypatch.setattr(_Run, "compensate_white_balance", spy)
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    before, after = seen["before"], seen["after"]
+    assert before[0] == after[0]
+    assert before != after
+    for old, new in zip(before, after, strict=True):
+        assert "scale" not in new["wb"]
+        assert {k: v for k, v in old.items() if k != "wb"} == {
+            k: v for k, v in new.items() if k != "wb"
+        }
+        assert {k: v for k, v in old["wb"].items() if k not in ("temp", "tint")} == {
+            k: v for k, v in new["wb"].items() if k not in ("temp", "tint")
+        }
+
+
+def test_a_small_change_gives_an_empty_list_and_no_render(rig, tmp_path, capsys):  # noqa: F811
+    with_camera(rig, {FIRST: 0.005})
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    assert rig.result.wb_compensation == []
+    assert rig.calls_of("render") == []
+    assert "已补偿" not in capsys.readouterr().out
+
+
+def test_a_kelvin_read_back_is_not_compensated(rig, tmp_path, capsys):  # noqa: F811
+    with_camera(rig)
+    with_render(rig)
+    prepare(rig, tmp_path, kelvin=True)
+    capsys.readouterr()
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    assert rig.result.wb_compensation is None
+    assert rig.calls_of("render") == []
+    assert "已补偿" not in capsys.readouterr().out
+
+
+def test_a_failed_trial_render_leaves_that_place_alone(rig, tmp_path, capsys):  # noqa: F811
+    code, out = compensated_run(rig, tmp_path, capsys, fail_at=FIRST)
+    assert code == 0
+    first, second = rig.result.wb_compensation
+    assert first["applied"] is False and first["residual"] is None
+    assert second["applied"] is True
+    line = next(x for x in out.splitlines() if x.startswith("已补偿"))
+    assert f"其中 1 处没有完全补偿：第 {FIRST} 帧 试渲染失败" in line
+    rows = white(tmp_path / "proj")
+    assert abs(step_at(rows, SECOND)[0]) <= 0.01 + abs(step_at(rows, SECOND + 1)[0]) + 1e-9
+    assert abs(step_at(rows, FIRST)[0]) > 0.1  # the place left alone still jumps
+    assert not (tmp_path / "proj" / "cache" / "wb-compensate").exists()
+
+
+def test_the_place_after_a_failed_one_is_measured_against_the_frame_as_written(  # noqa: F811
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+):
+    code, _ = compensated_run(rig, tmp_path, capsys, fail_at=FIRST)
+    assert code == 0
+    rows = white(tmp_path / "proj")
+    step, share = step_at(rows, SECOND), step_at(rows, SECOND + 1)
+    assert abs(step[0]) <= 0.01 + abs(share[0]) + 1e-9
+    assert abs(step[1]) <= 0.01 + abs(share[1]) + 1e-9
+
+
+def test_too_few_usable_pixels_skips_the_place(rig, tmp_path, capsys):  # noqa: F811
+    with_camera(rig)
+    with_render(rig)
+    plain = rig.render
+
+    def washed_out(args):
+        done = plain(args)
+        out = Path(args[args.index("-o") + 1])
+        if int(Path(args[2]).stem[3:]) == SECOND:
+            Image.fromarray(np.full((64, 96, 3), 255, np.uint8)).save(out, format="PNG")
+        return done
+
+    rig.render = washed_out
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    out = capsys.readouterr().out
+    first, second = rig.result.wb_compensation
+    assert first["applied"] and second["applied"] is False and second["residual"] is None
+    assert f"第 {SECOND} 帧 可用像素不足" in out
+
+
+def test_the_option_is_not_remembered(rig, tmp_path, capsys):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    compensated = (tmp_path / "proj" / "frames.csv").read_bytes()
+    rig.calls.clear()
+    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0
+    assert rig.result.wb_compensation is None and rig.calls_of("render") == []
+    plain = (tmp_path / "proj" / "frames.csv").read_bytes()
+    assert plain != compensated
+    assert all(
+        r[5:7] == [str(BASE["wb"]["temp"]), str(BASE["wb"]["tint"])]
+        for r in csv_rows(tmp_path / "proj")
+    )
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--wb-compensate") == 0
+    assert (tmp_path / "proj" / "frames.csv").read_bytes() == compensated
+
+
+def test_step_4_alone_decides_the_gate_itself(rig, tmp_path, capsys):  # noqa: F811
+    with_camera(rig)
+    with_render(rig)
+    prepare(rig, tmp_path)
+    assert step4(rig, tmp_path) == 0
+    rig.calls.clear()
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--wb-compensate") == 0
+    assert len(rig.result.wb_compensation) == 2
+    assert rig.result.wb_jumps is None
+
+
+def test_the_summary_and_help_have_the_option(rig, tmp_path, capsys):  # noqa: F811
+    with_camera(rig)
+    with_render(rig)
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert step4(rig, tmp_path, "--wb-compensate", "--json") == 0
+    summary = summary_of(capsys)
+    assert [i["frame"] for i in summary["wb_compensation"]] == [FIRST, SECOND]
+    assert summary["wb_compensation"] == rig.result.wb_compensation
+    with pytest.raises(SystemExit):
+        go(rig, tmp_path, "--help")
+    assert "--wb-compensate" in capsys.readouterr().out
+
+
+def test_mcp_run_and_status(bench):  # noqa: F811
+    async def scenario():
+        params = bench.params()
+        params.env["RIG_WB_JUMP"] = "20"
+        async with Client(params) as client:
+            plain = await complete_run(client, bench, range=[4, 30])
+            assert plain["wb_compensation"] is None
+            assert plain["outcome"]["summary"]["wb_compensation"] is None
+            status = await complete_run(client, bench, range=[4, 30], wb_compensate=True)
+            places = status["wb_compensation"]
+            assert [(p["frame"], p["file"], p["applied"]) for p in places] == [
+                (20, "DSC0020.ARW", True)
+            ]
+            assert status["outcome"]["summary"]["wb_compensation"] == places
+            again = (await call(client, "status", project=str(bench.project))).structured_content
+            assert again["wb_compensation"] == places
+
+    drive(scenario())
+
+
+def test_lc_ac21_is_registered_and_names_a_missing_variable(monkeypatch):
+    import importlib.util
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("review_lc_ac21", root / "tools" / "review.py")
+    review = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(review)
+    assert review.RECIPES["LC-AC21"] is review.lc_ac21
+    monkeypatch.delenv("LAPSE_LIGHTCRAFT_CLI", raising=False)
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    with pytest.raises(SystemExit, match="LAPSE_LIGHTCRAFT_CLI"):
+        review.RECIPES["LC-AC21"]()
+
+
+def trial_calls(stand_in):
+    return [a for a in stand_in.calls_of("render") if "wb-compensate" in str(a[a.index("-o") + 1])]
+
+
+def test_varied_base_temperatures_are_carried_across_the_places(rig, tmp_path, capsys):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys, varied=True)
+    assert code == 0
+    assert all(
+        i["applied"] and max(map(abs, i["residual"])) <= 0.01 for i in rig.result.wb_compensation
+    )
+    rows = white(tmp_path / "proj")
+    assert rows[4][0] != rows[30][0]  # the base white balance is not the same everywhere
+    assert rows[4] == (4800.0, BASE["wb"]["tint"]) and rows[30] == (5000.0, BASE["wb"]["tint"])
+    places_are_cancelled(rows)
+
+
+@pytest.mark.parametrize("varied", [False, True])
+def test_step_5_alone_uses_the_compensation_of_step_4(rig, tmp_path, capsys, varied):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys, varied=varied)
+    assert code == 0
+    folder = tmp_path / "proj"
+    rows = white(folder)
+    record = folder / "cache" / "wb_compensation.json"
+    assert record.exists()
+    rig.calls.clear()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert trial_calls(rig) == []
+    for n in range(4, 31):
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert (wb["temp"], wb["tint"]) == rows[n]
+        assert "scale" not in wb
+    # step 4 without the option removes the record, and step 5 then writes the plain values
+    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0
+    assert not record.exists()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    wb = json.loads((folder / "settings" / f"DSC{FIRST + 1:04d}.json").read_text("utf-8"))["wb"]
+    assert (wb["temp"], wb["tint"]) == white(folder)[FIRST + 1] != rows[FIRST + 1]
+
+
+def test_no_record_when_no_place_is_compensated(rig, tmp_path, capsys):  # noqa: F811
+    with_camera(rig, {FIRST: 0.005})
+    prepare(rig, tmp_path)
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    assert not (tmp_path / "proj" / "cache" / "wb_compensation.json").exists()
+
+
+def test_a_record_for_other_photos_is_ignored_and_step_4_is_stale(rig, tmp_path, capsys):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    record = folder / "cache" / "wb_compensation.json"
+    data = json.loads(record.read_text("utf-8"))
+    data["places"][0]["file"] = "DSC0099.ARW"
+    record.write_text(json.dumps(data), "utf-8")
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    wb = json.loads((folder / "settings" / f"DSC{FIRST + 1:04d}.json").read_text("utf-8"))["wb"]
+    assert (wb["temp"], wb["tint"]) == (BASE["wb"]["temp"], BASE["wb"]["tint"])
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 2  # step 4 is out of date now
+    assert "步骤 4 过渡 已过期,需要先执行步骤 4" in capsys.readouterr().err
+
+
+def test_an_ignored_record_is_reported_and_names_step_4(rig, tmp_path, capsys):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    record = folder / "cache" / "wb_compensation.json"
+    data = json.loads(record.read_text("utf-8"))
+    data["places"][0]["file"] = "DSC0099.ARW"
+    record.write_text(json.dumps(data), "utf-8")
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    out = capsys.readouterr().out
+    assert "步骤 4 的白平衡补偿记录" in out and "步骤 1" not in out.split("步骤 4 的")[1]
+    project = open_project(folder).project
+    assert project.workflow.upstream_causes(4) == [4]
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "6", "--to", "6") == 2
+    err = capsys.readouterr().err
+    assert "步骤 4" in err and "步骤 1" not in err and "需要先执行步骤 4" in err
+    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+
+
+def bad_records(good):
+    def edit(change):
+        data = json.loads(json.dumps(good))
+        change(data)
+        return json.dumps(data)
+
+    return {
+        "nan": edit(lambda d: d["places"][0].update(temp=float("nan"))),
+        "infinity": edit(lambda d: d["places"][0]["ratio"].__setitem__(0, float("inf"))),
+        "ratio2": edit(lambda d: d["places"][0].update(ratio=[1.0, 1.0])),
+        "ratio4": edit(lambda d: d["places"][0].update(ratio=[1.0, 1.0, 1.0, 1.0])),
+        "zero": edit(lambda d: d["places"][0]["ratio"].__setitem__(1, 0)),
+        "negative": edit(lambda d: d["places"][0]["ratio"].__setitem__(2, -1.0)),
+        "float frame": edit(lambda d: d["places"][0].update(frame=float(FIRST))),
+        "outside": edit(lambda d: d["places"][0].update(frame=999)),
+        "huge integer": edit(lambda d: d["places"][0]["ratio"].__setitem__(0, 10**400)),
+        "string temp": edit(lambda d: d["places"][0].update(temp="6500")),
+        "nested": "[" * 100000 + "]" * 100000,
+        "top level list": "[1, 2]",
+        "top level number": "7",
+        "truncated": json.dumps(good)[:-9],
+        "empty": "",
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "nan",
+        "infinity",
+        "ratio2",
+        "ratio4",
+        "zero",
+        "negative",
+        "float frame",
+        "outside",
+        "huge integer",
+        "string temp",
+        "nested",
+        "top level list",
+        "top level number",
+        "truncated",
+        "empty",
+    ],
+)
+def test_an_invalid_record_is_rejected_as_a_whole(rig, tmp_path, capsys, name):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    record = folder / "cache" / "wb_compensation.json"
+    record.write_text(bad_records(json.loads(record.read_text("utf-8")))[name], "utf-8")
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    out = capsys.readouterr().out
+    assert "步骤 4 的白平衡补偿记录" in out
+    for n in (FIRST, FIRST + 1, SECOND + 1):  # not applied, not even in part
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert (wb["temp"], wb["tint"]) == (BASE["wb"]["temp"], BASE["wb"]["tint"])
+    assert open_project(folder).project.workflow.upstream_causes(4) == [4]
+
+
+def test_spread_values_are_clamped_to_the_slider_range(rig, tmp_path, capsys):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    record = folder / "cache" / "wb_compensation.json"
+    data = json.loads(record.read_text("utf-8"))
+    data["places"][0].update(ratio=[1e-6, 1.0, 1e6])
+    record.write_text(json.dumps(data), "utf-8")
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    for n in range(5, 30):
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert 2000.0 <= wb["temp"] <= 50000.0 and -150.0 <= wb["tint"] <= 150.0
+
+
+def test_an_unstartable_program_or_unreadable_image_leaves_the_place_alone(  # noqa: F811
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+):
+    with_camera(rig)
+    with_render(rig)
+    plain = rig.render
+
+    def unreadable(args):
+        done = plain(args)
+        if int(Path(args[2]).stem[3:]) == FIRST:
+            Path(args[args.index("-o") + 1]).write_bytes(b"not an image")
+        return done
+
+    rig.render = unreadable
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    first, second = rig.result.wb_compensation
+    assert first["applied"] is False and second["applied"] is True
+    assert not (tmp_path / "proj" / "cache" / "wb-compensate").exists()
+
+
+LAYOUTS = {
+    "before": [5, 8],
+    "between": [4, 17, 30],
+    "after": [26, 29],
+    "one": [17],
+    "one before": [6],
+    "one after": [28],
+}
+
+
+@pytest.mark.parametrize("layout", list(LAYOUTS))
+def test_key_frames_keep_their_values_and_the_places_are_cancelled(  # noqa: F811
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+    layout,
+):
+    keys = LAYOUTS[layout]
+    with_camera(rig)
+    with_render(rig)
+    prepare(rig, tmp_path)
+    set_keys(rig, tmp_path, keys)
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    folder = tmp_path / "proj"
+    rows = white(folder)
+    assert [i["applied"] for i in rig.result.wb_compensation] == [True, True]
+    places_are_cancelled(rows)
+    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0  # the same project without the option
+    plain = white(folder)
+    assert all(rows[k] == plain[k] for k in keys)
+    assert any(rows[n] != plain[n] for n in range(4, 31) if n not in keys)
+    # with the option again and a step 5 alone: the same values, no trial render
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    rig.calls.clear()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert trial_calls(rig) == []
+    for n in range(4, 31):
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert (wb["temp"], wb["tint"]) == rows[n]
+
+
+def nonlinear_run(stand_in, tmp_path, keys):
+    with_camera(stand_in)
+    with_render(stand_in, nonlinear=True)
+    prepare(stand_in, tmp_path)
+    set_keys(stand_in, tmp_path, keys)
+    assert step4(stand_in, tmp_path, "--wb-compensate") == 0
+    return white(tmp_path / "proj")
+
+
+@pytest.mark.parametrize("layout", list(LAYOUTS))
+def test_a_response_that_is_not_multiplicative_is_verified_after_the_distribution(  # noqa: F811
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+    layout,
+):
+    rows = nonlinear_run(rig, tmp_path, LAYOUTS[layout])
+    places_are_cancelled(rows, nonlinear=True)
+    for item in rig.result.wb_compensation:
+        assert item["applied"] and max(map(abs, item["residual"])) <= 0.01
+    # the record keeps the corrected ratios: a step 5 alone writes the same values, no render
+    rig.calls.clear()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert trial_calls(rig) == []
+    folder = tmp_path / "proj"
+    for n in range(4, 31):
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert (wb["temp"], wb["tint"]) == rows[n]
+
+
+def test_without_the_verification_a_layout_is_over_the_bound(rig, tmp_path, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        wb_compensate,
+        "_verify",
+        lambda render, frames, steps, resp, keys, items, rec: wb_compensate._spread_frames(
+            frames, steps, keys
+        ),
+    )
+    over = []
+    for name, keys in LAYOUTS.items():
+        folder = tmp_path / name
+        folder.mkdir()
+        rows = nonlinear_run(rig, folder, keys)
+        over.append(worst_excess(rows, nonlinear=True))
+        rig.calls.clear()
+    assert max(over) > 0.001, over

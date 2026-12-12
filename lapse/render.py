@@ -130,7 +130,7 @@ def build_frames(
     )
 
 
-def _settings_text(params: Mapping) -> str:
+def settings_text(params: Mapping) -> str:
     return json.dumps(params, sort_keys=True, ensure_ascii=False, indent=2)
 
 
@@ -156,7 +156,7 @@ def _pending(
             project_dir / folder / f"{stem}.jpg",
             project_dir / "settings" / f"{stem}.json",
             project_dir / folder / f"{stem}.stamp",
-            _settings_text(frame.params),
+            settings_text(frame.params),
             stamp_text,
         ):
             pending.append(frame)
@@ -223,7 +223,7 @@ def render_frames(
         out = render_dir / f"{stem}.jpg"
         part = render_dir / f"{stem}.part.jpg"
         stamp = render_dir / f"{stem}.stamp"
-        text = _settings_text(frame.params)
+        text = settings_text(frame.params)
         if _up_to_date(out, settings, stamp, text, stamp_text):
             return
         for old in (out, stamp, part):

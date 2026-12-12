@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 WB_JUMP_THRESHOLD = 0.03
+WB_COMPENSATE_THRESHOLD = 0.01  # LC-R15 item 2: the places that are compensated
 
 
 @dataclass(frozen=True)
@@ -28,18 +29,21 @@ def _coefficient(wb: Sequence[float] | None) -> float | None:
 
 
 def find_wb_jumps(
-    frames: Sequence[int], multipliers: Sequence[Sequence[float] | None]
+    frames: Sequence[int],
+    multipliers: Sequence[Sequence[float] | None],
+    threshold: float = WB_JUMP_THRESHOLD,
 ) -> list[WbJump]:
     """The jumps among ``frames`` (frame numbers, ascending) with their ``[R, G, B]``
     ``multipliers`` (None or NaN for a frame with no record, which is skipped): every change of
-    ``c`` above `WB_JUMP_THRESHOLD` against the nearest earlier recorded frame."""
+    ``c`` above ``threshold`` (`WB_JUMP_THRESHOLD`; LC-R15 uses `WB_COMPENSATE_THRESHOLD`) against
+    the nearest earlier recorded frame."""
     jumps: list[WbJump] = []
     previous: float | None = None
     for frame, wb in zip(frames, multipliers, strict=True):
         c = _coefficient(wb)
         if c is None:
             continue
-        if previous is not None and abs(c - previous) > WB_JUMP_THRESHOLD:
+        if previous is not None and abs(c - previous) > threshold:
             jumps.append(WbJump(frame, c - previous))
         previous = c
     return jumps
