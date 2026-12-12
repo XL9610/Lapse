@@ -17,7 +17,7 @@ temperature and tint that cancel a measured shift; both take numbers and arrays 
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -239,10 +239,20 @@ class Solution:
     residual: tuple[float, float]  # of that temp and tint against the reference
     reached: bool  # both |Δ| within `TARGET`
     changed: bool  # a better value than the start was found
+    response: np.ndarray | None = None  # the measured 2x2 response, per (mired, tint)
 
 
 def _worst(residual: tuple[float, float]) -> float:
     return max(abs(residual[0]), abs(residual[1]))
+
+
+def corrected(
+    temp: float, tint: float, response: np.ndarray, residual: tuple[float, float]
+) -> tuple[float, float]:
+    """The ``(temp, tint)`` near ``temp`` and ``tint`` that the 2x2 ``response`` (per mired and
+    tint) predicts to remove ``residual``, clamped to the slider range."""
+    step = np.linalg.solve(response, -np.asarray(residual))
+    return clamp(1e6 / (1e6 / temp + step[0]), tint + step[1])
 
 
 def solve_white(
@@ -278,17 +288,17 @@ def solve_white(
     )
     if abs(np.linalg.det(response)) < 1e-12:
         return best
+    best = replace(best, response=response)
     mired, tint, residual = mired0, tint0, first
     for _ in range(1 + CORRECTIONS):
-        step = np.linalg.solve(response, -np.asarray(residual))
-        temp, tint = clamp(1e6 / (mired + step[0]), tint + step[1])
+        temp, tint = corrected(1e6 / mired, tint, response, residual)
         mired = 1e6 / temp
         found = measure(temp, tint)
         if found is None:
             return None
         residual = found
         if _worst(found) < _worst(best.residual):
-            best = Solution(temp, tint, found, _worst(found) <= TARGET, True)
+            best = Solution(temp, tint, found, _worst(found) <= TARGET, True, response)
         if best.reached:
             break
     return best

@@ -117,6 +117,7 @@ def compensate(
     items: list[dict[str, Any]] = []
     reasons: dict[int, str] = {}
     record: list[dict[str, Any]] = []
+    responses: dict[int, np.ndarray | None] = {}
     ratio = np.ones(3)
     make_dir(trial, parents=True, exist_ok=True)
     try:
@@ -140,11 +141,12 @@ def compensate(
                     items.append(
                         {
                             **item,
-                            "residual": None if solved.reached else list(solved.residual),
+                            "residual": list(solved.residual),
                             "applied": solved.reached or solved.changed,
                         }
                     )
                     if solved.changed:
+                        responses[place.frame] = solved.response
                         step = wbc.white_ratio((temp, tint), (solved.temp, solved.tint))
                         ratio = ratio * step
                         temp, tint = solved.temp, solved.tint
@@ -160,10 +162,66 @@ def compensate(
             done.append(
                 frame if (temp, tint) == (wb["temp"], wb["tint"]) else _with_wb(frame, temp, tint)
             )
+        steps = {r["frame"]: np.array(r["ratio"]) for r in record}
+        final = _verify(render, frames, steps, responses, keys, items, record)
     finally:
         remove_tree(trial, cache)
-    steps = {r["frame"]: np.array(r["ratio"]) for r in record}
-    return _spread_frames(frames, steps, keys), items, reasons, record
+    return final, items, reasons, record
+
+
+def _verify(
+    render: Callable[[FrameResult], np.ndarray],
+    frames: Sequence[FrameResult],
+    steps: dict[int, np.ndarray],
+    responses: dict[int, np.ndarray | None],
+    keys: Sequence[int],
+    items: list[dict[str, Any]],
+    record: list[dict[str, Any]],
+) -> list[FrameResult]:
+    """The frames spread between the key frames, after the check of LC-R15 item 6: in frame
+    order each recorded place is rendered with the previous frame at their final values; when
+    `|Δrg|` or `|Δbg|` is over `wbc.TARGET` the place's ratio is corrected with the 2x2 response
+    of the solve and the ratios are spread again, at most `wbc.CORRECTIONS` times, keeping the
+    ratio with the smallest residual. ``steps``, ``items`` and ``record`` are updated with the
+    kept ratio and the last residual measured; a place whose trial render fails or has too few
+    usable pixels keeps the solved ratio and the residual of the solve."""
+    positions = [f.position for f in frames]
+    index = {p: i for i, p in enumerate(positions)}
+    final = _spread_frames(frames, steps, keys)
+    item_of = {i["frame"]: i for i in items}
+    for entry in record:
+        at = entry["frame"]
+        response = responses.get(at)
+        best: tuple[tuple[float, float], np.ndarray] | None = None
+        for attempt in range(1 + wbc.CORRECTIONS):
+            i = index[at]
+            try:
+                found = wbc.chroma_difference(render(final[i - 1]), render(final[i]))
+            except LightCraftRenderError:
+                break
+            if found is None:
+                break
+            measured = (found[0], found[1])
+            if best is None or max(map(abs, measured)) < max(map(abs, best[0])):
+                best = (measured, steps[at])
+            if max(map(abs, measured)) <= wbc.TARGET or response is None:
+                break
+            if attempt == wbc.CORRECTIONS:
+                break
+            wb = final[i].params["wb"]
+            new = wbc.corrected(wb["temp"], wb["tint"], response, measured)
+            steps[at] = steps[at] * wbc.white_ratio((wb["temp"], wb["tint"]), new)
+            final = _spread_frames(frames, steps, keys)
+        if best is not None and best[1] is not steps[at]:
+            steps[at] = best[1]
+            final = _spread_frames(frames, steps, keys)
+        if best is not None:
+            item_of[at]["residual"] = list(best[0])
+        wb = final[index[at]].params["wb"]
+        entry.update(
+            {"temp": wb["temp"], "tint": wb["tint"], "ratio": [float(x) for x in steps[at]]}
+        )
+    return final
 
 
 def _spread_frames(
@@ -198,6 +256,10 @@ def _solve(render: Callable[[FrameResult], np.ndarray], before: FrameResult, sta
     return solution
 
 
+def _over(residual: list[float]) -> bool:
+    return max(abs(residual[0]), abs(residual[1])) > wbc.TARGET
+
+
 def compensation_line(items: list[dict[str, Any]], reasons: dict[int, str]) -> str:
     """The one text line for the places (LC-R15 item 8): the first 5 and the total."""
     listed = "、".join(f"第 {i['frame']} 帧 {i['file']}" for i in items[:LISTED])
@@ -205,7 +267,7 @@ def compensation_line(items: list[dict[str, Any]], reasons: dict[int, str]) -> s
     small = sum(1 for i in items if abs(i["delta"]) <= WB_JUMP_THRESHOLD)
     note = f"；其中 {small} 处变化较小，上面没有提示" if small else ""
     line = f"已补偿 {len(items)} 处相机白平衡变化（{listed}{more}{note}）。"
-    short = [i for i in items if not i["applied"] or i["residual"] is not None]
+    short = [i for i in items if not i["applied"] or _over(i["residual"])]
     if short:
         parts = []
         for item in short[:LISTED]:

@@ -1872,7 +1872,8 @@ def lc_ac21() -> Path:
     measures the two steps as LC-R15 item 4 does and prints both with the verdict. Then runs step 4
     again without the option and compares the temperature and tint of every key frame in
     `frames.csv` with those of the compensated run. PASS when `wb_compensation` has items at frames
-    261, 458 and 480, all `applied`, at every place `|Δrg|` and `|Δbg|` of the step at the place
+    261, 458 and 480, all `applied`, with `|residual|` at most 0.01 on both components (printed),
+    at every place `|Δrg|` and `|Δbg|` of the step at the place
     are at most those of the following step plus `LC_AC21_LIMIT`, the key frames are equal and the
     footage folder's files (sizes, mtimes) are the same before and after. Writes `lc-ac21.json` in
     the temp folder, nothing into the footage folder.
@@ -1906,6 +1907,15 @@ def lc_ac21() -> Path:
     )
     result = run_headless(options, out=print)
     places = result.wb_compensation
+
+    def residual_ok(place):
+        return place["residual"] is not None and max(map(abs, place["residual"])) <= 0.01
+
+    for place in places or []:
+        print(
+            f"LC-AC21 frame {place['frame']} residual {place['residual']}: "
+            f"{'PASS' if residual_ok(place) else 'FAIL'}"
+        )
     # step 5 on its own, without the option, writes `settings/<stem>.json` (and the previews)
     run_headless(replace(options, from_step=5, to_step=5, wb_compensate=False), out=print)
     project = open_project(work / "project").project
@@ -1963,6 +1973,7 @@ def lc_ac21() -> Path:
         places is not None
         and [p["frame"] for p in places] == list(LC_AC21_PLACES)
         and all(p["applied"] for p in places)
+        and all(residual_ok(p) for p in places)
         and all(step["ok"] for step in steps)
         and keys_equal
         and unchanged

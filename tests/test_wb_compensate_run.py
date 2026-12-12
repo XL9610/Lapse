@@ -15,6 +15,7 @@ from test_mcp import bench, call, complete_run, drive  # noqa: F401
 from test_run import BASE, go, listing, rig  # noqa: F401
 from test_wb_jumps_run import prepare, summary_of
 
+from lapse import wb_compensate
 from lapse.core import wb_compensation as wbc
 from lapse.project import open_project
 
@@ -42,10 +43,14 @@ def _response_matrix():
 RESPONSE = _response_matrix()
 
 
-def colour(index, temp, tint, changes=CHANGES):
+def colour(index, temp, tint, changes=CHANGES, nonlinear=False):
     """The (rg, bg) of the stand-in render: the camera's shift and the white balance's response,
-    linear in the log of the cone responses of the white (so a ratio of cone responses adds)."""
-    drg, dbg = RESPONSE @ (np.log(wbc.cone(6500.0, 0.0)) - np.log(wbc.cone(temp, tint)))
+    linear in the log of the cone responses of the white (so a ratio of cone responses adds), or
+    with ``nonlinear`` the response of a neutral grey (`wbc.grey_response`, not multiplicative)."""
+    if nonlinear:
+        drg, dbg = wbc.grey_response(temp, tint)
+    else:
+        drg, dbg = RESPONSE @ (np.log(wbc.cone(6500.0, 0.0)) - np.log(wbc.cone(temp, tint)))
     return 1.8 * camera(index, changes) + drg, -0.5 * camera(index, changes) + dbg
 
 
@@ -59,7 +64,7 @@ def with_camera(stand_in, changes=CHANGES):
     stand_in.decoder = decoder
 
 
-def with_render(stand_in, changes=CHANGES, fail_at=None):
+def with_render(stand_in, changes=CHANGES, fail_at=None, nonlinear=False):
     """The stand-in render reads the settings file it is given."""
 
     def render(args):
@@ -68,7 +73,7 @@ def with_render(stand_in, changes=CHANGES, fail_at=None):
         if index == fail_at:
             return subprocess.CompletedProcess(args, 1, b"", b"boom")
         wb = json.loads(Path(args[args.index("--settings") + 1]).read_text("utf-8"))["wb"]
-        rg, bg = colour(index, wb["temp"], wb["tint"], changes)
+        rg, bg = colour(index, wb["temp"], wb["tint"], changes, nonlinear)
         level = np.linspace(0.1, 0.4, 96)[None, :, None] * np.ones((64, 1, 1))
         linear = level * np.array([2**rg, 1.0, 2**bg])
         srgb = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055)
@@ -89,19 +94,26 @@ def white(folder):
     return {int(r[0]): (float(r[5]), float(r[6])) for r in csv_rows(folder)}
 
 
-def step_at(rows, n):
+def step_at(rows, n, nonlinear=False):
     """The (rg, bg) step of the stand-in render from frame ``n - 1`` to ``n`` as written."""
-    before, after = colour(n - 1, *rows[n - 1]), colour(n, *rows[n])
+    before = colour(n - 1, *rows[n - 1], nonlinear=nonlinear)
+    after = colour(n, *rows[n], nonlinear=nonlinear)
     return after[0] - before[0], after[1] - before[1]
 
 
-def places_are_cancelled(rows):
-    """The step at each place is within 0.01 plus the share spread over every frame (LC-AC20)."""
+def worst_excess(rows, nonlinear=False):
+    """How far the step at the places is over 0.01 plus the share spread over every frame."""
+    excess = []
     for place in (FIRST, SECOND):
-        share = step_at(rows, place + 1)
-        step = step_at(rows, place)
-        assert abs(step[0]) <= 0.01 + abs(share[0]) + 1e-9
-        assert abs(step[1]) <= 0.01 + abs(share[1]) + 1e-9
+        share = step_at(rows, place + 1, nonlinear)
+        step = step_at(rows, place, nonlinear)
+        excess += [abs(step[i]) - 0.01 - abs(share[i]) for i in (0, 1)]
+    return max(excess)
+
+
+def places_are_cancelled(rows, nonlinear=False):
+    """The step at each place is within 0.01 plus the share spread over every frame (LC-AC20)."""
+    assert worst_excess(rows, nonlinear) <= 1e-9
 
 
 def set_keys(stand_in, tmp_path, positions):
@@ -169,7 +181,7 @@ def test_both_places_are_compensated(rig, tmp_path, capsys):  # noqa: F811
         (SECOND, f"DSC{SECOND:04d}.ARW"),
     ]
     assert [i["delta"] for i in items] == pytest.approx([0.137, 0.02])
-    assert all(i["applied"] and i["residual"] is None for i in items)
+    assert all(i["applied"] and max(map(abs, i["residual"])) <= 0.01 for i in items)
     lines = out.splitlines()
     line = next(x for x in lines if x.startswith("已补偿 2 处"))
     assert f"第 {FIRST} 帧 DSC{FIRST:04d}.ARW" in line and "其中 1 处没有" not in line
@@ -388,7 +400,9 @@ def trial_calls(stand_in):
 def test_varied_base_temperatures_are_carried_across_the_places(rig, tmp_path, capsys):  # noqa: F811
     code, _ = compensated_run(rig, tmp_path, capsys, varied=True)
     assert code == 0
-    assert all(i["applied"] and i["residual"] is None for i in rig.result.wb_compensation)
+    assert all(
+        i["applied"] and max(map(abs, i["residual"])) <= 0.01 for i in rig.result.wb_compensation
+    )
     rows = white(tmp_path / "proj")
     assert rows[4][0] != rows[30][0]  # the base white balance is not the same everywhere
     assert rows[4] == (4800.0, BASE["wb"]["tint"]) and rows[30] == (5000.0, BASE["wb"]["tint"])
@@ -601,3 +615,51 @@ def test_key_frames_keep_their_values_and_the_places_are_cancelled(  # noqa: F81
     for n in range(4, 31):
         wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
         assert (wb["temp"], wb["tint"]) == rows[n]
+
+
+def nonlinear_run(stand_in, tmp_path, keys):
+    with_camera(stand_in)
+    with_render(stand_in, nonlinear=True)
+    prepare(stand_in, tmp_path)
+    set_keys(stand_in, tmp_path, keys)
+    assert step4(stand_in, tmp_path, "--wb-compensate") == 0
+    return white(tmp_path / "proj")
+
+
+@pytest.mark.parametrize("layout", list(LAYOUTS))
+def test_a_response_that_is_not_multiplicative_is_verified_after_the_distribution(  # noqa: F811
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+    layout,
+):
+    rows = nonlinear_run(rig, tmp_path, LAYOUTS[layout])
+    places_are_cancelled(rows, nonlinear=True)
+    for item in rig.result.wb_compensation:
+        assert item["applied"] and max(map(abs, item["residual"])) <= 0.01
+    # the record keeps the corrected ratios: a step 5 alone writes the same values, no render
+    rig.calls.clear()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert trial_calls(rig) == []
+    folder = tmp_path / "proj"
+    for n in range(4, 31):
+        wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
+        assert (wb["temp"], wb["tint"]) == rows[n]
+
+
+def test_without_the_verification_a_layout_is_over_the_bound(rig, tmp_path, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        wb_compensate,
+        "_verify",
+        lambda render, frames, steps, resp, keys, items, rec: wb_compensate._spread_frames(
+            frames, steps, keys
+        ),
+    )
+    over = []
+    for name, keys in LAYOUTS.items():
+        folder = tmp_path / name
+        folder.mkdir()
+        rows = nonlinear_run(rig, folder, keys)
+        over.append(worst_excess(rows, nonlinear=True))
+        rig.calls.clear()
+    assert max(over) > 0.001, over

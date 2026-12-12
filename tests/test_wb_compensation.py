@@ -175,7 +175,7 @@ def test_not_enough_pixels_gives_no_solution():
     assert wbc.solve_white(START, late) is None
 
 
-def item(frame, residual=None, applied=True):
+def item(frame, residual=(0.004, -0.002), applied=True):
     return {
         "frame": frame,
         "file": f"DSC{frame:04d}.ARW",
