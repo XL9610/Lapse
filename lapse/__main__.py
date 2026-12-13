@@ -35,7 +35,10 @@ of `{frame, file, delta}`, null when nothing was checked).
 (above 0.01) with small trial renders on cameras with relative white balance: the text mode prints
 one line after the LC-R14 one, and the summary (and MCP `status`) has `wb_compensation` (a list of
 `{frame, file, delta, residual, applied}`, empty when no place needs it, null when the option is
-off or the white balance is not relative or not recorded).
+off or the white balance is not relative or not recorded). The text line also lists a place
+whose check after the key frame distribution failed ("核对时试渲染失败", "可用像素不足"). The
+summary (and MCP `status`) has `wb_record_ignored` (bool): true when steps 5 to 7 rebuilt the
+frames and `cache/wb_compensation.json` was present but not applied, else false.
 `python -m lapse status PATH [--json]` (PATH is a project folder, or
 a photo folder, whose only project data is its `.lapse`; a `project.json` in the photo folder
 itself is never read) lists the seven step

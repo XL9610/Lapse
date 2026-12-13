@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from mcp import Client
 from PIL import Image
-from test_mcp import bench, call, complete_run, drive  # noqa: F401
+from test_mcp import bench, call, complete_run, drive, finished  # noqa: F401
 from test_run import BASE, go, listing, rig  # noqa: F401
 from test_wb_jumps_run import prepare, summary_of
 
@@ -484,7 +484,6 @@ def bad_records(good):
         return json.dumps(data)
 
     return {
-        "nan": edit(lambda d: d["places"][0].update(temp=float("nan"))),
         "infinity": edit(lambda d: d["places"][0]["ratio"].__setitem__(0, float("inf"))),
         "ratio2": edit(lambda d: d["places"][0].update(ratio=[1.0, 1.0])),
         "ratio4": edit(lambda d: d["places"][0].update(ratio=[1.0, 1.0, 1.0, 1.0])),
@@ -493,7 +492,6 @@ def bad_records(good):
         "float frame": edit(lambda d: d["places"][0].update(frame=float(FIRST))),
         "outside": edit(lambda d: d["places"][0].update(frame=999)),
         "huge integer": edit(lambda d: d["places"][0]["ratio"].__setitem__(0, 10**400)),
-        "string temp": edit(lambda d: d["places"][0].update(temp="6500")),
         "nested": "[" * 100000 + "]" * 100000,
         "top level list": "[1, 2]",
         "top level number": "7",
@@ -505,7 +503,6 @@ def bad_records(good):
 @pytest.mark.parametrize(
     "name",
     [
-        "nan",
         "infinity",
         "ratio2",
         "ratio4",
@@ -514,7 +511,6 @@ def bad_records(good):
         "float frame",
         "outside",
         "huge integer",
-        "string temp",
         "nested",
         "top level list",
         "top level number",
@@ -651,7 +647,7 @@ def test_without_the_verification_a_layout_is_over_the_bound(rig, tmp_path, caps
     monkeypatch.setattr(
         wb_compensate,
         "_verify",
-        lambda render, frames, steps, resp, keys, items, rec: wb_compensate._spread_frames(
+        lambda render, frames, steps, resp, keys, items, reasons, rec: wb_compensate._spread_frames(
             frames, steps, keys
         ),
     )
@@ -663,3 +659,315 @@ def test_without_the_verification_a_layout_is_over_the_bound(rig, tmp_path, caps
         over.append(worst_excess(rows, nonlinear=True))
         rig.calls.clear()
     assert max(over) > 0.001, over
+
+
+def flat(rows):
+    return [x for n in sorted(rows) for x in rows[n]]
+
+
+def washed_out_at(stand_in, calls, index):
+    """The render of call ``index`` (counted in ``calls``) is an image without usable pixels."""
+    plain = stand_in.render
+
+    def render(args):
+        done = plain(args)
+        calls.append(args)
+        if len(calls) - 1 == index:
+            out = Path(args[args.index("-o") + 1])
+            Image.fromarray(np.full((64, 96, 3), 255, np.uint8)).save(out, format="PNG")
+        return done
+
+    stand_in.render = render
+
+
+def fail_at_call(stand_in, calls, index):
+    """The render of call ``index`` (counted in ``calls``) exits with an error."""
+    plain = stand_in.render
+
+    def render(args):
+        calls.append(args)
+        if len(calls) - 1 == index:
+            return subprocess.CompletedProcess(args, 1, b"", b"boom")
+        return plain(args)
+
+    stand_in.render = render
+
+
+def clean_calls(stand_in, tmp_path, capsys):
+    """A compensated run of the two places; the number of renders and the frames written."""
+    with_camera(stand_in)
+    with_render(stand_in)
+    prepare(stand_in, tmp_path)
+    calls = []
+    plain = stand_in.render
+    stand_in.render = lambda args: (calls.append(args), plain(args))[1]
+    capsys.readouterr()
+    assert step4(stand_in, tmp_path, "--wb-compensate") == 0
+    return len(calls), white(tmp_path / "proj"), stand_in.result.wb_compensation
+
+
+def ratios(folder):
+    """frame number -> ratio of the places in `cache/wb_compensation.json`."""
+    record = json.loads((folder / "proj" / "cache" / "wb_compensation.json").read_text("utf-8"))
+    return {p["frame"]: p["ratio"] for p in record["places"]}
+
+
+def solve_only(monkeypatch):
+    """No verification: the frames carry the solved ratios."""
+    monkeypatch.setattr(
+        wb_compensate,
+        "_verify",
+        lambda render, frames, steps, resp, keys, items, reasons, rec: wb_compensate._spread_frames(
+            frames, steps, keys
+        ),
+    )
+
+
+def verification_run(stand_in, tmp_path, capsys, monkeypatch, make, call):
+    """A run whose render call number ``call`` fails with ``make``: ``call`` is "first" for the
+    first render of the verification (previous frame of the first place), "second" for the
+    second one, "last" for the last render of the run. Returns the items and frames of the run
+    without verification, of the run with it, those of the failing run and its text."""
+    for name in ("solved", "clean", "failing"):
+        (tmp_path / name).mkdir()
+    with monkeypatch.context() as patch:
+        solve_only(patch)
+        solved_total, solved, solved_items = clean_calls(stand_in, tmp_path / "solved", capsys)
+    total, clean, _ = clean_calls(stand_in, tmp_path / "clean", capsys)
+    index = {"first": solved_total, "second": solved_total + 1, "last": total - 1}[call]
+    with_render(stand_in)
+    prepare(stand_in, tmp_path / "failing")
+    make(stand_in, [], index)
+    capsys.readouterr()
+    assert step4(stand_in, tmp_path / "failing", "--wb-compensate") == 0
+    out = capsys.readouterr().out
+    return (
+        solved,
+        solved_items,
+        clean,
+        stand_in.result.wb_compensation,
+        white(tmp_path / "failing" / "proj"),
+        out,
+    )
+
+
+@pytest.mark.parametrize("call", ["first", "second"])
+def test_a_failed_verification_render_keeps_the_solved_ratio_and_goes_on(
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+    monkeypatch,
+    call,
+):
+    solved, solved_items, clean, items, rows, out = verification_run(
+        rig, tmp_path, capsys, monkeypatch, fail_at_call, call
+    )
+    assert [i["applied"] for i in items] == [True, True]
+    assert ratios(tmp_path / "failing")[FIRST] == pytest.approx(ratios(tmp_path / "solved")[FIRST])
+    assert ratios(tmp_path / "failing")[SECOND] != pytest.approx(
+        ratios(tmp_path / "solved")[SECOND]
+    )
+    assert items[0]["residual"] == solved_items[0]["residual"]  # nothing was measured for it
+    assert max(map(abs, items[1]["residual"])) <= 0.02
+    line = next(x for x in out.splitlines() if x.startswith("已补偿"))
+    assert f"其中 1 处没有完全补偿：第 {FIRST} 帧 核对时试渲染失败" in line
+    assert "可用像素不足" not in line
+
+
+def test_a_failed_verification_of_the_last_place_is_listed_and_the_first_is_not(
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+    monkeypatch,
+):
+    _, _, _, items, _, out = verification_run(
+        rig, tmp_path, capsys, monkeypatch, fail_at_call, "last"
+    )
+    line = next(x for x in out.splitlines() if x.startswith("已补偿"))
+    assert (
+        f"第 {SECOND} 帧 核对时试渲染失败" in line
+        and f"第 {FIRST} 帧" not in line.split("其中")[-1]
+    )
+    assert items[1]["applied"] is True
+
+
+@pytest.mark.parametrize("call", ["first", "second"])
+def test_too_few_pixels_in_the_verification_are_listed(rig, tmp_path, capsys, monkeypatch, call):  # noqa: F811
+    solved, solved_items, _, items, rows, out = verification_run(
+        rig, tmp_path, capsys, monkeypatch, washed_out_at, call
+    )
+    assert [i["applied"] for i in items] == [True, True]
+    assert ratios(tmp_path / "failing")[FIRST] == pytest.approx(ratios(tmp_path / "solved")[FIRST])
+    assert items[0]["residual"] == solved_items[0]["residual"]
+    line = next(x for x in out.splitlines() if x.startswith("已补偿"))
+    assert f"其中 1 处没有完全补偿：第 {FIRST} 帧 可用像素不足" in line
+    assert "核对时试渲染失败" not in line
+
+
+def small_render_run(stand_in, tmp_path, capsys):
+    """The camera multipliers change by 0.02 at SECOND, the render shows only 0.002 of it."""
+    with_camera(stand_in)
+    with_render(stand_in, {FIRST: 0.137, SECOND: 0.002})
+    prepare(stand_in, tmp_path)
+    calls = []
+    plain = stand_in.render
+    stand_in.render = lambda args: (calls.append(args), plain(args))[1]
+    capsys.readouterr()
+    assert step4(stand_in, tmp_path, "--wb-compensate") == 0
+    return calls, white(tmp_path / "proj"), capsys.readouterr().out
+
+
+def test_a_place_within_the_start_tolerance_is_measured_and_not_corrected(
+    rig,  # noqa: F811
+    tmp_path,
+    capsys,
+    monkeypatch,
+):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    calls, rows, out = small_render_run(rig, tmp_path / "a", capsys)
+    folder = tmp_path / "a" / "proj"
+    _, second = rig.result.wb_compensation
+    assert second["applied"] is True
+    stems = [Path(a[2]).stem for a in calls]
+    assert stems[-2:] == [f"DSC{SECOND - 1:04d}", f"DSC{SECOND:04d}"]  # after the distribution
+    found = wbc.chroma_difference(
+        _stand_in_picture(SECOND - 1, rows[SECOND - 1]), _stand_in_picture(SECOND, rows[SECOND])
+    )
+    assert second["residual"] == pytest.approx(list(found[:2]), abs=1e-6)
+    record = json.loads((folder / "cache" / "wb_compensation.json").read_text("utf-8"))
+    assert [p["frame"] for p in record["places"]] == [FIRST]  # no ratio change, no record entry
+    # the verification changes neither the ratios nor the frames of the place
+    monkeypatch.setattr(
+        wb_compensate,
+        "_verify",
+        lambda render, frames, steps, resp, keys, items, reasons, rec: wb_compensate._spread_frames(
+            frames, steps, keys
+        ),
+    )
+    _, plain_rows, _ = small_render_run(rig, tmp_path / "b", capsys)
+    assert flat(plain_rows) == pytest.approx(flat(rows))
+
+
+def _stand_in_picture(n, white_at):
+    """The stand-in render of frame ``n`` at the white balance ``white_at``."""
+    rg, bg = colour(n, *white_at, {FIRST: 0.137, SECOND: 0.002})
+    level = np.linspace(0.1, 0.4, 96)[None, :, None] * np.ones((64, 1, 1))
+    linear = level * np.array([2**rg, 1.0, 2**bg])
+    srgb = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055)
+    return np.round(np.clip(srgb, 0, 1) * 255).astype(np.uint8)
+
+
+def settings_of(folder):
+    return {p.name: p.read_bytes() for p in (folder / "settings").glob("DSC*.json")}
+
+
+def test_the_record_has_frame_file_and_ratio_only(rig, tmp_path, capsys):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    record = json.loads((tmp_path / "proj" / "cache" / "wb_compensation.json").read_text("utf-8"))
+    assert sorted(record) == ["clip_range", "places"]
+    assert [p["frame"] for p in record["places"]] == [FIRST, SECOND]
+    for place in record["places"]:
+        assert sorted(place) == ["file", "frame", "ratio"]
+
+
+@pytest.mark.parametrize("extra", ["numbers", "string", "null", "nan"])
+def test_a_record_with_temp_and_tint_is_applied_by_its_ratio_alone(rig, tmp_path, capsys, extra):  # noqa: F811
+    code, _ = compensated_run(rig, tmp_path, capsys)
+    assert code == 0
+    folder = tmp_path / "proj"
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    expected = settings_of(folder)
+    rows = white(folder)
+    record = folder / "cache" / "wb_compensation.json"
+    data = json.loads(record.read_text("utf-8"))
+    for place in data["places"]:
+        place.update(
+            {
+                "numbers": {"temp": rows[place["frame"]][0], "tint": rows[place["frame"]][1]},
+                "string": {"temp": "x", "tint": "y"},
+                "null": {"temp": None, "tint": None},
+                "nan": {"temp": float("nan"), "tint": float("inf")},
+            }[extra]
+        )
+    record.write_text(json.dumps(data), "utf-8")
+    for p in (folder / "settings").glob("DSC*.json"):
+        p.unlink()
+    rig.calls.clear()
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert "步骤 4 的白平衡补偿记录" not in capsys.readouterr().out
+    assert settings_of(folder) == expected
+    assert trial_calls(rig) == []
+
+
+def test_wb_record_ignored_is_false_unless_a_present_record_is_not_applied(rig, tmp_path, capsys):  # noqa: F811
+    with_camera(rig)
+    with_render(rig)
+    prepare(rig, tmp_path)
+    folder = tmp_path / "proj"
+    record = folder / "cache" / "wb_compensation.json"
+    capsys.readouterr()
+    assert step4(rig, tmp_path) == 0
+    assert rig.result.wb_record_ignored is False  # step 4 without the option
+    assert go(rig, tmp_path, "--from", "5", "--to", "5", "--json") == 0
+    assert rig.result.wb_record_ignored is False  # no record
+    assert summary_of(capsys)["wb_record_ignored"] is False
+    assert step4(rig, tmp_path, "--wb-compensate", "--json") == 0
+    assert rig.result.wb_record_ignored is False
+    assert summary_of(capsys)["wb_record_ignored"] is False
+    assert go(rig, tmp_path, "--from", "5", "--to", "5", "--json") == 0
+    assert rig.result.wb_record_ignored is False  # a valid record, applied
+    assert summary_of(capsys)["wb_record_ignored"] is False
+    good = record.read_text("utf-8")
+    other_photos = json.loads(good)
+    other_photos["places"][0]["file"] = "DSC0099.ARW"
+    other_range = json.loads(good)
+    other_range["clip_range"] = [5, 30]
+    for text in (json.dumps(other_photos), json.dumps(other_range), "[1, 2]", ""):
+        record.write_text(text, "utf-8")
+        assert step4(rig, tmp_path, "--wb-compensate", "--json") == 0
+        record.write_text(text, "utf-8")
+        capsys.readouterr()
+        assert go(rig, tmp_path, "--from", "5", "--to", "5", "--json") == 0
+        assert rig.result.wb_record_ignored is True
+        assert summary_of(capsys)["wb_record_ignored"] is True
+        record.write_text(good, "utf-8")
+        assert step4(rig, tmp_path, "--wb-compensate", "--json") == 0
+        assert rig.result.wb_record_ignored is False
+        capsys.readouterr()
+
+
+async def step_5(client, harness):
+    args = harness.args(from_step=5, to_step=5)
+    del args["range"]
+    await call(client, "run", **args)
+    status = await finished(client, harness.project)
+    assert status["outcome"]["state"] == "done", status["outcome"]
+    return status
+
+
+def test_mcp_status_has_wb_record_ignored(bench):  # noqa: F811
+    async def scenario():
+        params = bench.params()
+        params.env["RIG_WB_JUMP"] = "20"
+        async with Client(params) as client:
+            plain = await complete_run(client, bench, range=[4, 30])
+            assert plain["wb_record_ignored"] is False
+            status = await complete_run(client, bench, range=[4, 30], wb_compensate=True)
+            assert status["wb_record_ignored"] is False
+            record = bench.project / "cache" / "wb_compensation.json"
+            place = {"frame": 20, "file": "DSC0020.ARW", "ratio": [1.01, 1.0, 0.99]}
+            good = json.dumps({"clip_range": [4, 30], "places": [place]})
+            record.write_text(good, "utf-8")
+            applied = await step_5(client, bench)
+            assert applied["wb_record_ignored"] is False
+            record.write_text(good.replace("DSC0020", "DSC0099"), "utf-8")
+            ignored = await step_5(client, bench)
+            assert ignored["wb_record_ignored"] is True
+            assert ignored["outcome"]["summary"]["wb_record_ignored"] is True
+            again = (await call(client, "status", project=str(bench.project))).structured_content
+            assert again["wb_record_ignored"] is True
+
+    drive(scenario())
