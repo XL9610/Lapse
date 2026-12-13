@@ -464,6 +464,10 @@ def _work(
         with state.lock:
             active.wb_jumps = jumps
 
+    def on_wb_record_ignored() -> None:
+        with state.lock:
+            active.wb_record_ignored = True
+
     def on_wb_compensation(places: list[dict[str, Any]]) -> None:
         with state.lock:
             active.wb_compensation = places
@@ -488,6 +492,7 @@ def _work(
             on_photos_changed=on_photos_changed,
             on_wb_jumps=on_wb_jumps,
             on_wb_compensation=on_wb_compensation,
+            on_wb_record_ignored=on_wb_record_ignored,
         )
         outcome = {"state": "done", "summary": summary}
     except StepFailed as failure:

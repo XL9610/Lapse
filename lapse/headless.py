@@ -1162,6 +1162,7 @@ def run_headless(
     on_photos_changed: Callable[[str], None] | None = None,
     on_wb_jumps: Callable[[list[dict[str, Any]]], None] | None = None,
     on_wb_compensation: Callable[[list[dict[str, Any]]], None] | None = None,
+    on_wb_record_ignored: Callable[[], None] | None = None,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -1204,7 +1205,8 @@ def run_headless(
     one; a place whose verification after the distribution failed is listed there with
     "核对时试渲染失败" or "可用像素不足". `RunResult.wb_record_ignored` (the summary's
     `wb_record_ignored`) is true when steps 5 to 7 rebuilt the frames and a
-    `cache/wb_compensation.json` was present but not applied, else false.
+    `cache/wb_compensation.json` was present but not applied, else false; `on_wb_record_ignored`
+    is called at once when that is found.
     """
     started = time.monotonic()
     current = 0
@@ -1267,6 +1269,8 @@ def run_headless(
             if not restored:
                 restored = True
                 state.restore()
+                if state.wb_record_ignored and on_wb_record_ignored:
+                    on_wb_record_ignored()  # at once, the steps after the rebuild take long
             details = step()
         except (RunCancelled, ExportCancelled) as cancel:
             raise RunCancelledError(number, name) from cancel

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from mcp import Client
 from PIL import Image
-from test_mcp import bench, call, complete_run, drive, finished  # noqa: F401
+from test_mcp import bench, call, complete_run, drive, finished, held  # noqa: F401
 from test_run import BASE, go, listing, rig  # noqa: F401
 from test_wb_jumps_run import prepare, summary_of
 
@@ -939,8 +939,8 @@ def test_wb_record_ignored_is_false_unless_a_present_record_is_not_applied(rig, 
         capsys.readouterr()
 
 
-async def step_5(client, harness):
-    args = harness.args(from_step=5, to_step=5)
+async def step_5(client, harness, to_step=5):
+    args = harness.args(from_step=5, to_step=to_step)
     del args["range"]
     await call(client, "run", **args)
     status = await finished(client, harness.project)
@@ -969,5 +969,27 @@ def test_mcp_status_has_wb_record_ignored(bench):  # noqa: F811
             assert ignored["outcome"]["summary"]["wb_record_ignored"] is True
             again = (await call(client, "status", project=str(bench.project))).structured_content
             assert again["wb_record_ignored"] is True
+
+    drive(scenario())
+
+
+def test_mcp_status_shows_wb_record_ignored_while_the_run_is_active(bench):  # noqa: F811
+    async def scenario():
+        async with Client(bench.params(hold=True)) as client:
+            await complete_run(client, bench, range=[4, 30], to_step=6)
+            record = bench.project / "cache" / "wb_compensation.json"
+            place = {"frame": 20, "file": "DSC0099.ARW", "ratio": [1.01, 1.0, 0.99]}
+            record.write_text(json.dumps({"clip_range": [4, 30], "places": [place]}), "utf-8")
+            args = bench.args(from_step=5, to_step=7)
+            del args["range"]
+            await call(client, "run", **args)
+            await held(client, bench)  # step 7 is rendering: the run is still active
+            status = (await call(client, "status", project=str(bench.project))).structured_content
+            assert status["running"] is True
+            assert status["wb_record_ignored"] is True
+            bench.hold.unlink()
+            done = await finished(client, bench.project)
+            assert done["wb_record_ignored"] is True
+            assert done["outcome"]["summary"]["wb_record_ignored"] is True
 
     drive(scenario())
