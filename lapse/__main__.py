@@ -31,6 +31,11 @@ After the read-back of step 3 the text mode prints one line when the camera whit
 inside the clip range on a camera with relative white balance (LC-R14), or one line saying the
 project has no `cache/camera_wb.npy` record; the summary (and MCP `status`) has `wb_jumps` (a list
 of `{frame, file, delta}`, null when nothing was checked).
+`--wb-compensate` (LC-R15, off by default, not remembered) lets step 4 compensate those changes
+(above 0.01) with small trial renders on cameras with relative white balance: the text mode prints
+one line after the LC-R14 one, and the summary (and MCP `status`) has `wb_compensation` (a list of
+`{frame, file, delta, residual, applied}`, empty when no place needs it, null when the option is
+off or the white balance is not relative or not recorded).
 `python -m lapse status PATH [--json]` (PATH is a project folder, or
 a photo folder, whose only project data is its `.lapse`; a `project.json` in the photo folder
 itself is never read) lists the seven step
@@ -170,6 +175,11 @@ def _parser() -> argparse.ArgumentParser:
         "--remeter",
         action="store_true",
         help="decode again frames without a grid or white balance record",
+    )
+    run.add_argument(
+        "--wb-compensate",
+        action="store_true",
+        help="step 4 compensates camera white balance changes (relative-scale cameras)",
     )
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
@@ -359,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
         curve=args.curve,
         region=args.region,
         remeter=args.remeter,
+        wb_compensate=args.wb_compensate,
         deflicker=args.deflicker,
         resolution=args.resolution,
         fps=args.fps,
