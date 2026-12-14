@@ -195,10 +195,10 @@ def _verify(
     ``responses`` its ratio is corrected with that 2x2 response and the ratios are spread again,
     at most `wbc.CORRECTIONS` times, keeping the ratio with the smallest residual; a place with
     no response is measured only. ``steps``, ``items`` and ``record`` are updated with the kept
-    ratio and the residual measured (a place without a ratio change gets no record entry). A place
+    ratio and its residual (a place without a ratio change gets no record entry). A place
     whose trial render fails or has too few usable pixels keeps the best ratio measured so far,
-    else the solved one, and the last residual measured (else the one of the solve); it is put in
-    ``reasons`` as `VERIFY_FAILED` or `NOT_ENOUGH` and the next place is verified."""
+    else the solved one, with the residual measured for that ratio (else the one of the solve);
+    it is put in ``reasons`` as `VERIFY_FAILED` or `NOT_ENOUGH` and the next place is verified."""
     positions = [f.position for f in frames]
     index = {p: i for i, p in enumerate(positions)}
     final = _spread_frames(frames, steps, keys)
@@ -208,7 +208,6 @@ def _verify(
         at = item["frame"]
         response = responses.get(at)
         best: tuple[tuple[float, float], np.ndarray | None] | None = None
-        last: tuple[float, float] | None = None
         for attempt in range(1 + wbc.CORRECTIONS):
             i = index[at]
             try:
@@ -219,7 +218,7 @@ def _verify(
             if found is None:
                 reasons[at] = NOT_ENOUGH
                 break
-            measured = last = (found[0], found[1])
+            measured = (found[0], found[1])
             if best is None or max(map(abs, measured)) < max(map(abs, best[0])):
                 best = (measured, steps.get(at))
             if max(map(abs, measured)) <= wbc.TARGET or response is None:
@@ -233,12 +232,8 @@ def _verify(
         if best is not None and at in steps and best[1] is not steps[at]:
             steps[at] = best[1]
             final = _spread_frames(frames, steps, keys)
-        if at in reasons:
-            kept = last
-        else:
-            kept = None if best is None else best[0]
-        if kept is not None:
-            item["residual"] = list(kept)
+        if best is not None:
+            item["residual"] = list(best[0])
     for entry in record:
         entry["ratio"] = [float(x) for x in steps[entry["frame"]]]
     return final
