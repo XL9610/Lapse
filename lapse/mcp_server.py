@@ -16,7 +16,9 @@ the CLI's code (`bad_args`, `not_run`, `stale_step`, `locked`, `busy`, `not_foun
 reads never call `open_project`, which would re-initialise the guard for another footage folder
 in the middle of a run. `status` has top-level `photos_changed`, `wb_jumps` (LC-R14) and
 `wb_compensation` (LC-R15, from `run`'s parameter `wb_compensate`, default false); each is the
-active run's, else the last run's of that project, else null.
+active run's, else the last run's of that project, else null. `wb_record_ignored` (a bool, false
+when unknown) says that a run rebuilding the frames did not apply `cache/wb_compensation.json`;
+`wb_compensation` also reports the places whose verification failed.
 """
 
 import asyncio
@@ -87,6 +89,7 @@ class _Active:
     photos_changed: str | None = None
     wb_jumps: list[dict[str, Any]] | None = None
     wb_compensation: list[dict[str, Any]] | None = None
+    wb_record_ignored: bool = False
 
     def progress(self) -> dict[str, Any]:
         step = self.step
@@ -303,6 +306,10 @@ def build_server(
             result["outcome"] = last if last and last["project"] == str(folder) else None
             result["wb_jumps"] = active.wb_jumps if mine and active else None
             result["wb_compensation"] = active.wb_compensation if mine and active else None
+            result["wb_record_ignored"] = bool(mine and active and active.wb_record_ignored)
+            if not mine and result["outcome"]:
+                summary = result["outcome"].get("summary") or {}
+                result["wb_record_ignored"] = bool(summary.get("wb_record_ignored", False))
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")
@@ -457,6 +464,10 @@ def _work(
         with state.lock:
             active.wb_jumps = jumps
 
+    def on_wb_record_ignored() -> None:
+        with state.lock:
+            active.wb_record_ignored = True
+
     def on_wb_compensation(places: list[dict[str, Any]]) -> None:
         with state.lock:
             active.wb_compensation = places
@@ -481,6 +492,7 @@ def _work(
             on_photos_changed=on_photos_changed,
             on_wb_jumps=on_wb_jumps,
             on_wb_compensation=on_wb_compensation,
+            on_wb_record_ignored=on_wb_record_ignored,
         )
         outcome = {"state": "done", "summary": summary}
     except StepFailed as failure:

@@ -36,7 +36,10 @@ log2(R/B)) into `wb.temp` and `wb.tint` of the later frames (`lapse.wb_compensat
 gate as LC-R14; the summary's `wb_compensation` lists the places. Without the option step 4 is
 unchanged and renders nothing. Step 4 writes (or removes) `cache/wb_compensation.json`; the rebuild
 for steps 5 to 7 applies it again without a render, and a record that does not fit the clip range
-or photos is ignored and makes step 4 stale.
+or photos is ignored and makes step 4 stale; `RunResult.wb_record_ignored` (the summary's
+`wb_record_ignored`) is true when a run that rebuilds the frames found such a record and did not
+apply it. Step 4 verifies every applied place after the key frame distribution and reports a
+verification that failed ("核对时试渲染失败", "可用像素不足") in its line.
 
 Staged runs: `RunOptions.from_step` and `to_step` (WF-R7 `--from`, `--to`) limit the run to those
 steps. Every finished step is recorded in `project.workflow` (`complete`; step 6 may be
@@ -211,6 +214,7 @@ class RunResult:
     photos_changed: str | None = None
     wb_jumps: list[dict[str, Any]] | None = None
     wb_compensation: list[dict[str, Any]] | None = None
+    wb_record_ignored: bool = False
 
 
 class StepFailed(Exception):
@@ -604,6 +608,7 @@ class _Run:
     wb_compensation: list[dict[str, Any]] | None = None
     wb_compensation_line: str | None = None
     wb_record_note: str | None = None  # step 4's compensation record was present but not applied
+    wb_record_ignored: bool = False  # the same, kept for the result (the note is one-shot)
 
     @property
     def folder(self) -> Path:
@@ -741,6 +746,7 @@ class _Run:
             if not fits:  # LC-R15 item 10: the record is for other photos; step 4 is out of date
                 self.project.workflow.steps[4].upstream = (4,)
                 self.wb_record_note = WB_RECORD_IGNORED
+                self.wb_record_ignored = True
                 self.store()
         if first >= 6:
             self.before = score_previews(
@@ -1116,6 +1122,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     event["photos_changed"] = result.photos_changed
     event["wb_jumps"] = result.wb_jumps
     event["wb_compensation"] = result.wb_compensation
+    event["wb_record_ignored"] = result.wb_record_ignored
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -1155,6 +1162,7 @@ def run_headless(
     on_photos_changed: Callable[[str], None] | None = None,
     on_wb_jumps: Callable[[list[dict[str, Any]]], None] | None = None,
     on_wb_compensation: Callable[[list[dict[str, Any]]], None] | None = None,
+    on_wb_record_ignored: Callable[[], None] | None = None,
 ) -> RunResult:
     """Run steps `from_step` to `to_step`, then report the summary.
 
@@ -1194,7 +1202,11 @@ def run_headless(
     summary's `wb_compensation`) is a list of ``{"frame", "file", "delta", "residual",
     "applied"}`` (empty when no place needs it; None without the option or the gate), it goes to
     `on_wb_compensation` after step 4, and the text output prints one line for it after the LC-R14
-    one.
+    one; a place whose verification after the distribution failed is listed there with
+    "核对时试渲染失败" or "可用像素不足". `RunResult.wb_record_ignored` (the summary's
+    `wb_record_ignored`) is true when steps 5 to 7 rebuilt the frames and a
+    `cache/wb_compensation.json` was present but not applied, else false; `on_wb_record_ignored`
+    is called at once when that is found.
     """
     started = time.monotonic()
     current = 0
@@ -1257,6 +1269,8 @@ def run_headless(
             if not restored:
                 restored = True
                 state.restore()
+                if state.wb_record_ignored and on_wb_record_ignored:
+                    on_wb_record_ignored()  # at once, the steps after the rebuild take long
             details = step()
         except (RunCancelled, ExportCancelled) as cancel:
             raise RunCancelledError(number, name) from cancel
@@ -1318,6 +1332,7 @@ def run_headless(
         photos_changed=state.photos_changed,
         wb_jumps=state.wb_jumps,
         wb_compensation=state.wb_compensation,
+        wb_record_ignored=state.wb_record_ignored,
     )
     if emit:
         emit(summary_event(result))

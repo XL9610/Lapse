@@ -13,9 +13,17 @@ render calls (LC-AC11) the trial renders carry no `--library`.
 A trial render that fails (the program, the image) or has too few usable pixels leaves its place
 uncompensated and step 4 goes on; a cancel stops it.
 
-Step 4 keeps the places it changed in `cache/wb_compensation.json` (`write_record`, removed when
-nothing was compensated). Steps 5 to 7 that rebuild the frames on their own apply it again with
-`apply_record`, no render, to the very values step 4 wrote.
+After the ratios are spread, `_verify` checks every applied place, also one that was already
+within 0.01 at the start of the solve: previous and current frame are rendered with the final
+values and the residual measured is the one reported. Only a place with a measured response is
+corrected and spread again; the others are measured only. A verification render that fails or has
+too few usable pixels keeps the best ratio measured so far (else the solved one), verification
+goes on with the next place and the place is reported with `VERIFY_FAILED` or `NOT_ENOUGH`.
+
+Step 4 keeps the places whose ratio it changed in `cache/wb_compensation.json` (`write_record`,
+each with `frame`, `file` and `ratio` only, removed when nothing was compensated).
+Steps 5 to 7 that rebuild the frames on their own apply it again with `apply_record`, no render,
+to the very values step 4 wrote.
 """
 
 import json
@@ -42,6 +50,7 @@ TRIAL_QUALITY = 95
 LISTED = 5
 NOT_ENOUGH = "可用像素不足"
 RENDER_FAILED = "试渲染失败"
+VERIFY_FAILED = "核对时试渲染失败"
 
 
 class _NotEnoughPixels(Exception):
@@ -66,10 +75,12 @@ def compensate(
     """The frames with their `wb.temp` and `wb.tint` compensated at ``places`` (ascending, the
     later frame of each change; never the first frame), one report item per place
     (``{"frame", "file", "delta", "residual", "applied"}``) and the reason of each place that was
-    skipped (frame number to `NOT_ENOUGH` or `RENDER_FAILED`), and the record of the places that
-    changed a value (``{"frame", "file", "temp", "tint", "ratio"}``, for `write_record`). The
-    solve runs on frames that carry the ratios of the places before them; the frames returned have
-    the ratios spread between the key frames at ``keys`` (`spread`, LC-R15 item 6)."""
+    skipped in the solve (frame number to `NOT_ENOUGH` or `RENDER_FAILED`) or whose verification
+    failed (`VERIFY_FAILED` or `NOT_ENOUGH`; a place has at most one), and the record of the
+    places whose ratio changed (``{"frame", "file", "ratio"}``, for `write_record`). The solve
+    runs on frames that carry the ratios of the places before them; the frames returned have the
+    ratios spread between the key frames at ``keys`` (`spread`, LC-R15 item 6) and verified for
+    every applied place (`_verify`)."""
     config = lightcraft_config()
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
@@ -154,8 +165,6 @@ def compensate(
                             {
                                 "frame": place.frame,
                                 "file": frame.file,
-                                "temp": temp,
-                                "tint": tint,
                                 "ratio": [float(x) for x in step],
                             }
                         )
@@ -163,7 +172,7 @@ def compensate(
                 frame if (temp, tint) == (wb["temp"], wb["tint"]) else _with_wb(frame, temp, tint)
             )
         steps = {r["frame"]: np.array(r["ratio"]) for r in record}
-        final = _verify(render, frames, steps, responses, keys, items, record)
+        final = _verify(render, frames, steps, responses, keys, items, reasons, record)
     finally:
         remove_tree(trial, cache)
     return final, items, reasons, record
@@ -176,34 +185,42 @@ def _verify(
     responses: dict[int, np.ndarray | None],
     keys: Sequence[int],
     items: list[dict[str, Any]],
+    reasons: dict[int, str],
     record: list[dict[str, Any]],
 ) -> list[FrameResult]:
     """The frames spread between the key frames, after the check of LC-R15 item 6: in frame
-    order each recorded place is rendered with the previous frame at their final values; when
-    `|Δrg|` or `|Δbg|` is over `wbc.TARGET` the place's ratio is corrected with the 2x2 response
-    of the solve and the ratios are spread again, at most `wbc.CORRECTIONS` times, keeping the
-    ratio with the smallest residual. ``steps``, ``items`` and ``record`` are updated with the
-    kept ratio and the last residual measured; a place whose trial render fails or has too few
-    usable pixels keeps the solved ratio and the residual of the solve."""
+    order each applied place (``items`` with ``applied``, also one already within `wbc.TARGET` at
+    the start of the solve) is rendered with the previous frame at their final values. When
+    `|Δrg|` or `|Δbg|` is over `wbc.TARGET` and the place has a measured response in
+    ``responses`` its ratio is corrected with that 2x2 response and the ratios are spread again,
+    at most `wbc.CORRECTIONS` times, keeping the ratio with the smallest residual; a place with
+    no response is measured only. ``steps``, ``items`` and ``record`` are updated with the kept
+    ratio and its residual (a place without a ratio change gets no record entry). A place
+    whose trial render fails or has too few usable pixels keeps the best ratio measured so far,
+    else the solved one, with the residual measured for that ratio (else the one of the solve);
+    it is put in ``reasons`` as `VERIFY_FAILED` or `NOT_ENOUGH` and the next place is verified."""
     positions = [f.position for f in frames]
     index = {p: i for i, p in enumerate(positions)}
     final = _spread_frames(frames, steps, keys)
-    item_of = {i["frame"]: i for i in items}
-    for entry in record:
-        at = entry["frame"]
+    for item in items:
+        if not item["applied"]:
+            continue
+        at = item["frame"]
         response = responses.get(at)
-        best: tuple[tuple[float, float], np.ndarray] | None = None
+        best: tuple[tuple[float, float], np.ndarray | None] | None = None
         for attempt in range(1 + wbc.CORRECTIONS):
             i = index[at]
             try:
                 found = wbc.chroma_difference(render(final[i - 1]), render(final[i]))
             except LightCraftRenderError:
+                reasons[at] = VERIFY_FAILED
                 break
             if found is None:
+                reasons[at] = NOT_ENOUGH
                 break
             measured = (found[0], found[1])
             if best is None or max(map(abs, measured)) < max(map(abs, best[0])):
-                best = (measured, steps[at])
+                best = (measured, steps.get(at))
             if max(map(abs, measured)) <= wbc.TARGET or response is None:
                 break
             if attempt == wbc.CORRECTIONS:
@@ -212,15 +229,13 @@ def _verify(
             new = wbc.corrected(wb["temp"], wb["tint"], response, measured)
             steps[at] = steps[at] * wbc.white_ratio((wb["temp"], wb["tint"]), new)
             final = _spread_frames(frames, steps, keys)
-        if best is not None and best[1] is not steps[at]:
+        if best is not None and at in steps and best[1] is not steps[at]:
             steps[at] = best[1]
             final = _spread_frames(frames, steps, keys)
         if best is not None:
-            item_of[at]["residual"] = list(best[0])
-        wb = final[index[at]].params["wb"]
-        entry.update(
-            {"temp": wb["temp"], "tint": wb["tint"], "ratio": [float(x) for x in steps[at]]}
-        )
+            item["residual"] = list(best[0])
+    for entry in record:
+        entry["ratio"] = [float(x) for x in steps[entry["frame"]]]
     return final
 
 
@@ -267,7 +282,7 @@ def compensation_line(items: list[dict[str, Any]], reasons: dict[int, str]) -> s
     small = sum(1 for i in items if abs(i["delta"]) <= WB_JUMP_THRESHOLD)
     note = f"；其中 {small} 处变化较小，上面没有提示" if small else ""
     line = f"已补偿 {len(items)} 处相机白平衡变化（{listed}{more}{note}）。"
-    short = [i for i in items if not i["applied"] or _over(i["residual"])]
+    short = [i for i in items if not i["applied"] or i["frame"] in reasons or _over(i["residual"])]
     if short:
         parts = []
         for item in short[:LISTED]:
@@ -288,7 +303,8 @@ def write_record(
     project_dir: PathArg, clip_range: tuple[int, int], record: list[dict[str, Any]]
 ) -> None:
     """Keep the places step 4 compensated in `cache/wb_compensation.json` (LC-R15 item 10) for
-    the steps that rebuild the frames; with no place the file is removed."""
+    the steps that rebuild the frames, each as `frame`, `file` and `ratio`; with no place the
+    file is removed."""
     target = Path(project_dir) / "cache" / RECORD_FILE
     if not record:
         if target.exists():
@@ -308,15 +324,16 @@ def _number(value: Any) -> float:
 
 def _read_record(
     target: Path, names: Sequence[str], clip_range: tuple[int, int]
-) -> dict[int, tuple[str, float, float, np.ndarray]] | None:
+) -> dict[int, tuple[str, np.ndarray]] | None:
     """The places of ``target`` when the whole record is valid and fits the clip range and the
-    photos, else None (a record is never applied in part)."""
+    photos, else None (a record is never applied in part). Only `frame`, `file` and `ratio` are
+    read; other keys, like the `temp` and `tint` older records have, are ignored."""
     first, last = clip_range
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
         if data["clip_range"] != [first, last]:
             return None
-        places: dict[int, tuple[str, float, float, np.ndarray]] = {}
+        places: dict[int, tuple[str, np.ndarray]] = {}
         for p in data["places"]:
             frame = p["frame"]
             ratio = [_number(x) for x in p["ratio"]]
@@ -326,8 +343,7 @@ def _read_record(
                 return None
             if not isinstance(p["file"], str) or names[frame] != p["file"]:
                 return None
-            temp, tint = wbc.clamp(_number(p["temp"]), _number(p["tint"]))
-            places[frame] = (p["file"], temp, tint, np.array(ratio))
+            places[frame] = (p["file"], np.array(ratio))
     except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError, OverflowError):
         return None
     return places
@@ -350,7 +366,7 @@ def apply_record(
     places = _read_record(target, names, clip_range)
     if places is None:
         return list(frames), False
-    steps = {frame: place[3] for frame, place in places.items()}
+    steps = {frame: place[1] for frame, place in places.items()}
     try:
         with np.errstate(all="raise"):
             done = _spread_frames(frames, steps, keys)
