@@ -139,6 +139,7 @@ from lapse.sequence_cache import (
     camera_wb_rows,
     compare_cache,
     effective_lum,
+    name_key,
     set_region,
 )
 from lapse.sequence_cache import check_region as check_cached_region
@@ -804,7 +805,7 @@ class _Run:
         ]
         library = self.folder / "lightcraft-library"
         catalog = catalog_names(library, self.folder, runner=self.runner)
-        graded = [name for name in in_range if name in catalog]
+        graded = [name for name in in_range if name_key(name) in catalog]
         changed: list[GradeChange] = []
         read = 0
 
