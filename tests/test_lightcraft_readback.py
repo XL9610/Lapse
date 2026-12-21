@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from lapse import guard
 from lapse.lightcraft import (
     LightCraftFormatError,
     compare_read_backs,
@@ -190,3 +191,53 @@ def test_compare(envs, tmp_path):
     custom["result"]["light"]["exposure"] = 0.5
     new = read_back(LIB, names, tmp_path, runner=Runner(catalog, {1: custom, 2: asshot}))
     assert compare_read_backs(old, new).changes == {"DSC00180.ARW": ("light.exposure",)}
+
+
+def _renamed(envs, *file_names):
+    """The catalog with its photos named `file_names` in order, the develop results kept by id."""
+    catalog, custom, asshot = copy.deepcopy(envs)
+    catalog["result"]["photos"] = catalog["result"]["photos"][: len(file_names)]
+    for photo, name in zip(catalog["result"]["photos"], file_names, strict=True):
+        photo["fileName"] = name
+    return catalog, {1: custom, 2: asshot}
+
+
+def test_windows_matches_a_case_only_rename(envs, tmp_path, monkeypatch):
+    """LC-AC23: the catalog keeps `F1.ARW`; Lapse's name is `F1.arw`."""
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    catalog, develop = _renamed(envs, "F1.ARW")
+    runner = Runner(catalog, develop)
+    got = read_back(LIB, ["F1.arw"], tmp_path, runner=runner)
+    assert list(got.gradings) == ["F1.arw"]
+    assert got.gradings["F1.arw"].file_name == "F1.arw"
+    assert got.gradings["F1.arw"].id == 1
+    assert [json.loads(a[5]) for a, _ in runner.calls if a[4] == "develop.get"] == [{"id": 1}]
+
+
+def test_windows_duplicate_under_the_rule(envs, tmp_path, monkeypatch):
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    catalog, develop = _renamed(envs, "F1.ARW", "F1.arw")
+    with pytest.raises(LightCraftFormatError, match="文件名 F1.arw 在图库中出现多次"):
+        read_back(LIB, ["F1.arw"], tmp_path, runner=Runner(catalog, develop))
+
+
+def test_other_systems_keep_exact_names(envs, tmp_path, monkeypatch):
+    monkeypatch.setattr(guard, "WINDOWS", False)
+    catalog, develop = _renamed(envs, "F1.ARW")
+    with pytest.raises(LightCraftFormatError, match="图库中没有关键帧 F1.arw"):
+        read_back(LIB, ["F1.arw"], tmp_path, runner=Runner(catalog, develop))
+    both, develop = _renamed(envs, "F1.ARW", "F1.arw")
+    got = read_back(LIB, ["F1.ARW", "F1.arw"], tmp_path, runner=Runner(both, develop))
+    assert (got.gradings["F1.ARW"].id, got.gradings["F1.arw"].id) == (1, 2)
+
+
+def test_compare_matches_previous_by_the_rule(envs, tmp_path, monkeypatch):
+    monkeypatch.setattr(guard, "WINDOWS", False)
+    old = read_back(LIB, ["DSC00180.ARW"], tmp_path, runner=_runner(envs))
+    catalog, custom, asshot = copy.deepcopy(envs)
+    custom["result"]["light"]["exposure"] = 0.5
+    catalog["result"]["photos"][0]["fileName"] = "dsc00180.arw"
+    new = read_back(LIB, ["dsc00180.arw"], tmp_path, runner=Runner(catalog, {1: custom, 2: asshot}))
+    assert compare_read_backs(old, new).changes == {}
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    assert compare_read_backs(old, new).changes == {"dsc00180.arw": ("light.exposure",)}

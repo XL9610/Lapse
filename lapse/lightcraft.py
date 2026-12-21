@@ -7,8 +7,9 @@ warning or not configured as data: a different version or a CLI that can't be ru
 warning and Lapse carries on (LC-R1).
 
 Read-back (LC-R5, LC-R8): `read_back` finds each keyframe's photo id by `fileName` through
-`catalog.query`, then reads its grading with `develop.get {"id": N}`. Only known JSON structures
-are accepted; anything else raises `LightCraftFormatError` naming the command and the field.
+`catalog.query` (file names meet by `sequence_cache.name_key`, SEQ-R12), then reads its grading
+with `develop.get {"id": N}`. Only known JSON structures are accepted;
+anything else raises `LightCraftFormatError` naming the command and the field.
 `compare_read_backs` reports which keyframes and parameters changed between two read-backs.
 
 Import (LC-R10 to LC-R12): `set_autowrite_off` turns off XMP write-back for a new library and
@@ -39,6 +40,7 @@ from typing import Any
 
 from lapse import guard
 from lapse.guard import PathArg
+from lapse.sequence_cache import name_key
 
 CLI_VAR = "LAPSE_LIGHTCRAFT_CLI"
 APP_VAR = "LAPSE_LIGHTCRAFT_APP"
@@ -299,7 +301,7 @@ def _parse_develop(result: Any, photo_id: int, file_name: str) -> Grading:
 def catalog_names(
     library: PathArg, cwd: PathArg, *, runner: Callable[..., Any] = guard.run
 ) -> set[str]:
-    """The file names in the library's catalog, with no LightCraft window opened (LC-R5).
+    """The `name_key` of each catalog file name, with no LightCraft window opened (LC-R5).
 
     Raises `LightCraftNotConfigured` when the CLI path is unset, and `LightCraftFormatError`
     for a failed command or an unknown structure.
@@ -308,7 +310,8 @@ def catalog_names(
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
     return {
-        name for _, name in _parse_catalog(_call(runner, config.cli, library, cwd, "catalog.query"))
+        name_key(name)
+        for _, name in _parse_catalog(_call(runner, config.cli, library, cwd, "catalog.query"))
     }
 
 
@@ -330,15 +333,15 @@ def read_back(
         return ReadBack("not_configured", config.status, {})
     ids: dict[str, list[int]] = {}
     for photo_id, name in _parse_catalog(_call(runner, config.cli, library, cwd, "catalog.query")):
-        ids.setdefault(name, []).append(photo_id)
+        ids.setdefault(name_key(name), []).append(photo_id)
     for name in file_names:
-        if len(ids.get(name, [])) > 1:
+        if len(ids.get(name_key(name), [])) > 1:
             raise LightCraftFormatError(f"catalog.query: 文件名 {name} 在图库中出现多次")
-        if name not in ids:
+        if name_key(name) not in ids:
             raise LightCraftFormatError(f"catalog.query: 图库中没有关键帧 {name}")
     gradings = {}
     for name in file_names:
-        photo_id = ids[name][0]
+        photo_id = ids[name_key(name)][0]
         result = _call(
             runner, config.cli, library, cwd, "develop.get", json.dumps({"id": photo_id})
         )
@@ -367,8 +370,9 @@ def compare_read_backs(previous: ReadBack | None, new: ReadBack) -> ReadBackChan
     if previous is None:
         return ReadBackChanges({})
     changes = {}
+    before = {name_key(name): grading for name, grading in previous.gradings.items()}
     for name, grading in new.gradings.items():
-        old = previous.gradings.get(name)
+        old = before.get(name_key(name))
         if old is None:
             continue
         paths: list[str] = []
