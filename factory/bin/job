@@ -278,8 +278,15 @@ def transcripts_dir():
     return config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(REPO))
 
 
-def prompt_text(line):
-    content = json.loads(line)["message"]["content"]
+def prompt_text(lines):
+    """The text of the first entry that carries a message: newer transcripts start with
+    attachment entries, which have none."""
+    content = ""
+    for line in lines:
+        message = json.loads(line).get("message")
+        if isinstance(message, dict):
+            content = message.get("content", "")
+            break
     if isinstance(content, str):
         return content
     return " ".join(b.get("text", "") for b in content if isinstance(b, dict))
@@ -298,9 +305,9 @@ def cost_usd(job):
     total = 0.0
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
         with path.open() as f:
-            first = f.readline()
-            if not first or needle not in prompt_text(first):
+            if needle not in prompt_text(f):
                 continue
+            f.seek(0)
             usage_by_message = {}
             for line in f:
                 entry = json.loads(line)
