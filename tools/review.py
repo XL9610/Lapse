@@ -46,14 +46,14 @@ LC-AC18 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1
 moonset in a temp project and prints the text output and the summary's `wb_jumps`; PASS when the
 suggested range is 244-521 and there are 2 jumps, at frames 261 and 480, with `delta` about -0.137
 and -0.049. It writes `lc-ac18.json` in the temp folder and nothing into a footage folder.
-LC-AC21 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1 to 4 with
-`wb_compensate` on the Fuji moonset in a temp project, runs step 5 on its own (it writes the
-per-frame settings), then renders frames f-1, f and f+1 of each place at 960 px with the settings
-files of the project and prints the step at the place and the following one; PASS when
-`wb_compensation` has 3 items at frames 261, 458 and 480, all applied, the step at each place
-exceeds the following step by at most 0.015 on rg and bg, the key frames' temperature and tint in
-`frames.csv` equal those of step 4 re-run without the option, and the footage folder is
-unchanged. It writes `lc-ac21.json` in the temp folder and nothing into a footage folder.
+LC-AC21 (Windows, LAPSE_LIGHTCRAFT_CLI, LAPSE_FOOTAGE_FUJI_MOONSET) runs steps 1 to 4 with no
+compensation option (it is on by default) on the Fuji moonset in a temp project, runs step 5 on its
+own (it writes the per-frame settings), then renders frames f-1, f and f+1 of each place at 960 px
+with the settings files of the project and prints the step at the place and the following one;
+PASS when `wb_compensation` has 3 items at frames 261, 458 and 480, all applied, the step at each
+place exceeds the following step by at most 0.015 on rg and bg, the key frames' temperature and
+tint in `frames.csv` equal those of step 4 re-run with `wb_compensate` off, and the footage folder
+is unchanged. It writes `lc-ac21.json` in the temp folder and nothing into a footage folder.
 KF-AC4 opens the panel on the Fuji sunset footage (LAPSE_FOOTAGE_FUJI_SUNSET, step 1 done) and
 writes PNGs before, after adding and after removing a key frame on one frame.
 EXP-AC6 (Windows, LightCraft, LAPSE_FOOTAGE_FUJI_SUNSET) runs steps 1 to 6 on the Fuji sunset in a
@@ -1865,13 +1865,14 @@ def _lc_ac21_key_rows(csv_path: Path) -> dict[str, list[str]]:
 def lc_ac21() -> Path:
     """Compensation of the camera white balance changes of the Moonset clip range (LC-R15, LC-AC21).
 
-    Runs steps 1 to 4 with `wb_compensate` on the Moonset in a temp project (`--project` folder
-    outside the footage) and prints the text output, then runs step 5 on its own (no option), which
-    writes `settings/<stem>.json`. Renders frames f-1, f and f+1 of each place (260/261/262,
-    457/458/459, 479/480/481) at 960 px with those per-frame settings read back from the project,
-    measures the two steps as LC-R15 item 4 does and prints both with the verdict. Then runs step 4
-    again without the option and compares the temperature and tint of every key frame in
-    `frames.csv` with those of the compensated run. PASS when `wb_compensation` has items at frames
+    Runs steps 1 to 4 with no compensation option (on by default) on the Moonset in a temp project
+    (`--project` folder outside the footage) and prints the text output, then runs step 5 on its
+    own (no option, so step 4 is not stale: LC-R15 item 11), which writes `settings/<stem>.json`.
+    Renders frames f-1, f and f+1 of each place (260/261/262, 457/458/459, 479/480/481) at 960 px
+    with those per-frame settings read back from the project, measures the two steps as LC-R15
+    item 4 does and prints both with the verdict. Then runs step 4 again with `wb_compensate` off
+    (the comparison run) and compares the temperature and tint of every key frame in `frames.csv`
+    with those of the compensated run. PASS when `wb_compensation` has items at frames
     261, 458 and 480, all `applied`, with `|residual|` at most 0.01 on both components (printed),
     at every place `|Δrg|` and `|Δbg|` of the step at the place
     are at most those of the following step plus `LC_AC21_LIMIT`, the key frames are equal and the
@@ -1902,9 +1903,7 @@ def lc_ac21() -> Path:
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac21-"))
     guard.init([footage])
     before = _lc_ac10_listing(footage)
-    options = RunOptions(
-        footage, work / "project", work / "out.mp4", from_step=1, to_step=4, wb_compensate=True
-    )
+    options = RunOptions(footage, work / "project", work / "out.mp4", from_step=1, to_step=4)
     result = run_headless(options, out=print)
     places = result.wb_compensation
 
@@ -1916,8 +1915,8 @@ def lc_ac21() -> Path:
             f"LC-AC21 frame {place['frame']} residual {place['residual']}: "
             f"{'PASS' if residual_ok(place) else 'FAIL'}"
         )
-    # step 5 on its own, without the option, writes `settings/<stem>.json` (and the previews)
-    run_headless(replace(options, from_step=5, to_step=5, wb_compensate=False), out=print)
+    # step 5 on its own, with the default, writes `settings/<stem>.json` (and the previews)
+    run_headless(replace(options, from_step=5, to_step=5), out=print)
     project = open_project(work / "project").project
     with open(work / "project" / "frames.csv", encoding="utf-8", newline="") as stream:
         file_at = {int(row["position"]): row["file"] for row in csv.DictReader(stream)}
@@ -1961,7 +1960,7 @@ def lc_ac21() -> Path:
             f"LC-AC21 frame {place}: step at {steps[-1]['step_at']}, "
             f"following step {steps[-1]['step_after']}: {'PASS' if ok_place else 'FAIL'}"
         )
-    # the same project without the option: step 4 again rewrites frames.csv without the compensation
+    # the same project with the option off: step 4 again rewrites frames.csv uncompensated
     run_headless(replace(options, from_step=4, to_step=4, wb_compensate=False), out=print)
     plain = _lc_ac21_key_rows(csv_path)
     keys_equal = bool(compensated) and compensated == plain
