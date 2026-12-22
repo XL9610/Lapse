@@ -50,7 +50,7 @@ def test_relative_read_back_and_a_change_print_the_line(rig, tmp_path, capsys): 
     jumpy(rig, JUMP_AT)
     prepare(rig, tmp_path)
     capsys.readouterr()
-    assert go(rig, tmp_path, "--from", "3", "--to", "4") == 0
+    assert go(rig, tmp_path, "--from", "3", "--to", "4", "--no-wb-compensate") == 0
     out = capsys.readouterr().out
     lines = [x for x in out.splitlines() if x.startswith(LINE)]
     assert lines == [
