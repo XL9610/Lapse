@@ -15,10 +15,12 @@ or a photo folder whose `.lapse` is the project. Refusals are tool errors whose 
 the CLI's code (`bad_args`, `not_run`, `stale_step`, `locked`, `busy`, `not_found`). The tool
 reads never call `open_project`, which would re-initialise the guard for another footage folder
 in the middle of a run. `status` has top-level `photos_changed`, `wb_jumps` (LC-R14) and
-`wb_compensation` (LC-R15, from `run`'s parameter `wb_compensate`, default false); each is the
+`wb_compensation` (LC-R15, from `run`'s parameter `wb_compensate`, default true); each is the
 active run's, else the last run's of that project, else null. `wb_record_ignored` (a bool, false
 when unknown) says that a run rebuilding the frames did not apply `cache/wb_compensation.json`;
-`wb_compensation` also reports the places whose verification failed.
+`wb_switch_changed` (a bool, false when unknown) says that the run marked step 4 stale because
+the switch and the result of the last step 4 disagreed (LC-R15 item 11); `wb_compensation` also
+reports the places whose verification failed and has `complete` and `reason` for each.
 """
 
 import asyncio
@@ -90,6 +92,7 @@ class _Active:
     wb_jumps: list[dict[str, Any]] | None = None
     wb_compensation: list[dict[str, Any]] | None = None
     wb_record_ignored: bool = False
+    wb_switch_changed: bool = False
 
     def progress(self) -> dict[str, Any]:
         step = self.step
@@ -307,9 +310,11 @@ def build_server(
             result["wb_jumps"] = active.wb_jumps if mine and active else None
             result["wb_compensation"] = active.wb_compensation if mine and active else None
             result["wb_record_ignored"] = bool(mine and active and active.wb_record_ignored)
+            result["wb_switch_changed"] = bool(mine and active and active.wb_switch_changed)
             if not mine and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["wb_record_ignored"] = bool(summary.get("wb_record_ignored", False))
+                result["wb_switch_changed"] = bool(summary.get("wb_switch_changed", False))
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")
@@ -336,11 +341,11 @@ def build_server(
         fps: int | None = None,
         crf: int | None = None,
         engine: str | None = None,
-        wb_compensate: bool = False,
+        wb_compensate: bool = True,
     ) -> dict[str, Any]:
         """Start steps `from_step` to `to_step` (the CLI's --from and --to) in the background and
         return at once; poll `status`. Options are those of `lapse run`; `range` is [FIRST, LAST].
-        `wb_compensate` is `--wb-compensate` (LC-R15).
+        `wb_compensate` is `--wb-compensate` (LC-R15), on by default; false is `--no-wb-compensate`.
         Without `project` the data goes to the `.lapse` folder inside `footage`.
         """
         try:
@@ -468,6 +473,10 @@ def _work(
         with state.lock:
             active.wb_record_ignored = True
 
+    def on_wb_switch_changed() -> None:
+        with state.lock:
+            active.wb_switch_changed = True
+
     def on_wb_compensation(places: list[dict[str, Any]]) -> None:
         with state.lock:
             active.wb_compensation = places
@@ -493,6 +502,7 @@ def _work(
             on_wb_jumps=on_wb_jumps,
             on_wb_compensation=on_wb_compensation,
             on_wb_record_ignored=on_wb_record_ignored,
+            on_wb_switch_changed=on_wb_switch_changed,
         )
         outcome = {"state": "done", "summary": summary}
     except StepFailed as failure:

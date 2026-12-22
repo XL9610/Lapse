@@ -31,14 +31,19 @@ After the read-back of step 3 the text mode prints one line when the camera whit
 inside the clip range on a camera with relative white balance (LC-R14), or one line saying the
 project has no `cache/camera_wb.npy` record; the summary (and MCP `status`) has `wb_jumps` (a list
 of `{frame, file, delta}`, null when nothing was checked).
-`--wb-compensate` (LC-R15, off by default, not remembered) lets step 4 compensate those changes
-(above 0.01) with small trial renders on cameras with relative white balance: the text mode prints
-one line after the LC-R14 one, and the summary (and MCP `status`) has `wb_compensation` (a list of
-`{frame, file, delta, residual, applied}`, empty when no place needs it, null when the option is
-off or the white balance is not relative or not recorded). The text line also lists a place
-whose check after the key frame distribution failed ("核对时试渲染失败", "可用像素不足"). The
-summary (and MCP `status`) has `wb_record_ignored` (bool): true when steps 5 to 7 rebuilt the
-frames and `cache/wb_compensation.json` was present but not applied, else false.
+Step 4 compensates those changes (above 0.01) with small trial renders on cameras with relative
+white balance (LC-R15); it is on by default, `--no-wb-compensate` turns it off, `--wb-compensate`
+is still accepted and means the default; neither is remembered. The text mode prints one line
+after the LC-R14 one (which then says "补偿情况见下一行"), and the summary (and MCP `status`) has
+`wb_compensation` (a list of `{frame, file, delta, residual, applied, complete, reason}`, empty
+when no place needs it, null when the option is off or the white balance is not relative or not
+recorded). The text line also lists a place whose check after the key frame distribution failed
+("核对时试渲染失败", "可用像素不足"); `complete` is false and `reason` is its text for a place
+that fell short. The summary (and MCP `status`) has `wb_record_ignored` (bool): true when steps 5
+to 7 rebuilt the frames and `cache/wb_compensation.json` was present but not applied, else false.
+`wb_switch_changed` (bool) is true when step 4 was marked stale at the start because the switch
+and the result of the last step 4 disagreed (LC-R15 item 11); the text mode prints one line
+before step 4 then.
 `python -m lapse status PATH [--json]` (PATH is a project folder, or
 a photo folder, whose only project data is its `.lapse`; a `project.json` in the photo folder
 itself is never read) lists the seven step
@@ -181,8 +186,17 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         "--wb-compensate",
+        dest="wb_compensate",
         action="store_true",
-        help="step 4 compensates camera white balance changes (relative-scale cameras)",
+        default=True,
+        help="step 4 compensates camera white balance changes (relative-scale cameras); "
+        "on by default",
+    )
+    run.add_argument(
+        "--no-wb-compensate",
+        dest="wb_compensate",
+        action="store_false",
+        help="step 4 does not compensate camera white balance changes (on by default)",
     )
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
