@@ -140,3 +140,65 @@ def test_english_keys_hold_their_text_and_sections_show_the_codes(english, size)
     assert evaluate(app, window, "document.querySelectorAll('[data-source]').length") == 3
     assert not bad
     window.close()
+
+
+# Text that sits side by side must not run together: the log headers each inside their own grid
+# cell, and the siblings of a row (legend items and the section label, the status line and the
+# hints, the path, name and caption of the top bar) must not intersect or be cut off.
+CROWD = """(() => {
+  const out = [];
+  const textBox = (e) => {
+    const range = document.createRange();
+    range.selectNodeContents(e);
+    return range.getBoundingClientRect();
+  };
+  const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5
+    && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+  const row = (name, items, whole) => {
+    const boxes = items.map((e) => (whole ? e.getBoundingClientRect() : textBox(e)));
+    items.forEach((e, i) => {
+      if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0) {
+        out.push(name + ': cut off: ' + e.textContent);
+      }
+      for (let j = i + 1; j < items.length; j++) {
+        if (meet(boxes[i], boxes[j])) {
+          out.push(name + ': ' + e.textContent + ' meets ' + items[j].textContent);
+        }
+      }
+    });
+  };
+  const head = Array.from(document.querySelectorAll('.row.head > span'));
+  row('log headers', head, false);
+  head.forEach((e) => {
+    const cell = e.getBoundingClientRect();
+    const text = textBox(e);
+    if (text.left < cell.left - 0.5 || text.right > cell.right + 0.5) {
+      out.push('log header outside its cell: ' + e.textContent);
+    }
+  });
+  const scope = document.querySelector('[data-section=scope]');
+  row('scope header', [scope.querySelector(':scope > .lbl'),
+    ...Array.from(scope.querySelectorAll('.legend > button'))], false);
+  const footer = document.querySelector('.footer');
+  row('footer', Array.from(footer.querySelectorAll(':scope > .lbl')), false);
+  const top = document.querySelector('.topbar .namescreen');
+  row('top bar', Array.from(top.children), true);
+  ['.name', '.meta'].forEach((s) => {
+    const e = top.querySelector(s);
+    if (e && e.scrollWidth > e.clientWidth + 1) out.push('top bar cut off: ' + e.textContent);
+  });
+  return out;
+})()"""
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
+def test_english_rows_of_text_do_not_run_together(english, size):
+    scenarios = states()
+    app, window = open_window(scenarios[0], size)
+    viewport_or_skip(app, window, size)
+    bad = []
+    for number, state in enumerate(scenarios):
+        push(app, window, state)
+        bad += [f"state {number}: {found}" for found in js_json(app, window, CROWD)]
+    assert not bad
+    window.close()
