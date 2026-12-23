@@ -927,7 +927,7 @@ class _Run:
         def counting_runner(args, **kwargs):
             nonlocal read
             result = self.runner(args, **kwargs)
-            if phase and "develop.get" in args:
+            if phase and "develop.get" in args and library in args:
                 read += 1
                 phase("readback", min(read, len(graded)), len(graded))
             return result

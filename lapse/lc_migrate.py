@@ -34,6 +34,7 @@ from lapse.lightcraft import (
     read_back,
     set_autowrite_off,
 )
+from lapse.sequence_cache import name_key
 
 LC_MIGRATION_COMMAND_FAILED = (
     "关键帧资料库迁移：命令 {command} 没有成功。迁移前的资料库备份在 {backup}，没有继续读回。"
@@ -47,6 +48,10 @@ LC_MIGRATION_PROCESS_WRONG = (
 LC_MIGRATION_WB_WRONG = (
     "关键帧 {file} 迁移后原相机白平衡的色温和色调和新导入的不同。迁移前的资料库备份在 "
     "{backup}，没有继续读回。"
+)
+
+LC_MIGRATION_PROBE_FAILED = (
+    "关键帧 {file} 没有导入临时图库，读不出新版本导入的照片是什么样，没有继续读回。"
 )
 
 SCRIPT_FILE = "lightcraft-migrate-script.jsonl"
@@ -185,7 +190,11 @@ def _probe(
         set_autowrite_off(temp, project_dir, runner=runner)
         import_frames(temp, [footage / name for name in names], project_dir, runner=runner)
         catalog = _parse_catalog(_call(runner, cli, temp, project_dir, "catalog.query"))
-        ids = {name: photo_id for photo_id, name in catalog}
+        ids = {name_key(name): photo_id for photo_id, name in catalog}
+        for name in names:
+            if name_key(name) not in ids:
+                raise LibraryMigrationError(LC_MIGRATION_PROBE_FAILED.format(file=name))
+        ids = {name: ids[name_key(name)] for name in names}
         return {
             name: _parse_develop(
                 _call(runner, cli, temp, project_dir, "develop.get", json.dumps({"id": ids[name]})),

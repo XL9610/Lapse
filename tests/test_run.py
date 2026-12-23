@@ -123,7 +123,15 @@ class Rig:
     def calls_of(self, command):
         if command == "render":
             return [a for a, _ in self.calls if a[1] == "render"]
-        return [a for a, _ in self.calls if a[1] == "run" and len(a) > 4 and a[4] == command]
+        # the throwaway library of the migration check is not the project's
+        return [
+            a
+            for a, _ in self.calls
+            if a[1] == "run"
+            and len(a) > 4
+            and a[4] == command
+            and Path(a[3]).name != "lightcraft-migrate-tmp"
+        ]
 
     def render_names(self, folder):
         return sorted(
