@@ -45,7 +45,10 @@
 - **同一帧、相机默认设置，两个版本渲染结果不同。** 整幅平均色差（CIE76）：Dawn 2.7、Moonset 1.3、Sunset 2.3。两个版本渲染的帧不能出现在同一条成片里。
 - **逐张拟合还在。** 对索尼 ARW 逐张对着内嵌 JPEG 拟合影调（没有自带配色的机型连颜色一起拟合）的机制在 0.23.0 里没有去掉（KI-21、KI-1）：Moonset 第 261 帧全片用同一个色温时仍跳 0.006 Δu′v′。
 - **许可证。** 0.23.0 的发布包里有 `LICENSE-MIT` 和 `LICENSE-APACHE`（MIT OR Apache-2.0）。
-- **待补**：`--version` 的输出原文；`catalog.query`、`develop.get`、`develop.controls`、`library.import` 的结构和 0.21.1 录制数据的逐项差异；带 `lightcraft`、`footage` 标记的测试在 0.23.0 上的结果。
+- **`--version`** 输出 `lightcraft-cli 0.23.0`。
+- **`develop.get` 的结构**：和 0.21.1 的录制相比，键只多了 `wb.scale`；`process` 从 8 变成 19。
+- **没有测过的**：0.21.1 时存下的设置（`process` 8）在 0.23.0 上渲染出来和 0.21.1 是否一致。Lapse 不依赖这一点：换版本后一律重新读回、重新渲染（LC-R16）。
+- **待补**：`catalog.query`、`develop.controls`、`library.import` 的结构和 0.21.1 录制数据的逐项差异（重新录制后填）；带 `lightcraft`、`footage` 标记的测试在 0.23.0 上的结果。
 
 ## 2. 需求
 
