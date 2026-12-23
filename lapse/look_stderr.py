@@ -24,11 +24,12 @@ LOOK_STDERR_KNOTS = "[profile]: 影调结点不是成对的（{count} 个数）"
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
 MAX_LINE = 8192  # a real fit line is about 1 KB; a longer one is not matched at all
 _ROW = r"\[[^\[\]]*\]"
-# brackets cannot nest inside a row, so no group can give characters back to another: the cost of
-# a match grows with the length of the line, not with its square
+# brackets cannot nest inside a row and every gap between two rows can be matched only one way
+# (white space, then at most one comma with its white space), so a failed match does not try
+# splits of the same text: the cost grows with the length of the line, not with its power
 _LINE = re.compile(
     rf"camera look:\s*(?P<matrix>\[{_ROW}(?:\s*,\s*{_ROW})*\])\s*,\s*CameraTone\s*\{{\s*knots:\s*"
-    rf"(?P<knots>\[(?:\s*{_ROW}\s*,?)*\])\s*,\s*chroma:\s*(?P<chroma>{_ROW})\s*\}}\s*,"
+    rf"(?P<knots>\[\s*(?:{_ROW}\s*(?:,\s*)?)*\])\s*,\s*chroma:\s*(?P<chroma>{_ROW})\s*\}}\s*,"
     r"\s*hue/sat table\s*(?P<hue>true|false)\s*,"
     r"\s*camera profile available\s*(?P<available>true|false)\s*,"
     r"\s*DRO tone replaced\s*(?P<dro>true|false)"
@@ -70,7 +71,8 @@ def parse_profile_stderr(text: str) -> list[LookLine]:
             continue
         if len(raw) > MAX_LINE:
             raise LightCraftFormatError(LOOK_STDERR_LONG.format(count=len(raw)))
-        found = _LINE.search(raw, raw.index("camera look:"))
+        start = raw.find("camera look:")
+        found = _LINE.search(raw, start) if start >= 0 else None
         if found is None:
             raise LightCraftFormatError(LOOK_STDERR_SHAPE)
         matrix = _numbers(found["matrix"], "matrix")

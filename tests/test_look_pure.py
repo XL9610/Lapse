@@ -297,3 +297,29 @@ def test_a_copied_tag_of_another_type_or_count_is_refused_by_name(tag, entry, na
     tags[tag] = entry
     with pytest.raises(dng.DngError, match=name):
         dng.build_dcp("A", tags, tone())
+
+
+def test_the_crafted_line_that_was_exponential_is_parsed_in_linear_time():
+    import time
+
+    for gap in (" ", ", ", ""):
+        line = "camera look: [[1]], CameraTone { knots: [" + ("[1]" + gap) * 1500 + "X\n"
+        assert len(line) < 8192  # within the cap, so it is the pattern that is tested
+        start = time.monotonic()
+        with pytest.raises(LightCraftFormatError):
+            parse_profile_stderr(line)
+        assert time.monotonic() - start < 1, gap
+    # a long but well formed knot list is still read
+    knots = ", ".join("[0.1, 0.2]" for _ in range(300))
+    ok = (
+        "[profile] Arw camera look: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], CameraTone { knots: "
+        f"[{knots}], chroma: [1, 2] }}, hue/sat table true, camera profile available false, "
+        "DRO tone replaced false\n"
+    )
+    (line,) = parse_profile_stderr(ok)
+    assert len(line.knots) == 300
+
+
+def test_a_camera_tone_line_without_camera_look_is_a_format_error_not_a_value_error():
+    with pytest.raises(LightCraftFormatError, match=r"\[profile\]"):
+        parse_profile_stderr("[profile] pooled CameraTone { knots: [[1,2]] }\n")
