@@ -23,7 +23,7 @@ when unknown) says that a run rebuilding the frames did not apply `cache/wb_comp
 of the last run (LC-R16); false and an empty list while a run is active or when unknown.
 `run`'s parameter `mask_transition` ("on" or "off", the CLI's `--mask-transition`, TR-R10) and
 `status`' `mask_notes` (the last run's masks that do not move; null while a run is active, when
-the option was off or when unknown).
+the option was off, step 4 did not run or when unknown).
 """
 
 import asyncio

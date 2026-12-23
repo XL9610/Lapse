@@ -62,8 +62,9 @@ applies it then.
 Mask transition (TR-R10): `RunOptions.mask_transition` (`--mask-transition on|off`, stored like the
 curve, off for a new or old project) makes the frames' masks move between the key frames
 (`lapse.core.mask_transition`), applied to the frames `build_frames` made. The masks that do not
-move are `RunResult.mask_notes` (the summary's `mask_notes`; None with the option off) and, after
-step 4's line, text lines; the first 5 and the total.
+move are `RunResult.mask_notes` (the summary's `mask_notes`; a list when step 4 ran with the
+option on, None with the option off or when step 4 did not run) and, after step 4's line, text
+lines; the first 5 and the total.
 
 LightCraft version (LC-R1, LC-R16): a run that uses LightCraft first asks `--version` and
 `lens.databaseStatus` (`_Run.check_lightcraft`) and decides with `lapse.lc_version`
@@ -85,6 +86,7 @@ import copy
 import errno
 import inspect
 import math
+import re
 import shutil
 import threading
 import time
@@ -101,6 +103,7 @@ from lapse.core.export_settings import update_export_settings
 from lapse.core.frames import FrameMeta, read_tags
 from lapse.core.grading import GradeChange, diff_params, grade_summary
 from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
+from lapse.core.mask_transition import NonFiniteMaskNumber
 from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, LightCraftRecord, Project
 from lapse.core.transition_frames import FrameResult, with_mask_transition
@@ -200,6 +203,10 @@ RUN_MASK_REASONS = {
     "different": RUN_MASK_REASON_DIFFERENT,
     "unsupported": RUN_MASK_REASON_UNSUPPORTED,
 }
+RUN_MASK_NOT_FINITE = (
+    "关键帧 {file} 的蒙版“{name}”里的 {item} 不是有限的数字（NaN 或无穷大），无法过渡；"
+    "请在 LightCraft 里改正这个蒙版。"
+)
 MASK_NOTES_LISTED = 5
 
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
@@ -271,7 +278,7 @@ class RunResult:
     lightcraft_version_changed: bool = False
     lens_database_changed: bool = False
     library_migrated: list[str] = field(default_factory=list)
-    mask_notes: list[dict[str, Any]] | None = None  # TR-R10; None: the option is off
+    mask_notes: list[dict[str, Any]] | None = None  # TR-R10; None: off, or step 4 did not run
 
 
 class StepFailed(Exception):
@@ -683,7 +690,7 @@ class _Run:
     lc_lens_changed: bool = False
     library_migrated: list[str] = field(default_factory=list)
     library_backup: Path | None = None
-    mask_notes: list[dict[str, Any]] | None = None  # TR-R10; None: the option is off
+    mask_notes: list[dict[str, Any]] | None = None  # TR-R10; None: off, or step 4 did not run
 
     @property
     def folder(self) -> Path:
@@ -1053,7 +1060,7 @@ class _Run:
             runner=self.runner,
             on_phase=self.phase,
         )
-        self.move_masks()
+        self.mask_notes = self.move_masks()
         record = self.compensate_white_balance() if o.wb_compensate else []
         write_record(self.folder, self.first_last, record)
         write_frames_csv(self.folder, self.frames)
@@ -1062,15 +1069,21 @@ class _Run:
         low, high = self.level_range()
         return f"{len(self.frames)} 帧,level 修正 {low:.3f} 到 {high:.3f}"
 
-    def move_masks(self) -> None:
-        """TR-R10: with the option on, the masks of `self.frames` move between the key frames."""
+    def move_masks(self) -> list[dict[str, Any]] | None:
+        """TR-R10: with the option on, the masks of `self.frames` move between the key frames;
+        returns the masks that do not move, None with the option off."""
         project = self.project
-        self.mask_notes = None
-        if project.mask_transition:
-            first, last = self.first_last
-            self.frames, self.mask_notes = with_mask_transition(
+        if not project.mask_transition:
+            return None
+        first, last = self.first_last
+        try:
+            self.frames, notes = with_mask_transition(
                 self.frames, project.keyframes, self.names, first, last, project.curve
             )
+        except NonFiniteMaskNumber as bad:
+            text = RUN_MASK_NOT_FINITE.format(file=bad.file, name=bad.name, item=bad.item)
+            raise ValueError(text) from bad
+        return notes
 
     def key_positions(self) -> list[int]:
         """The positions of the key frames inside the clip range (LC-R15 item 6)."""
@@ -1323,7 +1336,7 @@ def mask_notes_lines(notes: list[dict[str, Any]]) -> list[str]:
         RUN_LINE_MASK_NOT_MOVED.format(
             from_file=n["from"],
             to_file=n["to"],
-            name=n["name"],
+            name=re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(n["name"])),
             reason=RUN_MASK_REASONS[n["reason"]],
         )
         for n in notes[:MASK_NOTES_LISTED]

@@ -12,10 +12,10 @@ made by the first write; a `--project` inside FOOTAGE other than its `.lapse` is
 code `bad_args`) before anything is written. Options: `--range FIRST,LAST`, `--level 0-100`,
 `--curve {linear,smooth}`, `--mask-transition {on,off}` (TR-R10, masks move between key frames;
 omitted keeps the stored one, new and old projects are off; the summary's `mask_notes` lists the
-masks that do not move, null when off), `--region X0,Y0,X1,Y1|none` (SEQ-R9 reference region, 0
-to 1, snapped to the metering grid; omitted keeps the stored one), `--remeter` (decode again the
-frames that have no metering grid row or camera white balance record, needed once for a project
-metered before they existed),
+masks that do not move, null when off or when step 4 did not run), `--region X0,Y0,X1,Y1|none`
+(SEQ-R9 reference region, 0 to 1, snapped to the metering grid; omitted keeps the stored one),
+`--remeter` (decode again the frames that have no metering grid row or camera white balance
+record, needed once for a project metered before they existed),
 `--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
 `--fps {24,25,30}`, `--crf 14-28`, `--engine {lightcraft,fallback}`. Options left out keep an
 existing project's stored values (a new project gets level 100, curve linear, 1080p, 30 fps,
