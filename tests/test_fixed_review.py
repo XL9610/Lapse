@@ -37,19 +37,117 @@ def test_without_the_variables_the_recipe_names_what_is_missing(review, key, mon
         review.RECIPES[key]()
 
 
-def test_the_jitter_is_the_largest_distance_from_the_mean_of_the_neighbours(review):
-    assert review._lc_jitter([1.0, 1.0, 1.0, 1.0]) == 0.0
-    assert review._lc_jitter([0.0, 1.0, 0.0]) == pytest.approx(1.0)
-    assert review._lc_jitter([0.0, 1.0, 2.0, 3.0]) == 0.0  # a steady change is no jitter
-    assert review._lc_jitter([1.0]) == 0.0
+def frame(level, colour=(1.0, 1.0, 1.0), size=(24, 32)):
+    """A synthetic linear frame: a ramp from dark to bright scaled by ``level`` and tinted."""
+    import numpy as np
+
+    ramp = np.linspace(0.05, 1.0, size[0] * size[1]).reshape(size)[..., None]
+    return ramp * level * np.array(colour)[None, None, :]
 
 
-def test_the_measure_of_a_grey_picture(review, tmp_path):
+def steady(first, last, level=0.5):
+    return {p: frame(level) for p in range(first - 1, last + 2)}
+
+
+def test_a_steady_sequence_has_no_deviation_and_a_flicker_is_measured(review):
+    series = review.lc_ac39_series(steady(10, 20))
+    assert set(series) == set(range(10, 21))  # every position with both neighbours
+    assert max(ev for ev, _ in series.values()) == pytest.approx(0.0, abs=1e-9)
+    frames = steady(10, 20)
+    frames[15] = frame(0.5 * 2**0.05)  # 0.05 EV brighter than its neighbours
+    series = review.lc_ac39_series(frames)
+    assert series[15][0] == pytest.approx(0.05, abs=1e-6)
+    assert series[14][0] == pytest.approx(0.025, abs=1e-6)
+    frames = steady(10, 20)
+    frames[15] = frame(0.5, colour=(1.0, 1.0, 1.1))  # a colour step
+    assert review.lc_ac39_series(frames)[15][1] > 0.001
+
+
+def test_a_problem_frame_that_cannot_be_measured_is_an_error_naming_it(review):
+    on = review.lc_ac39_series(steady(290, 300))  # Dawn's 233, 234 are not in it
+    off = review.lc_ac39_series(steady(290, 300))
+    with pytest.raises(SystemExit, match=r"frame 233 of dawn"):
+        review.lc_ac39_verdicts("dawn", on, off, {})
+
+
+def test_the_verdicts_follow_the_item(review):
+    problems = review.LC_AC39_PROBLEMS["dawn"]
+    frames = steady(225, 297)
+    on = review.lc_ac39_series(frames)
+    off = review.lc_ac39_series(frames)
+    assert review.lc_ac39_verdicts("dawn", on, off, {})["ok"] is True
+    jumpy = dict(frames)
+    jumpy[233] = frame(0.5 * 2**0.05)  # 0.05 EV off: too much...
+    on = review.lc_ac39_series(jumpy)
+    assert review.lc_ac39_verdicts("dawn", on, off, {})["ok"] is False
+    raw = {p: (0.05, 0.0) for p in problems}  # ...unless the RAW does the same (within 0.005)
+    assert review.lc_ac39_verdicts("dawn", on, off, raw)["frames"][233]["ok"] is True
+    # new flicker: the profile-on stretch jitters more than the off one by over 0.002 EV
+    off_ok = review.lc_ac39_series(frames)
+    noisy = dict(frames)
+    noisy[260] = frame(0.5 * 2**0.02)
+    result = review.lc_ac39_verdicts("dawn", review.lc_ac39_series(noisy), off_ok, {})
+    assert result["no_new_flicker"] is False and result["ok"] is False
+
+
+def test_moonset_261_is_judged_by_its_colour(review):
+    frames = steady(255, 485)
+    off = review.lc_ac39_series(frames)
+    assert review.lc_ac39_verdicts("moonset", review.lc_ac39_series(frames), off, {})["ok"]
+    tinted = dict(frames)
+    tinted[261] = frame(0.5, colour=(1.0, 1.0, 1.05))
+    result = review.lc_ac39_verdicts("moonset", review.lc_ac39_series(tinted), off, {})
+    assert result["frames"][261]["ok"] is False
+
+
+def test_a_hard_jump_is_found_and_a_missing_frame_is_an_error(review):
+    frames = {p: frame(0.5) for p in range(348, 379)}
+    assert review.lc_ac39_hard_jump(frames, 348, 377) == pytest.approx(0.0, abs=1e-9)
+    frames[360] = frame(0.5, colour=(1.2, 1.0, 0.8))
+    assert review.lc_ac39_hard_jump(frames, 348, 377) > 3.0
+    del frames[370]
+    with pytest.raises(SystemExit, match="frame 370"):
+        review.lc_ac39_hard_jump(frames, 348, 377)
+
+
+def test_the_photo_of_a_frame_is_the_file_of_its_row_not_a_sidecar(review, tmp_path):
+    folder = tmp_path / "dawn"
+    folder.mkdir()
+    (folder / "DSC02764.ARW").write_bytes(b"raw")
+    (folder / "DSC02764.xmp").write_text("<x/>")  # the Dawn folder has one next to every frame
+    rows = {268: "DSC02764.ARW"}
+    assert review._lc_photo(folder, rows, 268, "LC-AC37") == folder / "DSC02764.ARW"
+    with pytest.raises(SystemExit, match="frame 269"):
+        review._lc_photo(folder, rows, 269, "LC-AC37")
+    rows[270] = "DSC02766.ARW"  # a row whose photo is not there
+    with pytest.raises(SystemExit, match="does not exist"):
+        review._lc_photo(folder, rows, 270, "LC-AC37")
+
+
+def test_the_sequence_comes_from_frames_csv_and_the_largest_difference_is_per_pixel(
+    review, tmp_path
+):
     from PIL import Image
 
-    path = tmp_path / "grey.png"
-    Image.new("RGB", (4, 4), (128, 128, 128)).save(path)
-    ev, u, v = review._lc_measure(path)
-    assert ev == pytest.approx(-2.2118, abs=0.001) and (u, v) == pytest.approx(
-        (0.1978, 0.4683), abs=0.001
+    (tmp_path / "frames.csv").write_text(
+        "position,file,lum\n268,DSC02764.ARW,0\n269,DSC02765.ARW,0\n", encoding="utf-8"
     )
+    assert review._lc_sequence(tmp_path) == {268: "DSC02764.ARW", 269: "DSC02765.ARW"}
+    one, two = tmp_path / "a.png", tmp_path / "b.png"
+    Image.new("RGB", (4, 4), (10, 10, 10)).save(one)
+    other = Image.new("RGB", (4, 4), (10, 10, 10))
+    other.putpixel((1, 1), (13, 10, 10))
+    other.save(two)
+    assert review._lc_largest_difference(one, two) == 3
+    Image.new("RGB", (5, 4)).save(tmp_path / "c.png")
+    with pytest.raises(SystemExit, match="differ in size"):
+        review._lc_largest_difference(one, tmp_path / "c.png")
+
+
+def test_the_plan_says_what_is_measured_and_what_is_not(review, capsys, monkeypatch):
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    assert review.main(["LC-AC39", "--plan"]) == 0
+    out = capsys.readouterr().out
+    assert "ten luminance bands" in out and "not measured" in out and "233" in out
+    assert review.main(["LC-AC37", "--plan"]) == 0
+    assert "512" in capsys.readouterr().out
