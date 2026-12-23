@@ -204,14 +204,13 @@ def test_enospc_during_render_names_the_drive(env):  # noqa: F811
     project, frames = build(env)
 
     def hook(args, cancelled):
-        out = Path(args[args.index("-o") + 1])
-        out.write_bytes(b"partial")
+        (proj / "render" / "IMG 000.jpg").write_bytes(b"partial")
         raise OSError(errno.ENOSPC, "No space left on device")
 
     with pytest.raises(InsufficientSpaceError, match="空间写满了，导出中断") as raised:
         render_export_frames(proj, project, frames, runner=Runner(hook=hook))
     assert raised.value.drive in str(raised.value)
-    assert not list((proj / "render").glob("*.part.jpg"))
+    assert not list((proj / "render").glob("*.jpg"))  # no frame without a success result stays
 
 
 def test_failed_render_with_a_full_disk_is_a_space_error(env):  # noqa: F811
@@ -228,7 +227,7 @@ def test_failed_render_with_a_full_disk_is_a_space_error(env):  # noqa: F811
 def test_failed_render_with_room_is_a_render_error(env):  # noqa: F811
     _, proj = env
     project, frames = build(env)
-    with pytest.raises(LightCraftRenderError, match="退出码为 1"):
+    with pytest.raises(LightCraftRenderError, match=r"IMG \d+\.ARW"):
         render_export_frames(
             proj, project, frames, runner=Runner(exit_code=1), disk_usage=fake_disk(10**12)
         )

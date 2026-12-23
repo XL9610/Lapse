@@ -49,9 +49,11 @@ class Gate(Rig):
         self.release = threading.Event()
         self.started = 0
         self.lock = threading.Lock()
+        self.libraries.hold = self.gate
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
-        if args[1] == "render" and Path(args[args.index("-o") + 1]).parent.name == "render":
+    def gate(self, args, cancelled, out):
+        """Before each export: the frames of step 7 (`render/`) may block or run out of space."""
+        if out.parent.name == "render":
             with self.lock:
                 self.started += 1
                 number = self.started
@@ -64,7 +66,6 @@ class Gate(Rig):
                     if cancelled is not None and cancelled():
                         raise guard.RunCancelled("cancelled")
                     time.sleep(0.005)
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
 
 
 class World:
@@ -671,7 +672,7 @@ def test_a_missing_lightcraft_program_has_its_own_reason(world):
     def gone(args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", cli)
 
-    world.stand.render = gone
+    world.stand.libraries.hold = lambda args, cancelled, out: gone(args)  # at the first export
     assert world.session.start_export()
     world.settle()
     shown = world.dialog()
@@ -782,7 +783,7 @@ def test_a_missing_program_is_found_by_its_file_not_the_error(world, how):
             raise OSError(5, "Input/output error")
         raise FileNotFoundError(2, "No such file or directory")
 
-    world.stand.render = gone
+    world.stand.libraries.hold = lambda args, cancelled, out: gone(args)  # at the first export
     assert world.session.start_export()
     world.settle()
     shown = world.dialog()
@@ -796,7 +797,7 @@ def test_with_the_program_present_a_failure_is_the_usual_one(world):
     def gone(args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory")
 
-    world.stand.render = gone
+    world.stand.libraries.hold = lambda args, cancelled, out: gone(args)  # at the first export
     assert world.session.start_export()
     world.settle()
     assert_failed_in_chinese(world, "渲染中间帧失败，没有生成视频")

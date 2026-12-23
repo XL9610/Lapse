@@ -329,11 +329,13 @@ class RenderBatch:
             if error.errno != errno.ENOSPC:
                 raise
             raise self.full(self.one_frame()) from error
+        if (failed or result.returncode != 0) and (
+            self.disk_usage(self.project_dir).free < self.one_frame()
+        ):
+            raise self.full(self.one_frame())
         if failed:
             raise failed[0]
         if result.returncode != 0:
-            if self.disk_usage(self.project_dir).free < self.one_frame():
-                raise self.full(self.one_frame())
             raise LightCraftRenderError(
                 RENDER_LIBRARY_EXIT.format(
                     library=library, command="--script", code=result.returncode

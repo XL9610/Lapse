@@ -47,9 +47,10 @@ class Libraries:
         self.fail_export: Callable[[Path], bool] = lambda path: False
         self.tamper: Callable[[str, dict], dict] = lambda file, settings: settings
         self.busy: str | None = None  # the library (folder name) that answers "already open"
-        # called before each export with the script's arguments and its cancel check (tests wait
+        # called before each export with the script's arguments, its cancel check and the output
+        # path (tests wait
         # here; raising `guard.RunCancelled` is the program being ended by a cancel)
-        self.hold: Callable[[Any, Callable[[], bool] | None], None] | None = None
+        self.hold: Callable[[Any, Callable[[], bool] | None, Path], None] | None = None
         self.stderr = ""
 
     def state(self, library: str) -> dict[str, Any]:
@@ -142,7 +143,7 @@ class Libraries:
 
     def export(self, library: str, params: dict, line: dict, args, cancelled) -> None:
         if self.hold is not None:
-            self.hold(args, cancelled)
+            self.hold(args, cancelled, Path(params["path"]))
         state = self.state(library)
         out = Path(params["path"])
         file = state["photos"][params["ids"][0]]
@@ -204,7 +205,7 @@ class LibraryRunner:
     def record(self, args, cwd) -> None:
         self.calls.append((args, {"outputs": [Path(args[4])], "cwd": cwd}))
 
-    def hold(self, args, cancelled) -> None:
+    def hold(self, args, cancelled, out) -> None:
         if self.user_hook:
             self.user_hook(args, cancelled)
         if self.delay:

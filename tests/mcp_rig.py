@@ -28,17 +28,21 @@ SLEEPER = (
 
 
 class HeldRig(Rig):
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __init__(self, footage):
+        super().__init__(footage)
+        self.libraries.hold = self.held
+
+    def held(self, args, cancelled, out):
+        """Before each export of step 7: a sleeper program stands for the running export."""
         hold = os.environ.get("RIG_HOLD")
-        exporting = args[1] == "render" and Path(args[args.index("-o") + 1]).parent.name == "render"
-        if exporting and hold and Path(hold).exists():
+        if out.parent.name == "render" and hold and Path(hold).exists():
+            cwd = out.parent.parent
             guard.run(
                 [sys.executable, "-c", SLEEPER, hold, os.environ["RIG_PIDS"]],
                 outputs=[cwd],
                 cwd=cwd,
                 cancelled=cancelled,
             )
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
 
 
 def main() -> None:
