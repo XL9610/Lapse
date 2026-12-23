@@ -57,6 +57,7 @@ LC_VERSION_TOO_OLD = (
 )
 
 _VERSION_LINE = re.compile(r"lightcraft-cli\s+(\S+)")
+VERSION_CHARS = re.compile(r"[0-9A-Za-z.+-]+")  # a version may only have these (it names a folder)
 _NUMERIC_VERSION = re.compile(r"\d+(?:\.\d+)*")
 
 
@@ -153,7 +154,9 @@ def check_version(cwd: PathArg, *, runner: Callable[..., Any] = guard.run) -> Ve
         return _warning(f"无法运行 {config.cli}({error})", None)
     text = result.stdout.decode("utf-8", errors="replace").strip()
     match = _VERSION_LINE.fullmatch(text)
-    version = match.group(1) if match and parse_version(match.group(1)) else None
+    version = None
+    if match and VERSION_CHARS.fullmatch(match.group(1)) and parse_version(match.group(1)):
+        version = match.group(1)
     if result.returncode != 0:
         return _warning(f"lightcraft-cli --version 退出码为 {result.returncode}", version)
     if version is None:

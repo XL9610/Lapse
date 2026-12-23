@@ -56,11 +56,13 @@ class LightCraftRecord:
     """LC-R16: what step 4's read-back saw. `version` is the `--version` number (or "unknown");
     `lenses` is the lens database's lens count, None when it was not recorded; `process` is the
     `develop.get` `process` of a photo this LightCraft imports (the key frames were migrated to
-    it), None when not known."""
+    it), None when not known. `verified` is the version under which the key frame library passed
+    the check of LC-R16 item 4 (written only after it passed), None before."""
 
     version: str
     lenses: int | None = None
     process: int | None = None
+    verified: str | None = None
 
 
 @dataclass

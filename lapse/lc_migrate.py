@@ -21,10 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from lapse import guard
-from lapse.guard import PathArg, delete, make_dir, remove_tree, write_bytes, write_text
+from lapse.guard import PathArg, delete, make_dir, move, remove_tree, write_bytes, write_text
 from lapse.lightcraft import (
+    VERSION_CHARS,
     Grading,
-    LightCraftCommandError,
     LightCraftFormatError,
     _call,
     _parse_catalog,
@@ -38,6 +38,16 @@ from lapse.sequence_cache import name_key
 
 LC_MIGRATION_COMMAND_FAILED = (
     "关键帧资料库迁移：命令 {command} 没有成功。迁移前的资料库备份在 {backup}，没有继续读回。"
+)
+LC_MIGRATION_SCRIPT_FAILED = (
+    "关键帧资料库迁移：迁移脚本没有正常结束或输出读不懂。迁移前的资料库备份在 {backup}，"
+    "没有继续读回。"
+)
+LC_MIGRATION_LINK_FOUND = (
+    "关键帧资料库里有符号链接或 junction（{path}），备份不跟随它们，迁移没有进行。"
+)
+LC_MIGRATION_BAD_VERSION = (
+    "LightCraft 的版本号 {version} 里有不能用在文件夹名里的字符，迁移没有进行。"
 )
 LC_MIGRATION_SCALE_WRONG = (
     "关键帧 {file} 迁移后白平衡的 scale 不是 kelvin。迁移前的资料库备份在 {backup}，没有继续读回。"
@@ -69,6 +79,7 @@ class Migration:
     backup: Path | None  # None when nothing needed migrating
     gradings: dict[str, Grading]  # the key frames' `develop.get` now (after the migration)
     process: int | None = None  # `process` of a fresh import by this LightCraft; None: no frames
+    verified: bool = False  # the check passed: the caller records "verified under this version"
 
 
 def needs_migration(result: Mapping[str, Any], fresh_process: int) -> bool:
@@ -78,6 +89,8 @@ def needs_migration(result: Mapping[str, Any], fresh_process: int) -> bool:
 
 
 def backup_folder(project_dir: PathArg, version: str) -> Path:
+    if not VERSION_CHARS.fullmatch(version):
+        raise LibraryMigrationError(LC_MIGRATION_BAD_VERSION.format(version=version))
     return Path(project_dir) / f"lightcraft-library.before-{version}"
 
 
@@ -130,13 +143,33 @@ def check_migrated(grading: Grading, fresh: Grading | None, fresh_process: int) 
     return None
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def _copy_tree(source: Path, target: Path) -> None:
+    """Copy ``source`` below ``target`` through the guard; a symlink or junction fails."""
+    if _is_link(source):
+        raise LibraryMigrationError(LC_MIGRATION_LINK_FOUND.format(path=source))
     make_dir(target, parents=True, exist_ok=True)
     for entry in sorted(source.iterdir()):
+        if _is_link(entry):
+            raise LibraryMigrationError(LC_MIGRATION_LINK_FOUND.format(path=entry))
         if entry.is_dir():
             _copy_tree(entry, target / entry.name)
         else:
             write_bytes(target / entry.name, entry.read_bytes())
+
+
+def make_backup(library: Path, project_dir: Path, backup: Path) -> None:
+    """Copy the whole library to ``backup``: written under a temporary name first and renamed when
+    complete, so the folder under the final name is always whole. One left by an earlier stop is
+    removed and made again."""
+    partial = backup.with_name(backup.name + ".partial")
+    if partial.exists() or partial.is_symlink():
+        remove_tree(partial, project_dir)
+    _copy_tree(library, partial)
+    move(partial, backup)
 
 
 def _run_script(
@@ -160,14 +193,15 @@ def _run_script(
         if script.exists():
             delete(script)
     if done.returncode != 0:
-        raise LibraryMigrationError(
-            LC_MIGRATION_COMMAND_FAILED.format(command="--script", backup=backup)
-        )
-    lines = [
-        json.loads(ln)
-        for ln in done.stdout.decode("utf-8", errors="replace").splitlines()
-        if ln.strip().startswith("{")
-    ]
+        raise LibraryMigrationError(LC_MIGRATION_SCRIPT_FAILED.format(backup=backup))
+    try:
+        lines = [
+            json.loads(ln)
+            for ln in done.stdout.decode("utf-8", errors="replace").splitlines()
+            if ln.strip().startswith("{")
+        ]
+    except ValueError as error:
+        raise LibraryMigrationError(LC_MIGRATION_SCRIPT_FAILED.format(backup=backup)) from error
     for index, command in enumerate(commands):
         reply = lines[index] if index < len(lines) else None
         if not isinstance(reply, dict) or reply.get("ok") is not True:
@@ -215,53 +249,51 @@ def migrate_keyframe_library(
     names: Sequence[str],
     *,
     version: str,
-    recorded_process: int | None = None,
+    verified_process: int | None = None,
     runner: Callable[..., Any] = guard.run,
 ) -> Migration:
-    """Migrate the key frames ``names`` of ``library`` when one of them is old (LC-R16 item 4).
+    """Migrate the key frames ``names`` of ``library`` when one of them is old, and check them
+    (LC-R16 item 4). The caller records "verified under ``version``" only when this returns.
 
     A key frame is old when its `process` is not that of a photo freshly imported by the running
-    LightCraft. That value is read by importing the key frames into a temporary library, once:
-    ``recorded_process`` (what the project recorded for this version, None when unknown or the
-    version changed) lets the call skip the probe when every key frame already has it, so a
-    library that was migrated costs two reads and no temporary library on later opens.
-    Nothing but the read of the grading is called then; it is returned in `Migration.gradings`
-    for the read-back to use. Raises `LibraryMigrationError` (backup location in the message) or
-    the errors of `read_back`.
+    LightCraft, read by importing the key frames into a temporary library. The check (every key
+    frame has `scale` `kelvin` when it has one, the fresh `process`, and an as-shot white balance
+    equal to the fresh import's) is done whenever the library is not yet verified under
+    ``version``, whether or not a migration command was needed. ``verified_process`` is the
+    `process` recorded when it was verified under this version (None otherwise): when every key
+    frame still has it, nothing but the read of the grading is called, which is returned in
+    `Migration.gradings` for the read-back to use. Raises `LibraryMigrationError` (backup
+    location in the message) or the errors of `read_back`.
     """
     project_dir = Path(project_dir)
     if lightcraft_config().cli is None or not names:
         return Migration((), None, {})
+    backup = backup_folder(project_dir, version)
     before = read_back(library, list(names), project_dir, runner=runner).gradings
-    if recorded_process is not None and {g.result["process"] for g in before.values()} == {
-        recorded_process
+    if verified_process is not None and {g.result["process"] for g in before.values()} == {
+        verified_process
     }:
-        return Migration((), None, before, recorded_process)
+        return Migration((), None, before, verified_process, True)
     fresh = _probe(project_dir, Path(footage), list(names), runner)
     fresh_process = fresh[names[0]].result["process"]
     old = [name for name in names if needs_migration(before[name].result, fresh_process)]
-    if not old:
-        return Migration((), None, before, fresh_process)
-    backup = backup_folder(project_dir, version)
-    if not backup.exists():
-        _copy_tree(Path(library), backup)
-    entries = [(before[name].id, before[name].result) for name in names]
-    try:
-        _run_script(migration_script(entries, fresh_process), library, project_dir, backup, runner)
-    except LightCraftCommandError as error:
-        raise LibraryMigrationError(
-            LC_MIGRATION_COMMAND_FAILED.format(command=str(error), backup=backup)
-        ) from error
-    after = read_back(library, list(names), project_dir, runner=runner).gradings
+    after = before
+    if old:
+        if not backup.exists():
+            make_backup(Path(library), project_dir, backup)
+        entries = [(before[name].id, before[name].result) for name in names]
+        script = migration_script(entries, fresh_process)
+        _run_script(script, library, project_dir, backup, runner)
+        after = read_back(library, list(names), project_dir, runner=runner).gradings
     problems = {
         "scale": LC_MIGRATION_SCALE_WRONG,
         "process": LC_MIGRATION_PROCESS_WRONG,
         "wb": LC_MIGRATION_WB_WRONG,
     }
-    for name in old:
+    for name in names:
         wrong = check_migrated(after[name], fresh[name], fresh_process)
         if wrong:
             raise LibraryMigrationError(
                 problems[wrong].format(file=name, backup=backup, expected=fresh_process)
             )
-    return Migration(tuple(old), backup, after, fresh_process)
+    return Migration(tuple(old), backup if old else None, after, fresh_process, True)

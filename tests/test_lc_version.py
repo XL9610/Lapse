@@ -131,7 +131,12 @@ def test_the_read_back_records_the_version_and_the_lens_count(rig, tmp_path):  #
     rig.lenses = 1568
     assert go(rig, tmp_path) == 0
     data = json.loads(project_json(tmp_path).read_text(encoding="utf-8"))
-    assert data["lightcraft"] == {"version": "0.23.0", "lenses": 1568, "process": None}
+    assert data["lightcraft"] == {
+        "version": "0.23.0",
+        "lenses": 1568,
+        "process": None,
+        "verified": None,
+    }
     assert not rig.result.lightcraft_version_changed and not rig.result.lens_database_changed
 
 
@@ -236,7 +241,10 @@ def test_a_stale_step_4_is_marked_for_the_steps_after_it(rig, tmp_path, capsys):
     rig.version = "0.24.0"
     assert go(rig, tmp_path, "--from", "5") == 2  # refused: step 3's read-back must be redone
     workflow = load_project(tmp_path).workflow
-    assert all(workflow.is_stale(step) for step in (4, 5, 6)) or workflow.is_stale(4)
+    done = [step for step in (4, 5, 6, 7) if workflow.status(step) is Status.DONE]
+    assert {4, 5, 7} <= set(done)
+    assert all(workflow.is_stale(step) for step in done)  # step 4 and everything after it
+    assert not workflow.is_stale(3) and load_project(tmp_path).lightcraft.version == "0.23.0"
     assert "LightCraft 的版本从 0.23.0 变成了 0.24.0" in capsys.readouterr().err
 
 
@@ -296,6 +304,7 @@ class MigrationRig(Rig):
         self.stuck = False  # develop.wb leaves an as-shot photo at 6500 / 0
         self.fail = None  # the command that answers not ok
         self.keep_process = False
+        self.garbage = False  # the script's stdout is not JSON
         self.fresh_process = FRESH_PROCESS
         self.fresh = FRESH  # how this LightCraft reads a photo it imports
         self.during = None  # a callback given the script's file name while it exists
@@ -338,6 +347,8 @@ class MigrationRig(Rig):
             self.during(file)
         commands = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
         self.scripts.append(commands)
+        if self.garbage:
+            return subprocess.CompletedProcess(args, 0, b"{not json\n", b"")
         lines = []
         for item in commands:
             name, params = item["command"], item["params"]
@@ -573,3 +584,83 @@ def test_the_camera_defaults_are_not_remade_when_nothing_is_stale(rig, tmp_path)
     imports = len(rig.calls_of("library.import"))
     assert go(rig, tmp_path) == 0
     assert len(rig.calls_of("library.import")) == imports
+
+
+def test_a_failed_check_is_repeated_until_it_passes_and_only_then_recorded(
+    old_library, tmp_path, capsys
+):
+    old_library.stuck = True
+    first = failed_migration(old_library, tmp_path, capsys)
+    assert load_project(tmp_path).lightcraft.verified is None
+    # the script has set every `process`: a second run must not read the rejected numbers as right
+    assert all(p["process"] == FRESH_PROCESS for p in old_library.photos.values())
+    second = failed_migration(old_library, tmp_path, capsys)
+    assert second == first and len(old_library.scripts) == 1  # same message, no new migration
+    old_library.photos[11]["wb"] = dict(FRESH)  # the stand-in now passes the check
+    assert go(old_library, tmp_path) == 0
+    assert load_project(tmp_path).lightcraft.verified == "0.23.0"
+    assert len(old_library.scripts) == 1
+
+
+def test_a_backup_that_was_stopped_half_way_is_made_again(old_library, tmp_path):
+    library = tmp_path / "proj" / "lightcraft-library"
+    (library / "sub").mkdir()
+    (library / "sub" / "deep.bin").write_bytes(b"deep")
+    partial = tmp_path / "proj" / "lightcraft-library.before-0.23.0.partial"
+    partial.mkdir()
+    (partial / "junk").write_bytes(b"half")
+    assert go(old_library, tmp_path) == 0
+    backup = tmp_path / "proj" / "lightcraft-library.before-0.23.0"
+    assert not partial.exists()
+    assert {p.relative_to(backup): p.read_bytes() for p in backup.rglob("*") if p.is_file()} == {
+        p.relative_to(library): p.read_bytes() for p in library.rglob("*") if p.is_file()
+    }
+
+
+def test_a_link_in_the_library_fails_the_migration(old_library, tmp_path, capsys):
+    library = tmp_path / "proj" / "lightcraft-library"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (library / "link").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not let the tests make a symbolic link")
+    capsys.readouterr()
+    assert go(old_library, tmp_path) == 1
+    assert "符号链接" in capsys.readouterr().err
+    assert not (tmp_path / "proj" / "lightcraft-library.before-0.23.0").exists()
+    assert old_library.scripts == []
+
+
+@pytest.mark.parametrize("version", ["0.23.0/../x", "0.23.0:1", "0.23.0 beta"])
+def test_a_version_with_other_characters_is_unreadable_and_names_no_folder(
+    old_library, tmp_path, version
+):
+    old_library.version = version
+    before = {p.name for p in tmp_path.iterdir()}
+    assert go(old_library, tmp_path) == 0
+    assert {p.name for p in tmp_path.iterdir()} - before <= {"out"}
+    names = {p.name for p in (tmp_path / "proj").iterdir()}
+    assert "lightcraft-library.before-unknown" in names
+    assert load_project(tmp_path).lightcraft.version == "unknown"
+
+
+def test_a_script_answer_that_is_not_json_fails_like_the_other_migration_failures(
+    old_library, tmp_path, capsys
+):
+    old_library.garbage = True
+    err = failed_migration(old_library, tmp_path, capsys)
+    assert "lightcraft-library.before-0.23.0" in err and "迁移脚本" in err
+
+
+def test_a_base_json_left_aside_by_a_killed_run_is_restored(rig, tmp_path):  # noqa: F811
+    assert go(rig, tmp_path) == 0
+    base = tmp_path / "proj" / "base.json"
+    aside = tmp_path / "proj" / "base.json.before"
+    kept = base.read_bytes()
+    base.rename(aside)  # killed between the move and the new file
+    assert go(rig, tmp_path) == 0
+    assert base.read_bytes() == kept and not aside.exists()
+    aside.write_bytes(b"old")  # killed after the new file was made
+    assert go(rig, tmp_path) == 0
+    assert base.read_bytes() == kept and not aside.exists()

@@ -174,7 +174,9 @@ from lapse.wb_compensate import (
 )
 
 RUN_LINE_VERSION_CHANGED = "LightCraft 的版本从 {old} 变成了 {new}，需要重新读回并重新渲染。"
-RUN_OLD_VERSION = "旧版本"
+RUN_LINE_VERSION_CHANGED_FROM_OLD = (
+    "LightCraft 的版本从 旧版本 变成了 {new}，需要重新读回并重新渲染。"
+)
 RUN_LINE_LENS_CHANGED = (
     "LightCraft 的镜头数据库变了（原来 {old} 支镜头，现在 {new} 支），镜头校正会不同，"
     "需要重新读回并重新渲染。"
@@ -696,8 +698,13 @@ class _Run:
         self.lc_version_changed = stale.version_changed
         self.lc_lens_changed = stale.lens_database_changed
         if stale.version_changed:
-            old = RUN_OLD_VERSION if stale.recorded_version is None else stale.recorded_version
-            self.lc_lines.append(RUN_LINE_VERSION_CHANGED.format(old=old, new=stale.version))
+            if stale.recorded_version is None:
+                line = RUN_LINE_VERSION_CHANGED_FROM_OLD.format(new=stale.version)
+            else:
+                line = RUN_LINE_VERSION_CHANGED.format(
+                    old=stale.recorded_version, new=stale.version
+                )
+            self.lc_lines.append(line)
         else:
             self.lc_lines.append(
                 RUN_LINE_LENS_CHANGED.format(old=stale.recorded_lenses, new=stale.lenses)
@@ -870,10 +877,12 @@ class _Run:
         self.store()
         return f"{made} {len(project.keyframes)} 个"
 
-    def recorded_process(self) -> int | None:
-        """The `process` recorded for the version now running, None for another or no record."""
+    def verified_process(self) -> int | None:
+        """The `process` recorded when the key frame library was verified under the version now
+        running, None when it was not (another version, no record, a failed check)."""
         record = self.project.lightcraft
-        return record.process if record is not None and record.version == self.lc_version else None
+        verified = record is not None and record.verified == self.lc_version
+        return record.process if record is not None and verified else None
 
     def lc_stale(self) -> bool:
         return self.lc_version_changed or self.lc_lens_changed
@@ -888,8 +897,6 @@ class _Run:
         base, aside = self.folder / BASE_FILE, self.folder / (BASE_FILE + ".before")
         if not base.exists():
             return self.ensure_base()
-        if aside.exists():
-            delete(aside)
         move(base, aside)
         try:
             result = self.ensure_base()
@@ -942,7 +949,7 @@ class _Run:
                 project.footage,
                 graded,
                 version=self.lc_version or EXPECTED_VERSION,
-                recorded_process=self.recorded_process(),
+                verified_process=self.verified_process(),
                 runner=counting_runner,
             )
             self.library_migrated = list(migration.migrated)
@@ -958,12 +965,15 @@ class _Run:
                     Change.LC_GRADES, {name: project.keyframes[name] for name in graded}
                 )
         if self.lc_version is not None:
-            previous = None if project.lightcraft is None else project.lightcraft.lenses
-            lenses = previous if self.lc_lenses is None else self.lc_lenses
-            process = migration.process if migration is not None else None
-            if process is None:
-                process = self.recorded_process()
-            project.lightcraft = LightCraftRecord(self.lc_version, lenses, process)
+            old = project.lightcraft
+            lenses = None if old is None else old.lenses
+            lenses = lenses if self.lc_lenses is None else self.lc_lenses
+            process, verified = self.verified_process(), None
+            if self.verified_process() is not None:
+                verified = self.lc_version
+            if migration is not None and migration.verified:  # the check passed (or was not due)
+                process, verified = migration.process, self.lc_version
+            project.lightcraft = LightCraftRecord(self.lc_version, lenses, process, verified)
         project.workflow.complete(3)
         self.store()
         self.grade_changes = changed
@@ -1222,6 +1232,18 @@ class _Run:
         return f"{len(files)} 帧 -> {o.output}"
 
 
+def restore_base(folder: Path) -> None:
+    """A `base.json.before` that a killed run left (`_Run.rebuilt_base`): the old file comes back
+    when there is no `base.json`; when the new one was made it is whole (written by a rename) and
+    the old one goes."""
+    aside = folder / (BASE_FILE + ".before")
+    if aside.exists():
+        if (folder / BASE_FILE).exists():
+            delete(aside)
+        else:
+            move(aside, folder / BASE_FILE)
+
+
 def summary_lines(result: RunResult) -> list[str]:
     """The summary printed after the last step (WF-R7); only the fields that exist."""
     lines = ["摘要"]
@@ -1415,6 +1437,7 @@ def run_headless(
     restored = options.from_step == 1
     fallback = _fallback_run(options)
     try:
+        restore_base(options.project)
         state.check_lightcraft()
     except (RunCancelled, ExportCancelled) as cancel:
         raise RunCancelledError(options.from_step, STEP_NAMES[options.from_step - 1]) from cancel

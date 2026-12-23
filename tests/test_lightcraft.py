@@ -208,3 +208,10 @@ def test_config_never_raises(monkeypatch):
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", ':|<>*?\\ 中文"')
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", " ")
     assert lightcraft_config().configured
+
+
+@pytest.mark.parametrize("version", ["0.23.0/../x", "0.23.0:1", "0.23.0;x", "0.23.0\\x"])
+def test_a_version_with_other_characters_is_unreadable(configured, tmp_path, version):
+    """LC-R1: only letters, digits, dots, plus and minus (the version names a folder)."""
+    result = check_version(tmp_path, runner=Runner(stdout=f"lightcraft-cli {version}\n".encode()))
+    assert (result.state, result.version) == ("warning", None)

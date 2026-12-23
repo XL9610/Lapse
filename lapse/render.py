@@ -51,6 +51,10 @@ RENDER_MIXED_VERSIONS = (
     "中间帧不是同一个 LightCraft 版本渲染的：{count} 帧（{files}）不是 {version} 渲染的，"
     "不出片。请重新执行步骤 5 到 7。"
 )
+RENDER_MIXED_VERSIONS_MORE = (
+    "中间帧不是同一个 LightCraft 版本渲染的：{count} 帧（{files} 等）不是 {version} 渲染的，"
+    "不出片。请重新执行步骤 5 到 7。"
+)
 
 FRAMES_FILE = "frames.csv"
 MAX_PARALLEL = 4
@@ -74,9 +78,9 @@ def check_one_version(
         if stamp.exists() and stamp_version(stamp.read_text(encoding="utf-8")) != version:
             other.append(frame.file)
     if other:
-        shown = "、".join(other[:5]) + ("等" if len(other) > 5 else "")
+        template = RENDER_MIXED_VERSIONS_MORE if len(other) > 5 else RENDER_MIXED_VERSIONS
         raise MixedVersionError(
-            RENDER_MIXED_VERSIONS.format(count=len(other), files=shown, version=version)
+            template.format(count=len(other), files="、".join(other[:5]), version=version)
         )
 
 
