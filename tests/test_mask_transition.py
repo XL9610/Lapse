@@ -1,0 +1,484 @@
+"""TR-R10 masks move between key frames: TR-AC14 (pure functions on the recorded masks) and
+TR-AC15 (the option, `mask_notes` and the text lines through the stand-in CLI)."""
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from lapse import guard, headless
+from lapse.core.mask_transition import mask_interpolator, mask_notes
+from lapse.core.project import Project, from_dict, to_dict
+from lapse.core.transition import interpolate
+from lapse.core.transition_frames import transition_frames, with_mask_transition
+from lapse.core.workflow import STALE_TABLE, Change, Status, Workflow
+from lapse.project import create, open_project
+from tests.test_run import BASE, FOLDER_FRAMES, go, load_project
+from tests.test_run import rig as _rig
+
+rig = _rig  # the stand-ins of test_run
+LC = Path(__file__).parent / "fixtures" / "lightcraft"
+
+
+def _masks(name):
+    return json.loads((LC / f"develop_get_mask_{name}.json").read_text("utf-8"))["result"]["masks"]
+
+
+LINEAR_A, LINEAR_B = _masks("linear_DSC00163"), _masks("linear_DSC00180")
+RADIAL_A = _masks("radial_DSC00163")
+NAMES = [f"DSC{i:04d}.ARW" for i in range(101)]
+
+
+def _params(masks):
+    return {"masks": copy.deepcopy(masks), "light": {"exposure": 0.0}}
+
+
+def _keys(*mask_lists, positions=(0, 100)):
+    return [(p, _params(m)) for p, m in zip(positions, mask_lists, strict=True)]
+
+
+def _radial(**shape):
+    masks = copy.deepcopy(RADIAL_A)
+    masks[0]["components"][0]["shape"].update(shape)
+    return masks
+
+
+def _angle(at, position):
+    return at(position)[0]["components"][0]["shape"]["angle"]
+
+
+# TR-AC14
+
+
+def test_linear_mask_halfway_and_on_the_keyframes():
+    at = mask_interpolator(_keys(LINEAR_A, LINEAR_B))
+    mid = at(50)[0]
+    assert mid["adjust"]["exposure"] == pytest.approx(-0.375, abs=1e-9)
+    assert mid["adjust"]["amount"] == pytest.approx(75, abs=1e-9)
+    shape = mid["components"][0]["shape"]
+    assert shape["start"]["y"] == pytest.approx(0.28, abs=1e-9)
+    assert shape["end"]["y"] == pytest.approx(0.57, abs=1e-9)
+    assert shape["start"]["x"] == 0.5 and shape["end"]["x"] == 0.5
+    for key in ("name", "visible", "id", "invert", "on_photo"):
+        assert mid[key] == LINEAR_A[0][key]
+    assert at(25)[0]["adjust"]["exposure"] == pytest.approx(-0.4125, abs=1e-9)
+    assert at(0) == LINEAR_A and at(100) == LINEAR_B
+    assert at(-5) == LINEAR_A and at(500) == LINEAR_B
+
+
+def test_radial_mask_halfway():
+    b = _radial(center={"x": 0.70, "y": 0.30}, rx=0.24, angle=35.0, feather=30.0)
+    shape = mask_interpolator(_keys(RADIAL_A, b))(50)[0]["components"][0]["shape"]
+    assert (shape["center"]["x"], shape["center"]["y"]) == pytest.approx((0.66, 0.325))
+    assert shape["rx"] == pytest.approx(0.21)
+    assert shape["angle"] == pytest.approx(25.0)
+    assert shape["feather"] == pytest.approx(40.0)
+    assert shape["ry"] == 0.12 and shape["kind"] == "radial"
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "mid", "quarter"),
+    [(170, -170, 180, 175), (10, 50, 30, 20), (0, 90, 45, 22.5), (350, 10, 360, 355)],
+)
+def test_the_angle_takes_the_shorter_way_modulo_180(a, b, mid, quarter):
+    at = mask_interpolator(_keys(_radial(angle=float(a)), _radial(angle=float(b))))
+    assert _angle(at, 50) == pytest.approx(mid)
+    assert _angle(at, 25) == pytest.approx(quarter)
+    assert _angle(at, 0) == a and _angle(at, 100) == b  # the stored numbers on the keyframes
+
+
+def test_the_angle_is_unwrapped_along_the_run_before_the_smooth_fit():
+    angles = (170.0, -170.0, -150.0)
+    keys = _keys(*(_radial(angle=a) for a in angles), positions=(0, 100, 200))
+    at = mask_interpolator(keys, "smooth")
+    first = [_angle(at, p) for p in range(1, 100)]
+    second = [_angle(at, p) for p in range(101, 200)]
+    assert all(170 <= v <= 190 for v in first) and all(190 <= v <= 210 for v in second)
+    assert [_angle(at, p) for p in (0, 100, 200)] == [170.0, -170.0, -150.0]
+
+
+# a different mask: the earlier one is kept
+
+
+def _other(edit):
+    masks = copy.deepcopy(LINEAR_B)
+    edit(masks)
+    return masks
+
+
+def _set_kind(masks):
+    masks[0]["components"][0]["shape"]["kind"] = "brush"
+
+
+def _radial_instead(masks):
+    masks[0]["components"] = copy.deepcopy(RADIAL_A[0]["components"])
+
+
+def _add_component(masks):
+    masks[0]["components"].append(copy.deepcopy(masks[0]["components"][0]))
+
+
+def _invert_mask(masks):
+    masks[0]["invert"] = True
+
+
+def _invert_component(masks):
+    masks[0]["components"][0]["invert"] = True
+
+
+def _other_op(masks):
+    masks[0]["components"][0]["op"] = "subtract"
+
+
+def _other_id(masks):
+    masks[0]["id"] = 2
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        (_other_id, "missing"),
+        (lambda m: m.clear(), "missing"),
+        (_radial_instead, "different"),
+        (_add_component, "different"),
+        (_invert_mask, "different"),
+        (_invert_component, "different"),
+        (_other_op, "different"),
+        (_set_kind, "unsupported"),
+    ],
+)
+def test_masks_that_do_not_match_keep_the_earlier_one(edit, reason):
+    keys = _keys(LINEAR_A, _other(edit))
+    assert all(mask_interpolator(keys)(p) == LINEAR_A for p in (1, 50, 99))
+    assert mask_notes(keys, NAMES)[0] == {
+        "from": "DSC0000.ARW",
+        "to": "DSC0100.ARW",
+        "mask_id": 1,
+        "name": "Sky",
+        "reason": reason,
+    }
+
+
+def test_matching_ones_move_and_the_others_do_not_and_the_order_is_the_earlier_ones():
+    a = copy.deepcopy(LINEAR_A) + copy.deepcopy(RADIAL_A)
+    a[1]["id"] = 2
+    b = [copy.deepcopy(LINEAR_B[0])]  # the radial mask is not in B
+    out = mask_interpolator(_keys(a, b))(50)
+    assert [m["id"] for m in out] == [1, 2]
+    assert out[0]["adjust"]["exposure"] == pytest.approx(-0.375)
+    assert out[1] == a[1]
+    b_first = [copy.deepcopy(a[1]), copy.deepcopy(LINEAR_B[0])]
+    assert [m["id"] for m in mask_interpolator(_keys(a, b_first))(50)] == [1, 2]
+    assert mask_notes(_keys(a, b), NAMES)[0]["reason"] == "missing"
+
+
+def test_a_mask_only_in_the_later_keyframe_appears_on_it_and_is_noted():
+    keys = _keys([], LINEAR_B)
+    assert mask_interpolator(keys)(50) == []
+    assert mask_interpolator(keys)(100) == LINEAR_B
+    assert [n["reason"] for n in mask_notes(keys, NAMES)] == ["missing"]
+
+
+def test_everything_matching_gives_no_notes():
+    assert mask_notes(_keys(LINEAR_A, LINEAR_B), NAMES) == []
+
+
+def _exposure_masks(value):
+    masks = copy.deepcopy(LINEAR_A)
+    masks[0]["adjust"]["exposure"] = value
+    return masks
+
+
+def _exposures(at, positions):
+    return [at(p)[0]["adjust"]["exposure"] for p in positions]
+
+
+def test_smooth_over_three_keyframes_does_not_overshoot():
+    masks = (_exposure_masks(0.0), _exposure_masks(-1.0), _exposure_masks(-1.0))
+    at = mask_interpolator(_keys(*masks, positions=(0, 100, 200)), "smooth")
+    assert _exposures(at, range(100, 201, 10)) == pytest.approx([-1.0] * 11)
+    first = _exposures(at, range(0, 101, 10))
+    assert first == sorted(first, reverse=True)
+    assert first[5] != pytest.approx(-0.5)  # not the straight line
+    assert _exposures(at, (0, 100, 200)) == [0.0, -1.0, -1.0]
+
+
+def test_smooth_uses_the_run_of_matching_keyframes_only():
+    breaks = copy.deepcopy(LINEAR_A)
+    breaks[0]["invert"] = True
+    keys = _keys(_exposure_masks(0.0), _exposure_masks(-1.0), breaks, positions=(0, 100, 200))
+    at = mask_interpolator(keys, "smooth")
+    straight = mask_interpolator(keys[:2], "linear")
+    assert [at(p)[0] for p in range(0, 100, 7)] == [straight(p)[0] for p in range(0, 100, 7)]
+    assert at(150) == keys[1][1]["masks"]
+
+
+def test_smooth_is_the_same_routine_as_the_other_numbers():
+    values = (0.0, -1.0, -0.2)
+    keys = _keys(*(_exposure_masks(v) for v in values), positions=(0, 100, 200))
+    plain = [(p, {"adjust": {"exposure": v}}) for p, v in zip((0, 100, 200), values, strict=True)]
+    at = mask_interpolator(keys, "smooth")
+    for p in (10, 60, 130, 170):
+        assert _exposures(at, [p])[0] == interpolate(plain, p, "smooth")["adjust"]["exposure"]
+
+
+def test_interpolated_masks_share_nothing_with_the_keyframes():
+    keys = _keys(LINEAR_A, LINEAR_B)
+    out = mask_interpolator(keys)(50)
+    out[0]["components"][0]["shape"]["start"]["x"] = 9
+    out[0]["adjust"]["exposure"] = 9
+    assert keys[0][1]["masks"] == LINEAR_A
+
+
+def _full(masks, exposure):
+    params = copy.deepcopy(BASE)
+    params["masks"] = copy.deepcopy(masks)
+    params["light"]["exposure"] = exposure
+    return params
+
+
+def _frames(**options):
+    keyframes = {NAMES[0]: _full(LINEAR_A, 0.0), NAMES[100]: _full(LINEAR_B, 1.0)}
+    lum = [100 + 3 * (i % 7) for i in range(101)]
+    frames = transition_frames(keyframes, NAMES, lum, [0.0] * 101, 0, 100, BASE, **options)
+    return keyframes, frames
+
+
+def test_level_does_not_touch_the_exposure_of_a_mask():
+    keyframes, frames = _frames(level_enabled=True, level_strength=100.0)
+    moved, _ = with_mask_transition(frames, keyframes, NAMES, 0, 100)
+    assert any(f.corr != 0 for f in moved)
+    for f in moved:
+        want = -0.45 + (-0.3 + 0.45) * f.position / 100
+        assert f.params["masks"][0]["adjust"]["exposure"] == pytest.approx(want)
+        assert f.params["light"]["exposure"] == pytest.approx(f.position / 100 + f.corr)
+
+
+def test_only_the_masks_of_the_frames_change():
+    keyframes, frames = _frames()
+    moved, notes = with_mask_transition(frames, keyframes, NAMES, 0, 100)
+    assert notes == []
+    assert [{k: v for k, v in f.params.items() if k != "masks"} for f in moved] == [
+        {k: v for k, v in f.params.items() if k != "masks"} for f in frames
+    ]
+    assert frames[50].params["masks"] == LINEAR_A  # the input is not changed
+
+
+def test_without_the_step_every_frame_has_the_earlier_keyframes_masks():
+    _, frames = _frames()
+    for f in frames:
+        assert f.params["masks"] == (LINEAR_B if f.position == 100 else LINEAR_A)
+
+
+# TR-AC15: the setting
+
+
+@pytest.fixture
+def footage(tmp_path):
+    folder = tmp_path / "footage"
+    folder.mkdir()
+    guard.init([folder])
+    yield folder
+    guard.reset()
+
+
+def test_setting_round_trips_and_an_old_project_is_off(footage, tmp_path):
+    project = Project(footage=footage, mask_transition=True)
+    assert from_dict(json.loads(json.dumps(to_dict(project)))).mask_transition is True
+    project_dir = tmp_path / "proj"
+    create(project_dir, footage)
+    assert open_project(project_dir).project.mask_transition is False
+    file = project_dir / "project.json"
+    data = json.loads(file.read_text("utf-8"))
+    del data["mask_transition"]
+    del data["workflow"]["inputs"]["MASK_TRANSITION"]
+    file.write_text(json.dumps(data), "utf-8")
+    before = file.read_bytes()
+    assert open_project(project_dir).project.mask_transition is False
+    assert file.read_bytes() == before
+
+
+def test_a_change_makes_steps_4_5_6_stale_and_back():
+    assert STALE_TABLE[Change.MASK_TRANSITION] == frozenset({4, 5, 6})
+    wf = Workflow()
+    wf.set_input(Change.MASK_TRANSITION, False)
+    for step in (4, 5, 6):
+        wf.complete(step)
+    wf.set_input(Change.MASK_TRANSITION, True)
+    assert wf.stale_steps() == {4, 5, 6}
+    assert wf.stale_causes(5) == [Change.MASK_TRANSITION]
+    wf.set_input(Change.MASK_TRANSITION, False)
+    assert wf.stale_steps() == set()
+
+
+def test_an_old_projects_finished_steps_are_not_stale_until_it_changes(footage, tmp_path):
+    wf = Workflow()
+    for step in (4, 5, 6):
+        wf.complete(step)
+    project_dir = tmp_path / "old"
+    create(project_dir, footage)
+    project = open_project(project_dir).project
+    project.workflow = wf
+    data = to_dict(project)
+    del data["mask_transition"]
+    del data["workflow"]["inputs"]["MASK_TRANSITION"]
+    for record in data["workflow"]["steps"].values():
+        record["basis"].pop("MASK_TRANSITION", None)
+    old = from_dict(json.loads(json.dumps(data))).workflow
+    assert old.status(4) is Status.DONE and old.stale_steps() == set()
+    old.adopt_unrecorded(Change.MASK_TRANSITION, False)
+    old.set_input(Change.MASK_TRANSITION, True)
+    assert old.stale_steps() == {4, 5, 6}
+
+
+# TR-AC15: the stand-in CLI
+
+K1, K2, K3 = 4, 15, 33
+
+
+def _mask_keyframes(rig, tmp_path, third):
+    """Key frames 4, 15 and 33 of a project made by a first run: two sky masks that match, then
+    ``third`` as the masks of the last one."""
+    assert go(rig, tmp_path, "--level", "0") == 0
+    project = load_project(tmp_path)
+    project.keyframes = {}
+    for index, masks in ((K1, LINEAR_A), (K2, LINEAR_B), (K3, third)):
+        project.keyframes[f"DSC{index:04d}.ARW"] = _full(masks, 0.0)
+    headless.save(tmp_path / "proj", project)
+
+
+def _settings(tmp_path, index):
+    path = tmp_path / "proj" / "settings" / f"DSC{index:04d}.json"
+    return json.loads(path.read_text("utf-8"))
+
+
+def _summary(capsys):
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_option_on_moves_the_masks_and_notes_the_pair_that_cannot(rig, tmp_path, capsys):
+    _mask_keyframes(rig, tmp_path, [])
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--level", "0", "--mask-transition", "on", "--to", "5") == 0
+    assert load_project(tmp_path).mask_transition is True
+    out = capsys.readouterr().out.splitlines()
+    exposures = [
+        _settings(tmp_path, i)["masks"][0]["adjust"]["exposure"] for i in range(K1, K2 + 1)
+    ]
+    assert exposures[0] == -0.45 and exposures[-1] == -0.3
+    assert exposures == sorted(exposures) and len(set(exposures)) == len(exposures)
+    assert _settings(tmp_path, K2 + 3)["masks"] == LINEAR_B  # the pair that does not match
+    expected = headless.RUN_LINE_MASK_NOT_MOVED.format(
+        from_file="DSC0015.ARW",
+        to_file="DSC0033.ARW",
+        name="Sky",
+        reason=headless.RUN_MASK_REASON_MISSING,
+    )
+    assert out.count(expected) == 1 and sum("没有过渡" in x for x in out) == 1
+    assert out[out.index(expected) - 1].startswith("步骤 4/7 过渡: 完成")
+    assert go(rig, tmp_path, "--level", "0", "--to", "4", "--json") == 0
+    assert _summary(capsys)["mask_notes"] == [
+        {
+            "from": "DSC0015.ARW",
+            "to": "DSC0033.ARW",
+            "mask_id": 1,
+            "name": "Sky",
+            "reason": "missing",
+        }
+    ]
+
+
+def test_everything_matching_gives_an_empty_list_and_no_line(rig, tmp_path, capsys):
+    _mask_keyframes(rig, tmp_path, LINEAR_B)
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--level", "0", "--mask-transition", "on", "--to", "4") == 0
+    assert "没有过渡" not in capsys.readouterr().out
+    assert go(rig, tmp_path, "--level", "0", "--to", "4", "--json") == 0
+    assert _summary(capsys)["mask_notes"] == []  # the stored setting is kept
+    assert go(rig, tmp_path, "--level", "0", "--mask-transition", "off", "--to", "4", "--json") == 0
+    assert _summary(capsys)["mask_notes"] is None
+
+
+def test_option_off_writes_what_the_frames_were_without_the_feature(rig, tmp_path, capsys):
+    """Two key frames with different masks: every file is today's frame, parameter for parameter."""
+    _mask_keyframes(rig, tmp_path, LINEAR_B)
+    assert go(rig, tmp_path, "--level", "0", "--to", "5") == 0
+    project = load_project(tmp_path)
+    first, last = project.clip_range
+    names = [f"DSC{i:04d}.ARW" for i in range(FOLDER_FRAMES)]
+    frames = transition_frames(
+        project.keyframes,
+        names,
+        [100.0] * FOLDER_FRAMES,
+        [0.0] * FOLDER_FRAMES,
+        first,
+        last,
+        BASE,
+        level_enabled=False,
+    )
+    assert project.mask_transition is False
+    for f in frames:
+        written = (tmp_path / "proj" / "settings" / f"{Path(f.file).stem}.json").read_text("utf-8")
+        assert json.loads(written) == f.params
+        assert f.params["masks"] == (LINEAR_A if f.position < K2 else LINEAR_B)
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--level", "0", "--to", "4", "--json") == 0
+    assert _summary(capsys)["mask_notes"] is None
+
+
+def test_a_change_of_the_setting_makes_the_steps_stale(rig, tmp_path):
+    assert go(rig, tmp_path, "--level", "0") == 0
+    assert load_project(tmp_path).workflow.stale_steps() == set()
+    assert go(rig, tmp_path, "--level", "0", "--mask-transition", "on", "--to", "4") == 0
+    wf = load_project(tmp_path).workflow
+    assert 5 in wf.stale_steps() and wf.stale_causes(5) == [Change.MASK_TRANSITION]
+
+
+def test_other_values_exit_with_code_2(rig, tmp_path, capsys):
+    with pytest.raises(SystemExit) as stop:
+        go(rig, tmp_path, "--mask-transition", "maybe")
+    assert stop.value.code == 2
+    assert "--mask-transition" in capsys.readouterr().err
+
+
+def test_option_is_refused_outside_step_4(rig, tmp_path, capsys):
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--mask-transition", "on", "--json") == 2
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert event["code"] == "bad_args" and "--mask-transition" in event["message"]
+
+
+def test_more_than_five_masks_list_five_and_the_total():
+    notes = [
+        {"from": "a", "to": "b", "mask_id": i, "name": f"M{i}", "reason": "different"}
+        for i in range(7)
+    ]
+    lines = headless.mask_notes_lines(notes)
+    assert len(lines) == 6 and "M4" in lines[4] and "M5" not in "".join(lines[:5])
+    assert lines[5] == headless.RUN_LINE_MASK_NOT_MOVED_TOTAL.format(total=7, listed=5)
+    assert len(headless.mask_notes_lines(notes[:5])) == 5
+
+
+def test_mcp_run_takes_mask_transition_and_status_reports_the_notes(tmp_path):
+    from mcp import Client
+
+    from tests.test_mcp import Bench, call, complete_run, drive, listing, refusal
+
+    bench = Bench(tmp_path)
+    before = listing(bench.footage)
+
+    async def scenario():
+        async with Client(bench.params()) as client:
+            text = await refusal(client, "run", **bench.args(mask_transition="maybe"))
+            assert "bad_args" in text and "mask_transition" in text
+            status = await complete_run(client, bench, to_step=4, mask_transition="on")
+            assert status["mask_notes"] == []
+            status = await complete_run(client, bench, to_step=4, mask_transition="off")
+            assert status["mask_notes"] is None
+            await call(client, "status", project=str(bench.project))
+
+    drive(scenario())
+    assert load_project(tmp_path, "proj").mask_transition is False
+    assert listing(bench.footage) == before
