@@ -1152,9 +1152,9 @@ html[lang="en"] .strip .text {
 .strip[data-ranged="stack"] {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: 20px 20px;
-  align-content: center;
-  column-gap: 6px;
+  grid-template-rows: 1fr 1fr;
+  align-items: center;
+  gap: 0 6px;
 }
 
 .strip[data-ranged="stack"] .title {
