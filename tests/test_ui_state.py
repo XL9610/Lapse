@@ -795,7 +795,7 @@ def test_parameters_show_only_on_steps_4_and_6_and_not_while_running_or_blocked(
         0,
         0,
         0,
-        2,
+        3,
         0,
         3,
         0,

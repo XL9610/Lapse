@@ -570,7 +570,7 @@ def test_step_4_read_back_line_keeps_the_chip_and_keys_inside_the_display_row():
         " keys: Array.from(document.querySelectorAll('.adjust')).map(box)}; })()",
     )
     assert info["text_value"] == "已完成 · 读回 3 个关键帧有改动"
-    assert len(info["chips"]) == 2 and len(info["keys"]) == 2
+    assert len(info["chips"]) == 3 and len(info["keys"]) == 2
     row = info["row"]
     for box in info["chips"] + info["keys"]:
         assert row["l"] <= box["l"] + EDGE and box["r"] <= row["r"] + EDGE
@@ -600,7 +600,7 @@ def test_parameters_and_adjust_keys_send_the_states_values():
         "Array.from(document.querySelectorAll('.fld'))"
         ".map(e => [e.textContent, e.getAttribute('aria-pressed')])",
     )
-    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"]]
+    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"], ["过渡 直线", "false"]]
     evaluate(app, window, click % '[data-adjust="minus"]')
     evaluate(app, window, click % '[data-param="level_strength"]')
     evaluate(app, window, click % '[data-adjust="minus"]')

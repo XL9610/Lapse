@@ -960,7 +960,7 @@ img {
 /* program */
 .keys {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -1034,6 +1034,16 @@ img {
   font-size: 10px;
   line-height: 12px;
   opacity: 0.7;
+}
+
+/* a long label or small line (several stale reasons) never widens the key's column: one line with
+   an ellipsis, the whole text is in the tip and in the step display */
+.execute .label,
+.execute .sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stripline {
@@ -1251,7 +1261,7 @@ html[lang="en"] .strip .text {
 
 .transport {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -1312,6 +1322,94 @@ html[lang="en"] .strip .text {
 .source .lamp {
   width: 5px;
   height: 5px;
+}
+
+/* the reference region keys at the left of the source keys, in the same row (UI-R25) */
+.monrow {
+  position: absolute;
+  right: 0;
+  top: -9px;
+  display: flex;
+  gap: 8px;
+}
+
+.monrow .sources {
+  position: static;
+}
+
+.regionkeys {
+  display: flex;
+  gap: 8px;
+}
+
+.regionkey {
+  height: 21px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.regionkey .ssub {
+  font-size: 9px;
+  opacity: 0.55;
+}
+
+/* selection mode: the stored or dragged rectangle in light green, the rest of the photo dimmed */
+.photo[data-selecting="true"] {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.regionlayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.regionbox {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--data);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.4);
+}
+
+.glass-screen .mon.note {
+  bottom: 38px;
+  max-width: calc(100% - 20px);
+  color: var(--data-mid);
+}
+
+.fld.off {
+  color: var(--data-dim);
+  cursor: default;
+}
+
+/* step 4's three parameters: in a row in Chinese; two rows in English, the third under the second,
+   so the status text keeps its room (UI-R25 item 5) */
+.strip .params {
+  display: contents;
+}
+
+html[lang="en"] .strip .params {
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 6px;
+  justify-items: end;
+}
+
+html[lang="en"] .strip .params .fld {
+  padding: 0 8px;
+  line-height: 18px;
+}
+
+html[lang="en"] .strip .params .fld:nth-child(3) {
+  grid-column: 1 / -1;
 }
 
 /* scope */
