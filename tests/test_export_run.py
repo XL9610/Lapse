@@ -59,7 +59,7 @@ class Gate(Rig):
                 raise OSError(errno.ENOSPC, "disk full")
             if self.block_after is not None and number > self.block_after:
                 self.reached.set()
-                while not self.release.is_set():
+                while number > (self.block_after or number) and not self.release.is_set():
                     if cancelled is not None and cancelled():
                         raise guard.RunCancelled("cancelled")
                     time.sleep(0.005)
@@ -725,13 +725,13 @@ def test_the_patch_of_a_tick_applies_to_the_state(world):
     assert world.stand.reached.wait(5)
     world.drain_until(lambda: world.session.export_run["done"] >= 5)
     first = world.session.state(world.config)
-    world.stand.block_after = None
-    world.stand.release.set()
-    world.drain_until(lambda: world.dialog()["condition"]["title"] in ("编码", "导出完成"))
+    world.stand.block_after = 12  # still rendering: a finished export sends the whole state
+    world.drain_until(lambda: world.session.export_run["done"] >= 12)
     second = world.session.state(world.config)
     patch = state_payload(first, second)
     assert patch.startswith('{"patch"')
     assert apply_patch(first, json.loads(patch)["patch"]) == second
+    world.stand.release.set()
     world.settle()
 
 

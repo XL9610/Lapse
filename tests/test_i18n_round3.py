@@ -221,6 +221,6 @@ def test_english_plurals_of_one():
 def test_step_names_are_listed_with_and():
     i18n.set_language("en")
     p = gui.changed(gui.Change.KEYFRAMES)
-    state = gui.state_of(p, export_open=True, export_dir=Path("out"))
+    state = gui.state_of(p, export_open=True, export_dir=Path("."))
     text = state["project"]["export"]["condition"]["text"]
     assert text.startswith("Read Back & Transition and Visual Preview are stale")

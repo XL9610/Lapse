@@ -2234,10 +2234,10 @@ def test_a_mouse_click_on_a_source_or_rate_key_leaves_no_focus_and_space_plays(t
         assert evaluate(app, window, "document.activeElement === document.body")
         was = window.session.playing
         key(window, Qt.Key.Key_Space)
-        wait(app, 0.4)
+        wait_for(app, lambda was=was: window.session.playing is not was)
         assert window.session.playing is (not was)
         key(window, Qt.Key.Key_Space)
-        wait(app, 0.4)
+        wait_for(app, lambda was=was: window.session.playing is was)
         assert window.session.playing is was
     # reach a source key with Tab: Space presses that key and does not play
     window.session.set_source("browse")
@@ -2980,6 +2980,7 @@ def exporting_window(tmp_path, monkeypatch, size):
     task = ExportTask()
     session.work = task
     path = tmp_path / "out" / ("a" * 200 + "film.mp4")
+    path.parent.mkdir()
     assert session.set_export_output(str(path))
     window.refresh()
     open_export(app, window)

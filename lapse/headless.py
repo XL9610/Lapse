@@ -87,8 +87,8 @@ import numpy as np
 from PIL import Image
 
 from lapse.core.clip import set_clip_range
-from lapse.core.export_settings import update_export_settings
-from lapse.core.frames import FrameMeta, LoadSummary, read_tags
+from lapse.core.export_settings import ExportSettings, update_export_settings
+from lapse.core.frames import FrameMeta, LoadSummary, list_arw, read_tags
 from lapse.core.grading import GradeChange, diff_params, grade_summary
 from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
@@ -101,10 +101,14 @@ from lapse.deflicker import load_lut
 from lapse.diagnostics import log_step
 from lapse.export import (
     ExportCancelled,
+    FfmpegNotFoundError,
     InsufficientSpaceError,
+    check_output,
+    check_render_space,
     drive_label,
     encode_mp4,
     estimate_render_bytes,
+    find_ffmpeg,
     output_size,
 )
 from lapse.fallback_render import (
@@ -399,6 +403,57 @@ def check_options(options: RunOptions) -> None:
                 last=options.to_step,
             ),
         )
+
+
+def check_start(options: RunOptions) -> None:
+    """Refuse what can only fail once steps have run (WF-R7) as `BadArgs`. Nothing is written.
+
+    The photo folder must be there and hold ARW files. A run with step 7 also needs an output path
+    the window would accept (`check_output`), ffmpeg, and space for what step 7 writes."""
+    footage = options.footage
+    try:
+        project = open_project(options.project).project
+    except (OSError, ValueError, KeyError, TypeError):  # none yet, or left to the later checks
+        project = None
+    if not footage.is_dir():
+        if project is not None and project.footage.resolve() == footage:
+            raise BadArgs(None, t("run.footage_missing", stored=footage, project=options.project))
+        raise BadArgs(None, t("cli.error.not_folder", folder=footage))
+    try:
+        photos = len(list_arw(footage))
+    except OSError as error:
+        unreadable = t("mcp.file_unreadable", path=footage, error=error.strerror)
+        raise BadArgs(None, unreadable) from error
+    if not photos:
+        raise BadArgs(None, t("run.no_arw", folder=footage))
+    if options.to_step < 7:
+        return
+    reason = check_output(options.output, footage)
+    if reason is not None:
+        raise BadArgs(7, reason)
+    try:
+        find_ffmpeg()
+        _check_space(options, project, photos)
+    except (FfmpegNotFoundError, InsufficientSpaceError, OSError) as error:
+        raise BadArgs(7, str(error)) from error
+
+
+def _check_space(options: RunOptions, project: Project | None, photos: int) -> None:
+    """The space check of step 7 (EXP-R3) with what is known before any step: every photo when there
+    is no clip range yet, no deflicker copies unless asked for, any frame already in `render/` as
+    up to date, the frame size of the resolution (a 9:16 film of landscape photos renders larger).
+    Step 7 checks again with the real numbers."""
+    first, last = options.clip_range or (project and project.clip_range) or (0, photos - 1)
+    count = max(min(last, photos - 1) - first + 1, 0)
+    stored = ExportSettings() if project is None else project.export
+    size = SIZES[options.resolution] if options.resolution else stored.size
+    parents = (options.project, *options.project.parents)  # a new project has no folder yet
+    folder = next((path for path in parents if path.exists()), options.project)
+    rendered = len(list((options.project / "render").glob("*.jpg")))
+    copies = count if options.deflicker == "on" else 0
+    check_render_space(
+        folder, estimate_render_bytes(max(count - rendered, 0) + copies, _frame_size(size[0]))
+    )
 
 
 def check_region(options: RunOptions) -> None:

@@ -187,7 +187,7 @@ def test_both_places_are_compensated(rig, tmp_path, capsys):  # noqa: F811
     assert f"第 {FIRST} 帧 DSC{FIRST:04d}.ARW" in line and "其中 1 处没有" not in line
     assert line.endswith("；其中 1 处变化较小，上面没有提示）。")
     assert "相机白平衡在剪辑范围内变了 1 处" in out  # the other place is not in the LC-R14 line
-    jumps = next(i for i, x in enumerate(lines) if x.startswith("步骤 4/7 过渡: 完成"))
+    jumps = next(i for i, x in enumerate(lines) if x.startswith("步骤 4/7 读回并过渡: 完成"))
     assert jumps < lines.index(line)
 
     rows = white(folder)
@@ -452,7 +452,7 @@ def test_a_record_for_other_photos_is_ignored_and_step_4_is_stale(rig, tmp_path,
     assert (wb["temp"], wb["tint"]) == (BASE["wb"]["temp"], BASE["wb"]["tint"])
     capsys.readouterr()
     assert go(rig, tmp_path, "--from", "5", "--to", "5") == 2  # step 4 is out of date now
-    assert "步骤 4 过渡 已过期,需要先执行步骤 4" in capsys.readouterr().err
+    assert "步骤 4 读回并过渡 已过期,需要先执行步骤 4" in capsys.readouterr().err
 
 
 def test_an_ignored_record_is_reported_and_names_step_4(rig, tmp_path, capsys):  # noqa: F811

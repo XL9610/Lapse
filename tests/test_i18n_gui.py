@@ -466,7 +466,7 @@ def dialog_states():
     stale.workflow.set_input(Change.KEYFRAMES, ["b"])  # steps 4 and 5 stale: "Rerun Steps 4 and 5"
     for p in (done, stale):
         for frame in ((3, 2), (2, 3)):
-            yield state_of(p, export_open=True, export_frame=frame, export_dir=Path("out"))
+            yield state_of(p, export_open=True, export_frame=frame, export_dir=Path("."))
 
 
 @pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])

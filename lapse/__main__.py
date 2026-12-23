@@ -101,6 +101,7 @@ from lapse.headless import (
     check_project_file,
     check_ready,
     check_region,
+    check_start,
     find_project,
     only_root_file,
     project_status,
@@ -404,6 +405,7 @@ def _run(args: argparse.Namespace, options: RunOptions) -> int:
     try:
         check_project_file(options)
         check_options(options)
+        check_start(options)
     except BadArgs as bad:
         return refuse(bad.step, bad.code, str(bad), 2)
     try:

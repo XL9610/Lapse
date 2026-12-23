@@ -23,6 +23,7 @@ from lapse import diagnostics, guard, headless, lock, sequence_cache, ui_session
 from lapse.core.meter import decode_frame
 from lapse.diagnostics import start  # the real one: conftest switches it off for `main`
 from lapse.lightcraft import LightCraftConfig
+from lapse.project import create
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_state import size_text
 from tests.test_held_folder import holder
@@ -210,8 +211,14 @@ def test_a_run_logs_the_versions_the_steps_and_the_programs(logging_on, tmp_path
 
 
 def test_a_process_that_fails_at_once_still_logs_the_versions_and_its_end(tmp_path):
-    (tmp_path / "empty").mkdir()
-    command = [sys.executable, "-m", "lapse", "run", tmp_path / "empty", "-o", tmp_path / "x.mp4"]
+    photos, project = tmp_path / "photos", tmp_path / "proj"
+    photos.mkdir()
+    (photos / "DSC0001.ARW").write_bytes(b"raw")
+    guard.init([photos])
+    (tmp_path / "other").mkdir()
+    create(project, tmp_path / "other")  # of another folder: step 1 fails at once
+    command = [sys.executable, "-m", "lapse", "run", photos, "--project", project]
+    command += ["-o", tmp_path / "x.mp4"]
     done = subprocess.run(command, capture_output=True, cwd=Path(__file__).parent.parent)
     assert done.returncode == 1, done
     log = raw_log()
