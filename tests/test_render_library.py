@@ -560,3 +560,32 @@ def test_a_cancel_with_camera_look_in_the_stderr_voids_every_frame_of_the_batch(
     rest = LibraryRunner()
     render_frames(proj, project, frames, size=960, quality=90, runner=rest, look=look)
     assert len(rest.calls) == N  # nothing was skipped
+
+
+def test_a_user_cancel_without_the_fixed_look_keeps_frames_whatever_the_stderr_says(env):  # noqa: F811
+    """Without the profile every export prints `camera look` lines: they are no reason to void."""
+    _, proj = env
+    project, frames = build(env, n=N)
+    flag, count, lock = threading.Event(), [0], threading.Lock()
+
+    def hook(args, cancelled):
+        with lock:
+            count[0] += 1
+            nth = count[0]
+        if nth == 4:
+            flag.set()
+            cancel = guard.RunCancelled("cancelled")
+            cancel.stderr = b"[profile] Arw camera look: fitted\n"
+            raise cancel
+
+    first = LibraryRunner(hook=hook)
+    with pytest.raises(guard.RunCancelled):
+        render_frames(
+            proj, project, frames, size=960, quality=90, cancelled=flag.is_set, runner=first
+        )
+    done = sorted(p.name for p in (proj / "render").glob("*.jpg"))
+    assert 0 < len(done) < N
+    assert sorted(p.stem + ".jpg" for p in (proj / "render").glob("*.stamp")) == done
+    rest = LibraryRunner()
+    render_frames(proj, project, frames, size=960, quality=90, runner=rest)
+    assert len(rest.calls) == N - len(done)
