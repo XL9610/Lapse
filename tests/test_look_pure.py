@@ -219,3 +219,67 @@ def test_a_hostile_line_is_matched_in_linear_time_and_a_huge_one_is_refused():
         parse_profile_stderr(spaced + "\n")
     assert time.monotonic() - start < 2
     assert parse_profile_stderr(fit_line(1))  # a real line is still read
+
+
+# --- hostile and truncated DNG files -----------------------------------------------------------
+
+
+def tiff(entries: bytes, count: int, offset: int = 8) -> bytes:
+    return b"II*\x00" + struct.pack("<IH", offset, count) + entries + b"\0\0\0\0"
+
+
+def test_a_huge_count_in_a_small_file_is_refused_without_allocating_it():
+    import tracemalloc
+
+    entry = struct.pack("<HHI4s", 50721, dng.DOUBLE, 0x10000000, struct.pack("<I", 100))
+    data = tiff(entry, 1)
+    assert len(data) < 40
+    tracemalloc.start()
+    with pytest.raises(dng.DngError, match="outside the file"):
+        read_back(data)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 10_000_000
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"II*\x00",
+        b"II*\x00" + struct.pack("<I", 1000),  # the directory is beyond the end
+        b"II*\x00" + struct.pack("<IH", 8, 500),  # more entries than the file has room for
+        tiff(struct.pack("<HHI4s", 1, 99, 1, bytes(4)), 1),  # an unknown field type
+        tiff(struct.pack("<HHI4s", 1, dng.LONG, 5, struct.pack("<I", 4000)), 1),  # value outside
+    ],
+)
+def test_a_truncated_or_hostile_file_raises_dng_error(data):
+    with pytest.raises(dng.DngError):
+        read_back(data)
+
+
+def test_a_valid_file_cut_at_every_length_raises_only_dng_error():
+    data = dng.build_dcp("A", dng_tags(), tone()).data
+    for length in range(0, len(data), 7):
+        try:
+            read_back(data[:length])
+        except dng.DngError:
+            pass  # never a struct.error or an allocation error
+
+
+@pytest.mark.parametrize(
+    ("tag", "entry", "name"),
+    [
+        (dng.COLOR_MATRIX_1, dng.Tag(dng.SRATIONAL, 8, bytes(64)), "ColorMatrix1"),
+        (dng.FORWARD_MATRIX_1, dng.Tag(dng.FLOAT, 9, bytes(36)), "ForwardMatrix1"),
+        (dng.CALIBRATION_ILLUMINANT_1, dng.Tag(dng.SHORT, 2, bytes(4)), "CalibrationIlluminant1"),
+        (dng.PROFILE_HUE_SAT_MAP_DIMS, dng.Tag(dng.LONG, 2, bytes(8)), "ProfileHueSatMapDims"),
+        (dng.PROFILE_HUE_SAT_MAP_DATA_1, dng.Tag(dng.FLOAT, 4, bytes(16)), "ProfileHueSatMapData1"),
+        (dng.BASELINE_EXPOSURE, dng.Tag(dng.LONG, 1, bytes(4)), "BaselineExposure"),
+    ],
+)
+def test_a_copied_tag_of_another_type_or_count_is_refused_by_name(tag, entry, name):
+    tags = dng_tags()
+    tags[tag] = entry
+    with pytest.raises(dng.DngError, match=name):
+        dng.build_dcp("A", tags, tone())

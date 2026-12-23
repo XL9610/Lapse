@@ -1650,3 +1650,40 @@ def test_streaming_run_refuses_an_output_in_the_photo_folder_before_it_starts(re
     with pytest.raises(FootageWriteError):
         run(_python(code, marker), outputs=[footage / "x.jpg"], cwd=project, on_line=print)
     assert not marker.exists()
+
+
+def test_streaming_run_cancel_does_not_wait_for_a_grandchild_that_holds_the_pipes(
+    ready, monkeypatch
+):
+    """A helper process that inherits stdout and stderr keeps the pipes open after the program
+    is gone: the cancel must return after the bounded wait, not when that helper ends."""
+    import signal
+
+    _, project = ready
+    monkeypatch.setattr(guard, "_TERMINATE_SECONDS", 1)
+    pid_file = project / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])\n"
+        "open(sys.argv[1], 'w').write(str(child.pid))\n"
+        "print('started', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    started = threading.Event()
+    begin = time.monotonic()
+    try:
+        with pytest.raises(RunCancelled):
+            run(
+                _python(code, pid_file),
+                outputs=[],
+                cwd=project,
+                on_line=lambda text: started.set(),
+                cancelled=started.is_set,
+            )
+        assert time.monotonic() - begin < 10  # the helper sleeps 20 s
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+            except OSError:
+                pass

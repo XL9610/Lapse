@@ -108,18 +108,27 @@ def _size(kind: int, count: int) -> int:
 
 
 def read_tags(source: BinaryIO) -> dict[int, Tag]:
-    """The tags of the first IFD of ``source`` by tag number."""
+    """The tags of the first IFD of ``source`` by tag number.
+
+    Only the header, the directory and the values it points to are read. Every size and offset is
+    checked against the size of the file before anything is read or allocated; a file that is cut
+    short, has an offset outside it or a value that does not fit raises `DngError`."""
+    source.seek(0, 2)
+    size = source.tell()
+    source.seek(0)
     head = source.read(8)
     if len(head) < 8 or head[:2] != b"II":
         raise DngError("not a little endian TIFF, DNG or DCP file")
     magic, offset = struct.unpack("<HI", head[2:])
     if magic not in (42, 0x4352):
         raise DngError(f"unknown header magic {magic}")
+    if offset < 8 or offset + 2 > size:
+        raise DngError("the directory is outside the file")
     source.seek(offset)
     (count,) = struct.unpack("<H", source.read(2))
-    entries = source.read(12 * count)
-    if len(entries) != 12 * count:
+    if offset + 2 + 12 * count > size:
         raise DngError("the directory is cut short")
+    entries = source.read(12 * count)
     tags: dict[int, Tag] = {}
     for index in range(count):
         tag, kind, number, value = struct.unpack("<HHI4s", entries[12 * index : 12 * index + 12])
@@ -128,12 +137,41 @@ def read_tags(source: BinaryIO) -> dict[int, Tag]:
             data = value[:length]
         else:
             (position,) = struct.unpack("<I", value)
+            if position + length > size:  # before it is read: a crafted count must not allocate
+                raise DngError(f"the value of tag {tag} is outside the file")
             source.seek(position)
             data = source.read(length)
-            if len(data) != length:
-                raise DngError(f"the value of tag {tag} is cut short")
         tags[tag] = Tag(kind, number, data)
     return tags
+
+
+# (type, count) a tag that is copied must have; a count of None: any, in threes for the hue/sat map
+_SHAPES: dict[int, tuple[int, int | None]] = {
+    COLOR_MATRIX_1: (SRATIONAL, 9),
+    COLOR_MATRIX_2: (SRATIONAL, 9),
+    CALIBRATION_ILLUMINANT_1: (SHORT, 1),
+    CALIBRATION_ILLUMINANT_2: (SHORT, 1),
+    FORWARD_MATRIX_1: (SRATIONAL, 9),
+    FORWARD_MATRIX_2: (SRATIONAL, 9),
+    PROFILE_HUE_SAT_MAP_DIMS: (LONG, 3),
+    PROFILE_HUE_SAT_MAP_DATA_1: (FLOAT, None),
+    PROFILE_HUE_SAT_MAP_ENCODING: (LONG, 1),
+    BASELINE_EXPOSURE: (SRATIONAL, 1),
+}
+
+
+def check_shape(tag: int, entry: Tag) -> None:
+    """Raise `DngError` naming the tag when a tag to copy has another type or count than LC-R17
+    item 6 gives it."""
+    kind, count = _SHAPES[tag]
+    wrong_count = count is not None and entry.count != count
+    if tag == PROFILE_HUE_SAT_MAP_DATA_1:
+        wrong_count = entry.count == 0 or entry.count % 3 != 0
+    if entry.type != kind or wrong_count:
+        raise DngError(
+            f"{TAG_NAMES[tag]} ({tag}) has type {entry.type} and count {entry.count}, "
+            f"expected type {kind} and count {count if count is not None else 'a multiple of 3'}"
+        )
 
 
 def assemble(entries: Mapping[int, Tag], magic: bytes = b"IIRC") -> bytes:
@@ -186,11 +224,14 @@ def build_dcp(
     for tag in REQUIRED_COPIES:
         if tag not in reference:
             raise DngError(f"{TAG_NAMES[tag]} ({tag}) is missing in the reference DNG")
+        check_shape(tag, reference[tag])
         entries[tag] = reference[tag]
     for tag in OPTIONAL_COPIES:
         if tag in reference:
+            check_shape(tag, reference[tag])
             entries[tag] = reference[tag]
     if BASELINE_EXPOSURE in reference:
+        check_shape(BASELINE_EXPOSURE, reference[BASELINE_EXPOSURE])
         entries[BASELINE_EXPOSURE_OFFSET] = reference[BASELINE_EXPOSURE]
     entries[UNIQUE_CAMERA_MODEL] = ascii_tag(CAMERA_MODEL_NAME)
     entries[PROFILE_TONE_CURVE] = float_tag([v for point in curve for v in point])
