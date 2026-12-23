@@ -479,7 +479,7 @@ def test_parameters_and_adjust_keys_send_the_states_values():
         "Array.from(document.querySelectorAll('.fld'))"
         ".map(e => [e.textContent, e.getAttribute('aria-pressed')])",
     )
-    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"]]
+    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"], ["过渡 直线", "false"]]
     evaluate(app, window, click % '[data-adjust="minus"]')
     evaluate(app, window, click % '[data-param="level_strength"]')
     evaluate(app, window, click % '[data-adjust="minus"]')

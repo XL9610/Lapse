@@ -159,6 +159,16 @@ stopped: the 清理中间帧 key after a done export, then the freed size), `loc
 runs, from the first step to the end: every setting is disabled and the dialog cannot be closed)
 and `tips` (`{text, alert}` for every key). The page only draws it.
 
+Reference region and transition (UI-R25): the top-level `region` is `Session.region_state`
+(`region_view`): `{can_edit, reason, active, current, clear, needs_remeter, note}` and the texts of
+the 参考区域 key, its 清除 key and their tips. `can_edit` is false, with the `reason`, while step 1
+is not done, a task runs, the folder is browse-only, held or damaged; `active` is the selection
+mode, `current` the stored region (x0, y0, x1, y1) or null, `clear` whether 清除 shows (selection
+mode with a region), `needs_remeter` whether the notice 需要重新测光 is up, `note` the known-limit
+line at the monitor's lower left (selection mode with a region). Step 4's parameters end with
+`curve` (text 直线 or 平滑, value `linear` or `smooth`, - and + both give the other one) with
+`enabled` and `tip`: not pressable, with the reason in the tip, when `region.can_edit` is false.
+
 What is sent (UI-R1, UI-R7): `state_payload` gives the complete state text, or, while the folder and
 `project.rev` are the same as in the state the page holds, a patch `{"patch": node}` of only what
 changed, so a progress tick or a played frame sends the percent or the cursor and not the curves,
@@ -747,6 +757,54 @@ def _parameters(step: int, level: LevelSettings, deflicker: DeflickerSettings) -
             strength("strength", deflicker.strength),
         ]
     return []
+
+
+def region_view(
+    can_edit: bool,
+    reason: str | None,
+    active: bool,
+    current: Sequence[float] | None,
+    needs_remeter: bool,
+) -> dict[str, Any]:
+    """The top-level `region` (UI-R25): whether the key can be pressed and why not, the selection
+    mode, the stored region, whether 清除 shows, the 需要重新测光 notice, the known limit line at
+    the monitor's lower left (selection mode with a region) and the texts of the keys and tips."""
+    state = t("region.set") if current is not None else t("region.whole")
+    return {
+        "can_edit": can_edit,
+        "reason": reason,
+        "active": active,
+        "current": None if current is None else list(current),
+        "clear": active and current is not None,
+        "needs_remeter": needs_remeter,
+        "note": t("region.limit") if active and current is not None else None,
+        "label": t("region.key"),
+        "small": state,
+        "clear_label": t("region.clear"),
+        "tip": f"{t('region.tip')}\n{t('region.limit') if reason is None else reason}",
+        "tip_alert": reason is not None,
+        "clear_tip": t("region.clear_tip"),
+        "remeter_tip": t("region.remeter_tip"),
+    }
+
+
+def _curve_parameter(curve: str, edit: Mapping[str, Any]) -> dict[str, Any]:
+    """Step 4's third parameter, the transition (UI-R25 item 5, TR-R9): - and + both switch to the
+    other of 直线 and 平滑. `enabled` and `tip` say whether it can be pressed and, if not, why."""
+    other = "smooth" if curve == "linear" else "linear"
+    reason = edit["reason"]
+    shown = t(f"param.curve_{curve}")
+    return {
+        "key": "curve",
+        "label": t("param.curve"),
+        "text": shown,
+        "value": curve,
+        "minus": other,
+        "plus": other,
+        "enabled": bool(edit["can_edit"]),
+        "tip": f"{t('param.curve_tip')}\n{shown if reason is None else reason}",
+        "tip_alert": reason is not None,
+    }
 
 
 def _detection_text(
@@ -1938,6 +1996,7 @@ def build_state(
     imported: bool = False,
     focus_token: int = 0,
     focus_refine: bool = False,
+    region: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1991,6 +2050,8 @@ def build_state(
     step 1 done it makes step 1's display text. `imported` is `Session.imported`: the status line
     reads 已读取 N 张照片 once step 1 is done and nothing runs. `focus_token` and `focus_refine`
     (`Session`) go into `project.focus`, the step the page selects when the token changes.
+    `region` is `Session.region_state` (UI-R25): the top-level `region`, and with its `can_edit` the
+    step 4 parameter 过渡; without it the region cannot be set.
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -2113,6 +2174,12 @@ def build_state(
         and not project.keyframes
     ):
         _keys_key(steps[1], suggested_keys, running, browse_only, held)
+    if project is not None:
+        region = dict(
+            region_view(False, None, False, project.region, False) if region is None else region
+        )
+        if steps[3]["display"]["parameters"]:
+            steps[3]["display"]["parameters"].append(_curve_parameter(project.curve, region))
     if (
         held is not None or damaged is not None
     ) and not browse_only:  # step 1's key (a run, or the range choice) is dead too
@@ -2216,6 +2283,7 @@ def build_state(
         "lang": language(),
         "strings": texts(*WEB_STRINGS),
         "project": info,
+        "region": None if project is None else region,
         "folders": {
             "root": folder_root,
             "top": _folder_state(root_row or folder_row_blank(folder_root), current),

@@ -38,6 +38,7 @@
     threshold: 'set_deflicker_threshold',
     radius: 'set_deflicker_radius',
     strength: 'set_deflicker_strength',
+    curve: 'set_curve',
   };
 
   // key, the class of the heading (its text is column.<key>)
@@ -622,14 +623,149 @@
     </div>`;
   }
 
+  // The reference region keys (UI-R25) at the left of the source keys: 参考区域 with the small text
+  // 整帧 or 已设 (it enters and leaves the selection mode) and, in the mode with a region set, 清除.
+  function RegionKeys({ region }) {
+    if (region === null) {
+      return null;
+    }
+    const pressable = region.can_edit;
+    return html`<div class="regionkeys">
+      <button class=${'key regionkey' + (region.active ? ' on' : '') + (pressable ? '' : ' off')}
+        data-region-key="" aria-pressed=${region.active ? 'true' : 'false'} aria-disabled=${pressable ? 'false' : 'true'}
+        data-region-state=${region.current === null ? 'whole' : 'set'}
+        ...${tipOf({ text: region.tip, alert: region.tip_alert }, false)}
+        onClick=${() => pressable && call(region.active ? 'leave_region' : 'enter_region')}>
+        <span class="sname">${region.label}</span><span class="ssub mono">${region.small}</span>
+      </button>
+      ${region.clear
+        ? html`<button class="key regionkey" data-region-clear=""
+            ...${tipOf({ text: region.clear_tip, alert: false }, false)}
+            onClick=${() => call('clear_region')}><span class="sname">${region.clear_label}</span></button>`
+        : null}
+    </div>`;
+  }
+
+  // Selection mode (UI-R25 item 2): press on the photo and drag to draw a rectangle (kept inside the
+  // photo, drawn as the pointer made it); the one save is at release, with the photo's own
+  // coordinates. A plain click saves nothing; pointercancel and Esc drop the drag. After release the
+  // rectangle stays until the state holds another region (or 600 ms), so a refusal shows the stored
+  // one again.
+  const REGION_MOVE = 3;
+  function useRegionDrag(region) {
+    const [raw, setRaw] = React.useState(null);
+    const gesture = React.useRef(null);
+    const timer = React.useRef(null);
+    const active = region !== null && region.active;
+    const key = region === null ? '' : JSON.stringify(region.current);
+    React.useEffect(() => {
+      if (gesture.current === null) {
+        setRaw(null);
+      }
+    }, [key, active]);
+    const drop = () => {
+      gesture.current = null;
+      setRaw(null);
+    };
+    React.useEffect(() => {
+      if (!active) {
+        return undefined;
+      }
+      const onKey = (e) => {
+        if (e.key !== 'Escape' || document.querySelector('[data-export]') !== null) {
+          return;
+        }
+        e.preventDefault();
+        if (gesture.current !== null) {
+          drop();
+        } else {
+          call('leave_region');
+        }
+      };
+      window.addEventListener('keydown', onKey, true);
+      return () => window.removeEventListener('keydown', onKey, true);
+    }, [active]);
+    const clamp = (v) => Math.min(Math.max(v, 0), 1);
+    const at = (e) => {
+      const box = e.currentTarget.getBoundingClientRect();
+      return { x: clamp((e.clientX - box.left) / box.width), y: clamp((e.clientY - box.top) / box.height), box };
+    };
+    const rectOf = (g) => ({
+      x0: Math.min(g.from.x, g.to.x),
+      y0: Math.min(g.from.y, g.to.y),
+      x1: Math.max(g.from.x, g.to.x),
+      y1: Math.max(g.from.y, g.to.y),
+    });
+    const handlers = !active
+      ? {}
+      : {
+          onPointerDown: (e) => {
+            if (e.button !== 0) {
+              return;
+            }
+            e.currentTarget.setPointerCapture(e.pointerId);
+            clearTimeout(timer.current);
+            const p = at(e);
+            gesture.current = { id: e.pointerId, from: p, to: p, moved: false };
+            setRaw(null);
+          },
+          onPointerMove: (e) => {
+            const g = gesture.current;
+            if (g === null || g.id !== e.pointerId) {
+              return;
+            }
+            const p = at(e);
+            g.to = p;
+            g.moved = g.moved || Math.abs(p.x - g.from.x) * p.box.width >= REGION_MOVE || Math.abs(p.y - g.from.y) * p.box.height >= REGION_MOVE;
+            if (g.moved) {
+              setRaw(rectOf(g));
+            }
+          },
+          onPointerUp: (e) => {
+            const g = gesture.current;
+            if (g === null || g.id !== e.pointerId) {
+              return;
+            }
+            gesture.current = null;
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+            if (!g.moved) {
+              setRaw(null);
+              return;
+            }
+            const r = rectOf(g);
+            setRaw(r);
+            timer.current = setTimeout(() => setRaw(null), 600);
+            call('set_region', r.x0, r.y0, r.x1, r.y1);
+          },
+          onPointerCancel: (e) => {
+            if (gesture.current !== null && gesture.current.id === e.pointerId) {
+              drop();
+            }
+          },
+        };
+    return { active, raw, handlers };
+  }
+
   // The photo whole inside the black screen, its box has the photo's own ratio (UI-R5); the output
   // range is two amber lines over it and its label (EXP-R4).
-  function Photo({ monitor }) {
+  function Photo({ monitor, region, selecting }) {
     const crop = monitor.crop;
     const sides = crop !== null && crop.x0 > 0;
     const pct = (v) => v * 100 + '%';
-    return html`<div class="photo" data-photo="" style=${{ '--a': monitor.aspect }}>
+    const stored = region === null || region.current === null ? null
+      : { x0: region.current[0], y0: region.current[1], x1: region.current[2], y1: region.current[3] };
+    const framed = selecting.active ? (selecting.raw === null ? stored : selecting.raw) : null;
+    return html`<div class="photo" data-photo="" data-selecting=${selecting.active ? 'true' : 'false'}
+        style=${{ '--a': monitor.aspect }} ...${selecting.handlers}>
         <img src=${monitor.image} alt=${S('web.monitor.image_alt')} data-image="" />
+        ${framed === null
+          ? null
+          : html`<div class="regionlayer"><div class="regionbox" data-region-box=""
+              data-dragging=${selecting.raw === null ? 'false' : 'true'}
+              style=${{ left: framed.x0 * 100 + '%', top: framed.y0 * 100 + '%',
+                width: (framed.x1 - framed.x0) * 100 + '%', height: (framed.y1 - framed.y0) * 100 + '%' }}></div></div>`}
         ${crop === null
           ? null
           : sides
@@ -645,6 +781,9 @@
         ${monitor.stale ? html`<span class="badge warn" data-stale="">${S('web.monitor.stale')}</span>` : null}
         ${typeof monitor.note === 'string' && monitor.note !== '' ? html`<span class="badge warn" data-note="">${monitor.note}</span>` : null}
       </div>
+      ${region !== null && typeof region.note === 'string'
+        ? html`<div class="mon note badge" data-region-note="">${region.note}</div>`
+        : null}
       <div class="mon bl mono badge" data-overlay="bl">${monitor.exposure}</div>`;
   }
 
@@ -652,9 +791,11 @@
     const project = state.project;
     const standby = project === null;
     const monitor = standby ? null : project.monitor;
+    const region = standby ? null : state.region;
+    const selecting = useRegionDrag(region);
     return html`<${Section} id="monitor" label="MONITOR"
       style=${{ gridColumn: '5 / -1', gridRow: 2 }}>
-      <${Sources} state=${state} />
+      <div class="monrow"><${RegionKeys} region=${region} /><${Sources} state=${state} /></div>
       <div class="monitor">
         <div class="glass-screen" data-screen="">
           ${standby
@@ -670,7 +811,7 @@
                   <span class="title">${monitor.missing}</span>
                   <span class="hint wrap" data-reason="">${monitor.reason}</span>
                 </div>`
-              : html`<${Photo} monitor=${monitor} />`}
+              : html`<${Photo} monitor=${monitor} region=${region} selecting=${selecting} />`}
           ${state.notice === null
             ? null
             : html`<div class="notice" role="alert" data-notice="">
@@ -679,8 +820,10 @@
                 <span class="text" data-notice-text="">${state.notice.text}</span>
                 ${typeof state.notice.action === 'object' && state.notice.action !== null
                   ? html`<button class="key go repair" data-notice-action=${state.notice.action.key}
-                      ...${tipOf(state.tips.controls.repair, false)}
-                      onClick=${() => call('repair')}>${state.notice.action.label}</button>`
+                      ...${state.notice.action.key === 'remeter' && region !== null
+                        ? tipOf({ text: region.remeter_tip, alert: false }, false)
+                        : tipOf(state.tips.controls.repair, false)}
+                      onClick=${() => call(state.notice.action.key === 'remeter' ? 'remeter' : 'repair')}>${state.notice.action.label}</button>`
                   : null}
                 <button class="key close" aria-label=${S('web.close')} ...${tipOf(state.tips.controls.close_notice, false)}
                   onClick=${() => call('dismiss_notice')}>${S('web.close')}</button>
@@ -716,7 +859,7 @@
     const adjust = (direction) => {
       const p = parameters[index];
       const target = direction < 0 ? p.minus : p.plus;
-      if (target !== p.value) {
+      if (p.enabled !== false && target !== p.value) {
         call(SETTERS[p.key], target);
       }
     };
@@ -738,7 +881,16 @@
         call('run_step', step.step);
       }
     };
-    const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
+    // step 4's three parameters are one block that is two rows high in English (UI-R25 item 5)
+    const fields = parameters.map(
+      (p, i) => html`<button class=${p.enabled === false ? 'fld off' : 'fld'} key=${p.key} data-param=${p.key}
+        aria-pressed=${i === index} aria-disabled=${p.enabled === false ? 'true' : 'false'}
+        ...${typeof p.tip === 'string' ? tipOf({ text: p.tip, alert: p.tip_alert }, true) : {}}
+        onClick=${() => p.enabled !== false && setParam(i)}>${p.label} ${p.text}</button>`
+    );
+    // the one orange key is the notice's 重新测光 while it is up (UI-R19)
+    const asked = state.region !== null && state.region.needs_remeter;
+    const executeClass = execute.style === 'orange' && !asked ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
     return html`<${Section} id="program" label="PROGRAM" style=${{ gridColumn: 3, gridRow: 4 }}>
       <div class="keys">
         ${state.steps.map(
@@ -765,10 +917,7 @@
             : html`<span class="bar" data-bar=""><span
                   style=${{ width: (display.bar.percent === null ? 0 : display.bar.percent) + '%' }}></span></span>
                 <span class="figure">${display.bar.text}</span>`}
-          ${parameters.map(
-            (p, i) => html`<button class="fld" key=${p.key} data-param=${p.key}
-              aria-pressed=${i === index} onClick=${() => setParam(i)}>${p.label} ${p.text}</button>`
-          )}
+          ${step.step === 4 && parameters.length === 3 ? html`<span class="params" data-params="">${fields}</span>` : fields}
         </div>
         ${display.choice !== null
           ? html`<button class=${display.choice.enabled ? 'key adjust choice' : 'key adjust choice off'}

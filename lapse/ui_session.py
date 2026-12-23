@@ -79,6 +79,18 @@ change. A finished step that never recorded the input (a
 project from before it was recorded) takes the value before the change as its basis, so setting it
 back returns the step to 已完成 (WF-R2). `on_change` runs after every call.
 
+Reference region and transition (UI-R25): `set_region` aligns a dragged box to the cached
+metering grid (`sequence_cache.set_region`) and stores it as `lapse run --region` does
+(`Change.REGION` through `_set`), then reads the table again, so the curve screen and the log
+follow without decoding; `clear_region` is `--region none`; `set_curve` is `--curve`
+(`Change.CURVE`). Step 1 not done, a running task, browse-only, held and damaged refuse all of
+them (`region_edit_state`, the `region` of the state); a box that is not four numbers, or under
+2 x 2 cells, is refused with a notice and nothing is saved. `enter_region` (the 参考区域 key)
+switches the monitor to the browse image and sets `active`, the selection mode (memory only;
+another picture source, `leave_region`, a task or a close end it); a project with no usable grid
+gets the notice 需要重新测光 with the key 重新测光 (`remeter`, step 1 again through
+`load_folder(remeter=True)`) instead.
+
 Advice (VIS-R4): with step 5 done, the VIS-R3 scores of the clip-range frames, in the order of
 step 4's `frames.csv` (the project's frame order, one small file, no footage scan), are computed by
 `score_fn(project_dir, files, radius)` (None when previews are missing) when a project opens, a
@@ -211,6 +223,7 @@ from lapse.core.meter import decode_frame
 from lapse.core.project import ExportSettings, Project
 from lapse.core.project_check import InvalidItem, ProjectDamaged
 from lapse.core.sequence import FrameExposure, detect_gaps
+from lapse.core.transition import CURVES
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, mean_log_brightness
 from lapse.core.workflow import Change, Status
@@ -273,6 +286,7 @@ from lapse.sequence_cache import (
     name_key,
     read_metas,
 )
+from lapse.sequence_cache import set_region as grid_region
 from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
@@ -298,6 +312,7 @@ from lapse.ui_state import (
     photos_root,
     play_start,
     play_step,
+    region_view,
     step_frame,
     step_name,
 )
@@ -427,6 +442,7 @@ class LoadJob:
     project: Project
     holder: tuple[int, str] | None = None  # the live holder `lock.check` named at the click
     after_stale: bool = False  # a re-check after a `stale_step` refusal: the notice says so
+    remeter: bool = False  # UI-R25: decode again the frames that have no metering grid
 
 
 class _LoadRefused(Exception):
@@ -1034,6 +1050,26 @@ def _number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def remeter_notice() -> Notice:
+    """UI-R25 item 4: the project has no metering grid; the orange key starts step 1 again."""
+    return {
+        "title": t("region.remeter.title"),
+        "text": t("region.remeter.text"),
+        "action": {"label": t("region.remeter.label"), "key": "remeter"},
+    }
+
+
+def _region_box(value: Any) -> tuple[float, float, float, float] | None:
+    """The four numbers x0, y0, x1, y1 of a region the page sent (0 to 1, the corner before the
+    opposite one), None when it is anything else."""
+    if not isinstance(value, list | tuple) or len(value) != 4 or not all(map(_number, value)):
+        return None
+    x0, y0, x1, y1 = (float(v) for v in value)
+    if not all(0.0 <= v <= 1.0 for v in (x0, y0, x1, y1)) or x0 >= x1 or y0 >= y1:
+        return None
+    return x0, y0, x1, y1
+
+
 def _as_float(value: Any, valid: bool) -> Any:
     return float(value) if valid else value
 
@@ -1152,6 +1188,7 @@ class Session:
         self._shown: tuple[tuple, MonitorInput] | None = None
         self._read_failed = False  # `_find_image` met a file it could not read
         self._preview_failed: set[int] = set()  # frames whose quick preview failed to read
+        self._region_active = False  # UI-R25: the monitor is in selection mode (memory only)
 
     def open_dir(self, project_dir: Path | str) -> bool:
         """Open the `.lapse` data folder ``project_dir`` (no lock); on failure set the notice and
@@ -1283,12 +1320,16 @@ class Session:
             self.notice = repaired_notice(result)
         return True
 
-    def load_folder(self, footage: Path | str, *, recheck: bool = False) -> bool:
+    def load_folder(
+        self, footage: Path | str, *, recheck: bool = False, remeter: bool = False
+    ) -> bool:
         """Load the photo folder ``footage`` (SEQ-R12): show its frames, restore its `.lapse` and
         meter by itself. False with a notice, changing nothing, when it is not a folder with ARW
         files, a step other than 1 runs, or its `project.json` is unreadable. A running step 1 is
         stopped and waited for first; its measured frames stay. ``recheck`` (only the session's own
-        call after a `stale_step` refusal) skips the same-folder shortcut and nothing else."""
+        call after a `stale_step` refusal) skips the same-folder shortcut and nothing else;
+        ``remeter`` (UI-R25, `remeter`) also skips it and the restored-folder shortcut, and meters
+        again the frames that have no grid."""
         footage = Path(footage)
         count = self._arw_count(footage)
         if not footage.is_dir() or not count:
@@ -1302,6 +1343,7 @@ class Session:
             and self.held is None  # may have fixed its permission, the holder may have gone
             and self.damaged is None  # or repaired the file
             and not recheck
+            and not remeter
             and footage.resolve() == self.project.footage.resolve()
         ):
             self.notice = None
@@ -1333,6 +1375,7 @@ class Session:
         holder = lock.check(project_dir)  # read-only; a held folder goes through the load task
         if (
             holder is None
+            and not remeter
             and project.workflow.status(1) is Status.DONE
             and not compare_cache(project_dir, list_arw(footage)).changed
         ):
@@ -1350,7 +1393,7 @@ class Session:
         self._cancel_asked = False
         self._run_id += 1
         run_id = self._run_id
-        job = LoadJob(footage, project_dir, copy.deepcopy(project), holder, recheck)
+        job = LoadJob(footage, project_dir, copy.deepcopy(project), holder, recheck, remeter)
         self._task = self.scheduler.submit_heavy(
             lambda snapshot, context: self._load_body(snapshot, context),
             job,
@@ -1487,6 +1530,7 @@ class Session:
                     on_info=on_info,
                     on_progress=on_progress,
                     on_frame=on_frame,
+                    remeter=job.remeter,
                     store=store,
                 )
             finally:  # the values still waiting always arrive, before the end
@@ -2068,6 +2112,7 @@ class Session:
         self.grade_changes = None
         self._counts, self._shown, self._suggestion = {}, None, None
         self._key_suggestion = None
+        self._region_active = False
 
     def _reload_table(self) -> None:
         """Read the table rows again; the one place a state's table reads files."""
@@ -2580,6 +2625,190 @@ class Session:
             _as_float(value, valid),
         )
 
+    def region_edit_state(self) -> dict[str, Any]:
+        """UI-R25 item 8: whether the reference region and the transition can be set in the window
+        (`can_edit`) and, when they cannot, why (`reason`; None while no folder is open)."""
+        project = self.project
+        if project is None:
+            return {"can_edit": False, "reason": None}
+        reason = None
+        if self.damaged is not None:
+            reason = damaged_reason()
+        elif self.browse_only:
+            reason = browse_only_reason()
+        elif self.held is not None:
+            reason = held_reason(self.held[1], self.held[0])
+        elif self.running is not None:
+            reason = t("state.step_running", step=self.running, name=step_name(self.running))
+        elif project.workflow.status(1) is not Status.DONE:
+            reason = t("region.edit_not_done")
+        return {"can_edit": reason is None, "reason": reason}
+
+    def region_state(self) -> dict[str, Any] | None:
+        """The top-level `region` of the state (UI-R25): `can_edit` and `reason`, `active` (the
+        selection mode), `current` (the stored region or None), `clear` (the 清除 key shows),
+        `needs_remeter` (the notice 需要重新测光 is up), `note` (the known limit line at the
+        monitor's lower left) and the texts of the key. None while no folder is open. Reads no
+        file."""
+        project = self.project
+        if project is None:
+            return None
+        edit = self.region_edit_state()
+        action = None if self.notice is None else self.notice.get("action")
+        return region_view(
+            edit["can_edit"],
+            edit["reason"],
+            self._region_active and edit["can_edit"],
+            project.region,
+            action is not None and action["key"] == "remeter",
+        )
+
+    def _region_refused(self, setting: str, allowed: str) -> bool:
+        """True, with the refusal set, when the state refuses a region or transition change: no
+        folder, a running task (a notice), browse-only, held or damaged (their own notice stays)
+        and step 1 not done (a notice). The value is checked by the caller."""
+        project = self.project
+        if project is None or self.project_dir is None:
+            self._settle(
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"), t("notice.setting_unchanged.no_project")
+                ),
+            )
+            return True
+        if self.browse_only or self.held is not None or self.damaged is not None:
+            return True
+        if self.running is not None:
+            self.notice = self._refusal = _notice(
+                t("notice.setting_unchanged.title"),
+                t(
+                    "notice.setting_unchanged.running",
+                    step=self.running,
+                    name=step_name(self.running),
+                ),
+            )
+            self._settle(False)
+            return True
+        if project.workflow.status(1) is not Status.DONE:
+            self._settle(
+                False,
+                _notice(t("notice.setting_unchanged.title"), t("region.edit_not_done")),
+            )
+            return True
+        return False
+
+    def _store_region(self, target: tuple[float, ...] | None) -> bool:
+        """Set `Project.region` to ``target`` as `lapse run --region` does (WF-R2, `Change.REGION`)
+        and read the table again: the curves and the log follow without decoding a photo."""
+
+        def apply(copied: Project) -> bool:
+            if copied.region == target:
+                return False
+            copied.region = target
+            return True
+
+        accepted = self._set(
+            t("setting.name.region"),
+            t("setting.allowed.region"),
+            True,
+            apply,
+            Change.REGION,
+            lambda p: p.region,
+        )
+        if accepted:
+            self._reload_table()
+        return accepted
+
+    def enter_region(self) -> bool:
+        """UI-R25 item 1: the 参考区域 key. The monitor shows the 浏览图 and takes a dragged
+        rectangle. A refusal as for `set_region`; a project with no usable metering grid sets the
+        notice 需要重新测光 with the key 重新测光 instead (item 4) and stays out of the mode."""
+        if self._region_refused(t("setting.name.region"), t("setting.allowed.region")):
+            return False
+        assert self.project_dir is not None
+        try:
+            grid_region(self.project_dir, (0.0, 0.0, 1.0, 1.0))
+        except NeedsRemeter:
+            return self._settle(False, remeter_notice())
+        self.set_source("browse")
+        self._region_active = True
+        return self._settle(True)
+
+    def leave_region(self) -> None:
+        """Leave the selection mode (the key again, Esc); the project is not touched."""
+        self._region_active = False
+        if self.on_change is not None:
+            self.on_change()
+
+    def set_region(self, region: Any) -> bool:
+        """UI-R25 item 2: the reference region becomes ``region`` (x0, y0, x1, y1 of the upright
+        picture, 0 to 1), aligned to the cached metering grid and stored as `lapse run --region`
+        stores it. Not four such numbers, a box under 2 x 2 cells, step 1 not done, a task running
+        and the other states of `region_edit_state` are refused with the reason as a notice and
+        nothing is saved. A project with no usable grid gets the notice 需要重新测光. True when the
+        region is the aligned one (also when it already was)."""
+        name, allowed = t("setting.name.region"), t("setting.allowed.region")
+        if self._region_refused(name, allowed):
+            return False
+        box = _region_box(region)
+        if box is None:
+            return self._settle(
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"),
+                    t("notice.setting_unchanged.invalid", setting=name, allowed=allowed),
+                ),
+            )
+        assert self.project_dir is not None
+        try:
+            target = grid_region(self.project_dir, box)
+        except NeedsRemeter:
+            return self._settle(False, remeter_notice())
+        except ValueError:
+            return self._settle(
+                False, _notice(t("notice.setting_unchanged.title"), t("region.too_small"))
+            )
+        return self._store_region(target)
+
+    def clear_region(self) -> bool:
+        """UI-R25 item 3: no reference region (the whole frame), as `--region none`."""
+        if self._region_refused(t("setting.name.region"), t("setting.allowed.region")):
+            return False
+        return self._store_region(None)
+
+    def set_curve(self, value: Any) -> bool:
+        """UI-R25 item 5: the transition (TR-R9) becomes ``value``, "linear" or "smooth", stored
+        as `lapse run --curve` stores it. Anything else, step 1 not done and the states of
+        `region_edit_state` are refused with a notice."""
+        name, allowed = t("setting.name.curve"), t("setting.allowed.curve")
+        if self._region_refused(name, allowed):
+            return False
+
+        def apply(copied: Project) -> bool:
+            if copied.curve == value:
+                return False
+            copied.curve = value
+            return True
+
+        return self._set(
+            name,
+            allowed,
+            isinstance(value, str) and value in CURVES,
+            apply,
+            Change.CURVE,
+            lambda p: p.curve,
+            keep_table=True,
+        )
+
+    def remeter(self) -> bool:
+        """UI-R25 item 5: the 重新测光 key. Step 1 runs again with the frames that have no
+        metering grid decoded (existing browse images stay), as `lapse run --remeter`; refused,
+        as a setting is, while a task runs, in browse-only, held or damaged."""
+        if self._region_refused(t("setting.name.region"), t("setting.allowed.region")):
+            return False
+        assert self.project is not None
+        return self.load_folder(self.project.footage, remeter=True)
+
     def dismiss(self) -> None:
         self.notice = None
 
@@ -2630,6 +2859,8 @@ class Session:
         if self.project is None or not isinstance(source, str) or source not in SOURCE_IDS:
             return False
         self.source = source
+        if source != "browse":  # UI-R25: another picture source ends the selection mode
+            self._region_active = False
         if self.on_change is not None:
             self.on_change()
         return True
@@ -2970,6 +3201,7 @@ class Session:
             imported=self.imported,
             focus_token=self._focus_token,
             focus_refine=self._focus_refine,
+            region=self.region_state(),
         )
 
     def _export_task(self) -> dict[str, Any] | None:
