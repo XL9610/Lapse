@@ -46,7 +46,8 @@ def frame(level, colour=(1.0, 1.0, 1.0), size=(24, 32)):
 
 
 def steady(first, last, level=0.5):
-    return {p: frame(level) for p in range(first - 1, last + 2)}
+    n = 3  # the neighbours each side
+    return {p: frame(level) for p in range(first - n, last + n + 1)}
 
 
 def test_a_steady_sequence_has_no_deviation_and_a_flicker_is_measured(review):
@@ -57,7 +58,7 @@ def test_a_steady_sequence_has_no_deviation_and_a_flicker_is_measured(review):
     frames[15] = frame(0.5 * 2**0.05)  # 0.05 EV brighter than its neighbours
     series = review.lc_ac39_series(frames)
     assert series[15][0] == pytest.approx(0.05, abs=1e-6)
-    assert series[14][0] == pytest.approx(0.025, abs=1e-6)
+    assert series[14][0] == pytest.approx(0.05 / 6, abs=1e-6)  # one of its six neighbours
     frames = steady(10, 20)
     frames[15] = frame(0.5, colour=(1.0, 1.0, 1.1))  # a colour step
     assert review.lc_ac39_series(frames)[15][1] > 0.001
@@ -151,3 +152,39 @@ def test_the_plan_says_what_is_measured_and_what_is_not(review, capsys, monkeypa
     assert "ten luminance bands" in out and "not measured" in out and "233" in out
     assert review.main(["LC-AC37", "--plan"]) == 0
     assert "512" in capsys.readouterr().out
+
+
+def test_a_frame_missing_inside_the_run_is_an_error_naming_it_not_a_gap(review):
+    frames = steady(10, 30)
+    del frames[20]
+    with pytest.raises(SystemExit, match="frame 20"):
+        review.lc_ac39_series(frames.__getitem__, range(10, 31), "the run")
+    with pytest.raises(SystemExit, match="frame 20 of the run"):
+        review.lc_ac39_series(lambda p: frames[p], [18], "the run")  # 20 is a neighbour of 18
+
+
+def test_the_neighbours_are_three_each_side(review):
+    frames = steady(10, 30)
+    frames[17] = frame(0.5 * 2**0.06)  # 3 away from 20: inside its window, outside 21's
+    series = review.lc_ac39_series(frames, [20, 21])
+    assert series[20][0] == pytest.approx(0.06 / 6, abs=1e-6)
+    assert series[21][0] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_runs_are_those_of_ft_ac1(review):
+    assert review.LC_AC39_RUNS == {
+        "sunset": (None, "4k"),
+        "dawn": ((0, 297), "1080p"),
+        "moonset": ((244, 521), "1080p"),
+    }
+
+
+def test_the_rendered_frames_are_read_by_their_row_and_a_missing_one_is_named(review, tmp_path):
+    from PIL import Image
+
+    (tmp_path / "render").mkdir()
+    Image.new("RGB", (8, 8), (100, 100, 100)).save(tmp_path / "render" / "A1.jpg")
+    load = review._lc_rendered(tmp_path, {5: "A1.ARW", 6: "A2.ARW"})
+    assert load(5).shape == (8, 8, 3)
+    with pytest.raises(SystemExit, match="frame 6"):
+        review.lc_ac39_series(load, [6], "a run")

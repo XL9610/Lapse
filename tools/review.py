@@ -2012,11 +2012,12 @@ LC_FIXED_SETS = {
 }  # the 30 frame subsets of spec 92 §3
 LC_AC37_LIMIT = 1  # 8 bit
 LC_AC37_SIZE = 512
-LC_AC39_SEGMENTS = {  # the stretch rendered for each set, with and without the profile
-    "dawn": (225, 297),
-    "sunset": (348, 625),
-    "moonset": (255, 485),
+LC_AC39_RUNS = {  # clip range (None: the whole sequence) and output size, as FT-AC1 (spec 92)
+    "sunset": (None, "4k"),
+    "dawn": ((0, 297), "1080p"),
+    "moonset": ((244, 521), "1080p"),
 }
+LC_AC39_NEIGHBOURS = 3  # "前后几帧": this many frames each side
 LC_AC39_PROBLEMS = {"dawn": (233, 234, 292, 293), "sunset": (605,), "moonset": (261,)}
 LC_AC39_HARD_JUMPS = {"sunset": ((348, 377), (551, 580))}
 LC_AC39_EV = 0.01
@@ -2058,6 +2059,7 @@ def _lc_fixed_run(
     phase=None,
     from_step: int = 1,
     wb_compensate: bool = False,
+    resolution: str | None = None,
 ):
     """Steps ``from_step`` to ``to_step`` of the clip range ``frames`` in a temp project."""
     from lapse.headless import RunOptions, run_headless
@@ -2071,6 +2073,7 @@ def _lc_fixed_run(
         to_step=to_step,
         fixed_look=fixed_look,
         wb_compensate=wb_compensate,
+        resolution=resolution,
     )
     return run_headless(options, out=print, phase=phase)
 
@@ -2210,6 +2213,7 @@ def lc_ac38(plan: bool = False) -> Path:
     import json
 
     from lapse import guard, lightcraft
+    from lapse.dng import profile_name
     from lapse.fixed_look import read_look
     from lapse.look_stderr import parse_profile_stderr
 
@@ -2240,7 +2244,9 @@ def lc_ac38(plan: bool = False) -> Path:
         for library in sorted((project / "cache").glob("render-library-*")):
             photos = _lc_library_query(cli, library, work, "catalog.query")["photos"]
             listed = _lc_library_query(cli, library, work, "profiles.camera")["profiles"]
-            wanted = {p["id"] for p in listed if p["file"].endswith(record.profiles[0].file)}
+            # LightCraft renames the file on import: the profile is found by its name
+            names = {profile_name(p.model, p.file.removeprefix("lapse-")) for p in record.profiles}
+            wanted = {p["id"] for p in listed if p.get("name") in names}
             for photo in photos:
                 settings = _lc_library_query(cli, library, work, "develop.get", {"id": photo["id"]})
                 wb = (settings["wb"]["mode"], settings["wb"]["scale"])
@@ -2318,9 +2324,9 @@ def _lc_luma(linear):
     return linear[..., 0] * 0.2126 + linear[..., 1] * 0.7152 + linear[..., 2] * 0.0722
 
 
-def _lc_uv(linear) -> tuple[float, float]:
-    """u', v' of the mean linear colour of a picture."""
-    r, g, b = linear.reshape(-1, 3).mean(axis=0)
+def _lc_uv(rgb) -> tuple[float, float]:
+    """u', v' of a mean linear colour."""
+    r, g, b = rgb
     x = 0.4124 * r + 0.3576 * g + 0.1805 * b
     y = 0.2126 * r + 0.7152 * g + 0.0722 * b
     z = 0.0193 * r + 0.1192 * g + 0.9505 * b
@@ -2328,9 +2334,9 @@ def _lc_uv(linear) -> tuple[float, float]:
     return 4 * x / denominator, 9 * y / denominator
 
 
-def _lc_lab(linear) -> tuple[float, float, float]:
-    """CIE L*a*b* of the mean linear colour (D65), for the CIE76 distance."""
-    r, g, b = linear.reshape(-1, 3).mean(axis=0)
+def _lc_lab(rgb) -> tuple[float, float, float]:
+    """CIE L*a*b* of a mean linear colour (D65), for the CIE76 distance."""
+    r, g, b = rgb
     xyz = (
         (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047,
         0.2126 * r + 0.7152 * g + 0.0722 * b,
@@ -2355,28 +2361,74 @@ def _lc_band_evs(luma, labels) -> list[float]:
     return [float(np.log2(max(luma[labels == b].mean(), 1e-9))) for b in range(LC_AC39_BANDS)]
 
 
-def lc_ac39_series(linear_by_position: dict) -> dict[int, tuple[float, float]]:
-    """For every position that has both neighbours: (the worst of the ten luminance bands of how
-    far its EV is from the mean of its neighbours', how far its u'v' is from the mean of theirs).
-    The bands are the deciles of the frame's own luminance; the same pixels are looked at in the
-    two neighbours. A position without a neighbour is not in the result."""
+def _lc_measures(linear) -> tuple:
+    """What is kept of a picture for the neighbours' comparison: its luminance (float32) and the
+    mean linear colour."""
+    import numpy as np
+
+    return (
+        _lc_luma(linear).astype(np.float32),
+        np.asarray(linear.reshape(-1, 3).mean(axis=0), float),
+    )
+
+
+def _lc_loaded(load, position: int, where: str):
+    """`load(position)`; a frame that cannot be loaded is an error naming it."""
+    try:
+        return load(position)
+    except (KeyError, FileNotFoundError, OSError) as error:
+        raise SystemExit(
+            f"LC-AC39: frame {position} of {where} could not be read ({error})"
+        ) from error
+
+
+def lc_ac39_series(
+    source, positions=None, where: str = "the run"
+) -> dict[int, tuple[float, float]]:
+    """For each of ``positions``: (the worst of the ten luminance bands of how far its EV is from
+    the mean of its `LC_AC39_NEIGHBOURS` frames before and after, how far its u'v' is from the
+    mean of theirs). The bands are the deciles of the frame's own luminance; the same pixels are
+    looked at in the neighbours.
+
+    ``source`` is a function position -> linear picture, or a dict of them (then ``positions``
+    defaults to those that have all their neighbours in it). A neighbour that cannot be loaded is
+    an error naming the frame, never skipped; only a few pictures are kept at a time."""
     import math
 
+    if isinstance(source, dict):
+        have = source
+        if positions is None:
+            n = LC_AC39_NEIGHBOURS
+            positions = [p for p in sorted(have) if all(q in have for q in range(p - n, p + n + 1))]
+        source = have.__getitem__
+    kept: dict[int, tuple] = {}
+
+    def get(position: int) -> tuple:
+        if position not in kept:
+            kept[position] = _lc_measures(_lc_loaded(source, position, where))
+        return kept[position]
+
     results = {}
-    for position in sorted(linear_by_position):
-        before = linear_by_position.get(position - 1)
-        after = linear_by_position.get(position + 1)
-        if before is None or after is None:
-            continue
-        here = linear_by_position[position]
-        luma = _lc_luma(here)
+    n = LC_AC39_NEIGHBOURS
+    for position in sorted(positions):
+        for old in [q for q in kept if q < position - n]:
+            del kept[old]
+        luma, rgb = get(position)
+        near = [get(q) for q in range(position - n, position + n + 1) if q != position]
         labels = _lc_band_labels(luma)
         mid = _lc_band_evs(luma, labels)
-        a = _lc_band_evs(_lc_luma(before), labels)
-        b = _lc_band_evs(_lc_luma(after), labels)
-        ev = max(abs(m - (x + y) / 2) for m, x, y in zip(mid, a, b, strict=True))
-        (u, v), (ua, va), (ub, vb) = _lc_uv(here), _lc_uv(before), _lc_uv(after)
-        results[position] = (ev, math.hypot(u - (ua + ub) / 2, v - (va + vb) / 2))
+        around = [_lc_band_evs(other, labels) for other, _ in near]
+        ev = max(
+            abs(mid[b] - sum(a[b] for a in around) / len(around)) for b in range(LC_AC39_BANDS)
+        )
+        u, v = _lc_uv(rgb)
+        uvs = [_lc_uv(color) for _, color in near]
+        results[position] = (
+            ev,
+            math.hypot(
+                u - sum(x for x, _ in uvs) / len(uvs), v - sum(y for _, y in uvs) / len(uvs)
+            ),
+        )
     return results
 
 
@@ -2400,8 +2452,8 @@ def lc_ac39_verdicts(name: str, on: dict, off: dict, raw: dict) -> dict:
         ev_ok = ev <= LC_AC39_EV or (raw_ev is not None and ev <= raw_ev + LC_AC39_RAW_MARGIN)
         ok = ev_ok if name != "moonset" else duv <= LC_AC39_UV
         out["frames"][frame] = {"ev": ev, "duv": duv, "raw_ev": raw_ev, "ok": ok}
-    segment = LC_AC39_SEGMENTS[name]
-    inside = [p for p in on if segment[0] < p < segment[1]]
+    inside = sorted(on)  # the whole run of FT-AC1, every frame with its neighbours
+    lc_ac39_require(off, inside, f"{name} (profile off)")
     out["jitter_on"] = (max(on[p][0] for p in inside), max(on[p][1] for p in inside))
     out["jitter_off"] = (max(off[p][0] for p in inside), max(off[p][1] for p in inside))
     out["no_new_flicker"] = (
@@ -2412,58 +2464,67 @@ def lc_ac39_verdicts(name: str, on: dict, off: dict, raw: dict) -> dict:
     return out
 
 
-def lc_ac39_hard_jump(linear_by_position: dict, first: int, last: int) -> float:
-    """The largest CIE76 distance between neighbouring frames of ``first``..``last``; every frame
-    must be there."""
-    lc_ac39_require(linear_by_position, range(first, last + 1), "a stretch checked for hard jumps")
-    labs = [_lc_lab(linear_by_position[p]) for p in range(first, last + 1)]
+def lc_ac39_hard_jump(source, first: int, last: int) -> float:
+    """The largest CIE76 distance between neighbouring frames of ``first``..``last`` (a function
+    position -> linear picture, or a dict); a frame that is not there is an error naming it."""
+    if isinstance(source, dict):
+        lc_ac39_require(source, range(first, last + 1), "a stretch checked for hard jumps")
+        source = source.__getitem__
+    labs = []
+    for p in range(first, last + 1):
+        labs.append(
+            _lc_lab(_lc_measures(_lc_loaded(source, p, "a stretch checked for hard jumps"))[1])
+        )
     return max(
         sum((x - y) ** 2 for x, y in zip(a, b, strict=True)) ** 0.5
         for a, b in zip(labs, labs[1:], strict=False)
     )
 
 
-def _lc_previews(project: Path, key: str) -> dict:
-    """The linear pictures of every preview of the project by sequence position."""
+def _lc_rendered(project: Path, rows: dict[int, str]):
+    """position -> the linear picture of the project's step 7 frame `render/<stem>.jpg`, at the
+    output size of the export; a missing file is an error naming the frame."""
     import numpy as np
     from PIL import Image
 
-    out = {}
-    for position, file in _lc_sequence(project).items():
-        path = project / "preview" / f"{Path(file).stem}.jpg"
-        if path.is_file():
-            with Image.open(path) as image:
-                out[position] = _lc_linear(np.asarray(image.convert("RGB"), float) / 255)
-    return out
+    def load(position: int):
+        if position not in rows:
+            raise KeyError("not in the sequence")
+        path = project / "render" / f"{Path(rows[position]).stem}.jpg"
+        with Image.open(path) as image:
+            return _lc_linear(np.asarray(image.convert("RGB"), np.float32) / 255)
+
+    return load
 
 
-def _lc_raw_pictures(footage: Path, rows: dict[int, str], positions) -> dict:
-    """The RAW's own decoded pictures (linear, the metering decode) of ``positions``."""
+def _lc_raw_loader(footage: Path, rows: dict[int, str]):
+    """position -> the RAW's own decoded picture (linear, the metering decode)."""
     from lapse.core.meter import decode_frame
 
-    out = {}
-    for position in positions:
-        image, _ = decode_frame(_lc_photo(footage, rows, position, "LC-AC39"))
-        out[position] = image
-    return out
+    def load(position: int):
+        return decode_frame(_lc_photo(footage, rows, position, "LC-AC39"))[0]
+
+    return load
 
 
 def lc_ac39(plan: bool = False) -> Path:
-    """The numbers of the problem frames (LC-AC39; the measure of §1.3's table on 960 px previews).
+    """The numbers of the problem frames (LC-AC39; the measure of §1.3's table).
 
-    Per set the stretch `LC_AC39_SEGMENTS` is rendered with the profile on and off (steps 1 to 5,
-    default grading); frames are the sequence positions of the item. Measured per frame: the
-    worst of ten luminance bands (deciles of the frame) of how far the EV is from the mean of its
-    two neighbours, and the same for the u'v' of the mean colour; the RAW's own value is measured
-    the same way on the decoded RAW at the same positions. PASS needs: each problem frame's EV
-    deviation at most `LC_AC39_EV` or the RAW's plus `LC_AC39_RAW_MARGIN` (Dawn 233, 234, 292, 293;
-    Sunset 605), Moonset 261's u'v' at most `LC_AC39_UV` (run with `--wb-compensate` off and on,
-    both numbers printed), the stretch's largest EV and u'v' jitter with the profile on at most
-    the off value plus `LC_AC39_NEW_EV` and `LC_AC39_NEW_UV`, and no hard jump in Sunset 348-377
-    and 551-580 (neighbouring frames at most `LC_AC39_HARD_JUMP` apart in CIE76). A frame that
-    cannot be measured is an error naming it. Not measured: a separate cloud-edge strip of
-    Sunset 605 (its worst luminance band is what is looked at), the output size of FT-AC1 (the
-    previews are 960 px). Prints whether the lens database was there. Writes `lc-ac39.json`.
+    Range and size as FT-AC1: Sunset the whole sequence at 4K, Dawn 0-297 and Moonset 244-521 at
+    1080p, steps 1 to 7 with default grading, with the profile on and with `--no-fixed-look`;
+    everything is measured on step 7's `render/` frames (the output size), frames being sequence
+    positions. Per frame: the worst of ten luminance bands (deciles of the frame) of how far the EV
+    is from the mean of the 3 frames before and the 3 after, and the same for the u'v' of the
+    mean colour; the RAW's own value the same way on the decoded RAW at the same positions. PASS
+    needs: each problem frame's EV deviation at most `LC_AC39_EV` or the RAW's plus
+    `LC_AC39_RAW_MARGIN` (Dawn 233, 234, 292, 293; Sunset 605), Moonset 261's u'v' at most
+    `LC_AC39_UV`; Moonset is run with `--wb-compensate` off and on and both numbers are printed
+    (the verdict is on the run without it); the whole run's largest EV and u'v' jitter with the
+    profile on at most the off value plus `LC_AC39_NEW_EV` and `LC_AC39_NEW_UV`; and no hard jump
+    in Sunset 348-377 and 551-580 (neighbouring frames at most `LC_AC39_HARD_JUMP` apart in
+    CIE76). A frame that cannot be loaded is an error naming it. Not measured: a separate
+    cloud-edge strip of Sunset 605 (its worst luminance band is what is looked at). Prints whether
+    the lens database was there. Writes `lc-ac39.json`.
     """
     import json
 
@@ -2471,15 +2532,16 @@ def lc_ac39(plan: bool = False) -> Path:
 
     folders = _lc_fixed_setup("LC-AC39", plan)
     if plan:
-        for name, segment in LC_AC39_SEGMENTS.items():
+        for name, (clip, size) in LC_AC39_RUNS.items():
             print(
-                f"LC-AC39 plan {name}: frames {segment[0]}-{segment[1]} with the profile on and "
-                f"off; problem frames {LC_AC39_PROBLEMS[name]}; hard jumps "
+                f"LC-AC39 plan {name}: clip {clip or 'whole sequence'} at {size}, steps 1-7, "
+                f"profile on and off; problem frames {LC_AC39_PROBLEMS[name]}; hard jumps "
                 f"{LC_AC39_HARD_JUMPS.get(name, 'none')}"
             )
         print(
-            "LC-AC39 plan: EV = the worst of ten luminance bands (deciles) against the mean of the "
-            "two neighbours, u'v' of the mean colour likewise, the RAW measured the same way; "
+            "LC-AC39 plan: measured on step 7's frames at the output size; EV = the worst of "
+            f"ten luminance bands (deciles) against the mean of {LC_AC39_NEIGHBOURS} frames "
+            "before and after, u'v' of the mean colour likewise, the RAW measured the same way; "
             "Moonset 261 with --wb-compensate off and on; not measured: a separate cloud-edge "
             "strip of Sunset 605"
         )
@@ -2489,32 +2551,44 @@ def lc_ac39(plan: bool = False) -> Path:
     lenses = None if status is None else status.lenses
     print(f"LC-AC39 lens database: {lenses} lenses ({'present' if lenses else 'not there'})")
     report: dict = {"lenses": lenses}
+    n = LC_AC39_NEIGHBOURS
     for name, footage in folders.items():
         guard.init([footage])
-        segment = LC_AC39_SEGMENTS[name]
-        series, previews = {}, {}
-        for label, fixed in (("on", True), ("off", False)):
+        clip, size = LC_AC39_RUNS[name]
+        loaders, rows_of = {}, {}
+        for label, fixed, compensate in (
+            ("on", True, False),
+            ("off", False, False),
+            ("compensated", True, True),
+        ):
+            if label == "compensated" and name != "moonset":
+                continue
             project = work / name / label / "project"
-            _lc_fixed_run(footage, project, segment, 5, fixed)
-            previews[label] = _lc_previews(project, "LC-AC39")
-            series[label] = lc_ac39_series(previews[label])
-            rows = _lc_sequence(project)
-        raw = lc_ac39_series(_lc_raw_pictures(footage, rows, range(segment[0], segment[1] + 1)))
+            _lc_fixed_run(
+                footage, project, clip, 7, fixed, wb_compensate=compensate, resolution=size
+            )
+            rows_of[label] = _lc_sequence(project)
+            loaders[label] = _lc_rendered(project, rows_of[label])
+        rows = rows_of["on"]
+        measured = sorted(rows)[n : len(rows) - n]
+        series = {
+            label: lc_ac39_series(loaders[label], measured, f"{name} ({label})")
+            for label in ("on", "off")
+        }
+        problems = LC_AC39_PROBLEMS[name]
+        raw = lc_ac39_series(_lc_raw_loader(footage, rows), problems, f"{name} (the RAW)")
         result = lc_ac39_verdicts(name, series["on"], series["off"], raw)
         for frame, numbers in result["frames"].items():
             print(f"LC-AC39 {name} frame {frame}: {numbers}")
         print(f"LC-AC39 {name} jitter on {result['jitter_on']} off {result['jitter_off']}")
         for first, last in LC_AC39_HARD_JUMPS.get(name, ()):
-            jump = lc_ac39_hard_jump(previews["on"], first, last)
-            off_jump = lc_ac39_hard_jump(previews["off"], first, last)
+            jump = lc_ac39_hard_jump(loaders["on"], first, last)
+            off_jump = lc_ac39_hard_jump(loaders["off"], first, last)
             result.setdefault("hard_jumps", {})[f"{first}-{last}"] = {"on": jump, "off": off_jump}
             result["ok"] = result["ok"] and jump <= LC_AC39_HARD_JUMP
             print(f"LC-AC39 {name} {first}-{last}: largest step on {jump:.2f}, off {off_jump:.2f}")
         if name == "moonset":
-            project = work / name / "compensated" / "project"
-            _lc_fixed_run(footage, project, segment, 5, True, wb_compensate=True)
-            compensated = lc_ac39_series(_lc_previews(project, "LC-AC39"))
-            lc_ac39_require(compensated, LC_AC39_PROBLEMS[name], "moonset with --wb-compensate")
+            compensated = lc_ac39_series(loaders["compensated"], problems, "moonset (compensated)")
             result["frame_261"] = {
                 "wb_compensate_off": series["on"][261][1],
                 "wb_compensate_on": compensated[261][1],
@@ -2522,7 +2596,7 @@ def lc_ac39(plan: bool = False) -> Path:
             print(f"LC-AC39 moonset frame 261 u'v': {result['frame_261']}")
         report[name] = result
         print(f"LC-AC39 {name}: {'PASS' if result['ok'] else 'FAIL'}")
-    report["result"] = "PASS" if all(report[n]["ok"] for n in LC_AC39_SEGMENTS) else "FAIL"
+    report["result"] = "PASS" if all(report[n_]["ok"] for n_ in LC_AC39_RUNS) else "FAIL"
     path = work / "lc-ac39.json"
     guard.write_text(path, json.dumps(report, indent=2, default=str))
     print(f"LC-AC39 {report['result']}: {path}")
