@@ -24,6 +24,7 @@ from lapse.lightcraft import (
     parse_lens_database,
 )
 from lapse.render import stamp_text_of, stamp_version
+from tests.lc_libraries import is_render_library
 
 FRESH_PROCESS = 19  # what the stand-in LightCraft gives a photo it imports
 FRAMES = SUGGESTED[1] - SUGGESTED[0] + 1
@@ -309,7 +310,9 @@ class MigrationRig(Rig):
         self.fresh = FRESH  # how this LightCraft reads a photo it imports
         self.during = None  # a callback given the script's file name while it exists
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __call__(self, args, *, outputs, cwd, cancelled=None, **extra):
+        if is_render_library(args):
+            return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
         if len(args) > 4 and args[1] == "run" and Path(args[3]).name == "lightcraft-migrate-tmp":
             return self.temporary(args)
         if len(args) > 4 and args[4] == "--script":
@@ -320,7 +323,7 @@ class MigrationRig(Rig):
                 self.calls.append((list(args), Path(cwd)))
                 text = json.dumps({"ok": True, "result": photo}) + "\n"
                 return subprocess.CompletedProcess(args, 0, text.encode(), b"")
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
 
     def temporary(self, args):
         """The fresh library of the check: every photo imported as it is now (kelvin, 19)."""
@@ -333,7 +336,7 @@ class MigrationRig(Rig):
             result = {"imported": [101, 102, 103], "duplicates": [], "failed": [], "scanned": 2}
             result["sidecars"] = 0
         elif command == "catalog.query":
-            names = (OLD, CUSTOM, NEW)
+            names = (OLD, CUSTOM, NEW, "DSC0020.ARW")
             result = {"photos": [{"id": 101 + i, "fileName": n} for i, n in enumerate(names)]}
         elif command == "develop.get":
             result = graded(self.fresh, self.fresh_process)
@@ -443,12 +446,46 @@ def test_the_script_file_exists_while_it_runs_inside_the_project_folder(old_libr
     assert seen == [(tmp_path / "proj", True)]
 
 
-def test_an_existing_backup_is_not_copied_again(old_library, tmp_path):
+def test_an_existing_backup_is_never_touched_the_next_one_gets_a_number(old_library, tmp_path):
     backup = tmp_path / "proj" / "lightcraft-library.before-0.23.0"
     backup.mkdir()
     (backup / "marker").write_bytes(b"first")
     assert go(old_library, tmp_path) == 0
     assert sorted(p.name for p in backup.iterdir()) == ["marker"]
+    second = tmp_path / "proj" / "lightcraft-library.before-0.23.0-2"
+    assert (second / "library.sqlite").read_bytes() == b"db"
+
+
+def test_a_second_migration_under_the_same_version_makes_its_own_backup(
+    old_library, tmp_path, capsys
+):
+    library = tmp_path / "proj" / "lightcraft-library"
+    assert go(old_library, tmp_path) == 0
+    first = tmp_path / "proj" / "lightcraft-library.before-0.23.0"
+    assert (first / "library.sqlite").read_bytes() == b"db"
+    # the user edits a key frame in LightCraft and adds an old one from another library
+    old_library.photos[11]["light"]["exposure"] = 0.5
+    (library / "library.sqlite").write_bytes(b"edited exposure 0.5")
+    extra = "DSC0020.ARW"
+    data = json.loads(project_json(tmp_path).read_text(encoding="utf-8"))
+    data["keyframes"][extra] = graded({"mode": "custom", "temp": 7000.0, "tint": 2.0}, 8)
+    project_json(tmp_path).write_text(json.dumps(data), encoding="utf-8")
+    old_library.catalog[extra] = 14
+    old_library.photos[14] = graded({"mode": "custom", "temp": 7000.0, "tint": 2.0}, 8)
+    capsys.readouterr()
+    assert go(old_library, tmp_path) == 0
+    second = tmp_path / "proj" / "lightcraft-library.before-0.23.0-2"
+    assert (first / "library.sqlite").read_bytes() == b"db"  # the first one is as it was
+    assert (second / "library.sqlite").read_bytes() == b"edited exposure 0.5"
+    assert old_library.result.library_migrated == [extra]
+    assert f"备份在 {second}" in capsys.readouterr().out
+
+
+def test_no_backup_is_made_when_no_photo_needs_the_migration_commands(old_library, tmp_path):
+    for photo in old_library.photos.values():
+        photo["process"], photo["wb"] = FRESH_PROCESS, dict(FRESH)
+    assert go(old_library, tmp_path) == 0
+    assert not list((tmp_path / "proj").glob("lightcraft-library.before-*"))
 
 
 def test_all_new_key_frames_make_no_migration_call(old_library, tmp_path):

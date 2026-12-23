@@ -25,6 +25,7 @@ from lapse.core.visual import apply_lut
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
 from tests.lc_info import info_reply
+from tests.lc_libraries import Libraries, is_render_library
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
 RECORDED = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]  # 0.23.0: `scale: kelvin`
@@ -62,6 +63,10 @@ class Rig:
         self.fail_render_in = None
         self.portrait = False
         self.result = None
+        self.libraries = Libraries(
+            footage, self.write_image, lambda args, cwd: self.calls.append((args, cwd))
+        )
+        self.libraries.fail_export = lambda out: self.fail_render_in == out.parent.name
         self.version = "0.23.0"
         self.lenses = 0
         self.lens_state = "idle"
@@ -88,13 +93,16 @@ class Rig:
     def brightness(self, index):
         return 120 + index % 2 + self.jumps.get(index, 0)
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __call__(self, args, *, outputs, cwd, cancelled=None, env=None, on_line=None):
         self.calls.append((list(args), Path(cwd)))
         info = info_reply(args, self.version, self.lenses, self.lens_state)
         if info is not None:
             return info
         if args[1] == "render":
             return self.render(args)
+        libraries = self.libraries.answer(args, on_line, env)
+        if libraries is not None:
+            return libraries
         command = args[4]
         result = {}
         if command == "library.xmpPreferences":
@@ -112,15 +120,21 @@ class Rig:
         out = Path(args[args.index("-o") + 1])
         if self.fail_render_in == out.parent.name:
             return subprocess.CompletedProcess(args, 1, b"", b"boom")
+        self.write_image(out, Path(args[2]).name, 0, 95)
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    def write_image(self, out, file_name, long_edge, quality):
+        """What `render` (a trial) and `app.export` make for the photo ``file_name``."""
         x = np.linspace(0, 40, 96)[None, :, None]
-        gray = self.brightness(int(Path(args[2]).stem[3:])) + x
+        gray = self.brightness(int(Path(file_name).stem[3:])) + x
         image = np.broadcast_to(gray, (64, 96, 3)).astype(np.uint8)
         if self.portrait:
             image = image.transpose(1, 0, 2)
         Image.fromarray(np.ascontiguousarray(image), "RGB").save(out, quality=95)
-        return subprocess.CompletedProcess(args, 0, b"", b"")
 
     def calls_of(self, command):
+        """The calls of one command. "render" is every frame rendered, as an old `render` call:
+        the trial renders of LC-R15 and each frame an `app.export` made (`args[0]` is "export")."""
         if command == "render":
             return [a for a, _ in self.calls if a[1] == "render"]
         # the throwaway library of the migration check is not the project's
@@ -131,6 +145,7 @@ class Rig:
             and len(a) > 4
             and a[4] == command
             and Path(a[3]).name != "lightcraft-migrate-tmp"
+            and not is_render_library(a)  # the render libraries are the batch's, see `libraries`
         ]
 
     def render_names(self, folder):

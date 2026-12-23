@@ -4,7 +4,8 @@ item 4).
 A library made by an older LightCraft opens in the current one, but the photos already in it keep
 their old white balance scale and `process` (spec 12 §1.2). `migrate_keyframe_library` is called
 before step 3 launches LightCraft and before step 4's read-back (a UI session calls it too). It
-backs the whole library up to `<project>/lightcraft-library.before-<version>/` (once), then runs
+backs the whole library up to `<project>/lightcraft-library.before-<version>/` (`-2`, `-3` when
+the name is taken: every migration makes its own, none is overwritten), then runs
 `photo.reload`, the white balance commands and `develop.updateProcess` in one `run --script`
 call in that order, and checks every key frame again, as-shot ones against a fresh temporary
 library `<project>/lightcraft-migrate-tmp`. The script file, the temporary library and the backup
@@ -89,10 +90,27 @@ def needs_migration(result: Mapping[str, Any], fresh_process: int) -> bool:
     return result["process"] != fresh_process
 
 
-def backup_folder(project_dir: PathArg, version: str) -> Path:
+def _backup_names(project_dir: PathArg, version: str) -> list[Path]:
+    """`before-<version>`, `before-<version>-2`, `-3` ... in the order they are made."""
     if not VERSION_CHARS.fullmatch(version):
         raise LibraryMigrationError(LC_MIGRATION_BAD_VERSION.format(version=version))
-    return Path(project_dir) / f"lightcraft-library.before-{version}"
+    base = Path(project_dir) / f"lightcraft-library.before-{version}"
+    return [base] + [base.with_name(f"{base.name}-{n}") for n in range(2, 1000)]
+
+
+def new_backup_folder(project_dir: PathArg, version: str) -> Path:
+    """The first name not taken: an earlier backup is never overwritten (LC-R16 item 4)."""
+    for path in _backup_names(project_dir, version):
+        if not (path.exists() or path.is_symlink()):
+            return path
+    raise LibraryMigrationError(LC_MIGRATION_BAD_VERSION.format(version=version))
+
+
+def latest_backup(project_dir: PathArg, version: str) -> Path:
+    """The newest backup under ``version`` (the one a check that fails later points to)."""
+    names = _backup_names(project_dir, version)
+    made = [path for path in names if path.exists()]
+    return made[-1] if made else names[0]
 
 
 def migration_script(
@@ -163,9 +181,9 @@ def _copy_tree(source: Path, target: Path) -> None:
 
 
 def make_backup(library: Path, project_dir: Path, backup: Path) -> None:
-    """Copy the whole library to ``backup``: written under a temporary name first and renamed when
-    complete, so the folder under the final name is always whole. One left by an earlier stop is
-    removed and made again."""
+    """Copy the whole library to ``backup`` (a name that is free): written under a temporary name
+    first and renamed when complete, so the folder under the final name is always whole. A
+    temporary folder left by an earlier stop is removed and made again."""
     partial = backup.with_name(backup.name + ".partial")
     if partial.exists() or partial.is_symlink():
         remove_tree(partial, project_dir)
@@ -270,7 +288,6 @@ def migrate_keyframe_library(
     project_dir = Path(project_dir)
     if lightcraft_config().cli is None or not names:
         return Migration((), None, {})
-    backup = backup_folder(project_dir, version)
     before = read_back(library, list(names), project_dir, runner=runner).gradings
     if verified_process is not None and {g.result["process"] for g in before.values()} == {
         verified_process
@@ -280,9 +297,10 @@ def migrate_keyframe_library(
     fresh_process = fresh[names[0]].result["process"]
     old = [name for name in names if needs_migration(before[name].result, fresh_process)]
     after = before
+    backup = latest_backup(project_dir, version)  # what a failed check points to
     if old:
-        if not backup.exists():
-            make_backup(Path(library), project_dir, backup)
+        backup = new_backup_folder(project_dir, version)  # this call's own backup
+        make_backup(Path(library), project_dir, backup)
         entries = [(before[name].id, before[name].result) for name in names]
         script = migration_script(entries, fresh_process)
         _run_script(script, library, project_dir, backup, runner)
