@@ -201,6 +201,7 @@ def prepare_step3(
             graded,
             version=version,
             verified_process=record.process if verified and record is not None else None,
+            verified_scale=record.scale if verified and record is not None else None,
             runner=reader,
             on_migrate=phase and (lambda: phase("migrate", 0, None)),
         )

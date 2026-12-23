@@ -90,12 +90,17 @@ class Migration:
     gradings: dict[str, Grading]  # the key frames' `develop.get` now (after the migration)
     process: int | None = None  # `process` of a fresh import by this LightCraft; None: no frames
     verified: bool = False  # the check passed: the caller records "verified under this version"
+    scale: str | None = None  # "kelvin", or "" (none) as the fresh import has it: recorded too
 
 
-def needs_migration(result: Mapping[str, Any], fresh_process: int) -> bool:
-    """A key frame whose `develop.get` has not the `process` of a photo newly imported by the
-    running LightCraft (``fresh_process``, read from a fresh library, never a fixed number)."""
-    return result["process"] != fresh_process
+def needs_migration(result: Mapping[str, Any], fresh: Grading) -> bool:
+    """A key frame whose `develop.get` differs from the same photo newly imported into a fresh
+    library by the running LightCraft (``fresh``; nothing is fixed in the code): another `process`,
+    or a white balance scale that is not the fresh one (the fresh photo has `scale: kelvin` and the
+    key frame none: half migrated; neither has one: a camera that stays relative, nothing to do)."""
+    return (
+        result["process"] != fresh.result["process"] or result["wb"].get("scale") != fresh.wb.scale
+    )
 
 
 def _backup_names(project_dir: PathArg, version: str) -> list[Path]:
@@ -125,17 +130,21 @@ def latest_backup(project_dir: PathArg, version: str) -> Path | None:
 
 
 def migration_script(
-    entries: Sequence[tuple[int, Mapping[str, Any]]], fresh_process: int
+    entries: Sequence[tuple[int, Mapping[str, Any]]],
+    needing: Sequence[int],
+    old_process: Sequence[int],
 ) -> list[dict[str, Any]]:
     """The commands in the order LC-R16 item 4 gives; ``entries`` are the (id, develop.get result)
-    of all key frames in the library. A key frame with no `scale` gets `develop.wb` (as shot) or
-    `develop.adjust` of `wb.temp` by 0 (custom); `develop.updateProcess` names the old ones."""
+    of all key frames in the library, ``needing`` the ids that need the migration and
+    ``old_process`` those among them whose `process` is old. A key frame that needs it and has no
+    `scale` gets `develop.wb` (as shot) or `develop.adjust` of `wb.temp` by 0 (custom);
+    `develop.updateProcess` names the old ones (left out when there is none)."""
     commands: list[dict[str, Any]] = [
         {"command": "photo.reload", "params": {"ids": [i for i, _ in entries], "wait": True}}
     ]
     for photo_id, result in entries:
         wb = result["wb"]
-        if "scale" in wb:
+        if photo_id not in needing or "scale" in wb:
             continue
         commands.append({"command": "library.select", "params": {"ids": [photo_id]}})
         if wb["mode"] == "asShot":
@@ -144,31 +153,23 @@ def migration_script(
             commands.append(
                 {"command": "develop.adjust", "params": {"control": "wb.temp", "delta": 0}}
             )
-    old = [i for i, result in entries if needs_migration(result, fresh_process)]
-    commands.append({"command": "develop.updateProcess", "params": {"ids": old}})
+    if old_process:
+        commands.append({"command": "develop.updateProcess", "params": {"ids": list(old_process)}})
     return commands
 
 
-def check_migrated(grading: Grading, fresh: Grading | None, fresh_process: int) -> str | None:
+def check_migrated(grading: Grading, fresh: Grading, fresh_process: int) -> str | None:
     """The first thing wrong with a migrated key frame: "scale", "process" or "wb", else None.
 
-    A key frame that still has no `scale` is not wrong (a camera that stays relative, LC-R17
-    item 7). ``fresh`` is the same photo imported into a new library: an as-shot key frame must
-    have its temp and tint."""
+    ``fresh`` is the same photo imported into a new library: the white balance scale must be the
+    one it has (`kelvin`, or none for a camera that stays relative: no `scale` is only right when
+    the fresh photo has none either), and an as-shot key frame must have its temp and tint."""
     wb = grading.wb
-    if wb.scale is not None and wb.scale != "kelvin":
+    if wb.scale != fresh.wb.scale:
         return "scale"
     if grading.result["process"] != fresh_process:
         return "process"
-    if (
-        wb.mode == "asShot"
-        and fresh is not None
-        and (wb.temp, wb.tint)
-        != (
-            fresh.wb.temp,
-            fresh.wb.tint,
-        )
-    ):
+    if wb.mode == "asShot" and (wb.temp, wb.tint) != (fresh.wb.temp, fresh.wb.tint):
         return "wb"
     return None
 
@@ -281,6 +282,7 @@ def migrate_keyframe_library(
     *,
     version: str,
     verified_process: int | None = None,
+    verified_scale: str | None = None,
     runner: Callable[..., Any] = guard.run,
     on_migrate: Callable[[], None] | None = None,
 ) -> Migration:
@@ -301,13 +303,19 @@ def migrate_keyframe_library(
     if lightcraft_config().cli is None or not names:
         return Migration((), None, {})
     before = read_back(library, list(names), project_dir, runner=runner).gradings
-    if verified_process is not None and {g.result["process"] for g in before.values()} == {
-        verified_process
-    }:
-        return Migration((), None, before, verified_process, True)
+    if (
+        verified_process is not None
+        and verified_scale is not None
+        and all(
+            g.result["process"] == verified_process and (g.wb.scale or "") == verified_scale
+            for g in before.values()
+        )
+    ):  # every key frame is as the library was when it was verified: no fresh import needed
+        return Migration((), None, before, verified_process, True, verified_scale)
     fresh = _probe(project_dir, Path(footage), list(names), runner)
     fresh_process = fresh[names[0]].result["process"]
-    old = [name for name in names if needs_migration(before[name].result, fresh_process)]
+    fresh_scale = fresh[names[0]].wb.scale or ""
+    old = [name for name in names if needs_migration(before[name].result, fresh[name])]
     after = before
     backup = latest_backup(project_dir, version)  # what a failed check points to
     if old:
@@ -316,7 +324,13 @@ def migrate_keyframe_library(
         if on_migrate is not None:  # the migration commands are about to run
             on_migrate()
         entries = [(before[name].id, before[name].result) for name in names]
-        script = migration_script(entries, fresh_process)
+        needing = [before[name].id for name in old]
+        old_process = [
+            before[name].id
+            for name in old
+            if before[name].result["process"] != fresh[name].result["process"]
+        ]
+        script = migration_script(entries, needing, old_process)
         _run_script(script, library, project_dir, backup, runner)
         after = read_back(library, list(names), project_dir, runner=runner).gradings
     problems = {
@@ -336,4 +350,4 @@ def migrate_keyframe_library(
             raise LibraryMigrationError(
                 problems[wrong].format(file=name, backup=backup, expected=fresh_process)
             )
-    return Migration(tuple(old), backup if old else None, after, fresh_process, True)
+    return Migration(tuple(old), backup if old else None, after, fresh_process, True, fresh_scale)

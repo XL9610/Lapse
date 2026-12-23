@@ -137,6 +137,7 @@ def test_the_read_back_records_the_version_and_the_lens_count(rig, tmp_path):  #
         "lenses": 1568,
         "process": None,
         "verified": None,
+        "scale": None,
     }
     assert not rig.result.lightcraft_version_changed and not rig.result.lens_database_changed
 
@@ -305,6 +306,7 @@ class MigrationRig(Rig):
         self.stuck = False  # develop.wb leaves an as-shot photo at 6500 / 0
         self.fail = None  # the command that answers not ok
         self.keep_process = False
+        self.no_scale_after = False  # develop.adjust does not give a `scale`
         self.garbage = False  # the script's stdout is not JSON
         self.fresh_process = FRESH_PROCESS
         self.fresh = FRESH  # how this LightCraft reads a photo it imports
@@ -366,12 +368,10 @@ class MigrationRig(Rig):
                         self.photos[photo_id]["wb"] = dict(self.fresh)
             elif ok and name == "develop.adjust" and self.reloaded and "scale" in self.fresh:
                 for photo_id in self.selected:
-                    self.photos[photo_id]["wb"] = {
-                        "mode": "custom",
-                        "scale": "kelvin",
-                        "temp": 8240.0,
-                        "tint": -3.7,
-                    }
+                    wb = {"mode": "custom", "scale": "kelvin", "temp": 8240.0, "tint": -3.7}
+                    if self.no_scale_after:
+                        del wb["scale"]
+                    self.photos[photo_id]["wb"] = wb
             elif ok and name == "develop.updateProcess" and not self.keep_process:
                 for photo_id in params["ids"]:
                     self.photos[photo_id]["process"] = self.fresh_process
@@ -528,22 +528,37 @@ def test_a_process_that_stays_old_fails_the_step(old_library, tmp_path, capsys):
 def test_the_pure_parts_of_the_migration():
     old = graded({"mode": "asShot", "temp": 6500.0, "tint": 0.0}, 8)
     new = graded(FRESH, FRESH_PROCESS)
-    assert needs_migration(old, FRESH_PROCESS) and not needs_migration(new, FRESH_PROCESS)
-    script = migration_script([(1, old), (2, new)], FRESH_PROCESS)
-    assert [c["command"] for c in script] == [
-        "photo.reload",
-        "library.select",
-        "develop.wb",
-        "develop.updateProcess",
+    half = graded({"mode": "custom", "temp": 7400.0, "tint": 6.0}, FRESH_PROCESS)  # no `scale`
+    fresh = _parse_develop(new, 9, "F.ARW")
+    relative = _parse_develop(
+        graded({"mode": "asShot", "temp": 6500.0, "tint": 0.0}, 19), 9, "F.ARW"
+    )
+    assert needs_migration(old, fresh) and not needs_migration(new, fresh)
+    assert needs_migration(half, fresh)  # the new `process`, no scale where the fresh photo has one
+    assert not needs_migration(half, relative)  # a camera that stays relative: nothing to do
+    assert needs_migration(new, relative)  # a scale the fresh photo does not have
+    script = migration_script([(1, old), (2, new), (3, half)], [1, 3], [1])
+    assert [(c["command"], c["params"]) for c in script] == [
+        ("photo.reload", {"ids": [1, 2, 3], "wait": True}),
+        ("library.select", {"ids": [1]}),
+        ("develop.wb", {"mode": "asShot"}),
+        ("library.select", {"ids": [3]}),
+        ("develop.adjust", {"control": "wb.temp", "delta": 0}),
+        ("develop.updateProcess", {"ids": [1]}),
     ]
-    assert script[-1]["params"] == {"ids": [1]}
+    only_wb = migration_script([(3, half)], [3], [])
+    assert "develop.updateProcess" not in [c["command"] for c in only_wb]
     grading = _parse_develop(new, 2, "B.ARW")
     assert check_migrated(grading, grading, FRESH_PROCESS) is None
     stale = _parse_develop(
         graded({"mode": "asShot", "scale": "kelvin", "temp": 1.0, "tint": 4.0}, 19), 3, "C.ARW"
     )
     assert check_migrated(stale, grading, FRESH_PROCESS) == "wb"
-    assert check_migrated(_parse_develop(old, 4, "D.ARW"), None, FRESH_PROCESS) == "process"
+    assert check_migrated(_parse_develop(old, 4, "D.ARW"), grading, FRESH_PROCESS) == "scale"
+    assert check_migrated(_parse_develop(half, 5, "E.ARW"), grading, FRESH_PROCESS) == "scale"
+    assert check_migrated(_parse_develop(half, 5, "E.ARW"), relative, FRESH_PROCESS) is None
+    older = graded(FRESH, 8)
+    assert check_migrated(_parse_develop(older, 6, "G.ARW"), grading, FRESH_PROCESS) == "process"
 
 
 def probes(stand):
@@ -633,11 +648,15 @@ def test_a_failed_check_is_repeated_until_it_passes_and_only_then_recorded(
     # the script has set every `process`: a second run must not read the rejected numbers as right
     assert all(p["process"] == FRESH_PROCESS for p in old_library.photos.values())
     second = failed_migration(old_library, tmp_path, capsys)
-    assert second == first and len(old_library.scripts) == 1  # same message, no new migration
-    old_library.photos[11]["wb"] = dict(FRESH)  # the stand-in now passes the check
+    # the key frame is still half migrated (no `scale`): the commands run again, with a backup of
+    # their own, and the check fails for the same key frame and item
+    assert second.split("备份在")[0] == first.split("备份在")[0]
+    assert len(old_library.scripts) == 2
+    assert (tmp_path / "proj" / "lightcraft-library.before-0.23.0-2").is_dir()
+    old_library.stuck = False  # the stand-in now passes the check
     assert go(old_library, tmp_path) == 0
     assert load_project(tmp_path).lightcraft.verified == "0.23.0"
-    assert len(old_library.scripts) == 1
+    assert len(old_library.scripts) == 3
 
 
 def test_a_backup_that_was_stopped_half_way_is_made_again(old_library, tmp_path):
@@ -717,6 +736,12 @@ def test_a_failed_check_without_any_migration_names_no_backup(old_library, tmp_p
     """Nothing needed the migration commands, so no backup exists: the message names none."""
     for photo in old_library.photos.values():
         photo["process"] = FRESH_PROCESS
+    old_library.photos[12]["wb"] = {
+        "mode": "custom",
+        "scale": "kelvin",
+        "temp": 7000.0,
+        "tint": 1.0,
+    }
     old_library.photos[11]["wb"] = {
         "mode": "asShot",
         "scale": "kelvin",
@@ -728,3 +753,45 @@ def test_a_failed_check_without_any_migration_names_no_backup(old_library, tmp_p
     assert old_library.scripts == [] and not list(
         (tmp_path / "proj").glob("lightcraft-library.before*")
     )
+
+
+def test_a_key_frame_with_the_new_process_but_no_scale_is_half_migrated(old_library, tmp_path):
+    """LC-R16 item 4: the same photo freshly imported has `scale: kelvin`, so a key frame that has
+    the new `process` and no `scale` still needs the white balance step."""
+    old_library.photos[11] = graded(FRESH, FRESH_PROCESS)
+    old_library.photos[12] = graded({"mode": "custom", "temp": 7400.0, "tint": 6.0}, FRESH_PROCESS)
+    assert go(old_library, tmp_path) == 0
+    (commands,) = old_library.scripts
+    names = [(c["command"], c["params"]) for c in commands]
+    assert ("library.select", {"ids": [12]}) in names
+    assert ("develop.adjust", {"control": "wb.temp", "delta": 0}) in names
+    assert [c for c, _ in names].count("library.select") == 1  # the key frames that are right stay
+    assert "develop.updateProcess" not in [c for c, _ in names]  # no `process` was old
+    assert old_library.result.library_migrated == [CUSTOM]
+    assert load_project(tmp_path).keyframes[CUSTOM]["wb"]["scale"] == "kelvin"
+
+
+def test_a_key_frame_that_still_has_no_scale_after_the_migration_fails_the_check(
+    old_library, tmp_path, capsys
+):
+    old_library.photos[12] = graded({"mode": "custom", "temp": 7400.0, "tint": 6.0}, FRESH_PROCESS)
+    old_library.no_scale_after = True  # develop.adjust leaves it without `scale`
+    err = failed_migration(old_library, tmp_path, capsys)
+    assert CUSTOM in err and "scale" in err
+
+
+def test_a_half_migrated_key_frame_added_later_is_not_hidden_by_the_quick_path(
+    old_library, tmp_path
+):
+    assert go(old_library, tmp_path) == 0  # verified: the library is as the fresh import
+    extra = "DSC0020.ARW"
+    half = graded({"mode": "custom", "temp": 7000.0, "tint": 2.0}, FRESH_PROCESS)
+    data = json.loads(project_json(tmp_path).read_text(encoding="utf-8"))
+    data["keyframes"][extra] = half
+    project_json(tmp_path).write_text(json.dumps(data), encoding="utf-8")
+    old_library.catalog[extra] = 14
+    old_library.photos[14] = half
+    scripts = len(old_library.scripts)
+    assert go(old_library, tmp_path) == 0
+    assert len(old_library.scripts) == scripts + 1  # process equal, scale missing: migrated
+    assert old_library.result.library_migrated == [extra]

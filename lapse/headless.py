@@ -1093,10 +1093,11 @@ class _Run:
             record = project.lightcraft
             verified_before = record is not None and record.verified == self.lc_version
             process = record.process if record is not None and verified_before else None
+            scale = record.scale if record is not None and verified_before else None
             verified = self.lc_version if process is not None else None
             if migration is not None and migration.verified:  # the check passed (or was not due)
-                process, verified = migration.process, self.lc_version
-            project.lightcraft = LightCraftRecord(self.lc_version, lenses, process, verified)
+                process, verified, scale = migration.process, self.lc_version, migration.scale
+            project.lightcraft = LightCraftRecord(self.lc_version, lenses, process, verified, scale)
         project.workflow.complete(3)
         self.store()
         self.grade_changes = changed

@@ -63,6 +63,7 @@ class LightCraftRecord:
     lenses: int | None = None
     process: int | None = None
     verified: str | None = None
+    scale: str | None = None  # the fresh import's white balance scale when verified ("" none)
 
 
 @dataclass
