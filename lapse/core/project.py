@@ -54,10 +54,13 @@ class ExportSettings:
 @dataclass
 class LightCraftRecord:
     """LC-R16: what step 4's read-back saw. `version` is the `--version` number (or "unknown");
-    `lenses` is the lens database's lens count, None when it was not recorded."""
+    `lenses` is the lens database's lens count, None when it was not recorded; `process` is the
+    `develop.get` `process` of a photo this LightCraft imports (the key frames were migrated to
+    it), None when not known."""
 
     version: str
     lenses: int | None = None
+    process: int | None = None
 
 
 @dataclass

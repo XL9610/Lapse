@@ -17,7 +17,6 @@ from lapse.lc_migrate import (
 )
 from lapse.lc_version import lightcraft_staleness
 from lapse.lightcraft import (
-    NEW_PROCESS,
     LightCraftFormatError,
     _parse_catalog,
     _parse_develop,
@@ -26,6 +25,7 @@ from lapse.lightcraft import (
 )
 from lapse.render import stamp_text_of, stamp_version
 
+FRESH_PROCESS = 19  # what the stand-in LightCraft gives a photo it imports
 FRAMES = SUGGESTED[1] - SUGGESTED[0] + 1
 
 
@@ -131,7 +131,7 @@ def test_the_read_back_records_the_version_and_the_lens_count(rig, tmp_path):  #
     rig.lenses = 1568
     assert go(rig, tmp_path) == 0
     data = json.loads(project_json(tmp_path).read_text(encoding="utf-8"))
-    assert data["lightcraft"] == {"version": "0.23.0", "lenses": 1568}
+    assert data["lightcraft"] == {"version": "0.23.0", "lenses": 1568, "process": None}
     assert not rig.result.lightcraft_version_changed and not rig.result.lens_database_changed
 
 
@@ -296,6 +296,8 @@ class MigrationRig(Rig):
         self.stuck = False  # develop.wb leaves an as-shot photo at 6500 / 0
         self.fail = None  # the command that answers not ok
         self.keep_process = False
+        self.fresh_process = FRESH_PROCESS
+        self.fresh = FRESH  # how this LightCraft reads a photo it imports
         self.during = None  # a callback given the script's file name while it exists
 
     def __call__(self, args, *, outputs, cwd, cancelled=None):
@@ -319,12 +321,13 @@ class MigrationRig(Rig):
         if command == "library.xmpPreferences":
             result = {"autoWrite": False}
         elif command == "library.import":
-            result = {"imported": [101, 102], "duplicates": [], "failed": [], "scanned": 2}
+            result = {"imported": [101, 102, 103], "duplicates": [], "failed": [], "scanned": 2}
             result["sidecars"] = 0
         elif command == "catalog.query":
-            result = {"photos": [{"id": 101, "fileName": OLD}, {"id": 102, "fileName": NEW}]}
+            names = (OLD, CUSTOM, NEW)
+            result = {"photos": [{"id": 101 + i, "fileName": n} for i, n in enumerate(names)]}
         elif command == "develop.get":
-            result = graded(FRESH, NEW_PROCESS)
+            result = graded(self.fresh, self.fresh_process)
         text = json.dumps({"ok": True, "result": result}) + "\n"
         return subprocess.CompletedProcess(args, 0, text.encode(), b"")
 
@@ -346,8 +349,8 @@ class MigrationRig(Rig):
             elif ok and name == "develop.wb":
                 for photo_id in self.selected:
                     if not self.stuck:
-                        self.photos[photo_id]["wb"] = dict(FRESH)
-            elif ok and name == "develop.adjust" and self.reloaded:
+                        self.photos[photo_id]["wb"] = dict(self.fresh)
+            elif ok and name == "develop.adjust" and self.reloaded and "scale" in self.fresh:
                 for photo_id in self.selected:
                     self.photos[photo_id]["wb"] = {
                         "mode": "custom",
@@ -357,7 +360,7 @@ class MigrationRig(Rig):
                     }
             elif ok and name == "develop.updateProcess" and not self.keep_process:
                 for photo_id in params["ids"]:
-                    self.photos[photo_id]["process"] = NEW_PROCESS
+                    self.photos[photo_id]["process"] = self.fresh_process
             lines.append(json.dumps({"command": name, "ok": ok, "result": {}}))
         return subprocess.CompletedProcess(args, 0, ("\n".join(lines) + "\n").encode(), b"")
 
@@ -384,13 +387,13 @@ def old_library(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "run_headless", run_with_stand_ins)
     assert go(stand, tmp_path) == 0
     data = json.loads(project_json(tmp_path).read_text(encoding="utf-8"))
-    data["keyframes"][NEW] = graded(FRESH, NEW_PROCESS)
+    data["keyframes"][NEW] = graded(FRESH, FRESH_PROCESS)
     project_json(tmp_path).write_text(json.dumps(data), encoding="utf-8")
     stand.catalog = {OLD: 11, CUSTOM: 12, NEW: 13}
     stand.photos = {
         11: graded({"mode": "asShot", "temp": 6500.0, "tint": 0.0}, 8),
         12: graded({"mode": "custom", "temp": 7400.0, "tint": 6.0}, 8),
-        13: graded(FRESH, NEW_PROCESS),
+        13: graded(FRESH, FRESH_PROCESS),
     }
     (tmp_path / "proj" / "lightcraft-library").mkdir(exist_ok=True)
     (tmp_path / "proj" / "lightcraft-library" / "library.sqlite").write_bytes(b"db")
@@ -416,7 +419,7 @@ def test_the_old_key_frames_are_backed_up_and_migrated_in_one_script(old_library
     assert f"备份在 {backup}" in capsys.readouterr().out
     keyframes = load_project(tmp_path).keyframes
     assert keyframes[OLD]["wb"] == FRESH and keyframes[CUSTOM]["wb"]["temp"] == 8240.0
-    assert all(keyframes[n]["process"] == NEW_PROCESS for n in (OLD, CUSTOM, NEW))
+    assert all(keyframes[n]["process"] == FRESH_PROCESS for n in (OLD, CUSTOM, NEW))
     # the script and the temporary library are gone, and everything is inside the project folder
     names = {p.name for p in (tmp_path / "proj").iterdir()}
     assert not names & {"lightcraft-migrate-script.jsonl", "lightcraft-migrate-tmp"}
@@ -439,7 +442,7 @@ def test_an_existing_backup_is_not_copied_again(old_library, tmp_path):
 
 def test_all_new_key_frames_make_no_migration_call(old_library, tmp_path):
     for photo in old_library.photos.values():
-        photo["process"], photo["wb"] = NEW_PROCESS, dict(FRESH)
+        photo["process"], photo["wb"] = FRESH_PROCESS, dict(FRESH)
     assert go(old_library, tmp_path) == 0
     assert old_library.scripts == [] and old_library.result.library_migrated == []
     assert not (tmp_path / "proj" / "lightcraft-library.before-0.23.0").exists()
@@ -476,9 +479,9 @@ def test_a_process_that_stays_old_fails_the_step(old_library, tmp_path, capsys):
 
 def test_the_pure_parts_of_the_migration():
     old = graded({"mode": "asShot", "temp": 6500.0, "tint": 0.0}, 8)
-    new = graded(FRESH, NEW_PROCESS)
-    assert needs_migration(old) and not needs_migration(new)
-    script = migration_script([(1, old), (2, new)])
+    new = graded(FRESH, FRESH_PROCESS)
+    assert needs_migration(old, FRESH_PROCESS) and not needs_migration(new, FRESH_PROCESS)
+    script = migration_script([(1, old), (2, new)], FRESH_PROCESS)
     assert [c["command"] for c in script] == [
         "photo.reload",
         "library.select",
@@ -487,9 +490,86 @@ def test_the_pure_parts_of_the_migration():
     ]
     assert script[-1]["params"] == {"ids": [1]}
     grading = _parse_develop(new, 2, "B.ARW")
-    assert check_migrated(grading, grading) is None
+    assert check_migrated(grading, grading, FRESH_PROCESS) is None
     stale = _parse_develop(
         graded({"mode": "asShot", "scale": "kelvin", "temp": 1.0, "tint": 4.0}, 19), 3, "C.ARW"
     )
-    assert check_migrated(stale, grading) == "wb"
-    assert check_migrated(_parse_develop(old, 4, "D.ARW"), None) == "process"
+    assert check_migrated(stale, grading, FRESH_PROCESS) == "wb"
+    assert check_migrated(_parse_develop(old, 4, "D.ARW"), None, FRESH_PROCESS) == "process"
+
+
+def probes(stand):
+    return [
+        a for a, _ in stand.calls if len(a) > 3 and Path(str(a[3])).name == "lightcraft-migrate-tmp"
+    ]
+
+
+def test_a_migrated_library_is_not_migrated_when_it_is_opened_again(old_library, tmp_path):
+    assert go(old_library, tmp_path) == 0
+    assert len(old_library.scripts) == 1 and probes(old_library)
+    assert load_project(tmp_path).lightcraft.process == FRESH_PROCESS
+    backup = tmp_path / "proj" / "lightcraft-library.before-0.23.0"
+    before, seen = listing(backup), len(probes(old_library))
+    assert go(old_library, tmp_path) == 0
+    assert len(old_library.scripts) == 1  # no migration call
+    assert len(probes(old_library)) == seen  # no temporary library
+    assert listing(backup) == before and old_library.result.library_migrated == []
+
+
+def test_a_camera_that_stays_relative_is_not_migrated_again_and_again(old_library, tmp_path):
+    old_library.fresh = {"mode": "asShot", "temp": 6500.0, "tint": 0.0}  # no `scale` on 0.23.0
+    old_library.photos[13]["wb"] = dict(old_library.fresh)
+    assert go(old_library, tmp_path) == 0
+    assert len(old_library.scripts) == 1
+    keyframes = load_project(tmp_path).keyframes
+    assert all("scale" not in keyframes[n]["wb"] for n in (OLD, CUSTOM, NEW))
+    assert all(keyframes[n]["process"] == FRESH_PROCESS for n in (OLD, CUSTOM, NEW))
+    assert go(old_library, tmp_path) == 0
+    assert len(old_library.scripts) == 1 and old_library.result.library_migrated == []
+
+
+def test_a_new_version_reads_the_fresh_process_again_and_migrates_on_a_difference(
+    old_library, tmp_path
+):
+    """The number to compare with is read from a fresh import, never fixed in the code."""
+    assert go(old_library, tmp_path) == 0
+    old_library.version = "0.24.0"
+    for photo in old_library.photos.values():
+        photo["process"] = 19
+    old_library.fresh_process = 21  # 0.24.0 imports photos with another `process`
+    assert go(old_library, tmp_path) == 0
+    assert sorted(old_library.result.library_migrated) == sorted([OLD, CUSTOM, NEW])
+    assert load_project(tmp_path).lightcraft.process == 21
+
+
+def test_a_failed_rebuild_of_the_camera_defaults_keeps_the_old_ones(rig, tmp_path, monkeypatch):  # noqa: F811
+    """`base.json` is made again only together with the stale step 4; when that fails the old file
+    comes back and step 4 is still stale, so the next run tries again."""
+    assert go(rig, tmp_path) == 0
+    base = tmp_path / "proj" / "base.json"
+    old = base.read_bytes()
+    rig.version = "0.24.0"
+    original = Rig.__call__
+
+    def failing(self, args, *, outputs, cwd, cancelled=None):
+        if len(args) > 4 and args[4] == "library.import":
+            return subprocess.CompletedProcess(args, 1, b"", b"boom")
+        return original(self, args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+
+    monkeypatch.setattr(Rig, "__call__", failing)
+    assert go(rig, tmp_path) == 1
+    assert base.read_bytes() == old and not base.with_name("base.json.before").exists()
+    project = load_project(tmp_path)
+    assert project.workflow.is_stale(4) and project.lightcraft.version == "0.23.0"
+    monkeypatch.setattr(Rig, "__call__", original)
+    assert go(rig, tmp_path) == 0
+    assert base.exists() and not base.with_name("base.json.before").exists()
+    assert load_project(tmp_path).lightcraft.version == "0.24.0"
+    assert not load_project(tmp_path).workflow.is_stale(4)
+
+
+def test_the_camera_defaults_are_not_remade_when_nothing_is_stale(rig, tmp_path):  # noqa: F811
+    assert go(rig, tmp_path) == 0
+    imports = len(rig.calls_of("library.import"))
+    assert go(rig, tmp_path) == 0
+    assert len(rig.calls_of("library.import")) == imports

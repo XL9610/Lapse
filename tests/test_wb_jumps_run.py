@@ -7,7 +7,7 @@ import json
 import pytest
 from mcp import Client
 from test_mcp import bench, call, complete_run, drive  # noqa: F401
-from test_run import BASE, go, rig  # noqa: F401
+from test_run import RECORDED, go, rig  # noqa: F401
 
 from lapse.headless import WB_UNRECORDED
 
@@ -32,14 +32,12 @@ def jumpy(stand_in, at, step=None):
 
 def prepare(stand_in, tmp_path, kelvin=False):
     """Step 1 and 2 done, every key frame in the library; the read-back is relative unless
-    ``kelvin``."""
+    ``kelvin``, when it is the real 0.23.0 recording (`scale: kelvin`): LC-R14 checks nothing."""
     assert go(stand_in, tmp_path, "--range", CLIP, "--to", "2") == 0
     names = sorted(json.loads((tmp_path / "proj" / "project.json").read_text("utf-8"))["keyframes"])
     stand_in.catalog = {name: 11 + i for i, name in enumerate(names)}
     if kelvin:
-        scaled = copy.deepcopy(BASE)
-        scaled["wb"]["scale"] = "kelvin"
-        stand_in.gradings = {11 + i: scaled for i in range(len(names))}
+        stand_in.gradings = {11 + i: copy.deepcopy(RECORDED) for i in range(len(names))}
 
 
 def summary_of(capsys):
@@ -66,7 +64,7 @@ def test_relative_read_back_and_a_change_print_the_line(rig, tmp_path, capsys): 
     assert summary_of(capsys)["wb_jumps"] == jumps
 
 
-def test_kelvin_read_back_checks_nothing(rig, tmp_path, capsys):  # noqa: F811
+def test_the_0_23_0_recording_is_kelvin_and_checks_nothing(rig, tmp_path, capsys):  # noqa: F811
     jumpy(rig, JUMP_AT)
     prepare(rig, tmp_path, kelvin=True)
     capsys.readouterr()
@@ -191,9 +189,8 @@ def test_a_fresh_project_with_no_graded_key_frame_reports_the_jumps(rig, tmp_pat
 
 def test_a_kelvin_camera_default_with_no_graded_key_frame_checks_nothing(rig, tmp_path, capsys):  # noqa: F811
     jumpy(rig, JUMP_AT)
-    scaled = copy.deepcopy(BASE)
-    scaled["wb"]["scale"] = "kelvin"
-    rig.gradings = {7: scaled}  # the id the stand-in gives the camera-default import
+    # 7 is the id the stand-in gives the camera-default import
+    rig.gradings = {7: copy.deepcopy(RECORDED)}
     assert go(rig, tmp_path, "--range", CLIP, "--to", "2") == 0
     capsys.readouterr()
     assert go(rig, tmp_path, "--from", "3", "--to", "4") == 0

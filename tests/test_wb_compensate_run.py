@@ -257,7 +257,7 @@ def test_a_small_change_gives_an_empty_list_and_no_render(rig, tmp_path, capsys)
     assert "已补偿" not in capsys.readouterr().out
 
 
-def test_a_kelvin_read_back_is_not_compensated(rig, tmp_path, capsys):  # noqa: F811
+def test_the_0_23_0_recording_is_kelvin_and_is_not_compensated(rig, tmp_path, capsys):  # noqa: F811
     with_camera(rig)
     with_render(rig)
     prepare(rig, tmp_path, kelvin=True)

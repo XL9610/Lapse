@@ -24,12 +24,24 @@ from lapse.core.project import from_dict
 from lapse.core.visual import apply_lut
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
-from lapse.lightcraft import NEW_PROCESS
 from tests.lc_info import info_reply
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
-# the recording is 0.21.1's until the 0.23.0 ones are committed: `process` is the new version's
-BASE = {**json.loads(FIXTURE.read_text(encoding="utf-8"))["result"], "process": NEW_PROCESS}
+RECORDED = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]  # 0.23.0: `scale: kelvin`
+
+
+def relative(structure, as_shot=False):
+    """A relative-scale read-back (LC-R14, LC-R15 act only on it) made from a recorded one: no
+    `wb.scale`, tint 0 as the 0.21.1 recording had it; with ``as_shot`` the neutral 6500 / 0."""
+    result = copy.deepcopy(structure)
+    del result["wb"]["scale"]
+    result["wb"]["tint"] = 0.0
+    if as_shot:
+        result["wb"].update(mode="asShot", temp=6500.0)
+    return result
+
+
+BASE = relative(RECORDED)  # what the stand-in CLI gives as the camera default and read-back
 START = datetime(2026, 1, 1, 5, 0, 0)
 # Frames 0-3 and 34-35 are stray runs around the long run 4-33 (30 frames).
 GAPS_AFTER = {3, 33}

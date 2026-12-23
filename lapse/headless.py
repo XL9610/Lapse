@@ -116,7 +116,7 @@ from lapse.fallback_render import (
     fallback_frames,
     render_fallback_export_frames,
 )
-from lapse.guard import RunCancelled, delete, make_dir, run, save_image
+from lapse.guard import RunCancelled, delete, make_dir, move, run, save_image
 from lapse.lc_migrate import migrate_keyframe_library
 from lapse.lc_version import lightcraft_staleness
 from lapse.lightcraft import (
@@ -870,15 +870,43 @@ class _Run:
         self.store()
         return f"{made} {len(project.keyframes)} 个"
 
+    def recorded_process(self) -> int | None:
+        """The `process` recorded for the version now running, None for another or no record."""
+        record = self.project.lightcraft
+        return record.process if record is not None and record.version == self.lc_version else None
+
+    def lc_stale(self) -> bool:
+        return self.lc_version_changed or self.lc_lens_changed
+
+    def ensure_base(self) -> dict:
+        return ensure_base(self.folder, self.metas[0].path, runner=self.runner)
+
+    def rebuilt_base(self) -> dict:
+        """The camera defaults made by another LightCraft version or lens database are made again
+        (step 4 is stale and is redone: this runs only after `check_lightcraft` marked it). The
+        old `base.json` is put aside and comes back when the new one cannot be made."""
+        base, aside = self.folder / BASE_FILE, self.folder / (BASE_FILE + ".before")
+        if not base.exists():
+            return self.ensure_base()
+        if aside.exists():
+            delete(aside)
+        move(base, aside)
+        try:
+            result = self.ensure_base()
+        except BaseException:
+            if base.exists():
+                delete(base)
+            move(aside, base)
+            raise
+        delete(aside)
+        return result
+
     def read_grading(self) -> str:
         project = self.project
         phase = self.phase
         if phase:
             phase("readback", 0, None)
-        if self.lc_version_changed or self.lc_lens_changed:  # the camera defaults change too
-            if (self.folder / BASE_FILE).exists():
-                delete(self.folder / BASE_FILE)
-        self.base = ensure_base(self.folder, self.metas[0].path, runner=self.runner)
+        self.base = self.rebuilt_base() if self.lc_stale() else self.ensure_base()
         filled = [name for name, params in project.keyframes.items() if not params]
         for name in filled:
             project.keyframes[name] = copy.deepcopy(self.base)
@@ -906,6 +934,7 @@ class _Run:
 
         if phase:
             phase("readback", 0, len(graded))
+        migration = None
         if graded:
             migration = migrate_keyframe_library(
                 self.folder,
@@ -913,6 +942,7 @@ class _Run:
                 project.footage,
                 graded,
                 version=self.lc_version or EXPECTED_VERSION,
+                recorded_process=self.recorded_process(),
                 runner=counting_runner,
             )
             self.library_migrated = list(migration.migrated)
@@ -930,7 +960,10 @@ class _Run:
         if self.lc_version is not None:
             previous = None if project.lightcraft is None else project.lightcraft.lenses
             lenses = previous if self.lc_lenses is None else self.lc_lenses
-            project.lightcraft = LightCraftRecord(self.lc_version, lenses)
+            process = migration.process if migration is not None else None
+            if process is None:
+                process = self.recorded_process()
+            project.lightcraft = LightCraftRecord(self.lc_version, lenses, process)
         project.workflow.complete(3)
         self.store()
         self.grade_changes = changed

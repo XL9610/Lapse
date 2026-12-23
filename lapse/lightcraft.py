@@ -47,7 +47,6 @@ from lapse.sequence_cache import name_key
 CLI_VAR = "LAPSE_LIGHTCRAFT_CLI"
 APP_VAR = "LAPSE_LIGHTCRAFT_APP"
 EXPECTED_VERSION = "0.23.0"
-NEW_PROCESS = 19  # `develop.get` `process` of a photo newly imported by EXPECTED_VERSION (LC-R16)
 UNKNOWN_VERSION = "unknown"  # recorded in project.json when `--version` could not be read
 
 LC_VERSION_NEWER = (
