@@ -1037,6 +1037,45 @@ def test_scores_are_computed_on_the_preview_lane_and_a_stale_result_is_dropped(m
         scheduler.shutdown()
 
 
+def test_a_result_for_an_input_changed_while_it_ran_is_not_committed(made, tmp_path):
+    """UI-R1b, UI-AC5: the commit compares the inputs the result was made from with the current
+    ones; the old result is dropped whatever the scheduler does."""
+    write_frames(made[1], ["F0.ARW"])
+    started, gate = threading.Event(), threading.Event()
+    seen = []
+
+    def score_fn(project_dir, files, radius):
+        if radius == 7:
+            started.set()
+            gate.wait(5)
+            return [0.5]
+        return [0.01]
+
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler, score_fn=score_fn)
+    session.on_change = lambda: seen.append(session.scores)
+    try:
+        assert session.open_dir(made[1])
+        session.project.workflow.complete(5)
+        session._refresh_scores()
+        assert started.wait(5)
+        assert session.set_deflicker_radius(9)  # the real setter, while the old radius is scored
+        gate.set()
+        deadline = time.monotonic() + 5
+        while session.scores != [0.01] and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        dispatcher.drain()
+        assert session.scores == [0.01]
+        assert [0.5] not in seen
+        assert session.project.deflicker.radius == 9
+    finally:
+        gate.set()
+        session.close()
+        scheduler.shutdown()
+
+
 def test_score_job_returns_none_when_a_preview_is_missing(tmp_path):
     from lapse.ui_session import score_job
 

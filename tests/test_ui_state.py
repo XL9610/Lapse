@@ -592,7 +592,7 @@ def test_each_of_the_seven_states_with_lamp_and_small_line():
     assert [step(unconfigured, n)["state"] for n in (3, 4, 5)] == ["未配置"] * 3
     assert step(unconfigured, 3)["small"] == "未配置" and step(unconfigured, 3)["lamp"] == "off"
     available = build_state(opened(1), CONFIGURED)
-    assert (step(available, 2)["lamp"], step(available, 2)["small"]) == ("off", "可用")
+    assert (step(available, 2)["lamp"], step(available, 2)["small"]) == ("amber", "可用")
     assert step(build_state(opened(1), CONFIGURED, {2}), 2)["small"] == "运行中"
 
 
@@ -805,7 +805,7 @@ def test_execute_key_table_rows():
     # step 7
     assert execute(build_state(opened(1), CONFIGURED), 7) == (
         "打开导出…",
-        "步骤 7",
+        "",
         True,
         "orange",
         "open_export",
@@ -1654,3 +1654,83 @@ def test_the_rate_keys_follow_the_export_fps_and_the_tip_says_when_they_cannot_b
     none = build_state(None, CONFIGURED)
     assert none["project"] is None
     assert none["tips"]["transport"]["speed"]["alert"]
+
+
+# --- step 2 lamp (UI-R2) and keys that cannot be pressed (UI-R19) ---
+
+
+def lamp2(p, *args, **kwargs):
+    entry = step(build_state(p, CONFIGURED, *args, **kwargs), 2)
+    return entry["lamp"], entry["small"], entry["small_amber"], entry["execute"]
+
+
+def test_step_two_lamp_is_amber_with_no_key_frames_and_no_suggestion():
+    lamp, small, small_amber, key = lamp2(opened(1))
+    assert (lamp, small, small_amber) == ("amber", "可用", False)
+    assert (key["label"], key["enabled"], key["style"]) == ("—", False, "plain")
+
+
+def test_step_two_lamp_with_a_suggestion_is_unchanged():
+    lamp, small, small_amber, key = lamp2(opened(1), suggested_keys=3)
+    assert (lamp, small, small_amber) == ("amber", "建议", True)
+    assert (key["label"], key["enabled"], key["style"]) == ("采用建议关键帧", True, "orange")
+
+
+@pytest.mark.parametrize("suggested_keys", [None, 3])
+def test_step_two_lamp_is_off_while_running_browse_only_or_held(suggested_keys):
+    kwargs = {"suggested_keys": suggested_keys}
+    assert lamp2(opened(1), {3}, **kwargs)[0] == "off"
+    assert lamp2(opened(1), browse_only=True, **kwargs)[0] == "off"
+    assert lamp2(opened(1), held=(1, "命令行"), **kwargs)[0] == "off"
+
+
+def test_step_two_lamp_is_not_amber_with_key_frames_or_a_recorded_step_two():
+    keyed = opened(1)
+    keyed.keyframes = {"a.ARW": {}}
+    assert lamp2(keyed)[0] == "off"
+    assert lamp2(opened(1, 2))[0] == "green"
+
+
+def test_the_adopt_keys_key_is_orange_only_when_it_can_be_pressed():
+    key = lamp2(opened(1), suggested_keys=3)[3]
+    assert (key["enabled"], key["style"]) == (True, "orange")
+    for kwargs in ({"browse_only": True}, {"held": (1, "命令行")}):
+        key = lamp2(opened(1), suggested_keys=3, **kwargs)[3]
+        assert (key["enabled"], key["style"]) == (False, "plain")
+    key = lamp2(opened(1), {3}, suggested_keys=3)[3]
+    assert (key["enabled"], key["style"]) == (False, "plain")
+
+
+def test_the_pending_range_key_is_orange_only_when_it_can_be_pressed():
+    def first(chosen, running=(), **kwargs):
+        p = opened(1, clip_range=(0, 9), range_chosen=chosen)
+        state = build_state(p, CONFIGURED, set(running), frame_count=10, suggested=(2, 7), **kwargs)
+        return step(state, 1)["execute"]
+
+    key = first(False)
+    assert (key["label"], key["enabled"], key["style"]) == ("采用建议范围", True, "orange")
+    for kwargs in ({"browse_only": True}, {"held": (1, "命令行")}, {"running": {3}}):
+        key = first(False, **kwargs)
+        assert (key["label"], key["enabled"], key["style"]) == ("采用建议范围", False, "plain")
+    assert first(True)["style"] == "plain"
+
+
+def test_no_execute_key_is_orange_unless_it_can_be_pressed():
+    cases = [
+        {},
+        {"suggested_keys": 3},
+        {"suggested_keys": 3, "running": {3}},
+        {"suggested_keys": 3, "browse_only": True},
+        {"suggested_keys": 3, "held": (1, "命令行")},
+        {"suggested": (2, 7), "browse_only": True},
+        {"suggested": (2, 7), "held": (1, "命令行")},
+        {"suggested": (2, 7), "running": {3}},
+        {"suggested": (2, 7)},
+    ]
+    for case in cases:
+        running = case.get("running", set())
+        kwargs = {k: v for k, v in case.items() if k != "running"}
+        state = build_state(opened(1), CONFIGURED, running, frame_count=10, **kwargs)
+        for entry in state["steps"]:
+            key = entry["execute"]
+            assert key["style"] != "orange" or key["enabled"], (case, entry["step"])

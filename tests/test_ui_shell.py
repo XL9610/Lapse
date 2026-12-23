@@ -124,6 +124,10 @@ ORANGE = (
     "Array.from(document.querySelectorAll('button')).filter(e => e.classList.contains('go')"
     " && e.getBoundingClientRect().width > 0).length"
 )
+DEAD_ORANGE = (
+    "Array.from(document.querySelectorAll('button.go')).filter(e =>"
+    " e.getBoundingClientRect().width > 0 && e.getAttribute('aria-disabled') === 'true').length"
+)
 
 
 def key_state(app, window) -> list[dict]:
@@ -153,6 +157,15 @@ def test_nine_process_keys_differ_and_the_selected_one_is_pressed():
     nine.append(advice)
     marks = {(k["lamp"], k["small"], k["smallColor"], k["name"]) for k in nine}
     assert len(nine) == 9 and len(marks) == 9
+    # UI-AC1 concrete values: 运行中 is the only white lamp; the small line is amber for 过期,
+    # 未完成 and 建议; the name is lighter for 未配置 and 还不能做 only
+    white = [k["state"] for k in nine if k["lamp"] == "rgb(255, 255, 255)"]
+    assert white == ["运行中"]
+    amber_small = "rgb(178, 86, 0)"
+    assert [i for i, k in enumerate(nine) if k["smallColor"] == amber_small] == [2, 3, 8]
+    light = "rgb(169, 168, 160)"
+    assert [i for i, k in enumerate(nine) if k["name"] == light] == [5, 6]
+    assert len({k["name"] for i, k in enumerate(nine) if i not in (5, 6)}) == 1
     window.close()
 
 
@@ -207,7 +220,7 @@ def test_execute_key_calls_the_matching_bridge_method():
     window.close()
 
 
-def test_no_project_draws_every_section_dark_and_without_data():
+def test_no_project_draws_every_section_dark_and_without_data(tmp_path):
     app, window = open_window(build_state(None, CONFIGURED, **TOOLS))
     calls: list = []
     window.run_step = lambda step: calls.append(step)
@@ -296,6 +309,28 @@ def test_no_project_draws_every_section_dark_and_without_data():
     evaluate(app, window, "document.querySelector('[data-execute]').click()")
     wait(app, 0.5)
     assert calls == []
+    # UI-AC12: the folder screen stays usable on standby: it shows the folder rows
+    from lapse.ui_state import list_folders
+
+    root = folder_tree(tmp_path)
+    push(
+        app,
+        window,
+        build_state(
+            None,
+            CONFIGURED,
+            folder_root=str(root),
+            folder_rows={str(root): list_folders(root)},
+            **TOOLS,
+        ),
+    )
+    assert evaluate(app, window, "document.querySelector('[data-section=folders]') !== null")
+    assert evaluate(
+        app,
+        window,
+        "document.querySelector('[data-section=folders]').getBoundingClientRect().width > 0",
+    )
+    assert evaluate(app, window, "document.querySelectorAll('[data-folder]').length") >= 1
     window.close()
 
 
@@ -317,6 +352,21 @@ def test_at_most_one_orange_key_per_screen_in_every_state():
             evaluate(app, window, f"document.querySelector('[data-step=\"{step}\"]').click()")
             wait(app, 0.1)
             assert js_json(app, window, ORANGE) <= 1, (step, state["status_line"])
+    # UI-R19: a key that cannot be pressed is never orange: no visible `button.go` is disabled
+    held = (1, "命令行")
+    dead = [
+        state_of(project(1), {3}, suggested_keys=3),
+        state_of(project(1), browse_only=True, suggested_keys=3),
+        state_of(project(1), held=held, suggested_keys=3),
+        state_of(project(1), browse_only=True, suggested=(20, 900)),
+    ]
+    for state in dead:
+        push(app, window, state)
+        for step in range(1, 8):
+            evaluate(app, window, f"document.querySelector('[data-step=\"{step}\"]').click()")
+            wait(app, 0.1)
+            assert js_json(app, window, ORANGE) <= 1, (step, state["status_line"])
+            assert js_json(app, window, DEAD_ORANGE) == 0, (step, state["status_line"])
     window.close()
 
 
@@ -1889,6 +1939,16 @@ def test_a_log_column_head_and_a_legend_item_tip_have_the_thin_ring(tmp_path, se
     assert "rgba(255, 255, 255, 0.16)" in shown["shadow"]
     assert "rgba(255, 255, 255, 0.16)" in shown["nibShadow"]
     assert shown["stateColor"] in (AMBER, "rgba(242, 242, 238, 0.7)")
+    leave(app, window)
+    assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
+    window.close()
+
+
+def test_a_source_key_tip_is_a_free_floating_box_and_leaves_with_the_pointer(tmp_path):
+    app, window = open_window(monitor_state(tmp_path))
+    shown = tip_after(app, window, "[data-source=visual]")
+    assert shown["count"] == 1 and shown["inLayer"] and not shown["inSection"]
+    assert shown["what"] and shown["state"]
     leave(app, window)
     assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
     window.close()
