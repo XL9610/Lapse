@@ -483,6 +483,8 @@ def test_status_text_equals_the_recorded_text_without_the_test_environment(tmp_p
         if k not in {"LAPSE_LANG", "LANG", "LC_ALL", "LC_MESSAGES"}
     }
     env |= {"HOME": str(home), "USERPROFILE": str(home), "LANG": "zh_CN.UTF-8", "PYTHONUTF8": "1"}
+    if sys.platform == "win32":  # there the UI language decides, and no variable can set it
+        env["LAPSE_LANG"] = "zh"
     done = subprocess.run(
         [sys.executable, "-m", "lapse", "status", str(folder)],
         cwd=ROOT,
