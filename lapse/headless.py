@@ -59,6 +59,16 @@ the region only, so it is not stale for steps 2 to 6; it is stale when the engin
 differs. `--level` is allowed with `--from 7` when the run is a fallback run, because step 7
 applies it then.
 
+LightCraft version (LC-R1, LC-R16): a run that uses LightCraft first asks `--version` and
+`lens.databaseStatus` (`_Run.check_lightcraft`) and decides with `lapse.lc_version`
+`lightcraft_staleness` whether step 4 (and the steps after it) are stale because the version or
+the lens count changed since the read-back that recorded them in `project.json`; it prints one
+line, and `RunResult.lightcraft_version_changed`, `lens_database_changed` and `library_migrated`
+(the same names in the summary) say what happened. A run that starts after step 3 is then
+refused (`BadArgs`, code `stale_step`). Step 3 migrates an older key frame library first
+(`lapse.lc_migrate`) and records the version and lens count; the stamps of the rendered images
+record them, so images of another version are rendered again.
+
 Cancel: `cancelled` is passed to every call that takes one and checked between steps. A cancel
 raises `RunCancelledError`, apart from `StepFailed`; rendered frames stay on disk and `encode_mp4`
 leaves no MP4. The summary has only the fields the executed steps produced. The project lock
@@ -86,7 +96,7 @@ from lapse.core.frames import FrameMeta, read_tags
 from lapse.core.grading import GradeChange, diff_params, grade_summary
 from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
-from lapse.core.project import LevelSettings, Project
+from lapse.core.project import LevelSettings, LightCraftRecord, Project
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.wb_jumps import WB_COMPENSATE_THRESHOLD, find_wb_jumps
@@ -107,9 +117,20 @@ from lapse.fallback_render import (
     render_fallback_export_frames,
 )
 from lapse.guard import RunCancelled, delete, make_dir, run, save_image
-from lapse.lightcraft import catalog_names, read_back
+from lapse.lc_migrate import migrate_keyframe_library
+from lapse.lc_version import lightcraft_staleness
+from lapse.lightcraft import (
+    EXPECTED_VERSION,
+    UNKNOWN_VERSION,
+    LightCraftUnsupported,
+    catalog_names,
+    check_version,
+    lens_database_status,
+    lightcraft_config,
+)
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import (
+    BASE_FILE,
     PROJECT_FILE,
     check_project,
     create,
@@ -126,6 +147,7 @@ from lapse.render import (
     PREVIEW_QUALITY,
     PREVIEW_SIZE,
     build_frames,
+    check_one_version,
     delete_old_key_images,
     render_export_frames,
     render_preview,
@@ -150,6 +172,15 @@ from lapse.wb_compensate import (
     compensation_line,
     write_record,
 )
+
+RUN_LINE_VERSION_CHANGED = "LightCraft 的版本从 {old} 变成了 {new}，需要重新读回并重新渲染。"
+RUN_OLD_VERSION = "旧版本"
+RUN_LINE_LENS_CHANGED = (
+    "LightCraft 的镜头数据库变了（原来 {old} 支镜头，现在 {new} 支），镜头校正会不同，"
+    "需要重新读回并重新渲染。"
+)
+RUN_LINE_LENS_DOWNLOADING = "LightCraft 正在下载镜头数据库，这次没有检查它有没有变化。"
+RUN_LINE_LIBRARY_BACKUP = "关键帧资料库已迁移到新版本，迁移前的备份在 {backup}。"
 
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
@@ -216,6 +247,9 @@ class RunResult:
     wb_jumps: list[dict[str, Any]] | None = None
     wb_compensation: list[dict[str, Any]] | None = None
     wb_record_ignored: bool = False
+    lightcraft_version_changed: bool = False
+    lens_database_changed: bool = False
+    library_migrated: list[str] = field(default_factory=list)
 
 
 class StepFailed(Exception):
@@ -491,6 +525,7 @@ def export_sequence(
     runner: Callable[..., Any] = run,
     progress: Callable[[str, int, int | None], None] | None = None,
     fallback_decoder: FallbackDecoder = RAW_DECODER,
+    version: str | None = None,
 ) -> list[Path]:
     """Step 7 (EXP-R3 to R5), the one export sequence of `lapse run`, MCP and the UI: save the
     export settings (``settings`` are the ones to change; 套用 is ``deflicker``) and the
@@ -531,6 +566,7 @@ def export_sequence(
             runner=runner,
             progress=lambda done, total: report("render", done, total),
             extra_bytes=lut_bytes,
+            version=version,
         )
     render_dir = folder / "render"
     stems = [Path(f.file).stem for f in frames]
@@ -610,6 +646,14 @@ class _Run:
     wb_compensation_line: str | None = None
     wb_record_note: str | None = None  # step 4's compensation record was present but not applied
     wb_record_ignored: bool = False  # the same, kept for the result (the note is one-shot)
+    lc_version: str | None = None  # `--version` now; None: LightCraft is not configured (LC-R16)
+    lc_lenses: int | None = None  # the lens count now, None: unknown or being downloaded
+    lc_unsupported: str | None = None  # the text for a LightCraft older than expected (LC-R1)
+    lc_lines: list[str] = field(default_factory=list)
+    lc_version_changed: bool = False
+    lc_lens_changed: bool = False
+    library_migrated: list[str] = field(default_factory=list)
+    library_backup: Path | None = None
 
     @property
     def folder(self) -> Path:
@@ -623,6 +667,46 @@ class _Run:
 
     def store(self) -> None:
         save(self.folder, self.project)
+
+    def check_lightcraft(self) -> None:
+        """LC-R1, LC-R16: the version and the lens count LightCraft reports now, and whether they
+        make step 4 stale. Run once at the start of a run that uses LightCraft; a stale step 4 is
+        marked (with the steps after it) and saved, and the lines for it are kept for `out`.
+        Raises `BadArgs` when the run starts after step 3, which would build on the old read-back.
+        """
+        o = self.options
+        if _fallback_run(o) or o.to_step < 3 or lightcraft_config().cli is None:
+            return
+        check = check_version(self.folder, runner=self.runner)
+        if check.state == "unsupported":
+            self.lc_unsupported = check.message
+            return
+        self.lc_version = check.version or UNKNOWN_VERSION
+        lens = None
+        if check.version is not None:  # a CLI that does not run can't be asked about its lenses
+            lens = lens_database_status(self.folder, runner=self.runner)
+        if lens is not None and lens.downloading:
+            self.lc_lines.append(RUN_LINE_LENS_DOWNLOADING)
+        elif lens is not None:
+            self.lc_lenses = lens.lenses
+        # an unreadable version is recorded as unknown but never compared: nothing can run anyway
+        stale = lightcraft_staleness(self.folder, check.version, self.lc_lenses)
+        if not stale.stale:
+            return
+        self.lc_version_changed = stale.version_changed
+        self.lc_lens_changed = stale.lens_database_changed
+        if stale.version_changed:
+            old = RUN_OLD_VERSION if stale.recorded_version is None else stale.recorded_version
+            self.lc_lines.append(RUN_LINE_VERSION_CHANGED.format(old=old, new=stale.version))
+        else:
+            self.lc_lines.append(
+                RUN_LINE_LENS_CHANGED.format(old=stale.recorded_lenses, new=stale.lenses)
+            )
+        project = open_project(self.folder).project
+        project.workflow.mark_stale_from(4)
+        save(self.folder, project)
+        if 3 < o.from_step:  # the read-back of step 3 is what has to be done again
+            raise BadArgs(3, self.lc_lines[-1], "stale_step")
 
     def open_existing(self) -> None:
         self.project = open_project(self.folder).project
@@ -791,6 +875,9 @@ class _Run:
         phase = self.phase
         if phase:
             phase("readback", 0, None)
+        if self.lc_version_changed or self.lc_lens_changed:  # the camera defaults change too
+            if (self.folder / BASE_FILE).exists():
+                delete(self.folder / BASE_FILE)
         self.base = ensure_base(self.folder, self.metas[0].path, runner=self.runner)
         filled = [name for name, params in project.keyframes.items() if not params]
         for name in filled:
@@ -814,13 +901,23 @@ class _Run:
             result = self.runner(args, **kwargs)
             if phase and "develop.get" in args:
                 read += 1
-                phase("readback", read, len(graded))
+                phase("readback", min(read, len(graded)), len(graded))
             return result
 
         if phase:
             phase("readback", 0, len(graded))
         if graded:
-            gradings = read_back(library, graded, self.folder, runner=counting_runner).gradings
+            migration = migrate_keyframe_library(
+                self.folder,
+                library,
+                project.footage,
+                graded,
+                version=self.lc_version or EXPECTED_VERSION,
+                runner=counting_runner,
+            )
+            self.library_migrated = list(migration.migrated)
+            self.library_backup = migration.backup
+            gradings = migration.gradings
             for name in graded:
                 if gradings[name].result != project.keyframes[name]:
                     params = diff_params(project.keyframes[name], gradings[name].result)
@@ -830,6 +927,10 @@ class _Run:
                 project.workflow.set_input(
                     Change.LC_GRADES, {name: project.keyframes[name] for name in graded}
                 )
+        if self.lc_version is not None:
+            previous = None if project.lightcraft is None else project.lightcraft.lenses
+            lenses = previous if self.lc_lenses is None else self.lc_lenses
+            project.lightcraft = LightCraftRecord(self.lc_version, lenses)
         project.workflow.complete(3)
         self.store()
         self.grade_changes = changed
@@ -941,6 +1042,16 @@ class _Run:
         applied = [f.corr * self.project.level.strength / 100 for f in self.frames]
         return min(applied), max(applied)
 
+    def render_version(self) -> str | None:
+        """What the stamps of the images record: the LightCraft version, with the lens count of
+        the read-back when there is one (a lens database that changed renders the frames again)."""
+        if self.lc_version is None:
+            return None
+        record = self.project.lightcraft
+        if record is None or record.lenses is None:
+            return self.lc_version
+        return f"{self.lc_version} lenses={record.lenses}"
+
     def report(self, name: str) -> Callable[[int, int], None] | None:
         """`progress(done, total)` for `phase(name, ...)`; None when there is no `phase`."""
         phase = self.phase
@@ -948,7 +1059,14 @@ class _Run:
 
     def preview(self) -> str:
         # a step 5 that stops early must not leave a key frame picture it would render again
-        delete_old_key_images(self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
+        delete_old_key_images(
+            self.folder,
+            self.frames,
+            PREVIEW_SIZE,
+            PREVIEW_QUALITY,
+            "preview",
+            self.render_version(),
+        )
         render_preview(
             self.folder,
             self.project,
@@ -956,6 +1074,7 @@ class _Run:
             cancelled=self.cancelled,
             runner=self.runner,
             progress=self.report("preview"),
+            version=self.render_version(),
         )
         self.before = score_previews(
             self.folder,
@@ -979,7 +1098,12 @@ class _Run:
             if self.project.workflow.status(5) is not Status.DONE:
                 try:
                     delete_old_key_images(
-                        self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview"
+                        self.folder,
+                        self.frames,
+                        PREVIEW_SIZE,
+                        PREVIEW_QUALITY,
+                        "preview",
+                        self.render_version(),
                     )
                 except OSError:  # a locked file: step 4 is saved, the run still ends normally
                     pass
@@ -992,6 +1116,7 @@ class _Run:
                 cancelled=self.cancelled,
                 runner=self.runner,
                 progress=self.report("keyframes"),
+                version=self.render_version(),
             )
         except (RunCancelled, ExportCancelled):
             return None
@@ -1046,6 +1171,8 @@ class _Run:
             "engine": o.engine,
         }
         engine = o.engine or self.project.export.engine
+        if o.from_step == 7 and engine != "fallback" and self.lc_version is not None:
+            check_one_version(self.folder, self.frames, "render", self.lc_version)
         files = export_sequence(
             self.folder,
             self.project,
@@ -1057,6 +1184,7 @@ class _Run:
             runner=self.runner,
             progress=self.export_progress,
             fallback_decoder=self.fallback_decoder,
+            version=self.render_version(),
         )
         return f"{len(files)} 帧 -> {o.output}"
 
@@ -1124,6 +1252,9 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     event["wb_jumps"] = result.wb_jumps
     event["wb_compensation"] = result.wb_compensation
     event["wb_record_ignored"] = result.wb_record_ignored
+    event["lightcraft_version_changed"] = result.lightcraft_version_changed
+    event["lens_database_changed"] = result.lens_database_changed
+    event["library_migrated"] = result.library_migrated
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -1250,6 +1381,18 @@ def run_headless(
     key_frame_failure: Exception | None = None
     restored = options.from_step == 1
     fallback = _fallback_run(options)
+    try:
+        state.check_lightcraft()
+    except (RunCancelled, ExportCancelled) as cancel:
+        raise RunCancelledError(options.from_step, STEP_NAMES[options.from_step - 1]) from cancel
+    except BadArgs:
+        raise
+    except Exception as error:
+        first = max(options.from_step, 3)
+        raise StepFailed(first, STEP_NAMES[first - 1], error) from error
+    if not emit:
+        for line in state.lc_lines:
+            out(line)
     for number in range(options.from_step, options.to_step + 1):
         name, step = STEP_NAMES[number - 1], steps[number - 1]
         if cancelled():
@@ -1272,6 +1415,8 @@ def run_headless(
                 state.restore()
                 if state.wb_record_ignored and on_wb_record_ignored:
                     on_wb_record_ignored()  # at once, the steps after the rebuild take long
+            if state.lc_unsupported and number in (3, 4, 5, 7):
+                raise LightCraftUnsupported(state.lc_unsupported)
             details = step()
         except (RunCancelled, ExportCancelled) as cancel:
             raise RunCancelledError(number, name) from cancel
@@ -1290,6 +1435,8 @@ def run_headless(
                 state.wb_record_note = None
             if number == 1 and state.photos_changed:
                 out(f"照片有变化：{state.photos_changed}")
+            if number == 3 and state.library_backup is not None:
+                out(RUN_LINE_LIBRARY_BACKUP.format(backup=state.library_backup))
             if number == 4:  # after the step 4 line; a run that stops at step 3 prints none
                 if state.wb_jumps:
                     out(wb_jumps_line(state.wb_jumps))
@@ -1334,6 +1481,9 @@ def run_headless(
         wb_jumps=state.wb_jumps,
         wb_compensation=state.wb_compensation,
         wb_record_ignored=state.wb_record_ignored,
+        lightcraft_version_changed=state.lc_version_changed,
+        lens_database_changed=state.lc_lens_changed,
+        library_migrated=state.library_migrated,
     )
     if emit:
         emit(summary_event(result))

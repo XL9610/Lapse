@@ -47,11 +47,37 @@ from lapse.lightcraft import (
 )
 from lapse.project import read_base
 
+RENDER_MIXED_VERSIONS = (
+    "中间帧不是同一个 LightCraft 版本渲染的：{count} 帧（{files}）不是 {version} 渲染的，"
+    "不出片。请重新执行步骤 5 到 7。"
+)
+
 FRAMES_FILE = "frames.csv"
 MAX_PARALLEL = 4
 PREVIEW_SIZE = 960
 PREVIEW_QUALITY = 90
 EXPORT_JPEG_QUALITY = 95
+
+
+class MixedVersionError(RuntimeError):
+    """The frames step 7 would encode were not all rendered by one LightCraft version."""
+
+
+def check_one_version(
+    project_dir: PathArg, frames: Sequence[FrameResult], folder: str, version: str
+) -> None:
+    """Raise `MixedVersionError` when a frame image in `folder` that exists carries the stamp of
+    another LightCraft version than ``version`` (LC-R16 item 3). Reads only."""
+    other = []
+    for frame in frames:
+        stamp = Path(project_dir) / folder / f"{Path(frame.file).stem}.stamp"
+        if stamp.exists() and stamp_version(stamp.read_text(encoding="utf-8")) != version:
+            other.append(frame.file)
+    if other:
+        shown = "、".join(other[:5]) + ("等" if len(other) > 5 else "")
+        raise MixedVersionError(
+            RENDER_MIXED_VERSIONS.format(count=len(other), files=shown, version=version)
+        )
 
 
 def _check_complete(params: Mapping, where: str) -> None:
@@ -144,11 +170,31 @@ def _up_to_date(out: Path, settings: Path, stamp: Path, text: str, stamp_text: s
     )
 
 
+def stamp_text_of(size: int, quality: int, version: str | None) -> str:
+    """What `render/<stem>.stamp` records; a render made by LightCraft ``version`` names it, so
+    an image made by another version is never reused (LC-R16 item 3)."""
+    text = f"size={size} quality={quality}"
+    return text if version is None else f"{text} version={version}"
+
+
+def stamp_version(text: str) -> str | None:
+    """The LightCraft version a stamp records, None for a stamp without one."""
+    for part in text.split():
+        if part.startswith("version="):
+            return part[len("version=") :]
+    return None
+
+
 def _pending(
-    project_dir: Path, frames: Sequence[FrameResult], size: int, quality: int, folder: str
+    project_dir: Path,
+    frames: Sequence[FrameResult],
+    size: int,
+    quality: int,
+    folder: str,
+    version: str | None = None,
 ) -> list[FrameResult]:
     """The frames that `render_frames` would render: those that are not up to date."""
-    stamp_text = f"size={size} quality={quality}"
+    stamp_text = stamp_text_of(size, quality, version)
     pending = []
     for frame in frames:
         stem = Path(frame.file).stem
@@ -180,8 +226,12 @@ def render_frames(
     runner: Callable[..., Any] = run,
     disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
     progress: Callable[[int, int], None] | None = None,
+    version: str | None = None,
 ) -> None:
     """Write each frame's settings and render the frames that are not up to date (LC-R7).
+
+    `version` is the LightCraft version that renders; the stamp records it, so images made by
+    another version are rendered again (LC-R16 item 3). None keeps the stamp without a version.
 
     `progress(done, total)` is called with 0 before the first render and after each rendered
     frame, `total` being the frames that are not up to date (from any worker thread, never two
@@ -204,11 +254,15 @@ def render_frames(
     settings_dir, render_dir = project_dir / "settings", project_dir / folder
     make_dir(settings_dir, parents=True, exist_ok=True)
     make_dir(render_dir, parents=True, exist_ok=True)
-    stamp_text = f"size={size} quality={quality}"
+    stamp_text = stamp_text_of(size, quality, version)
     failed = threading.Event()
     counted = threading.Lock()
     done = 0
-    total = 0 if progress is None else len(_pending(project_dir, frames, size, quality, folder))
+    total = (
+        0
+        if progress is None
+        else len(_pending(project_dir, frames, size, quality, folder, version))
+    )
     if progress is not None:
         progress(0, total)
 
@@ -303,6 +357,7 @@ def render_preview(
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
     progress: Callable[[int, int], None] | None = None,
+    version: str | None = None,
 ) -> None:
     """Render every frame at long edge 960, quality 90, into `preview/` (VIS-R1).
 
@@ -317,11 +372,17 @@ def render_preview(
         cancelled=cancelled,
         runner=runner,
         progress=progress,
+        version=version,
     )
 
 
 def delete_old_key_images(
-    project_dir: PathArg, frames: Sequence[FrameResult], size: int, quality: int, folder: str
+    project_dir: PathArg,
+    frames: Sequence[FrameResult],
+    size: int,
+    quality: int,
+    folder: str,
+    version: str | None = None,
 ) -> None:
     """Delete the image, stamp and `.part.jpg` of each key frame that is not up to date.
 
@@ -330,7 +391,7 @@ def delete_old_key_images(
     """
     project_dir = Path(project_dir).absolute()
     keys = [f for f in frames if f.is_keyframe]
-    for frame in _pending(project_dir, keys, size, quality, folder):
+    for frame in _pending(project_dir, keys, size, quality, folder, version):
         stem = Path(frame.file).stem
         for suffix in (".jpg", ".stamp", ".part.jpg"):
             old = project_dir / folder / f"{stem}{suffix}"
@@ -346,13 +407,14 @@ def render_key_frames(
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
     progress: Callable[[int, int], None] | None = None,
+    version: str | None = None,
 ) -> None:
     """Render only the key frames of `frames` like `render_preview` (step 4 task's last stage).
 
     The key frame images that are not up to date are deleted first, so no old picture stays if
     the render stops early.
     """
-    delete_old_key_images(project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
+    delete_old_key_images(project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview", version)
     render_preview(
         project_dir,
         project,
@@ -360,6 +422,7 @@ def render_key_frames(
         cancelled=cancelled,
         runner=runner,
         progress=progress,
+        version=version,
     )
 
 
@@ -373,6 +436,7 @@ def render_export_frames(
     disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
     progress: Callable[[int, int], None] | None = None,
     extra_bytes: int = 0,
+    version: str | None = None,
 ) -> None:
     """Render the frames at the export size, JPEG quality 95 (EXP-R3).
 
@@ -388,7 +452,7 @@ def render_export_frames(
     validate_export_settings(project.export, project.workflow)
     project_dir = Path(project_dir).absolute()
     size = project.export.size[0]
-    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render")
+    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render", version)
     check_render_space(
         project_dir,
         estimate_render_bytes(len(pending), project.export.size) + extra_bytes,
@@ -404,6 +468,7 @@ def render_export_frames(
         runner=runner,
         disk_usage=disk_usage,
         progress=progress,
+        version=version,
     )
 
 

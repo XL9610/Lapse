@@ -52,6 +52,15 @@ class ExportSettings:
 
 
 @dataclass
+class LightCraftRecord:
+    """LC-R16: what step 4's read-back saw. `version` is the `--version` number (or "unknown");
+    `lenses` is the lens database's lens count, None when it was not recorded."""
+
+    version: str
+    lenses: int | None = None
+
+
+@dataclass
 class Project:
     footage: Path
     clip_range: tuple[int, int] | None = None
@@ -63,6 +72,7 @@ class Project:
     curve: str = "linear"  # TR-R9: "linear" or "smooth"
     region: tuple[float, float, float, float] | None = None  # SEQ-R9, grid-aligned, 0..1
     range_chosen: bool = False  # SEQ-R11: the user has settled the clip range; state only
+    lightcraft: LightCraftRecord | None = None  # LC-R16; None: made before it was recorded
 
 
 def _encode(value: Any) -> Any:
@@ -152,6 +162,8 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
         }
         | ({"film_engine": workflow.film_engine} if workflow.film_engine != "lightcraft" else {}),
     }
+    if project.lightcraft is not None:
+        data["lightcraft"] = asdict(project.lightcraft)
     if not with_footage:
         del data["footage"]
     return data
@@ -179,6 +191,7 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
     if "footage" not in data and footage is None:
         raise ValueError("project.json has no footage folder and none was given")
     workflow = data["workflow"]
+    record = data.get("lightcraft")
     return Project(
         footage=Path(data["footage"]) if "footage" in data else Path(footage),
         clip_range=_decode(data["clip_range"]),
@@ -187,6 +200,7 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
         curve=data.get("curve", "linear"),
         region=_region(data.get("region")),
         range_chosen=data.get("range_chosen", data["clip_range"] is not None),
+        lightcraft=None if record is None else LightCraftRecord(**record),
         deflicker=DeflickerSettings(**_decode(data["deflicker"])),
         export=ExportSettings(**_decode(data["export"])),
         workflow=Workflow(

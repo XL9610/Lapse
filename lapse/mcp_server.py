@@ -18,7 +18,9 @@ in the middle of a run. `status` has top-level `photos_changed`, `wb_jumps` (LC-
 `wb_compensation` (LC-R15, from `run`'s parameter `wb_compensate`, default false); each is the
 active run's, else the last run's of that project, else null. `wb_record_ignored` (a bool, false
 when unknown) says that a run rebuilding the frames did not apply `cache/wb_compensation.json`;
-`wb_compensation` also reports the places whose verification failed.
+`wb_compensation` also reports the places whose verification failed. `status` also has
+`lightcraft_version_changed`, `lens_database_changed` (bools) and `library_migrated` (file names)
+of the last run (LC-R16); false and an empty list while a run is active or when unknown.
 """
 
 import asyncio
@@ -310,6 +312,12 @@ def build_server(
             if not mine and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["wb_record_ignored"] = bool(summary.get("wb_record_ignored", False))
+            summary = (result["outcome"] or {}).get("summary") or {} if not mine else {}
+            result["lightcraft_version_changed"] = bool(
+                summary.get("lightcraft_version_changed", False)
+            )
+            result["lens_database_changed"] = bool(summary.get("lens_database_changed", False))
+            result["library_migrated"] = list(summary.get("library_migrated", []))
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")

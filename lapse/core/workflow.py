@@ -148,6 +148,14 @@ class Workflow:
             if record.status is Status.DONE and step not in record.upstream:
                 record.upstream = (*record.upstream, step)
 
+    def mark_stale_from(self, step: int) -> None:
+        """`step` and every finished later step go stale in `StepRecord.upstream`, `step` itself
+        staying done (LightCraft changed, LC-R16 item 2); completing `step` again clears it."""
+        for later in range(step, max(STEPS) + 1):
+            record = self.steps[later]
+            if record.status is Status.DONE and step not in record.upstream:
+                record.upstream = (*record.upstream, step)
+
     def mark_not_needed(self, step: int) -> None:
         self.steps[step] = StepRecord(Status.NOT_NEEDED)
 

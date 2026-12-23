@@ -1,0 +1,244 @@
+"""Migrate the key frames of an older LightCraft library to the current version (spec 12 LC-R16
+item 4).
+
+A library made by an older LightCraft opens in the current one, but the photos already in it keep
+their old white balance scale and `process` (spec 12 §1.2). `migrate_keyframe_library` is called
+before step 3 launches LightCraft and before step 4's read-back (a UI session calls it too). It
+backs the whole library up to `<project>/lightcraft-library.before-<version>/` (once), then runs
+`photo.reload`, the white balance commands and `develop.updateProcess` in one `run --script`
+call in that order, and checks every key frame again, as-shot ones against a fresh temporary
+library `<project>/lightcraft-migrate-tmp`. The script file, the temporary library and the backup
+are written through `lapse.guard`; a failed check raises `LibraryMigrationError` naming the key
+frame and the backup, and nothing is read back.
+
+The pure parts are `needs_migration`, `migration_script` and `check_migrated`.
+"""
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from lapse import guard
+from lapse.guard import PathArg, delete, make_dir, remove_tree, write_bytes, write_text
+from lapse.lightcraft import (
+    NEW_PROCESS,
+    Grading,
+    LightCraftCommandError,
+    LightCraftFormatError,
+    _call,
+    _parse_catalog,
+    _parse_develop,
+    import_frames,
+    lightcraft_config,
+    read_back,
+    set_autowrite_off,
+)
+
+LC_MIGRATION_COMMAND_FAILED = (
+    "关键帧资料库迁移：命令 {command} 没有成功。迁移前的资料库备份在 {backup}，没有继续读回。"
+)
+LC_MIGRATION_SCALE_WRONG = (
+    "关键帧 {file} 迁移后白平衡的 scale 不是 kelvin。迁移前的资料库备份在 {backup}，没有继续读回。"
+)
+LC_MIGRATION_PROCESS_WRONG = (
+    "关键帧 {file} 迁移后 process 不是 {expected}。迁移前的资料库备份在 {backup}，没有继续读回。"
+)
+LC_MIGRATION_WB_WRONG = (
+    "关键帧 {file} 迁移后原相机白平衡的色温和色调和新导入的不同。迁移前的资料库备份在 "
+    "{backup}，没有继续读回。"
+)
+
+SCRIPT_FILE = "lightcraft-migrate-script.jsonl"
+TEMP_LIBRARY = "lightcraft-migrate-tmp"
+
+
+class LibraryMigrationError(LightCraftFormatError):
+    """A migration command failed or a key frame is wrong after it (`backup` is where the library
+    was copied before)."""
+
+
+@dataclass(frozen=True)
+class Migration:
+    migrated: tuple[str, ...]  # file names of the key frames that were migrated
+    backup: Path | None  # None when nothing needed migrating
+    gradings: dict[str, Grading]  # the key frames' `develop.get` now (after the migration)
+
+
+def needs_migration(result: Mapping[str, Any]) -> bool:
+    """A key frame whose `develop.get` has not the `process` of a newly imported photo."""
+    return result["process"] != NEW_PROCESS
+
+
+def backup_folder(project_dir: PathArg, version: str) -> Path:
+    return Path(project_dir) / f"lightcraft-library.before-{version}"
+
+
+def migration_script(entries: Sequence[tuple[int, Mapping[str, Any]]]) -> list[dict[str, Any]]:
+    """The commands in the order LC-R16 item 4 gives; ``entries`` are the (id, develop.get result)
+    of all key frames in the library. A key frame with no `scale` gets `develop.wb` (as shot) or
+    `develop.adjust` of `wb.temp` by 0 (custom); `develop.updateProcess` names the old ones."""
+    commands: list[dict[str, Any]] = [
+        {"command": "photo.reload", "params": {"ids": [i for i, _ in entries], "wait": True}}
+    ]
+    for photo_id, result in entries:
+        wb = result["wb"]
+        if "scale" in wb:
+            continue
+        commands.append({"command": "library.select", "params": {"ids": [photo_id]}})
+        if wb["mode"] == "asShot":
+            commands.append({"command": "develop.wb", "params": {"mode": "asShot"}})
+        else:
+            commands.append(
+                {"command": "develop.adjust", "params": {"control": "wb.temp", "delta": 0}}
+            )
+    old = [i for i, result in entries if needs_migration(result)]
+    commands.append({"command": "develop.updateProcess", "params": {"ids": old}})
+    return commands
+
+
+def check_migrated(grading: Grading, fresh: Grading | None) -> str | None:
+    """The first thing wrong with a migrated key frame: "scale", "process" or "wb", else None.
+
+    A key frame that still has no `scale` is not wrong (a camera that stays relative, LC-R17
+    item 7). ``fresh`` is the same photo imported into a new library: an as-shot key frame must
+    have its temp and tint."""
+    wb = grading.wb
+    if wb.scale is not None and wb.scale != "kelvin":
+        return "scale"
+    if grading.result["process"] != NEW_PROCESS:
+        return "process"
+    if (
+        wb.mode == "asShot"
+        and fresh is not None
+        and (wb.temp, wb.tint)
+        != (
+            fresh.wb.temp,
+            fresh.wb.tint,
+        )
+    ):
+        return "wb"
+    return None
+
+
+def _copy_tree(source: Path, target: Path) -> None:
+    make_dir(target, parents=True, exist_ok=True)
+    for entry in sorted(source.iterdir()):
+        if entry.is_dir():
+            _copy_tree(entry, target / entry.name)
+        else:
+            write_bytes(target / entry.name, entry.read_bytes())
+
+
+def _run_script(
+    commands: list[dict[str, Any]],
+    library: PathArg,
+    project_dir: Path,
+    backup: Path,
+    runner: Callable[..., Any],
+) -> None:
+    cli = lightcraft_config().cli
+    script = project_dir / SCRIPT_FILE
+    text = "\n".join(json.dumps(c, ensure_ascii=False) for c in commands) + "\n"
+    write_text(script, text)
+    try:
+        done = runner(
+            [cli, "run", "--library", library, "--script", script],
+            outputs=[library],
+            cwd=project_dir,
+        )
+    finally:
+        if script.exists():
+            delete(script)
+    if done.returncode != 0:
+        raise LibraryMigrationError(
+            LC_MIGRATION_COMMAND_FAILED.format(command="--script", backup=backup)
+        )
+    lines = [
+        json.loads(ln)
+        for ln in done.stdout.decode("utf-8", errors="replace").splitlines()
+        if ln.strip().startswith("{")
+    ]
+    for index, command in enumerate(commands):
+        reply = lines[index] if index < len(lines) else None
+        if not isinstance(reply, dict) or reply.get("ok") is not True:
+            raise LibraryMigrationError(
+                LC_MIGRATION_COMMAND_FAILED.format(command=command["command"], backup=backup)
+            )
+
+
+def _fresh_gradings(
+    project_dir: Path, footage: Path, names: Sequence[str], runner: Callable[..., Any]
+) -> dict[str, Grading]:
+    """The names imported into a new library inside the project folder and read; removed again."""
+    cli = lightcraft_config().cli
+    temp = project_dir / TEMP_LIBRARY
+    if temp.exists():
+        remove_tree(temp, project_dir)
+    try:
+        make_dir(temp)
+        set_autowrite_off(temp, project_dir, runner=runner)
+        import_frames(temp, [footage / name for name in names], project_dir, runner=runner)
+        catalog = _parse_catalog(_call(runner, cli, temp, project_dir, "catalog.query"))
+        ids = {name: photo_id for photo_id, name in catalog}
+        return {
+            name: _parse_develop(
+                _call(runner, cli, temp, project_dir, "develop.get", json.dumps({"id": ids[name]})),
+                ids[name],
+                name,
+            )
+            for name in names
+        }
+    finally:
+        if temp.exists():
+            remove_tree(temp, project_dir)
+
+
+def migrate_keyframe_library(
+    project_dir: PathArg,
+    library: PathArg,
+    footage: PathArg,
+    names: Sequence[str],
+    *,
+    version: str,
+    runner: Callable[..., Any] = guard.run,
+) -> Migration:
+    """Migrate the key frames ``names`` of ``library`` when one of them is old (LC-R16 item 4).
+
+    Without any key frame to migrate nothing is called except the read of their grading, which
+    is returned in `Migration.gradings` for the read-back to use. Raises
+    `LibraryMigrationError` (backup location in the message) or the errors of `read_back`.
+    """
+    project_dir = Path(project_dir)
+    if lightcraft_config().cli is None or not names:
+        return Migration((), None, {})
+    before = read_back(library, list(names), project_dir, runner=runner).gradings
+    old = [name for name in names if needs_migration(before[name].result)]
+    if not old:
+        return Migration((), None, before)
+    backup = backup_folder(project_dir, version)
+    if not backup.exists():
+        _copy_tree(Path(library), backup)
+    entries = [(before[name].id, before[name].result) for name in names]
+    try:
+        _run_script(migration_script(entries), library, project_dir, backup, runner)
+    except LightCraftCommandError as error:
+        raise LibraryMigrationError(
+            LC_MIGRATION_COMMAND_FAILED.format(command=str(error), backup=backup)
+        ) from error
+    after = read_back(library, list(names), project_dir, runner=runner).gradings
+    as_shot = [n for n in old if after[n].wb.mode == "asShot"]
+    fresh = _fresh_gradings(project_dir, Path(footage), as_shot, runner) if as_shot else {}
+    problems = {
+        "scale": LC_MIGRATION_SCALE_WRONG,
+        "process": LC_MIGRATION_PROCESS_WRONG,
+        "wb": LC_MIGRATION_WB_WRONG,
+    }
+    for name in old:
+        wrong = check_migrated(after[name], fresh.get(name))
+        if wrong:
+            raise LibraryMigrationError(
+                problems[wrong].format(file=name, backup=backup, expected=NEW_PROCESS)
+            )
+    return Migration(tuple(old), backup, after)
