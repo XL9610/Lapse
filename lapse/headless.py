@@ -716,7 +716,7 @@ class _Run:
         o = self.options
         if _fallback_run(o) or o.to_step < 3:
             return
-        info = read_info(self.folder, self.runner)
+        info = None if lightcraft_config().cli is None else read_info(self.folder, self.runner)
         if info is None:
             self.lc_state = "not_configured"
             return
@@ -1541,8 +1541,8 @@ def run_headless(
 
             kwargs["on_line"] = counting
         result = runner(args, **kwargs)
-        if progress and len(args) > 1 and args[1] == "render":
-            count_frame()
+        if progress and len(args) > 1 and args[1] == "render" and "--settings" in args:
+            count_frame()  # a trial render of LC-R15, not a probe or the DNG of the profile
         return result
 
     def count_frame() -> None:

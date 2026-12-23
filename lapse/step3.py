@@ -38,7 +38,6 @@ from lapse.guard import PathArg, delete, make_dir, move
 from lapse.lc_migrate import Migration, migrate_keyframe_library
 from lapse.lc_version import lightcraft_staleness
 from lapse.lightcraft import (
-    EXPECTED_VERSION,
     KEYFRAME_LIBRARY,
     UNKNOWN_VERSION,
     Grading,
@@ -200,7 +199,7 @@ def prepare_step3(
             library,
             footage,
             graded,
-            version=info.version or EXPECTED_VERSION,
+            version=version,
             verified_process=record.process if verified and record is not None else None,
             runner=reader,
             on_migrate=phase and (lambda: phase("migrate", 0, None)),

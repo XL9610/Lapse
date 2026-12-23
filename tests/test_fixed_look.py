@@ -530,7 +530,7 @@ def test_the_json_summary_has_look_and_look_overridden(rig, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["look"] is None
 
 
-def test_the_look_phase_comes_after_the_restore_and_before_the_read_back(rig, tmp_path):
+def test_the_look_phase_comes_after_the_read_back_of_the_key_frames(rig, tmp_path):
     from lapse import headless
     from lapse.headless import RunOptions
 
@@ -552,7 +552,8 @@ def test_the_look_phase_comes_after_the_restore_and_before_the_read_back(rig, tm
         phase=lambda *event: events.append(event),
     )
     kinds = [e[0] for e in events]
-    assert kinds.index("look") < kinds.index("readback")
+    assert kinds.index("readback") < kinds.index("look")
+    assert kinds.index("look") < kinds.index("whitebalance") < kinds.index("transition")
     look = [e for e in events if e[0] == "look"]
     assert look[0][1] == 0 and look[-1][1] == look[-1][2]  # from nothing done to all done
     assert [e[1] for e in look] == sorted(e[1] for e in look)
