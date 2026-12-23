@@ -53,7 +53,7 @@ lapse run FOOTAGE -o OUTPUT [options]
 
 `FOOTAGE` is a folder of ARW files. `-o` is always required, also when the run stops before step 7.
 
-Check the output path before a long run: its folder must exist and must not be inside the photo folder. Lapse notices a wrong path only when it writes the film, at the end of step 7. The rendered frames are kept, so repeat the command with a right path and `--from 7`.
+Before anything runs, Lapse checks that the folder has ARW files. When the run includes step 7, it also checks that the folder of `OUTPUT` exists and is not inside the photo folder, that it can find ffmpeg, and that there is enough disk space. If not, it says why and writes nothing. A new project has no clip range yet, so the space is counted for all photos; give `--range` if the film is shorter.
 
 | Step | Name | What it does |
 | --- | --- | --- |
@@ -191,7 +191,7 @@ With `--project` it uses the folder you give and writes nothing into the photo f
 | --- | --- |
 | 0 | Success |
 | 1 | A step failed, or the diagnostics package could not be written |
-| 2 | Refused before anything ran: a wrong option, an earlier step missing or stale, the folder in use, a damaged project file |
+| 2 | Refused before anything ran: a wrong option, a folder without photos, a film that cannot be written, no ffmpeg, too little disk space, an earlier step missing or stale, the folder in use, a damaged project file |
 | 130 | Cancelled |
 
 Output is UTF-8. Error texts go to standard error; with `--json`, errors of `lapse run` are lines on standard output.

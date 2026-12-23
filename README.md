@@ -165,7 +165,7 @@ No. Lapse writes only into the hidden `.lapse` folder. The ARW and XMP files sta
 
 For the export, count for each frame about 2 MB at 1080p and 8 MB at 4K: a film of 1,000 frames needs about 2 GB or 8 GB free on the drive with the photos. Count double if deflicker is applied. A 9:16 film from landscape photos needs about 5 MB or 19 MB a frame. Lapse checks this first and does not start if there is too little. The files are usually smaller than this.
 
-While the film is written, its own drive needs the same space again for a short time. The `.lapse` folder also keeps small pictures for the monitor.
+The `.lapse` folder also keeps small pictures for the monitor.
 
 ### How long does it take?
 

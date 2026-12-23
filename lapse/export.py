@@ -8,18 +8,17 @@ By default the output is landscape 16:9 when the first frame is at least as wide
 else portrait 9:16 (`output_size`); every frame is scaled to cover the output size and cropped to
 it, from the centre unless another crop position is given.
 
-The frames are staged as `000001.jpg`, `000002.jpg`, ... in a staging folder next to the target,
-so gaps in the source numbering don't matter. ffmpeg writes a temporary file next to the target,
-which is renamed onto the target only when ffmpeg succeeded and nobody cancelled. Every exit path
-removes the staged frames, the staging folder and the temporary file. Every filesystem change and
-the ffmpeg start go through `lapse.guard`.
+ffmpeg reads the frames where they are, from a list of their names in their folder, and stops at a
+frame it cannot read. It writes a temporary file next to the target, which is renamed onto the
+target only when ffmpeg succeeded and nobody cancelled. Every exit path removes the list and the
+temporary file. Every filesystem change and the ffmpeg start go through `lapse.guard`.
 
 The output path (EXP-R2): `default_file_name` and `default_output_dir` give the default, the last
 used folder is stored per user in `~/.lapse/export.json` (`load_last_dir`, `save_last_dir`, the
-latter only through `lapse.guard`), and `check_output` refuses a path inside the photo folder. The
-space check (EXP-R3): `estimate_render_bytes` guesses the size of the intermediate frames and
-`check_render_space` raises `InsufficientSpaceError` naming the drive, how much is needed and how
-much is missing.
+latter only through `lapse.guard`), and `check_output` refuses a path the film cannot be written
+to. The space check (EXP-R3): `estimate_render_bytes` guesses the size of the intermediate frames
+and `check_render_space` raises `InsufficientSpaceError` naming the drive, how much is needed and
+how much is missing.
 """
 
 import functools
@@ -125,10 +124,15 @@ def save_last_dir(file: Path, folder: Path) -> None:
 
 
 def check_output(output: PathArg, photo_folder: PathArg) -> str | None:
-    """None when `output` may be written, else the reason: its folder is in the photo folder."""
+    """None when `output` may be written, else the reason: its folder is in the photo folder or does
+    not exist, or `output` is a folder."""
     folder = Path(output).parent.resolve()
     if _inside(folder, Path(photo_folder).resolve()):
         return t("export.output_in_photo_folder")
+    if not folder.is_dir():
+        return t("export.output_folder_missing", folder=folder)
+    if Path(output).is_dir():
+        return t("export.output_is_folder", output=output)
     return None
 
 
@@ -243,6 +247,13 @@ def _raise_if_cancelled(cancelled: Callable[[], bool] | None, when: str) -> None
         raise ExportCancelled(f"export cancelled {when}")
 
 
+def _list_entry(name: str) -> str:
+    """The line of `name` in a file list of ffmpeg's concat reader."""
+    quoted = name.replace("'", "'\\''")
+    # an ffmpeg before 5.0 does not know `option`: only for the names that need it
+    return f"file '{quoted}'\n" + ("option pattern_type none\n" if "%" in name else "")
+
+
 def encode_mp4(
     frames: Sequence[PathArg],
     target: PathArg,
@@ -254,7 +265,8 @@ def encode_mp4(
     position: float = 0.5,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
-    """Encode the JPEG `frames`, in list order, to an H.264 MP4 at `target` and return it.
+    """Encode the JPEG `frames` of one folder, in list order, to an H.264 MP4 at `target` and
+    return it.
 
     `width`x`height` comes from `output_size`: it fills a preset of `SIZES` in either orientation.
     Each frame is scaled to cover it and cropped to it at `position` (`crop_rect`), so it is never
@@ -262,8 +274,8 @@ def encode_mp4(
     ffmpeg fails; either way the target is left as it was.
     """
     frames = [Path(frame) for frame in frames]
-    if not frames:
-        raise ValueError("encode_mp4 needs at least one frame")
+    if len({frame.parent for frame in frames}) != 1:
+        raise ValueError("encode_mp4 needs at least one frame, all in one folder")
     if all(film_size((width, height), size, "original") != (width, height) for size in SIZES):
         raise ValueError(
             f"unsupported resolution {width}x{height}; it must fill 1920x1080 or 3840x2160, "
@@ -277,14 +289,12 @@ def encode_mp4(
     ffmpeg = find_ffmpeg()
 
     token = secrets.token_hex(8)
-    staging = target.parent / f".{target.name}.{token}.staging"
+    folder = frames[0].parent.resolve()
+    names = folder / f"{token}.frames.txt"
     part = target.parent / f".{target.name}.{token}.part"
-    make_dir(staging)
+    _raise_if_cancelled(cancelled, "before starting ffmpeg")
     try:
-        for number, frame in enumerate(frames, start=1):
-            _raise_if_cancelled(cancelled, "while staging frames")
-            write_bytes(staging / f"{number:06d}.jpg", frame.read_bytes())
-        _raise_if_cancelled(cancelled, "before starting ffmpeg")
+        write_text(names, "".join(_list_entry(frame.name) for frame in frames))
         # Newer ffmpeg takes the stream's colour tags from the frames, so setparams tags them too.
         video_filter = (
             f"scale={width}:{height}:force_original_aspect_ratio=increase"
@@ -299,11 +309,16 @@ def encode_mp4(
             "-nostdin",
             "-loglevel",
             "error",
-            "-framerate",
+            "-xerror",  # else a frame it cannot read ends the film early, with exit code 0
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-r",
             str(fps),
             "-i",
-            # Relative to cwd=staging: ffmpeg reads every % in the input as pattern syntax.
-            "%06d.jpg",
+            # A bare name, so are the entries: ffmpeg reads a % in a path as pattern syntax.
+            names.name,
             "-frames:v",
             str(len(frames)),
             "-vf",
@@ -327,7 +342,7 @@ def encode_mp4(
             part,
         ]
         try:
-            result = run(args, outputs=[part, staging], cwd=staging, cancelled=cancelled)
+            result = run(args, outputs=[part], cwd=folder, cancelled=cancelled)
         except RunCancelled as cancel:
             raise ExportCancelled("export cancelled while encoding") from cancel
         if result.returncode != 0:
@@ -335,11 +350,9 @@ def encode_mp4(
         _raise_if_cancelled(cancelled, "before publishing")
         return replace(part, target)
     finally:
-        for staged in staging.iterdir():
-            delete(staged)
-        remove_dir(staging)
-        if part.exists():
-            delete(part)
+        for left in (names, part):
+            if left.exists():
+                delete(left)
 
 
 def _is_link(entry: os.DirEntry[str] | Path) -> bool:

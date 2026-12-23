@@ -408,14 +408,14 @@ def test_cancel_from_start_starts_nothing(project, tmp_path, no_launch):
     assert _snapshot(project) == before
 
 
-def test_cancel_after_staging_starts_nothing(project, tmp_path, no_launch):
+def test_cancel_before_ffmpeg_starts_leaves_nothing(project, tmp_path, no_launch):
     frames = _gradient_frames(tmp_path / "frames", 3)
-    before = _snapshot(project)
+    before = _snapshot(tmp_path)
     calls = []
 
-    def cancel_after_last_frame():
+    def cancel_after_the_first_check():
         calls.append(None)
-        return len(calls) > len(frames)
+        return len(calls) > 1
 
     with pytest.raises(ExportCancelled):
         encode_mp4(
@@ -425,9 +425,9 @@ def test_cancel_after_staging_starts_nothing(project, tmp_path, no_launch):
             height=1080,
             fps=25,
             crf=18,
-            cancelled=cancel_after_last_frame,
+            cancelled=cancel_after_the_first_check,
         )
-    assert _snapshot(project) == before
+    assert _snapshot(tmp_path) == before
 
 
 def test_encode_replaces_existing_target(project, tmp_path):
@@ -445,11 +445,39 @@ def test_percent_in_target_and_folder_names(tmp_path):
     footage.mkdir()
     project.mkdir()
     guard.init([footage])
-    frames = _gradient_frames(tmp_path / "frames", 3)
+    frames = _gradient_frames(tmp_path / "it's 100% 山 %d", 3)
+    frames[0] = frames[0].rename(frames[0].with_name("it's 5% 山 %d.jpg"))
+    kept = _snapshot(frames[0].parent)
     target = project / "100% a%%b%d.mp4"
     encode_mp4(frames, target, width=1920, height=1080, fps=25, crf=18)
     assert _ffprobe(target)["nb_read_frames"] == "3"
     assert [p.name for p in project.iterdir()] == [target.name]
+    assert _snapshot(frames[0].parent) == kept
+
+
+@pytest.mark.parametrize("content", [None, b"", b"not a jpeg"])
+def test_a_frame_that_cannot_be_read_is_an_error_not_a_shorter_film(project, tmp_path, content):
+    """EXP-R5: ffmpeg itself ends the film there and reports success."""
+    frames = _gradient_frames(tmp_path / "frames", 6)
+    frames[3].unlink() if content is None else frames[3].write_bytes(content)
+    with pytest.raises(ExportError):
+        encode_mp4(frames, project / "out.mp4", width=1920, height=1080, fps=25, crf=18)
+    assert _snapshot(project) == {}
+
+
+def test_the_frames_are_not_copied(project, tmp_path, monkeypatch):
+    """EXP-R3: the frames are counted once in the space the export needs."""
+    frames = _gradient_frames(tmp_path / "frames", 3)
+    seen = []
+    real = export.run
+
+    def looking(args, **kwargs):
+        seen.extend(p.suffix for p in tmp_path.rglob("*") if p.is_file())
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(export, "run", looking)
+    encode_mp4(frames, project / "out.mp4", width=1920, height=1080, fps=25, crf=18)
+    assert sorted(seen) == [".jpg"] * 3 + [".txt"]
 
 
 def test_ffmpeg_failure_raises_and_leaves_nothing(project, tmp_path):

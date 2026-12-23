@@ -57,7 +57,7 @@ def test_relative_read_back_and_a_change_print_the_line(rig, tmp_path, capsys): 
         f"{LINE} 1 处（第 {JUMP_AT} 帧 DSC{JUMP_AT:04d}.ARW），成片在这些位置可能跳色。"
         "LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
     ]
-    assert out.index("步骤 4/7 过渡: 完成") < out.index(LINE)
+    assert out.index("步骤 4/7 读回并过渡: 完成") < out.index(LINE)
     jumps = rig.result.wb_jumps
     assert [(j["frame"], j["file"]) for j in jumps] == [(JUMP_AT, f"DSC{JUMP_AT:04d}.ARW")]
     assert jumps[0]["delta"] == pytest.approx(0.1)

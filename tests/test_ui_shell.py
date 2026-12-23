@@ -570,7 +570,7 @@ def test_step_4_read_back_line_keeps_the_chip_and_keys_inside_the_display_row():
         " keys: Array.from(document.querySelectorAll('.adjust')).map(box)}; })()",
     )
     assert info["text_value"] == "已完成 · 读回 3 个关键帧有改动"
-    assert len(info["chips"]) == 2 and len(info["keys"]) == 2
+    assert len(info["chips"]) == 3 and len(info["keys"]) == 2
     row = info["row"]
     for box in info["chips"] + info["keys"]:
         assert row["l"] <= box["l"] + EDGE and box["r"] <= row["r"] + EDGE
@@ -600,7 +600,7 @@ def test_parameters_and_adjust_keys_send_the_states_values():
         "Array.from(document.querySelectorAll('.fld'))"
         ".map(e => [e.textContent, e.getAttribute('aria-pressed')])",
     )
-    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"]]
+    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"], ["过渡 直线", "false"]]
     evaluate(app, window, click % '[data-adjust="minus"]')
     evaluate(app, window, click % '[data-param="level_strength"]')
     evaluate(app, window, click % '[data-adjust="minus"]')
@@ -2234,10 +2234,10 @@ def test_a_mouse_click_on_a_source_or_rate_key_leaves_no_focus_and_space_plays(t
         assert evaluate(app, window, "document.activeElement === document.body")
         was = window.session.playing
         key(window, Qt.Key.Key_Space)
-        wait(app, 0.4)
+        wait_for(app, lambda was=was: window.session.playing is not was)
         assert window.session.playing is (not was)
         key(window, Qt.Key.Key_Space)
-        wait(app, 0.4)
+        wait_for(app, lambda was=was: window.session.playing is was)
         assert window.session.playing is was
     # reach a source key with Tab: Space presses that key and does not play
     window.session.set_source("browse")
@@ -2980,6 +2980,7 @@ def exporting_window(tmp_path, monkeypatch, size):
     task = ExportTask()
     session.work = task
     path = tmp_path / "out" / ("a" * 200 + "film.mp4")
+    path.parent.mkdir()
     assert session.set_export_output(str(path))
     window.refresh()
     open_export(app, window)

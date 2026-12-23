@@ -17,7 +17,9 @@ The page talks back through a QWebChannel object `bridge` (`Bridge`): dismiss th
 (UI-R5, UI-R22); `set_fps` is `Session.set_export_fps`, the project's one frame rate. `add_key`
 and `remove_key` change the key frame of the cursor frame (KF-R2). `set_clip_ends` (the dragged
 grips), `set_range_in` and `set_range_out` (step 1's parameters) and `set_range_from_cursor` (I, O
-and 用当前帧) change the clip range (UI-R24), all through `Session.set_clip_ends`.
+and 用当前帧) change the clip range (UI-R24), all through `Session.set_clip_ends`. `enter_region`,
+`leave_region`, `set_region` (the dragged box), `clear_region` and `remeter` are the reference
+region's keys and `set_curve` the transition parameter (UI-R25), all through the `Session` setters.
 Playback is a `QTimer` of the window (not a page timer) that calls
 `Session.tick` every 1000 / export fps ms and stops with the session's play state, the window or the
 project. Each setting goes to the matching `Session` setter, which validates it; the state is
@@ -215,6 +217,30 @@ class Bridge(QObject):
     @Slot(float)
     def set_deflicker_strength(self, value: float) -> None:
         QTimer.singleShot(0, self._window, lambda: self._window.set_deflicker_strength(value))
+
+    @Slot(str)
+    def set_curve(self, value: str) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.set_curve(value))
+
+    @Slot()
+    def enter_region(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.enter_region)
+
+    @Slot()
+    def leave_region(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.leave_region)
+
+    @Slot(float, float, float, float)
+    def set_region(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.set_region(x0, y0, x1, y1))
+
+    @Slot()
+    def clear_region(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.clear_region)
+
+    @Slot()
+    def remeter(self) -> None:
+        QTimer.singleShot(0, self._window, self._window.remeter)
 
     @Slot(int)
     def set_frame(self, frame: int) -> None:
@@ -487,6 +513,30 @@ class MainWindow(QMainWindow):
 
     def set_deflicker_strength(self, value: float) -> None:
         self.session.set_deflicker_strength(value)
+        self.refresh()
+
+    def set_curve(self, value: str) -> None:
+        self.session.set_curve(value)
+        self.refresh()
+
+    def enter_region(self) -> None:
+        self.session.enter_region()
+        self.refresh()
+
+    def leave_region(self) -> None:
+        self.session.leave_region()
+        self.refresh()
+
+    def set_region(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        self.session.set_region((x0, y0, x1, y1))
+        self.refresh()
+
+    def clear_region(self) -> None:
+        self.session.clear_region()
+        self.refresh()
+
+    def remeter(self) -> None:
+        self.session.remeter()
         self.refresh()
 
     def set_frame(self, frame: int) -> None:

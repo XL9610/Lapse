@@ -340,7 +340,7 @@ def test_status_of_the_photo_folder_equals_its_dot_lapse(rig, tmp_path, capsys):
         text = capsys.readouterr().out
         assert entry.main(["status", str(path), "--json"]) == 0
         outputs.append((text, capsys.readouterr().out))
-    assert outputs[0] == outputs[1] and "步骤 3/7 读回: 已完成" in outputs[0][0]
+    assert outputs[0] == outputs[1] and "步骤 3/7 LightCraft 编辑: 已完成" in outputs[0][0]
     assert listing(data) == before and find_project(rig.footage) == data.resolve()
 
 

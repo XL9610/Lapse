@@ -67,6 +67,7 @@ from lapse.headless import (
     check_options,
     check_project_file,
     check_ready,
+    check_start,
     find_project,
     only_root_file,
     project_status,
@@ -417,6 +418,7 @@ def build_server(
         try:
             check_project_file(options)
             check_options(options)
+            check_start(options)
             check_ready(options)
         except (BadArgs, NotReady) as refusal:
             raise _error(refusal.code, str(refusal)) from None

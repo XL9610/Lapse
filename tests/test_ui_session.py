@@ -852,6 +852,7 @@ def test_defaults_are_ui_ac7_values(made, tmp_path):
     assert controls == {
         "level_enabled": True,
         "level_strength": 100.0,
+        "curve": "linear",
         "threshold": 0.04,
         "radius": 7,
         "strength": 100.0,

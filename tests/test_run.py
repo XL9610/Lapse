@@ -1,6 +1,7 @@
 """WF-AC6: the headless `run` command (spec 04 WF-R7) with stand-ins for EXIF, the decoder and
 `lightcraft-cli`, synthetic frames and the real ffmpeg (ffmpeg and ffprobe must be installed)."""
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -12,18 +13,22 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from mcp import Client
 from PIL import Image
 
 import lapse.__main__ as entry
-from lapse import guard, headless, lock
+from lapse import export, guard, headless, lock, mcp_server, render
 from lapse.core.grading import GradeChange
 from lapse.core.project import from_dict
 from lapse.core.visual import apply_lut
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
+from lapse.i18n import t
+from lapse.project import create
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
 BASE = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
@@ -484,13 +489,6 @@ def assert_failed(tmp_path, capsys, code, step, name):
     assert sorted(p.name for p in target.iterdir()) == []
 
 
-def test_failure_no_arw(rig, tmp_path, capsys):
-    rig.footage = tmp_path / "empty"
-    rig.footage.mkdir()
-    (rig.footage / "readme.txt").write_text("x", encoding="utf-8")
-    assert_failed(tmp_path, capsys, go(rig, tmp_path), 1, "打开文件夹")
-
-
 def test_failure_preview_render(rig, tmp_path, capsys):
     rig.fail_render_in = "preview"
     code = go(rig, tmp_path)
@@ -641,8 +639,12 @@ def test_given_default_values_override_stored(rig, tmp_path):
 
 def test_output_is_utf8_under_a_non_utf8_locale(tmp_path):
     """WF-AC8: the output bytes are UTF-8 under a non-UTF-8 locale."""
-    footage = tmp_path / "empty"
+    footage = tmp_path / "photos"
     footage.mkdir()
+    (footage / "DSC0001.ARW").write_bytes(b"raw")
+    guard.init([footage])
+    (tmp_path / "other").mkdir()
+    create(tmp_path / "proj", tmp_path / "other")  # of another folder: step 1 fails at once
     env = {
         k: v
         for k, v in os.environ.items()
@@ -1831,7 +1833,7 @@ def test_prj_ac16_moved_photos_are_relocated_only_when_they_are_the_same(
     old, moved, other = rig.footage, tmp_path / "moved", tmp_path / "other"
     old.rename(moved)
     capsys.readouterr()
-    assert go(rig, tmp_path, *steps) == 1  # the recorded folder is gone
+    assert go(rig, tmp_path, *steps) == 2  # the recorded folder is gone
     error = capsys.readouterr().err
     assert str(old) in error and "--relocate" in error
     rig.footage = moved
@@ -1858,6 +1860,108 @@ def test_prj_ac16_moved_photos_are_relocated_only_when_they_are_the_same(
     assert listing(tmp_path / "proj")["cache/frames.csv"] == kept["cache/frames.csv"]
     assert go(rig, tmp_path, *steps) == 0  # it is needed once
     moved.rename(old)
+
+
+def mcp_refusal(rig, **arguments):
+    """The refusal of the MCP `run`, from a server in this process."""
+    server = mcp_server.build_server(mcp_server._State(), rig.reader, rig.decoder, rig)
+
+    async def scenario():
+        async with Client(server) as client:
+            result = await client.call_tool("run", arguments)
+            assert result.is_error
+            return result.content[0].text
+
+    return asyncio.run(asyncio.wait_for(scenario(), 60))
+
+
+@pytest.mark.parametrize(
+    ("case", "step"),
+    [
+        ("photo folder missing", None),
+        ("photo folder without ARW", None),
+        ("photo folder not readable", None),
+        ("film in the photo folder", 7),
+        ("film folder missing", 7),
+        ("film is a folder", 7),
+        ("no ffmpeg", 7),
+        ("no space", 7),
+    ],
+)
+def test_wf_ac23_refused_before_any_step(rig, tmp_path, capsys, monkeypatch, case, step):
+    """WF-AC23: exit 2 and one text for the CLI, --json and MCP; no step ran, nothing is written."""
+    out, footage = tmp_path / "out", rig.footage
+    out.mkdir()
+    output = out / "x.mp4"
+    if case == "photo folder missing":
+        footage = tmp_path / "missing"
+        says = f"不是文件夹：{footage}"
+    elif case == "photo folder without ARW":
+        footage = tmp_path / "empty"
+        footage.mkdir()
+        (footage / "readme.txt").write_text("x", encoding="utf-8")
+        says = f"文件夹 {footage} 里没有 ARW 文件"
+    elif case == "photo folder not readable":
+
+        def refuse(folder):
+            raise PermissionError(13, "Access is denied", str(folder))
+
+        monkeypatch.setattr(headless, "list_arw", refuse)
+        says = f"无法读取 {footage}: Access is denied"
+    elif case == "film in the photo folder":
+        output = footage / "x.mp4"
+        says = "不能导出到照片文件夹里面，请另选一个位置"
+    elif case == "film folder missing":
+        output = tmp_path / "films" / "x.mp4"
+        says = f"成片所在的文件夹 {output.parent} 不存在，请另选一个位置"
+    elif case == "film is a folder":
+        output = out
+        says = f"{out} 是一个文件夹，成片需要一个文件名"
+    elif case == "no ffmpeg":
+        monkeypatch.setenv("LAPSE_FFMPEG", str(tmp_path / "gone.exe"))
+        says = t("export.ffmpeg_file_missing", file=tmp_path / "gone.exe")
+    else:
+        disk(monkeypatch, 43 * 1024**2)
+        says = f"{export.drive_label(tmp_path)}空间不够：中间帧大约需要 72 MB，还差 29 MB"
+    before = sorted(tmp_path.rglob("*"))
+    command = ["run", str(footage), "-o", str(output)]
+    assert entry.main(command) == 2
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err == says + "\n"
+    assert entry.main([*command, "--json"]) == 2
+    (event,) = map(json.loads, capsys.readouterr().out.splitlines())
+    assert event == {"event": "error", "step": step, "code": "bad_args", "message": says}
+    text = mcp_refusal(rig, footage=str(footage), output=str(output))
+    assert text.endswith(f"bad_args: {says}")
+    assert sorted(tmp_path.rglob("*")) == before and rig.calls == []
+    if step == 7:  # only the film needs these
+        project = str(tmp_path / "proj")
+        assert entry.main([*command, "--project", project, "--to", "1"]) == 0
+
+
+def disk(monkeypatch, free):
+    """Every space check sees ``free`` bytes."""
+    usage = SimpleNamespace(free=free)
+    for check in (export.check_render_space, render.render_export_frames):
+        monkeypatch.setitem(check.__kwdefaults__, "disk_usage", lambda path: usage)
+
+
+@pytest.mark.parametrize("deflicker", ["off", "on"])
+def test_exp_ac14_space_for_the_frames_and_the_deflicker_copies(
+    rig, tmp_path, monkeypatch, deflicker
+):
+    """EXP-AC14: one set of frames, two with the deflicker; a byte less is refused before any
+    step."""
+    each = export.estimate_render_bytes(6, (1920, 1080))
+    needed = each * (1 + (deflicker == "on"))
+    steps = ("--range", "4,9", "--deflicker", deflicker)
+    disk(monkeypatch, needed - 1)
+    assert go(rig, tmp_path, *steps) == 2
+    assert rig.calls == [] and not (tmp_path / "proj").exists()
+    disk(monkeypatch, needed)
+    assert go(rig, tmp_path, *steps) == 0
+    disk(monkeypatch, needed - each)  # a second run renders nothing again
+    assert go(rig, tmp_path, *steps) == 0
 
 
 def test_relocate_without_a_project_makes_none(rig, tmp_path, capsys):

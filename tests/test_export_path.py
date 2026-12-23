@@ -103,6 +103,8 @@ def test_check_output(tmp_path):
     assert OUTPUT_IN_PHOTO_FOLDER == "不能导出到照片文件夹里面，请另选一个位置"
     assert check_output(parent / "x.mp4", photo) is None
     assert check_output(parent / "2024-0312b" / "x.mp4", photo) is None
+    assert "不存在" in check_output(parent / "films" / "x.mp4", photo)
+    assert "是一个文件夹" in check_output(parent / "2024-0312b", photo)
 
 
 def test_check_output_through_a_link(tmp_path):
@@ -121,6 +123,7 @@ def test_check_output_compares_case_insensitively_on_windows(tmp_path, monkeypat
     monkeypatch.setattr(guard, "WINDOWS", True)
     assert check_output(tmp_path / "PHOTO" / "x.mp4", photo) == OUTPUT_IN_PHOTO_FOLDER
     monkeypatch.setattr(guard, "WINDOWS", False)
+    (tmp_path / "PHOTO").mkdir(exist_ok=True)
     assert check_output(tmp_path / "PHOTO" / "x.mp4", photo) in (None, OUTPUT_IN_PHOTO_FOLDER)
 
 
@@ -248,6 +251,7 @@ def test_build_state_export_output(tmp_path):
     photo = tmp_path / "shoots" / "2024-0312"
     photo.mkdir(parents=True)
     out = tmp_path / "out"
+    out.mkdir()
     default = str(out / "2024-0312_1080p30.mp4")
     state = build_state(opened_project(photo), CONFIG, export_dir=out)
     assert state["project"]["export_output"] == {
