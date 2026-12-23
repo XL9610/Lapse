@@ -55,7 +55,7 @@ class Libraries:
         self,
         footage: Path,
         make_image: Callable[[Path, str, int, int], None],
-        record: Callable[[list, Path], None] = lambda args, cwd: None,
+        record: Callable[[list, Path, list], None] = lambda args, cwd, outputs: None,
     ):
         self.footage = footage
         self.make_image = make_image  # (path, file name, long edge, quality)
@@ -75,6 +75,10 @@ class Libraries:
         # here; raising `guard.RunCancelled` is the program being ended by a cancel)
         self.hold: Callable[[Any, Callable[[], bool] | None, Path], None] | None = None
         self.stderr = ""
+        self.on_command: Callable[[str], None] | None = None  # called before each script command
+        self.drop_last_export_line = False  # the program ends cleanly without its last line
+        self.extra_line: dict | None = None  # one more result line after the first export
+        self.drop_profiles = False  # `profile.import` imports nothing (LC-R20 item 1)
 
     def state(self, library: str) -> dict[str, Any]:
         return self.libraries.setdefault(
@@ -82,7 +86,7 @@ class Libraries:
         )
 
     def answer(
-        self, args, on_line=None, env=None, cancelled=None
+        self, args, on_line=None, env=None, cancelled=None, outputs=()
     ) -> subprocess.CompletedProcess | None:
         if not is_render_library(args):
             return None
@@ -94,7 +98,7 @@ class Libraries:
             )
             return subprocess.CompletedProcess(args, 1, b"", message.encode())
         if args[4] == "--script":
-            return self.script(args, library, on_line, env, cancelled)
+            return self.script(args, library, on_line, env, cancelled, list(outputs))
         result = self.command(library, args[4], json.loads(args[5]) if len(args) > 5 else {})
         envelope = {"ok": True, "result": result}
         return subprocess.CompletedProcess(args, 0, (json.dumps(envelope) + "\n").encode(), b"")
@@ -122,6 +126,8 @@ class Libraries:
                 "sidecars": 0,
             }
         if name in ("profile.import", "profiles.camera"):
+            if self.drop_profiles and name == "profile.import":
+                return {"failed": [], "imported": []}
             return profile_command(state.setdefault("profiles", {}), name, params)
         if name == "develop.reset":
             return {"reset": len(params.get("ids", []))}
@@ -137,7 +143,9 @@ class Libraries:
             return self.tamper(file, json.loads(json.dumps(state["settings"][photo])))
         raise AssertionError(f"the stand-in does not know {name}")
 
-    def script(self, args, library: str, on_line, env, cancelled) -> subprocess.CompletedProcess:
+    def script(
+        self, args, library: str, on_line, env, cancelled, outputs
+    ) -> subprocess.CompletedProcess:
         text = Path(args[5]).read_text(encoding="utf-8")
         commands = [json.loads(line) for line in text.splitlines()]
         with self.lock:
@@ -148,16 +156,30 @@ class Libraries:
             self.peak = max(self.peak, self.running)
         lines = []
         try:
-            for item in commands:
+            for index, item in enumerate(commands):
                 name, params = item["command"], item["params"]
+                if cancelled is not None and cancelled():  # the program is ended by the cancel
+                    raise guard.RunCancelled("cancelled")
+                if self.on_command is not None:
+                    self.on_command(name)
                 line: dict[str, Any] = {"command": name, "ok": True}
                 if name == "app.export":
-                    self.export(library, params, line, args, cancelled)
+                    self.export(library, params, line, args, cancelled, outputs)
                 else:
                     line["result"] = self.command(library, name, params)
+                if (
+                    self.drop_last_export_line
+                    and index == len(commands) - 1
+                    and name == "app.export"
+                ):
+                    break
                 lines.append(json.dumps(line))
                 if on_line is not None:
                     on_line(lines[-1])
+                if self.extra_line is not None and index == 0 and name == "app.export":
+                    lines.append(json.dumps(self.extra_line))
+                    if on_line is not None:
+                        on_line(lines[-1])
                 if not line["ok"]:  # the script ends at the first command that fails
                     break
         finally:
@@ -166,7 +188,7 @@ class Libraries:
         stdout = ("\n".join(lines) + "\n").encode()
         return subprocess.CompletedProcess(args, 0, stdout, self.stderr.encode())
 
-    def export(self, library: str, params: dict, line: dict, args, cancelled) -> None:
+    def export(self, library: str, params: dict, line: dict, args, cancelled, outputs) -> None:
         if self.hold is not None:
             self.hold(args, cancelled, Path(params["path"]))
         state = self.state(library)
@@ -193,7 +215,7 @@ class Libraries:
                 str(params["quality"]),
             ]
             self.legacy.append(legacy)
-            self.record(legacy, out.parent.parent)
+            self.record(legacy, out.parent.parent, outputs)
         line["result"] = {"path": str(out)}
 
 
@@ -227,8 +249,9 @@ class LibraryRunner:
         if self.write:
             out.write_bytes(self.image)
 
-    def record(self, args, cwd) -> None:
-        self.calls.append((args, {"outputs": [Path(args[4])], "cwd": cwd}))
+    def record(self, args, cwd, outputs) -> None:
+        """An exported frame: the outputs are the ones the script run was declared with."""
+        self.calls.append((args, {"outputs": list(outputs), "cwd": cwd}))
 
     def hold(self, args, cancelled, out) -> None:
         if self.user_hook:
@@ -244,7 +267,7 @@ class LibraryRunner:
         for output in outputs:  # what `guard.run` does first: the declared outputs are checked
             guard.check_write(output)
         self.runs.append((list(args), {"outputs": list(outputs), "cwd": cwd}))
-        answered = self.libraries.answer(args, on_line, env, cancelled)
+        answered = self.libraries.answer(args, on_line, env, cancelled, outputs)
         if answered is None:
             raise AssertionError(f"unexpected program call: {args}")
         return answered

@@ -64,7 +64,7 @@ class Rig:
         self.portrait = False
         self.result = None
         self.render_libraries = Libraries(
-            footage, self.write_image, lambda args, cwd: self.calls.append((args, cwd))
+            footage, self.write_image, lambda args, cwd, outputs: self.calls.append((args, cwd))
         )
         self.render_libraries.fail_export = lambda out: self.fail_render_in == out.parent.name
         self.default_grading = BASE  # the camera default and the read-back of an ungraded photo
@@ -107,7 +107,7 @@ class Rig:
             return self.look_programs.render(args, env)
         if args[1] == "calibrate":
             return self.look_programs.calibrate(args)
-        libraries = self.render_libraries.answer(args, on_line, env, cancelled)
+        libraries = self.render_libraries.answer(args, on_line, env, cancelled, outputs)
         if libraries is not None:
             return libraries
         command = args[4]

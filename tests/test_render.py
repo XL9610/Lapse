@@ -215,7 +215,15 @@ def test_runner_arguments(env, name):
     library = proj / "cache" / "render-library-0"
     assert all(args[1] == "run" and args[2] == "--library" for args, _ in runner.runs)
     assert all(args[3] == library and kwargs["cwd"] == proj for args, kwargs in runner.runs)
-    assert all(kwargs["outputs"] in ([], [library]) for _, kwargs in runner.runs)
+    exporting = [
+        kwargs
+        for args, kwargs in runner.runs
+        if kwargs["outputs"] != [] and len(kwargs["outputs"]) > 1
+    ]
+    assert exporting == [{"outputs": [library, proj / "render" / f"{stem}.jpg"], "cwd": proj}]
+    assert all(
+        kwargs["outputs"] in ([], [library]) for _, kwargs in runner.runs if kwargs not in exporting
+    )
     ((_, commands),) = [s for s in runner.libraries.scripts if s[1][-1]["command"] == "app.export"]
     export = commands[-1]["params"]
     assert export == {

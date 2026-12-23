@@ -65,6 +65,11 @@ LC_MIGRATION_WB_WRONG = (
     "{backup}，没有继续读回。"
 )
 
+LC_MIGRATION_SCALE_WRONG_NO_BACKUP = "关键帧 {file} 白平衡的 scale 不是 kelvin，没有继续读回。"
+LC_MIGRATION_PROCESS_WRONG_NO_BACKUP = "关键帧 {file} 的 process 不是 {expected}，没有继续读回。"
+LC_MIGRATION_WB_WRONG_NO_BACKUP = (
+    "关键帧 {file} 原相机白平衡的色温和色调和新导入的不同，没有继续读回。"
+)
 LC_MIGRATION_PROBE_FAILED = (
     "关键帧 {file} 没有导入临时图库，读不出新版本导入的照片是什么样，没有继续读回。"
 )
@@ -112,11 +117,11 @@ def new_backup_folder(project_dir: PathArg, version: str) -> Path:
     )
 
 
-def latest_backup(project_dir: PathArg, version: str) -> Path:
-    """The newest backup under ``version`` (the one a check that fails later points to)."""
-    names = _backup_names(project_dir, version)
-    made = [path for path in names if path.exists()]
-    return made[-1] if made else names[0]
+def latest_backup(project_dir: PathArg, version: str) -> Path | None:
+    """The newest backup under ``version`` (the one a check that fails later points to), None when
+    no backup was ever made."""
+    made = [path for path in _backup_names(project_dir, version) if path.exists()]
+    return made[-1] if made else None
 
 
 def migration_script(
@@ -316,6 +321,12 @@ def migrate_keyframe_library(
         "process": LC_MIGRATION_PROCESS_WRONG,
         "wb": LC_MIGRATION_WB_WRONG,
     }
+    if backup is None:  # no migration ever ran here: there is no backup to name
+        problems = {
+            "scale": LC_MIGRATION_SCALE_WRONG_NO_BACKUP,
+            "process": LC_MIGRATION_PROCESS_WRONG_NO_BACKUP,
+            "wb": LC_MIGRATION_WB_WRONG_NO_BACKUP,
+        }
     for name in names:
         wrong = check_migrated(after[name], fresh[name], fresh_process)
         if wrong:

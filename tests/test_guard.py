@@ -1555,3 +1555,98 @@ def test_create_text_ignores_a_temp_file_that_cannot_be_removed(ready, monkeypat
     target = project / "new.lock"
     assert guard.create_text(target, "ok") == target.resolve()
     assert target.read_text(encoding="utf-8") == "ok"
+
+
+# --- `run` with `on_line`: the streaming path, on a real small program -----------------------
+
+
+def _python(code, *args):
+    return [sys.executable, "-c", code, *[str(a) for a in args]]
+
+
+def test_streaming_run_gives_each_line_while_the_program_runs_and_all_of_it_after(ready):
+    footage, project = ready
+    code = (
+        "import sys, time\n"
+        "print('{\"n\": 1}', flush=True)\n"
+        "time.sleep(0.3)\n"
+        "print('{\"n\": 2}', flush=True)\n"
+    )
+    seen = []
+    start = time.monotonic()
+
+    def on_line(text):
+        seen.append((text, time.monotonic() - start))
+
+    result = run(_python(code), outputs=[], cwd=project, on_line=on_line)
+    assert [text for text, _ in seen] == ['{"n": 1}', '{"n": 2}']
+    assert seen[0][1] < seen[1][1] - 0.15  # the first line came before the program ended
+    assert result.returncode == 0 and result.stdout.decode().splitlines() == [t for t, _ in seen]
+
+
+def test_streaming_run_does_not_deadlock_on_a_flood_of_stderr(ready):
+    _, project = ready
+    code = "import sys\nsys.stderr.write('e' * 5_000_000)\nsys.stderr.flush()\nprint('done')\n"
+    lines = []
+    result = run(_python(code), outputs=[], cwd=project, on_line=lines.append)
+    assert lines == ["done"] and len(result.stderr) == 5_000_000
+
+
+def test_streaming_run_passes_env_to_the_program(ready, monkeypatch):
+    _, project = ready
+    monkeypatch.delenv("LAPSE_TEST_STREAM", raising=False)
+    code = (
+        "import os\n"
+        "print(os.environ.get('LAPSE_TEST_STREAM'), os.environ.get('PATH') is not None)\n"
+    )
+    lines = []
+    run(
+        _python(code),
+        outputs=[],
+        cwd=project,
+        on_line=lines.append,
+        env={"LAPSE_TEST_STREAM": "yes"},
+    )
+    assert lines == ["yes True"]  # added to the environment, not instead of it
+    plain = []
+    run(_python(code), outputs=[], cwd=project, on_line=plain.append)
+    assert plain == ["None True"]
+
+
+def test_streaming_run_raises_the_error_of_on_line_after_the_program_ended(ready):
+    _, project = ready
+    marker = project / "ended.txt"
+    code = (
+        "import sys, time\nprint('first', flush=True)\ntime.sleep(0.2)\n"
+        "open(sys.argv[1], 'w').write('x')\nprint('last', flush=True)\n"
+    )
+
+    def on_line(text):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        run(_python(code, marker), outputs=[], cwd=project, on_line=on_line)
+    assert marker.exists()  # the program was left to end
+
+
+def test_streaming_run_cancel_returns_in_bounded_time_and_reaps(ready):
+    _, project = ready
+    code = "import time\nprint('started', flush=True)\ntime.sleep(60)\n"
+    started = threading.Event()
+
+    def on_line(text):
+        started.set()
+
+    begin = time.monotonic()
+    with pytest.raises(RunCancelled):
+        run(_python(code), outputs=[], cwd=project, on_line=on_line, cancelled=started.is_set)
+    assert time.monotonic() - begin < 15
+
+
+def test_streaming_run_refuses_an_output_in_the_photo_folder_before_it_starts(ready):
+    footage, project = ready
+    marker = project / "started.txt"
+    code = "import sys\nopen(sys.argv[1], 'w').write('x')\n"
+    with pytest.raises(FootageWriteError):
+        run(_python(code, marker), outputs=[footage / "x.jpg"], cwd=project, on_line=print)
+    assert not marker.exists()

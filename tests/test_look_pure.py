@@ -1,0 +1,200 @@
+"""LC-AC30 (the tone curve merge), LC-AC31 (the DCP file) and LC-AC32 (the stderr lines): the pure
+functions of the fixed camera profile (spec 12 LC-R17 items 3, 4 and 6, §1.3)."""
+
+import io
+import math
+import struct
+
+import pytest
+
+from lapse import dng
+from lapse.lightcraft import LightCraftFormatError
+from lapse.look_stderr import parse_profile_stderr
+from lapse.look_tone import CEILING, evaluate, flatten, grid, merge_curves
+from tests.lc_libraries import dng_tags, fit_line
+
+# --- LC-AC30 ---------------------------------------------------------------------------------
+
+CURVE = [(0.002, 0.001), (0.01, 0.01), (0.05, 0.08), (0.2, 0.4), (0.5, 0.75), (0.9, 0.93)]
+
+
+def test_three_equal_curves_give_the_curve():
+    merged = merge_curves([CURVE, CURVE, CURVE])
+    assert len(merged) == 129 and merged[0] == (0.0, 0.0)
+    for x, y in merged[1:]:
+        assert y == pytest.approx(min(evaluate(CURVE, x), CEILING), abs=1e-6)
+
+
+def test_the_grid_is_128_points_of_two_to_the_t():
+    xs = grid()
+    assert len(xs) == 128 and xs[0] == pytest.approx(2.0**-12) and xs[-1] == pytest.approx(1.0)
+    ratios = [math.log2(b / a) for a, b in zip(xs, xs[1:], strict=False)]
+    assert ratios == pytest.approx([12 / 127] * 127)
+
+
+def test_a_curve_outside_its_range_does_not_take_part():
+    others = [CURVE, CURVE]
+    reference = dict(merge_curves(others))
+    far = [x for x in grid() if x < 0.05 or x > 0.3]
+    assert far
+    for dark in ([(0.058, 0.02), (0.267, 0.2)], [(0.058, 0.9), (0.267, 0.95)]):
+        merged = dict(merge_curves([*others, dark]))  # valid only between 0.058 and 0.267
+        assert all(merged[x] == pytest.approx(reference[x]) for x in far)
+
+
+def test_where_no_curve_is_valid_all_of_them_are_used():
+    low = [(0.5, 0.4), (0.9, 0.8)]
+    high = [(0.6, 0.5), (0.95, 0.9)]
+    merged = dict(merge_curves([low, high]))
+    x = grid()[0]  # below both curves' first knots
+    expected = 2 ** ((math.log2(evaluate(low, x)) + math.log2(evaluate(high, x))) / 2)
+    assert merged[x] == pytest.approx(expected)
+
+
+def test_the_result_never_falls_stays_under_the_ceiling_and_has_129_points():
+    wavy = [(0.01, 0.2), (0.1, 0.1), (0.5, 0.99999), (0.9, 0.9999)]
+    merged = merge_curves([wavy])
+    ys = [y for _, y in merged]
+    assert ys == sorted(ys) and max(ys) <= CEILING and merged[0] == (0.0, 0.0)
+    assert len(merged) == 129 and len(flatten(merged)) == 258
+
+
+@pytest.mark.parametrize(
+    ("knots", "slope"),
+    [([(0.5, 0.5), (0.6, 0.5)], 0.1), ([(0.1, 0.1), (0.15, 0.95)], 16.0)],
+)
+def test_the_tail_after_the_last_knot_clamps_the_slope(knots, slope):
+    xn, yn = knots[-1]
+    x = xn + 0.2
+    expected = 1 - (1 - yn) * math.exp(-(x - xn) * slope / max(1 - yn, 0.01))
+    assert evaluate(knots, x) == pytest.approx(expected, abs=1e-9)
+
+
+def test_no_curve_is_an_error():
+    with pytest.raises(ValueError):
+        merge_curves([])
+
+
+# --- LC-AC31 ---------------------------------------------------------------------------------
+
+
+def tone():
+    return [(0.0, 0.0), *[(2.0 ** (-12 + i / 10), min(0.99, 0.01 * (i + 1))) for i in range(128)]]
+
+
+def read_back(data):
+    return dng.read_tags(io.BytesIO(data))
+
+
+def test_a_dng_is_read_through_the_same_function():
+    data = dng.assemble(dng_tags(second=True), b"II*\x00")
+    tags = read_back(data)
+    assert tags[dng.CALIBRATION_ILLUMINANT_2].values() == [17]
+    assert tags[dng.PROFILE_HUE_SAT_MAP_DIMS].values() == [72, 5, 5]
+    assert tags[dng.COLOR_MATRIX_1].values() == pytest.approx([0.1 * i for i in range(9)])
+
+
+def test_the_dcp_has_the_header_ordered_entries_types_and_even_offsets():
+    profile = dng.build_dcp("ILCE-7M5", dng_tags(), tone())
+    data = profile.data
+    assert data[:4] == b"IIRC" and struct.unpack("<I", data[4:8]) == (8,)
+    (count,) = struct.unpack("<H", data[8:10])
+    entries = [struct.unpack("<HHI4s", data[10 + 12 * i : 22 + 12 * i]) for i in range(count)]
+    assert [e[0] for e in entries] == sorted(e[0] for e in entries)
+    for tag, kind, number, value in entries:
+        if dng._size(kind, number) > 4:
+            assert struct.unpack("<I", value)[0] % 2 == 0, tag
+    tags = read_back(data)
+    assert tags[dng.UNIQUE_CAMERA_MODEL].values() == ["Lapse"]
+    assert tags[dng.PROFILE_NAME].values() == [f"Lapse ILCE-7M5 {profile.content_hash[:8]}"]
+    curve = tags[dng.PROFILE_TONE_CURVE]
+    assert (curve.type, curve.count) == (dng.FLOAT, 258)
+    written = dng.float_tag([v for point in tone() for v in point]).values()
+    assert curve.values() == written  # one by one the same 258 floats
+    assert tags[dng.COLOR_MATRIX_1].values() == pytest.approx([0.1 * i for i in range(9)], abs=1e-6)
+    assert tags[dng.BASELINE_EXPOSURE_OFFSET].values() == pytest.approx([0.25])
+
+
+def test_the_second_matrix_set_is_written_only_when_the_reference_has_it():
+    absent = read_back(dng.build_dcp("A", dng_tags(), tone()).data)
+    present = read_back(dng.build_dcp("A", dng_tags(second=True), tone()).data)
+    second = {dng.COLOR_MATRIX_2, dng.CALIBRATION_ILLUMINANT_2, dng.FORWARD_MATRIX_2}
+    assert not second & absent.keys() and second <= present.keys()
+
+
+def test_the_same_content_gives_the_same_bytes_and_name_another_matrix_another_name():
+    one = dng.build_dcp("A", dng_tags(), tone())
+    two = dng.build_dcp("A", dng_tags(), tone())
+    assert (one.data, one.name) == (two.data, two.name)
+    assert one.name == f"lapse-{one.content_hash[:12]}.dcp"
+    changed = dng_tags()
+    values = [0.1 * i + (0.5 if i == 4 else 0) for i in range(9)]
+    flat = [n for v in values for n in (round(v * 10000), 10000)]
+    changed[dng.COLOR_MATRIX_1] = dng.Tag(dng.SRATIONAL, 9, struct.pack("<18i", *flat))
+    assert dng.build_dcp("A", changed, tone()).name != one.name
+    # the profile name carries the model but the hash leaves it out
+    assert dng.build_dcp("B", dng_tags(), tone()).name == one.name
+
+
+def test_a_missing_required_tag_is_named():
+    tags = dng_tags()
+    del tags[dng.FORWARD_MATRIX_1]
+    with pytest.raises(dng.DngError, match=r"ForwardMatrix1 \(50964\)"):
+        dng.build_dcp("A", tags, tone())
+
+
+def test_a_file_that_is_not_a_little_endian_tiff_is_refused():
+    with pytest.raises(dng.DngError):
+        read_back(b"MM\x00*" + bytes(12))
+
+
+# --- LC-AC32 ---------------------------------------------------------------------------------
+
+
+def test_a_fit_line_gives_the_matrix_the_knots_and_availability():
+    (line,) = parse_profile_stderr(fit_line(1, available=True))
+    assert line.matrix[0] == (3.81, -2.74, -0.07) and len(line.matrix) == 3
+    assert len(line.knots) == 32 and len(line.chroma) == 8
+    assert line.profile_available is True and line.dro_replaced is False and line.hue_sat_table
+    assert line.complete
+    (other,) = parse_profile_stderr(fit_line(1, available=False))
+    assert other.profile_available is False
+
+
+def test_a_partial_line_before_and_a_refusal_are_remembered():
+    refused = (
+        "camera look: fitted matrix [[1,2,3],[4,5,6],[7,8,9]] tinted grey by 3.3x and no grey "
+        "anchor fixes it: refused\n"
+    )
+    text = (
+        "[profile] camera look partial (tone, chroma) …\n"
+        + fit_line(1)
+        + refused
+        + "[profile] camera look partial (tone, chroma)\n"
+        + fit_line(2)
+        + fit_line(3)
+    )
+    first, second, third = parse_profile_stderr(text)
+    assert (first.partial, first.refused, first.complete) == (True, False, False)
+    assert (second.partial, second.refused, second.complete) == (True, True, False)
+    assert third.complete
+
+
+def test_no_fit_line_gives_an_empty_list():
+    assert parse_profile_stderr("calibrate: noise\n[profile] something else\n") == []
+    assert parse_profile_stderr("") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        fit_line(1).replace("knots: [", "knots: [[0.5],", 1),
+        fit_line(1).replace(
+            "[[3.81,-2.74,-0.07],[-0.5,2.1,-0.6],[0.01,-0.9,1.89]]", "[[1,2,3],[4,5,6]]"
+        ),
+        "[profile] Arw camera look: something else entirely\n",
+    ],
+)
+def test_a_line_with_another_structure_is_an_explicit_error(text):
+    with pytest.raises(LightCraftFormatError, match=r"\[profile\]"):
+        parse_profile_stderr(text)

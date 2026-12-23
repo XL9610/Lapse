@@ -82,7 +82,7 @@ def test_preview_size_quality_and_outputs(env):
         assert out.is_absolute()
         assert out.parent == proj / "preview"
         assert out.suffix == ".jpg" and ".part" not in out.name
-        assert kwargs["outputs"] == [out]
+        assert out in kwargs["outputs"]  # the guard checks the file LightCraft writes
     assert all("--library" in args for args in runner.all_calls)  # every call names a library
     assert len(list((proj / "preview").glob("*.jpg"))) == 12
     assert list((proj / "preview").glob("*.part.jpg")) == []

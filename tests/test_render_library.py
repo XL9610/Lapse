@@ -4,6 +4,7 @@ LC-R20 items 2 and 4), with the stand-in CLI of `tests/lc_libraries.py`."""
 
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -39,10 +40,14 @@ def test_there_are_exactly_two_libraries_split_by_position(env):  # noqa: F811
     # a library is made once: write-back off and confirmed, frames imported and reset, no more
     state = runner.libraries.state(libraries[0])
     assert state["autowrite"] is False
-    commands = [a[4] for a in runner.all_calls if a[3] == proj / "cache" / "render-library-0"]
-    assert commands.count("library.import") == 1
-    assert commands.index("library.xmpPreferences") < commands.index("library.import")
-    assert commands.index("library.import") < commands.index("develop.reset")
+    lib0 = proj / "cache" / "render-library-0"
+    asked = [a[4] for a in runner.all_calls if a[3] == lib0 and a[4] != "--script"]
+    assert asked.index("library.xmpPreferences") < asked.index("catalog.query")
+    names = [
+        c["command"] for lib, cmds in runner.libraries.scripts if lib == str(lib0) for c in cmds
+    ]
+    assert names.count("library.import") == 1 and names.count("develop.reset") == 1
+    assert names.index("library.import") < names.index("develop.reset")  # LC-R11: reset after
 
 
 def test_two_passes_three_lines_then_one_line_per_frame(env):  # noqa: F811
@@ -306,3 +311,149 @@ def test_an_export_path_in_the_photo_folder_is_refused_before_lightcraft_starts(
         batch.run()
     assert runner.libraries.exports == [] and not list(footage.glob("*.jpg"))
     assert commands_of(runner, "export") == []
+
+
+def test_a_clean_exit_with_a_frame_that_has_no_result_line_fails_naming_it(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+    runner.libraries.drop_last_export_line = True
+    with pytest.raises(LightCraftRenderError, match="没有结果") as error:
+        render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+    assert "app.export" in str(error.value) and "IMG" in str(error.value)
+    stamps = {p.stem for p in (proj / "render").glob("*.stamp")}
+    assert stamps == {p.stem for p in (proj / "render").glob("*.jpg")}  # no image without a stamp
+    assert len(stamps) < N
+
+
+def test_a_result_line_that_fits_no_frame_fails(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+    runner.libraries.extra_line = {"command": "develop.get", "ok": True, "result": {}}
+    with pytest.raises(LightCraftRenderError, match="不属于任何一帧"):
+        render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+
+
+def test_when_one_library_fails_the_other_is_stopped_and_the_first_error_is_reported(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+    failing = frames[1].file  # position 1 is in library 1
+    runner.libraries.fail_export = lambda out: out.stem == Path(failing).stem
+    seen = threading.Event()
+
+    def wait_for_the_stop(args, cancelled):
+        if "render-library-0" in str(args[3]):
+            seen.wait(5)  # library 0 is in its first export while library 1 fails
+            for _ in range(500):
+                if cancelled():
+                    break
+                time.sleep(0.01)
+
+    original = runner.libraries.fail_export
+    runner.libraries.fail_export = lambda out: (seen.set(), original(out))[1]
+    runner.user_hook = wait_for_the_stop
+    with pytest.raises(LightCraftRenderError, match=failing):
+        render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+    exported = [e["file"] for e in runner.libraries.exports]
+    assert len(exported) < N - 1  # library 0 did not export its whole half
+    assert not list(proj.rglob("*.jsonl"))
+
+
+def test_the_import_of_many_frames_goes_through_script_files(env):  # noqa: F811
+    from lapse.core.project import Project
+    from lapse.render import build_frames
+
+    footage, proj = env
+    count = 3000
+    names = [f"{'long-name-' * 12}{i:05d}.ARW" for i in range(count)]
+    keys = {names[0]: make_params(0.0), names[-1]: make_params(2.0)}
+    project = Project(footage=footage, clip_range=(0, count - 1), keyframes=keys)
+    frames = build_frames(
+        proj, project, names, [0.0] * count, [0.0] * count, runner=LibraryRunner()
+    )
+    runner = LibraryRunner()
+    render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+    longest = max(len(" ".join(str(a) for a in args)) for args in runner.all_calls)
+    assert longest < 2000  # no list of frames on a command line
+    assert not [a for a in runner.all_calls if "library.import" in a]
+    imports = [
+        c for _, cmds in runner.libraries.scripts for c in cmds if c["command"] == "library.import"
+    ]
+    assert sum(len(c["params"]["paths"]) for c in imports) == count
+    assert max(len(c["params"]["paths"]) for c in imports) <= 100
+    resets = [
+        c for _, cmds in runner.libraries.scripts for c in cmds if c["command"] == "develop.reset"
+    ]
+    assert sum(len(c["params"]["ids"]) for c in resets) == count  # the photos were reset (LC-R11)
+    assert len(runner.calls) == count
+
+
+def test_the_import_honours_a_cancel(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    flag = threading.Event()
+    runner = LibraryRunner()
+    runner.libraries.on_command = lambda name: flag.set() if name == "library.import" else None
+    with pytest.raises(guard.RunCancelled):
+        render_frames(
+            proj, project, frames, size=960, quality=90, cancelled=flag.is_set, runner=runner
+        )
+    assert runner.libraries.exports == [] and not list((proj / "render").glob("*.jpg"))
+
+
+def test_a_project_without_a_clip_range_is_an_error_not_a_silent_return(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    project.clip_range = None
+    with pytest.raises(ValueError, match="clip range"):
+        render_frames(proj, project, frames, size=960, quality=90, runner=LibraryRunner())
+
+
+def test_a_cancel_before_the_exports_leaves_every_file_as_it_was(env):  # noqa: F811
+    """The old stamp, image and settings stay until the read-back is right and the exports start."""
+    _, proj = env
+    project, frames = build(env, n=4)
+    render_frames(proj, project, frames, size=960, quality=90, runner=LibraryRunner())
+    before = {p.name: p.read_bytes() for d in ("render", "settings") for p in (proj / d).iterdir()}
+    project2, frames2 = build(env, n=4, keyframes={"IMG 003.ARW": make_params(3.0)})
+    flag = threading.Event()
+    runner = LibraryRunner()
+    runner.libraries.on_command = lambda name: flag.set() if name == "develop.get" else None
+    with pytest.raises(guard.RunCancelled):
+        render_frames(
+            proj, project2, frames2, size=960, quality=90, cancelled=flag.is_set, runner=runner
+        )
+    after = {p.name: p.read_bytes() for d in ("render", "settings") for p in (proj / d).iterdir()}
+    assert after == before
+
+
+def test_once_the_exports_start_no_old_image_stays_next_to_the_new_ones(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=4)
+    render_frames(proj, project, frames, size=960, quality=90, runner=LibraryRunner())
+    project2, frames2 = build(env, n=4, keyframes={"IMG 003.ARW": make_params(3.0)})
+    flag = threading.Event()
+
+    def hook(args, cancelled):
+        flag.set()
+        raise guard.RunCancelled("cancelled")
+
+    with pytest.raises(guard.RunCancelled):
+        render_frames(
+            proj,
+            project2,
+            frames2,
+            size=960,
+            quality=90,
+            cancelled=flag.is_set,
+            runner=LibraryRunner(hook=hook),
+        )
+    changed = {
+        Path(a.file).stem for a, b in zip(frames, frames2, strict=True) if a.params != b.params
+    }
+    assert changed
+    for stem in changed:  # an image either has its stamp, or is gone
+        assert not (proj / "render" / f"{stem}.jpg").exists()
+        assert not (proj / "render" / f"{stem}.stamp").exists()

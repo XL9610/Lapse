@@ -710,3 +710,20 @@ def test_when_every_backup_name_is_taken_the_reason_says_so(tmp_path):
         path.mkdir()
     with pytest.raises(LibraryMigrationError, match="都已经被占用"):
         new_backup_folder(tmp_path, "0.23.0")
+
+
+def test_a_failed_check_without_any_migration_names_no_backup(old_library, tmp_path, capsys):
+    """Nothing needed the migration commands, so no backup exists: the message names none."""
+    for photo in old_library.photos.values():
+        photo["process"] = FRESH_PROCESS
+    old_library.photos[11]["wb"] = {
+        "mode": "asShot",
+        "scale": "kelvin",
+        "temp": 6500.0,
+        "tint": 0.0,
+    }
+    err = failed_migration(old_library, tmp_path, capsys)
+    assert OLD in err and "lightcraft-library.before" not in err
+    assert old_library.scripts == [] and not list(
+        (tmp_path / "proj").glob("lightcraft-library.before*")
+    )
