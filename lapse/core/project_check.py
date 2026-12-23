@@ -277,6 +277,10 @@ def check_data(
         reason = _region_reason(data["region"])
         if reason is not None:
             items.append(_item("region", "参考区域", data["region"], reason))
+    if "mask_transition" in data and not isinstance(data["mask_transition"], bool):
+        items.append(
+            _item("mask_transition", "蒙版过渡", data["mask_transition"], "只能是 true 或 false")
+        )
     return items
 
 
@@ -311,6 +315,9 @@ def safe_data(
     if "region" in keys:
         data["region"] = None
         new["region"] = None
+    if "mask_transition" in keys:
+        data["mask_transition"] = False
+        new["mask_transition"] = False
     if "keyframes" in keys:
         data["keyframes"] = {}
         new["keyframes"] = {}
