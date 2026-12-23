@@ -1,6 +1,7 @@
-"""LC-AC20: `lapse run --wb-compensate` (LC-R15) with the stand-in CLI, decoder and render of
-`test_run`. The stand-in render makes a flat-ish picture whose colour is a fixed response to the
-white balance in the settings plus the shift the camera multipliers of that frame cause."""
+"""LC-AC20 and LC-AC24: the compensation of LC-R15 (on by default, `lapse run --no-wb-compensate`
+turns it off) with the stand-in CLI, decoder and render of `test_run`. The stand-in render makes
+a flat-ish picture whose colour is a fixed response to the white balance in the settings plus the
+shift the camera multipliers of that frame cause."""
 
 import copy
 import json
@@ -133,18 +134,18 @@ def test_without_the_option_nothing_changes_and_nothing_is_rendered(rig, tmp_pat
     plain_folder = tmp_path / "plain"
     plain_folder.mkdir()
     prepare(rig, plain_folder)
-    assert step4(rig, plain_folder) == 0
+    assert step4(rig, plain_folder, "--no-wb-compensate") == 0
     with_camera(rig)
     with_render(rig)
     prepare(rig, tmp_path)
     capsys.readouterr()
-    assert step4(rig, tmp_path) == 0
+    assert step4(rig, tmp_path, "--no-wb-compensate") == 0
     assert rig.result.wb_compensation is None
     assert rig.calls_of("render") == []
     assert "已补偿" not in capsys.readouterr().out
     for rel in ("frames.csv", "cache/frames.csv"):
         assert (tmp_path / "proj" / rel).read_bytes() == (plain_folder / "proj" / rel).read_bytes()
-    assert step4(rig, tmp_path, "--json") == 0
+    assert step4(rig, tmp_path, "--no-wb-compensate", "--json") == 0
     assert summary_of(capsys)["wb_compensation"] is None
 
 
@@ -322,7 +323,7 @@ def test_the_option_is_not_remembered(rig, tmp_path, capsys):  # noqa: F811
     assert code == 0
     compensated = (tmp_path / "proj" / "frames.csv").read_bytes()
     rig.calls.clear()
-    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--no-wb-compensate") == 0
     assert rig.result.wb_compensation is None and rig.calls_of("render") == []
     plain = (tmp_path / "proj" / "frames.csv").read_bytes()
     assert plain != compensated
@@ -330,7 +331,7 @@ def test_the_option_is_not_remembered(rig, tmp_path, capsys):  # noqa: F811
         r[5:7] == [str(BASE["wb"]["temp"]), str(BASE["wb"]["tint"])]
         for r in csv_rows(tmp_path / "proj")
     )
-    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--wb-compensate") == 0
+    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0  # off last time, on again
     assert (tmp_path / "proj" / "frames.csv").read_bytes() == compensated
 
 
@@ -338,9 +339,9 @@ def test_step_4_alone_decides_the_gate_itself(rig, tmp_path, capsys):  # noqa: F
     with_camera(rig)
     with_render(rig)
     prepare(rig, tmp_path)
-    assert step4(rig, tmp_path) == 0
+    assert step4(rig, tmp_path, "--no-wb-compensate") == 0
     rig.calls.clear()
-    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--wb-compensate") == 0
+    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0
     assert len(rig.result.wb_compensation) == 2
     assert rig.result.wb_jumps is None
 
@@ -356,7 +357,8 @@ def test_the_summary_and_help_have_the_option(rig, tmp_path, capsys):  # noqa: F
     assert summary["wb_compensation"] == rig.result.wb_compensation
     with pytest.raises(SystemExit):
         go(rig, tmp_path, "--help")
-    assert "--wb-compensate" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "--wb-compensate" in out and "--no-wb-compensate" in out and "on by default" in out
 
 
 def test_mcp_run_and_status(bench):  # noqa: F811
@@ -364,10 +366,10 @@ def test_mcp_run_and_status(bench):  # noqa: F811
         params = bench.params()
         params.env["RIG_WB_JUMP"] = "20"
         async with Client(params) as client:
-            plain = await complete_run(client, bench, range=[4, 30])
+            plain = await complete_run(client, bench, range=[4, 30], wb_compensate=False)
             assert plain["wb_compensation"] is None
             assert plain["outcome"]["summary"]["wb_compensation"] is None
-            status = await complete_run(client, bench, range=[4, 30], wb_compensate=True)
+            status = await complete_run(client, bench, range=[4, 30])
             places = status["wb_compensation"]
             assert [(p["frame"], p["file"], p["applied"]) for p in places] == [
                 (20, "DSC0020.ARW", True)
@@ -424,10 +426,10 @@ def test_step_5_alone_uses_the_compensation_of_step_4(rig, tmp_path, capsys, var
         wb = json.loads((folder / "settings" / f"DSC{n:04d}.json").read_text("utf-8"))["wb"]
         assert (wb["temp"], wb["tint"]) == rows[n]
         assert "scale" not in wb
-    # step 4 without the option removes the record, and step 5 then writes the plain values
-    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0
+    # step 4 with the option off removes the record, and step 5 then writes the plain values
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--no-wb-compensate") == 0
     assert not record.exists()
-    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert go(rig, tmp_path, "--from", "5", "--to", "5", "--no-wb-compensate") == 0
     wb = json.loads((folder / "settings" / f"DSC{FIRST + 1:04d}.json").read_text("utf-8"))["wb"]
     assert (wb["temp"], wb["tint"]) == white(folder)[FIRST + 1] != rows[FIRST + 1]
 
@@ -599,7 +601,7 @@ def test_key_frames_keep_their_values_and_the_places_are_cancelled(  # noqa: F81
     rows = white(folder)
     assert [i["applied"] for i in rig.result.wb_compensation] == [True, True]
     places_are_cancelled(rows)
-    assert go(rig, tmp_path, "--from", "4", "--to", "4") == 0  # the same project without the option
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--no-wb-compensate") == 0  # option off
     plain = white(folder)
     assert all(rows[k] == plain[k] for k in keys)
     assert any(rows[n] != plain[n] for n in range(4, 31) if n not in keys)
@@ -647,8 +649,8 @@ def test_without_the_verification_a_layout_is_over_the_bound(rig, tmp_path, caps
     monkeypatch.setattr(
         wb_compensate,
         "_verify",
-        lambda render, frames, steps, resp, keys, items, reasons, rec: wb_compensate._spread_frames(
-            frames, steps, keys
+        lambda render, frames, steps, resp, keys, items, reasons, rec, tick: (
+            wb_compensate._spread_frames(frames, steps, keys)
         ),
     )
     over = []
@@ -717,8 +719,8 @@ def solve_only(monkeypatch):
     monkeypatch.setattr(
         wb_compensate,
         "_verify",
-        lambda render, frames, steps, resp, keys, items, reasons, rec: wb_compensate._spread_frames(
-            frames, steps, keys
+        lambda render, frames, steps, resp, keys, items, reasons, rec, tick: (
+            wb_compensate._spread_frames(frames, steps, keys)
         ),
     )
 
@@ -841,8 +843,8 @@ def test_a_place_within_the_start_tolerance_is_measured_and_not_corrected(
     monkeypatch.setattr(
         wb_compensate,
         "_verify",
-        lambda render, frames, steps, resp, keys, items, reasons, rec: wb_compensate._spread_frames(
-            frames, steps, keys
+        lambda render, frames, steps, resp, keys, items, reasons, rec, tick: (
+            wb_compensate._spread_frames(frames, steps, keys)
         ),
     )
     _, plain_rows, _ = small_render_run(rig, tmp_path / "b", capsys)
@@ -1004,9 +1006,9 @@ def test_wb_record_ignored_is_false_unless_a_present_record_is_not_applied(rig, 
     folder = tmp_path / "proj"
     record = folder / "cache" / "wb_compensation.json"
     capsys.readouterr()
-    assert step4(rig, tmp_path) == 0
-    assert rig.result.wb_record_ignored is False  # step 4 without the option
-    assert go(rig, tmp_path, "--from", "5", "--to", "5", "--json") == 0
+    assert step4(rig, tmp_path, "--no-wb-compensate") == 0
+    assert rig.result.wb_record_ignored is False  # step 4 with the option off
+    assert go(rig, tmp_path, "--from", "5", "--to", "5", "--json", "--no-wb-compensate") == 0
     assert rig.result.wb_record_ignored is False  # no record
     assert summary_of(capsys)["wb_record_ignored"] is False
     assert step4(rig, tmp_path, "--wb-compensate", "--json") == 0
@@ -1048,9 +1050,9 @@ def test_mcp_status_has_wb_record_ignored(bench):  # noqa: F811
         params = bench.params()
         params.env["RIG_WB_JUMP"] = "20"
         async with Client(params) as client:
-            plain = await complete_run(client, bench, range=[4, 30])
+            plain = await complete_run(client, bench, range=[4, 30], wb_compensate=False)
             assert plain["wb_record_ignored"] is False
-            status = await complete_run(client, bench, range=[4, 30], wb_compensate=True)
+            status = await complete_run(client, bench, range=[4, 30])
             assert status["wb_record_ignored"] is False
             record = bench.project / "cache" / "wb_compensation.json"
             place = {"frame": 20, "file": "DSC0020.ARW", "ratio": [1.01, 1.0, 0.99]}
@@ -1086,5 +1088,281 @@ def test_mcp_status_shows_wb_record_ignored_while_the_run_is_active(bench):  # n
             done = await finished(client, bench.project)
             assert done["wb_record_ignored"] is True
             assert done["outcome"]["summary"]["wb_record_ignored"] is True
+
+    drive(scenario())
+
+
+# LC-AC24: the default, the switch against the result of step 4 (LC-R15 item 11), the progress
+# events (item 12) and `complete` / `reason` (item 8).
+
+SWITCH_LINE = "白平衡补偿的开关和上次步骤 4 的结果不一致，从步骤 4 重做。"
+
+
+def frames_text(tmp_path):
+    return (tmp_path / "proj" / "frames.csv").read_bytes()
+
+
+def record_of(tmp_path):
+    return tmp_path / "proj" / "cache" / "wb_compensation.json"
+
+
+def test_the_default_compensates_and_the_flag_is_the_default(rig, tmp_path, capsys):  # noqa: F811
+    from lapse.headless import RunOptions
+
+    assert RunOptions(rig.footage, tmp_path / "p", tmp_path / "o.mp4").wb_compensate is True
+    with_camera(rig)
+    with_render(rig)
+    prepare(rig, tmp_path)
+    capsys.readouterr()
+    assert step4(rig, tmp_path) == 0
+    assert len(rig.result.wb_compensation) == 2 and rig.calls_of("render")
+    default = frames_text(tmp_path)
+    assert step4(rig, tmp_path, "--wb-compensate") == 0
+    assert frames_text(tmp_path) == default
+    assert rig.result.wb_switch_changed is False
+    off = tmp_path / "off"
+    off.mkdir()
+    prepare(rig, off)
+    rig.calls.clear()
+    assert step4(rig, off, "--no-wb-compensate") == 0
+    assert rig.result.wb_compensation is None and rig.calls_of("render") == []
+    assert frames_text(off) != default
+
+
+def test_the_jump_line_points_to_the_next_line_only_when_compensated(rig, tmp_path, capsys):  # noqa: F811
+    _, out = compensated_run(rig, tmp_path, capsys)
+    line = next(x for x in out.splitlines() if x.startswith(LINE))
+    assert line.endswith(
+        "，补偿情况见下一行。LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
+    )
+    assert "可能跳色" not in out
+    assert out.splitlines()[out.splitlines().index(line) + 1].startswith("已补偿 2 处")
+    capsys.readouterr()
+    assert step4(rig, tmp_path, "--no-wb-compensate") == 0
+    assert "，成片在这些位置可能跳色。" in capsys.readouterr().out
+
+
+def finished_project(stand_in, tmp_path, capsys, *extra, camera_changes=None):
+    """Steps 3 to 5 done with ``extra``; returns nothing, the project is in ``tmp_path``."""
+    with_camera(stand_in, camera_changes or CHANGES)
+    with_render(stand_in, camera_changes or CHANGES)
+    prepare(stand_in, tmp_path)
+    assert go(stand_in, tmp_path, "--from", "3", "--to", "5", *extra) == 0
+    capsys.readouterr()
+    stand_in.calls.clear()
+
+
+def test_a_project_finished_with_the_switch_off_is_redone_on(rig, tmp_path, capsys):  # noqa: F811
+    finished_project(rig, tmp_path, capsys, "--no-wb-compensate")
+    off = frames_text(tmp_path)
+    assert not record_of(tmp_path).exists()
+    assert go(rig, tmp_path, "--from", "4", "--to", "5") == 0
+    out = capsys.readouterr().out
+    assert rig.result.wb_switch_changed is True
+    lines = out.splitlines()
+    assert lines.index(SWITCH_LINE) < lines.index("步骤 4/7 过渡: 开始")
+    assert len(rig.result.wb_compensation) == 2 and rig.calls_of("render")
+    assert frames_text(tmp_path) != off and record_of(tmp_path).exists()
+    assert step4(rig, tmp_path, "--json") == 0
+    assert summary_of(capsys)["wb_switch_changed"] is False
+
+
+def test_a_project_finished_on_is_redone_off_and_the_record_goes(rig, tmp_path, capsys):  # noqa: F811
+    finished_project(rig, tmp_path, capsys)
+    on = frames_text(tmp_path)
+    assert record_of(tmp_path).exists()
+    assert go(rig, tmp_path, "--from", "4", "--to", "5", "--no-wb-compensate", "--json") == 0
+    assert summary_of(capsys)["wb_switch_changed"] is True
+    assert rig.result.wb_compensation is None and trial_calls(rig) == []
+    assert not record_of(tmp_path).exists()
+    off = frames_text(tmp_path)
+    assert off != on
+    assert all(
+        r[5:7] == [str(BASE["wb"]["temp"]), str(BASE["wb"]["tint"])]
+        for r in csv_rows(tmp_path / "proj")
+    )
+    assert step4(rig, tmp_path, "--no-wb-compensate") == 0
+    assert rig.result.wb_switch_changed is False and frames_text(tmp_path) == off
+
+
+def test_a_project_finished_on_is_not_stale_on_and_renders_nothing(rig, tmp_path, capsys):  # noqa: F811
+    finished_project(rig, tmp_path, capsys)
+    on = frames_text(tmp_path)
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    out = capsys.readouterr().out
+    assert rig.result.wb_switch_changed is False and SWITCH_LINE not in out
+    assert trial_calls(rig) == [] and frames_text(tmp_path) == on
+
+
+def all_trials_fail(stand_in):
+    stand_in.render = lambda args: subprocess.CompletedProcess(args, 1, b"", b"boom")
+
+
+def test_all_trials_failed_leaves_an_empty_record_that_is_not_stale(rig, tmp_path, capsys):  # noqa: F811
+    with_camera(rig)
+    prepare(rig, tmp_path)
+    working = rig.render
+    all_trials_fail(rig)
+    assert step4(rig, tmp_path) == 0
+    rig.render = working
+    assert [i["applied"] for i in rig.result.wb_compensation] == [False, False]
+    assert json.loads(record_of(tmp_path).read_text("utf-8")) == {
+        "clip_range": [4, 30],
+        "places": [],
+    }
+    first = frames_text(tmp_path)
+    rig.calls.clear()
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert rig.result.wb_switch_changed is False and SWITCH_LINE not in capsys.readouterr().out
+    assert trial_calls(rig) == []
+    assert frames_text(tmp_path) == first
+    # an empty record is valid: step 5 alone changes nothing and ignores nothing
+    assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
+    assert rig.result.wb_record_ignored is False
+    assert white(tmp_path / "proj") == {
+        n: (BASE["wb"]["temp"], BASE["wb"]["tint"]) for n in range(4, 31)
+    }
+    for n in range(4, 31):
+        settings = tmp_path / "proj" / "settings" / f"DSC{n:04d}.json"
+        wb = json.loads(settings.read_text("utf-8"))["wb"]
+        assert (wb["temp"], wb["tint"]) == white(tmp_path / "proj")[n]
+
+
+@pytest.mark.parametrize("case", ["kelvin", "small", "no record"])
+@pytest.mark.parametrize("first", ["--wb-compensate", "--no-wb-compensate"])
+@pytest.mark.parametrize("then", ["--wb-compensate", "--no-wb-compensate"])
+def test_cases_the_switch_does_not_change_are_never_stale(rig, tmp_path, capsys, case, first, then):  # noqa: F811
+    with_camera(rig, {FIRST: 0.005} if case == "small" else CHANGES)
+    with_render(rig)
+    prepare(rig, tmp_path, kelvin=case == "kelvin")
+    if case == "no record":
+        (tmp_path / "proj" / "cache" / "camera_wb.npy").unlink()
+    assert step4(rig, tmp_path, first) == 0
+    written = frames_text(tmp_path)
+    assert not record_of(tmp_path).exists()
+    rig.calls.clear()
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", then) == 0
+    assert rig.result.wb_switch_changed is False and SWITCH_LINE not in capsys.readouterr().out
+    assert rig.calls_of("render") == []
+    assert frames_text(tmp_path) == written
+    assert go(rig, tmp_path, "--from", "5", "--to", "5", then) == 0  # step 4 is not stale
+    assert rig.result.wb_switch_changed is False
+
+
+def test_the_staleness_function_calls_nothing_and_a_later_run_is_refused(rig, tmp_path, capsys):  # noqa: F811
+    from lapse.headless import cache_names
+
+    finished_project(rig, tmp_path, capsys, "--no-wb-compensate")
+    folder = tmp_path / "proj"
+    project = open_project(folder).project
+    names = cache_names(folder)
+    rig.calls.clear()
+    assert wb_compensate.wb_switch_changed(folder, project, names, project.clip_range, True)
+    assert not wb_compensate.wb_switch_changed(folder, project, names, project.clip_range, False)
+    assert rig.calls == []
+    before = listing(tmp_path)
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "6", "--to", "6") == 2
+    assert "步骤 4 过渡 已过期" in capsys.readouterr().err
+    assert listing(tmp_path) == before
+    assert rig.calls == []
+
+
+def compensate_events(stand_in, tmp_path, **render):
+    from lapse.headless import RunOptions, run_headless
+
+    with_camera(stand_in)
+    with_render(stand_in, **render)
+    prepare(stand_in, tmp_path)
+    events = []
+    options = RunOptions(
+        stand_in.footage.resolve(), tmp_path / "proj", tmp_path / "o.mp4", from_step=3, to_step=4
+    )
+    run_headless(
+        options,
+        reader=stand_in.reader,
+        decoder=stand_in.decoder,
+        runner=stand_in,
+        out=lambda text: None,
+        phase=lambda *event: events.append(event),
+    )
+    return events
+
+
+@pytest.mark.parametrize("fail_at", [None, FIRST])
+def test_the_compensate_events_count_both_passes(rig, tmp_path, fail_at):  # noqa: F811
+    events = compensate_events(rig, tmp_path, fail_at=fail_at)
+    counts = [done for name, done, total in events if name == "compensate"]
+    assert [t for n, d, t in events if n == "compensate"] == [4] * len(counts)
+    assert counts[0] == 0 and counts[-1] == 4 and counts == sorted(counts)
+    assert counts.count(0) == 1 and set(counts) >= {0, 4}
+    # compensation never uses the name of the white balance read-back
+    names = [n for n, d, t in events]
+    assert "whitebalance" not in names[names.index("compensate") :]
+
+
+def test_no_place_gives_no_compensate_event(rig, tmp_path):  # noqa: F811
+    from lapse.headless import RunOptions, run_headless
+
+    with_camera(rig, {FIRST: 0.005})
+    prepare(rig, tmp_path)
+    events = []
+    run_headless(
+        RunOptions(
+            rig.footage.resolve(), tmp_path / "proj", tmp_path / "o.mp4", from_step=3, to_step=4
+        ),
+        reader=rig.reader,
+        decoder=rig.decoder,
+        runner=rig,
+        out=lambda text: None,
+        phase=lambda *event: events.append(event),
+    )
+    assert events and "compensate" not in [n for n, d, t in events]
+
+
+def test_complete_and_reason_come_from_the_text(rig, tmp_path, capsys):  # noqa: F811
+    code, out = compensated_run(rig, tmp_path, capsys, fail_at=FIRST)
+    assert code == 0
+    first, second = rig.result.wb_compensation
+    assert (first["complete"], first["reason"]) == (False, "试渲染失败")
+    assert (second["complete"], second["reason"]) == (True, None)
+    line = next(x for x in out.splitlines() if x.startswith("已补偿"))
+    assert f"其中 1 处没有完全补偿：第 {FIRST} 帧 {first['reason']}" in line
+
+
+def test_a_residual_over_the_target_is_incomplete_with_its_text(rig, tmp_path, capsys):  # noqa: F811
+    items = [
+        {"frame": 5, "file": "a.ARW", "delta": 0.1, "residual": [0.004, -0.002], "applied": True},
+        {"frame": 6, "file": "b.ARW", "delta": 0.1, "residual": [0.021, -0.013], "applied": True},
+        {"frame": 7, "file": "c.ARW", "delta": 0.1, "residual": None, "applied": False},
+    ]
+    reasons = {7: wb_compensate.NOT_ENOUGH}
+    assert wb_compensate.judge(items, reasons) == [
+        (True, None),
+        (False, "残差 R/G +0.021、B/G -0.013"),
+        (False, "可用像素不足"),
+    ]
+    line = wb_compensate.compensation_line(items, reasons)
+    assert (
+        "其中 2 处没有完全补偿：第 6 帧 残差 R/G +0.021、B/G -0.013；第 7 帧 可用像素不足。" in line
+    )
+
+
+def test_mcp_status_has_wb_switch_changed(bench):  # noqa: F811
+    async def scenario():
+        params = bench.params()
+        params.env["RIG_WB_JUMP"] = "20"
+        async with Client(params) as client:
+            off = await complete_run(client, bench, range=[4, 30], wb_compensate=False)
+            assert off["wb_switch_changed"] is False
+            on = await complete_run(client, bench, range=[4, 30])
+            assert on["wb_switch_changed"] is True
+            assert on["outcome"]["summary"]["wb_switch_changed"] is True
+            assert [p["frame"] for p in on["wb_compensation"]] == [20]
+            again = await complete_run(client, bench, range=[4, 30])
+            assert again["wb_switch_changed"] is False
+            assert again["outcome"]["summary"]["wb_switch_changed"] is False
 
     drive(scenario())

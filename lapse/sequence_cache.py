@@ -390,12 +390,19 @@ def camera_wb_rows(
     """The stored camera white balance (SEQ-R14) of each frame, None for a frame with no
     ``frames.csv`` row or no value; None for the whole list when there is no file that matches
     ``frames.csv`` (an older project). Reads only."""
+    return camera_wb_rows_by_name(project_dir, [f.path.name for f in frames])
+
+
+def camera_wb_rows_by_name(
+    project_dir: Path, file_names: Sequence[str]
+) -> list[np.ndarray | None] | None:
+    """`camera_wb_rows` for frames given by file name."""
     names = cache_names(project_dir)
     wb = _load_wb(project_dir, names)
     if wb is None:
         return None
     row = {name_key(name): i for i, name in enumerate(names)}
-    found = [wb[row[k]] if (k := name_key(f.path.name)) in row else None for f in frames]
+    found = [wb[row[k]] if (k := name_key(name)) in row else None for name in file_names]
     return [None if w is None or np.isnan(w).any() else w for w in found]
 
 
