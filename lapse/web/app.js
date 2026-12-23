@@ -800,7 +800,11 @@
         call('set_range_from_cursor', parameters[index].key === 'range_in' ? 'in' : 'out');
       }
     };
-    const ranged = step.step === 1 && display.range && parameters.length > 0;
+    // step 1 with its range: 'true' the range line over In / Out, 'stack' the scan text beside In / Out
+    // (the suggestion is still pending), else 'false'
+    const hasRange = step.step === 1 && display.range && parameters.length > 0;
+    const ranged = hasRange && !display.range.undecided;
+    const layout = !hasRange ? 'false' : ranged ? 'true' : 'stack';
     const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
     return html`<${Section} id="program" label="PROGRAM" style=${{ gridColumn: 3, gridRow: 4 }}>
       <div class="keys">
@@ -820,9 +824,9 @@
         </button>
       </div>
       <div class="stripline">
-        <div class="scr strip" data-display=${step.step} data-ranged=${ranged ? 'true' : 'false'}>
+        <div class="scr strip" data-display=${step.step} data-ranged=${layout}>
           <span class="title">${display.title}</span>
-          ${display.range
+          ${display.range && !display.range.undecided
             ? html`<span class="text" data-tone="plain" data-range=""
                 ...${tipOf({ text: rangeTip(display, state.range), alert: !state.range.can_edit }, true)}>${display.range.text}</span>`
             : html`<span class="text" data-tone=${display.tone}>${display.text}</span>`}
@@ -846,7 +850,7 @@
           : null}
         ${parameters.length === 0
           ? null
-          : html`${ranged
+          : html`${hasRange
               ? html`<button class="key adjust use" data-use-current="" ...${tipOf({ text: S('web.range.use_current_about'), alert: false }, false)}
                   onClick=${useCurrent}>${S('web.range.use_current')}</button>`
               : null}
@@ -1012,6 +1016,15 @@
       return 'linear-gradient(90deg, ' + stops.join(', ') + ')';
     }, [scope]);
     const at = (row) => (n <= 1 ? 0 : (row / (n - 1)) * 100);
+    // the system took the pointer away: a trim drag is dropped, never saved (UI-R24 item 1)
+    const cancel = (e) => {
+      if (dragging.current === 'trim') {
+        dragging.current = false;
+        trim.cancel();
+        return;
+      }
+      release(e);
+    };
     const clip = project === null ? null : project.clip_range;
     const first = clip === null || n === 0 ? -1 : frames.findIndex((f) => f >= clip[0]);
     const lastFromEnd = clip === null || n === 0 ? -1 : [...frames].reverse().findIndex((f) => f <= clip[1]);
@@ -1231,7 +1244,7 @@
           ([i, text]) => html`<span class=${i === n - 1 ? 'tick end' : 'tick'} key=${i} style=${{ left: 'calc(44px + (100% - 58px) * ' + (n <= 1 ? 0 : i / (n - 1)) + ')' }}>${text}</span>`
         )}
         <div class="seek" data-seek="" ref=${seek} onPointerDown=${press} onPointerMove=${move} onPointerUp=${release}
-          onPointerCancel=${release} onPointerLeave=${() => setHover(null)}></div>
+          onPointerCancel=${cancel} onPointerLeave=${() => setHover(null)}></div>
       </div>
     <//>`;
   }

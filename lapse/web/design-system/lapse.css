@@ -1147,6 +1147,41 @@ html[lang="en"] .strip .text {
   line-height: 16px;
 }
 
+/* the suggestion is pending: the scan text keeps its place, up to two lines, and In and Out are
+   stacked at the right end */
+.strip[data-ranged="stack"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: 20px 20px;
+  align-content: center;
+  column-gap: 6px;
+}
+
+.strip[data-ranged="stack"] .title {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  align-self: center;
+}
+
+.strip[data-ranged="stack"] .text {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: center;
+  white-space: normal;
+  line-height: 16px;
+  max-height: 32px;
+}
+
+.strip[data-ranged="stack"] .grow {
+  display: none;
+}
+
+.strip[data-ranged="stack"] .fld {
+  grid-column: 3;
+  justify-self: end;
+  padding: 1px 8px;
+}
+
 .strip[data-ranged="true"] .brk {
   flex-basis: 100%;
   height: 0;

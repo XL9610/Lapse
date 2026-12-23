@@ -163,9 +163,11 @@ Clip range (UI-R24): the top-level `range` is
 `{can_edit, reason, min_frames, fps, keyframe_outside}` (`Session.range_edit_state`: whether the
 window may set the range, and why not; the fewest frames; the export rate; the key frames out of
 the range, which the page draws `◇`, also in the key column of the table). With step 1 done and a
-range, step 1's `display` carries `range` (`{first, last, frames, seconds, fps, text}`, the line
-"剪辑 0012–0284 · 273 帧 · 成片 9.1 秒" the page shows when step 1 is selected) and `scan` (the scan
-result that used to be the text, now the range line's tip; `text` is unchanged); with `can_edit`
+range, step 1's `display` carries `range` (`{first, last, frames, seconds, fps, text, undecided}`,
+the line "剪辑 0012–0284 · 273 帧 · 成片 9.1 秒" the page shows when step 1 is selected) and `scan`
+(the scan result, the range line's tip). While the suggestion is pending (`undecided`, the keys
+采用建议范围 / 保留全部 are offered) the page keeps showing `text`, the scan result, and the
+parameters still follow a drag; `text` is never changed. With `can_edit`
 it also lists the parameters `range_in` and `range_out` (text `NNNN`, - and + one frame, the range
 staying 2 frames or more). The key "keep all" (`display.choice`) is offered while the choice is
 pending, and once the range was cut by hand (the execute key then reads "back to suggested"); when
@@ -1057,6 +1059,8 @@ def _range_keys(
             "tip": tip(label, target, execute_about()),
             "tip_alert": pending,
         }
+    if pending and not only_all:
+        entry["display"]["undecided"] = True  # the scan result stays the display text (UI-R24)
     if pending and not only_all or current not in (suggested, everything):
         entry["display"]["choice"] = {
             "label": t("range.keep_all"),
@@ -2208,7 +2212,9 @@ def build_state(
             steps[0]["display"]["text"] = _detection_text(detection, frame_count, suggested)
         if clip is not None and frame_count and clip[1] < frame_count:
             # UI-R24 item 4: the page shows the range line; the scan result is its hover tip
-            steps[0]["display"]["range"] = _range_line(project, frame_count)
+            steps[0]["display"]["range"] = _range_line(project, frame_count) | {
+                "undecided": bool(steps[0]["display"].get("undecided"))
+            }
             steps[0]["display"]["scan"] = steps[0]["display"]["text"]
     if (
         project is not None

@@ -95,7 +95,7 @@ def edit_state(
     )
 
 
-def prepare_folder(tmp_path, count=COUNT, clip=CLIP) -> Path:
+def prepare_folder(tmp_path, count=COUNT, clip=CLIP, *, chosen=True, gap_at=None) -> Path:
     """A folder with `count` photos, a frames table and a project whose step 1 is done and whose
     clip range is ``clip`` (no Qt); the project folder."""
     from lapse import guard
@@ -107,7 +107,7 @@ def prepare_folder(tmp_path, count=COUNT, clip=CLIP) -> Path:
     guard.init([footage])
     created = create(project_dir, footage)
     created.workflow.complete(1)
-    created.clip_range, created.range_chosen = clip, True
+    created.clip_range, created.range_chosen = clip, chosen
     save(project_dir, created)
     browse = project_dir / "cache" / "browse"
     browse.mkdir(parents=True, exist_ok=True)
@@ -115,19 +115,20 @@ def prepare_folder(tmp_path, count=COUNT, clip=CLIP) -> Path:
     for n in range(count):
         (footage / f"F{n}.ARW").write_bytes(b"")
         write_photo(browse / f"F{n}.jpg", (300, 200), (n * 4 % 256, 80, 120))
-        stamp = f"2026-01-01T10:{n // 60:02d}:{n % 60:02d}.000"
+        seconds = n + (300 if gap_at is not None and n >= gap_at else 0)  # a pause: a suggestion
+        stamp = f"2026-01-01T10:{seconds // 60:02d}:{seconds % 60:02d}.000"
         lines.append(f"{n},F{n}.ARW,{stamp},0.01,8.0,100,,,{-0.5 + n / 100}")
     (project_dir / "cache" / "frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return project_dir
 
 
-def range_window(tmp_path, size=(1600, 1000)):
+def range_window(tmp_path, size=(1600, 1000), **folder):
     from PySide6.QtWidgets import QApplication
 
     from lapse.app import MainWindow
     from tests.test_ui_shell import OPENED
 
-    project_dir = prepare_folder(tmp_path)
+    project_dir = prepare_folder(tmp_path, **folder)
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
     OPENED.append(window)
@@ -181,6 +182,7 @@ RANGE_INFO = """(() => {
     lineIn: box('[data-trim=in]'), lineOut: box('[data-trim=out]'),
     hatch: hatch === null ? 0 : hatch.getBoundingClientRect().width,
     range: text === null ? null : text.textContent,
+    strip: q('.strip .text').textContent,
     tip: text === null ? null : text.getAttribute('data-tip'),
     caption: meta === null ? null : meta.textContent,
     params, grips: document.querySelectorAll('[data-grip]').length,
@@ -316,6 +318,81 @@ def test_escape_during_a_drag_restores_the_range_and_the_frame(tmp_path):
     window.close()
 
 
+def test_a_system_interruption_of_a_drag_drops_it_without_saving(tmp_path):
+    app, window, project_dir = range_window(tmp_path)
+    calls = spy_on_saves(window)
+    window.session.set_frame(30)
+    wait(app, 0.3)
+    before = stored_bytes(project_dir)
+    start = info(app, window)
+    x, y = center(start["gripIn"])
+    pointer(app, window, "press", x, y)
+    x, y = plot_x(start, 25), plot_y(start)
+    pointer(app, window, "move", x, y)
+    assert info(app, window)["range"].startswith("剪辑 0025–0049")
+    evaluate(
+        app,
+        window,
+        "document.querySelector('[data-seek]').dispatchEvent("
+        "new PointerEvent('pointercancel', {bubbles: true, pointerId: 1}))",
+    )
+    wait(app, 0.4)
+    after = info(app, window)
+    assert after["range"].startswith("剪辑 0010–0049 · 40 帧")
+    assert after["caption"] == "40 帧 · 剪辑 0010–0049"
+    pointer(app, window, "release", x, y)
+    wait(app, 0.6)
+    assert calls == [] and stored_bytes(project_dir) == before
+    assert window.session.frame == 30
+    window.close()
+
+
+PENDING = {"clip": (0, COUNT - 1), "chosen": False, "gap_at": 10}  # the suggestion is 10-59
+
+
+def test_while_the_suggestion_is_pending_the_display_keeps_the_scan_text(tmp_path):
+    app, window, project_dir = range_window(tmp_path, **PENDING)
+    calls = spy_on_saves(window)
+    got = info(app, window)
+    assert got["range"] is None and got["strip"].startswith("断档 1 处")
+    assert got["params"] == ["入点 0000", "出点 0059"]
+    assert evaluate(app, window, "document.querySelector('[data-choice]') !== null")
+    before = stored_bytes(project_dir)
+    x, y = center(got["gripIn"])
+    pointer(app, window, "press", x, y)
+    x, y = plot_x(got, 5), plot_y(got)
+    pointer(app, window, "move", x, y)
+    during = info(app, window)
+    assert during["strip"].startswith("断档 1 处")  # the scan text stays; the parameter follows
+    assert during["params"] == ["入点 0005", "出点 0059"]
+    assert during["caption"] == "55 帧 · 剪辑 0005–0059"
+    assert stored_bytes(project_dir) == before and calls == []
+    pointer(app, window, "release", x, y)
+    wait(app, 0.6)
+    assert calls == [(5, 59)]
+    assert info(app, window)["range"].startswith("剪辑 0005–0059 · 55 帧")  # chosen now
+    window.close()
+
+
+def test_the_range_line_comes_once_the_range_is_chosen(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    app, window, project_dir = range_window(tmp_path / "a", **PENDING)
+    click(app, window, "[data-execute]")  # 采用建议范围
+    assert window.session.project.clip_range == (10, 59)
+    assert info(app, window)["range"].startswith("剪辑 0010–0059 · 50 帧")
+    window.close()
+    release_windows()
+    app, window, project_dir = range_window(tmp_path / "b", **PENDING)
+    click(app, window, "[data-choice]")  # 保留全部
+    assert (
+        window.session.project.clip_range == (0, COUNT - 1) and window.session.project.range_chosen
+    )
+    got = info(app, window)
+    assert got["range"].startswith("剪辑 0000–0059 · 60 帧") and len(got["params"]) == 2
+    window.close()
+
+
 def test_the_keys_i_and_o_set_the_ends_to_the_current_frame(tmp_path):
     from PySide6.QtCore import Qt
 
@@ -421,13 +498,14 @@ LAYOUT = """(() => {
   const inside = (a, b) => a.left >= b.left - 0.5 && a.right <= b.right + 0.5
     && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
   const strip = q('.strip');
-  const text = strip.querySelector('[data-range]');
-  if (text === null) return ['no range line'];
+  const text = strip.querySelector('.text');
+  const stacked = strip.dataset.ranged === 'stack';  // the suggestion is pending: the scan text
+  if (text === null) return ['no text'];
   const range = textBox(text);
   const mine = range.getBoundingClientRect();
-  if (new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size > 1) {
-    out.push('range line wraps: ' + text.textContent);
-  }
+  const lines = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
+  if (lines > (stacked ? 2 : 1)) out.push('text on too many lines: ' + text.textContent);
+  if (stacked && mine.height > 32.5) out.push('scan text over two lines: ' + text.textContent);
   if (cut(text)) out.push('range line cut off: ' + text.textContent);
   if (!inside(mine, box(strip))) out.push('range line outside the display');
   const title = strip.querySelector('.title');
@@ -511,7 +589,9 @@ def test_the_new_keys_and_texts_lie_inside_their_boxes(language, size):
 
 
 def test_a_key_frame_outside_the_range_is_drawn_hollow_and_dim():
-    app, window = open_window(edit_state(clip=(100, 900), keys=(5, 500)), (1600, 1000))
+    # 14 frames, so every log row is drawn: frame 2 is a key frame outside the range, 9 inside
+    state = edit_state(clip=(5, 13), suggested=(5, 13), count=14, frame=7, keys=(2, 9))
+    app, window = open_window(state, (1600, 1000))
     marks = js_json(
         app,
         window,
@@ -521,15 +601,15 @@ def test_a_key_frame_outside_the_range_is_drawn_hollow_and_dim():
         " opacity: getComputedStyle(e.querySelector('span')).opacity}))",
     )
     assert marks == [
-        {"frame": 5, "outside": "true", "fill": "rgba(0, 0, 0, 0)", "opacity": "0.45"},
-        {"frame": 500, "outside": "false", "fill": "rgb(230, 255, 238)", "opacity": "1"},
+        {"frame": 2, "outside": "true", "fill": "rgba(0, 0, 0, 0)", "opacity": "0.45"},
+        {"frame": 9, "outside": "false", "fill": "rgb(230, 255, 238)", "opacity": "1"},
     ]
     cells = js_json(
         app,
         window,
-        "['5', '500'].map(f => {"
+        "['2', '9'].map(f => {"
         " const row = document.querySelector('.lrow[data-frame=\"' + f + '\"]');"
         " return row === null ? null : row.querySelector('[data-col=key]').textContent; })",
     )
-    assert cells[0] == "◇"  # frame 500 may be out of the rows drawn; frame 5 is not
+    assert cells == ["◇", "◆"]  # the record screen too (UI-R24 item 6)
     window.close()

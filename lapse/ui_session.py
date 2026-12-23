@@ -67,6 +67,10 @@ notice. `key_state` is `project.keys`: whether each key can be pressed and the r
 tip. A folder locked by another process is found when the lock is taken and gives its notice; one
 that cannot be written makes the session browse-only (below) and the edit is refused.
 
+Clip range (UI-R24): `set_clip_ends(first, last)` is the one setter; `set_range_in`, `set_range_out`
+and `set_range_from_cursor("in" | "out")` (I, O, 用当前帧) end in it, and `range_edit_state` says
+whether the range can be set and why not.
+
 Settings (UI-R8, UI-R9): `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`,
 `set_deflicker_radius` and `set_deflicker_strength` return True when the value was accepted. The
 page is not trusted, so each checks type and range (bool and non-numbers refused; strengths 0 to

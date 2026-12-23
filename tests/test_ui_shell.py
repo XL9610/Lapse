@@ -797,7 +797,9 @@ def test_log_rows_click_to_set_the_frame_and_show_missing_flags_and_amber():
     assert got["current"] == "rgb(201, 247, 214)" and got["currentText"] == "rgb(10, 13, 11)"
     assert got["flag"] == "rgb(10, 13, 11)"  # row 3 is the current row: dark flag
     assert got["over"] == "rgb(255, 184, 77)" and got["weight"] in ("600", "bold")
-    assert got["nil"] == "·" and got["key0"] == "◆"
+    assert got["nil"] == "·"
+    # UI-R24 item 6: row 0 is a key frame outside the clip range (`inside` starts at row 2): hollow
+    assert got["key0"] == "◇"
     assert got["dim"] == "rgb(85, 112, 95)"  # row 1 is outside the clip range
     push(app, window, log_state(10))
     flag = evaluate(
@@ -807,6 +809,15 @@ def test_log_rows_click_to_set_the_frame_and_show_missing_flags_and_amber():
         "'.lrow[data-frame=\"3\"] [data-col=flags]')).color",
     )
     assert flag == "rgb(255, 154, 122)"
+    push(app, window, log_state(50))  # row 50 is a key frame inside the clip: it stays solid
+    assert (
+        evaluate(
+            app,
+            window,
+            "document.querySelector('.lrow[data-frame=\"50\"] [data-col=key]').textContent",
+        )
+        == "◆"
+    )
     window.close()
 
 

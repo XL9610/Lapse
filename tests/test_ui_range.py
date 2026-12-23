@@ -282,6 +282,21 @@ def test_range_keys_follow_the_suggestion(rig, tmp_path):
     assert session.adopt_suggested_range() and session.project.clip_range == SUGGESTED
 
 
+def test_while_the_suggestion_is_pending_the_scan_text_stays_and_the_parameters_show(rig, tmp_path):
+    folder, session = loaded(rig, tmp_path)
+    display = step1(session)["display"]
+    assert display["undecided"] and display["range"]["undecided"]
+    assert display["text"] == "断档 1 处 · 疑似乱帧 3 张 · 建议剪辑 0003–0009"
+    assert [p["key"] for p in display["parameters"]] == ["range_in", "range_out"]
+    assert display["choice"] is not None
+    assert session.adopt_suggested_range()
+    display = step1(session)["display"]
+    assert not display["range"]["undecided"] and "undecided" not in display
+    assert display["range"]["text"].startswith("剪辑 0003–0009 · 7 帧")
+    assert session.keep_all_frames()  # chosen: all frames, and 保留全部 is gone
+    assert not step1(session)["display"]["range"]["undecided"]
+
+
 def test_when_all_frames_are_suggested_only_keep_all_is_offered(tmp_path, monkeypatch):
     monkeypatch.setattr(base, "reader", ORIGINAL_READER)
     rig = Rig(tmp_path)
