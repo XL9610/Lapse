@@ -101,8 +101,6 @@
         return step;
       }
       const text = S('range.display', {
-        first: pad4(trim.first),
-        last: pad4(trim.last),
         frames: tn('range.frames', frames),
         seconds: seconds.toFixed(1),
       });
@@ -800,11 +798,10 @@
         call('set_range_from_cursor', parameters[index].key === 'range_in' ? 'in' : 'out');
       }
     };
-    // step 1 with its range: 'true' the range line over In / Out, 'stack' the scan text beside In / Out
-    // (the suggestion is still pending), else 'false'
+    // step 1 with its range: the text (the range line, or the scan text while the suggestion is
+    // pending) on the left, In over Out at the right end ('stack'), else 'false'
     const hasRange = step.step === 1 && display.range && parameters.length > 0;
-    const ranged = hasRange && !display.range.undecided;
-    const layout = !hasRange ? 'false' : ranged ? 'true' : 'stack';
+    const layout = hasRange ? 'stack' : 'false';
     const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
     return html`<${Section} id="program" label="PROGRAM" style=${{ gridColumn: 3, gridRow: 4 }}>
       <div class="keys">
@@ -830,7 +827,6 @@
             ? html`<span class="text" data-tone="plain" data-range=""
                 ...${tipOf({ text: rangeTip(display, state.range), alert: !state.range.can_edit }, true)}>${display.range.text}</span>`
             : html`<span class="text" data-tone=${display.tone}>${display.text}</span>`}
-          ${ranged ? html`<span class="brk"></span>` : null}
           ${display.bar === null
             ? html`<span class="grow"></span>`
             : html`<span class="bar" data-bar=""><span

@@ -464,7 +464,7 @@
   "range.back_to_suggested": "Back to suggested",
   "range.becomes.one": "Clip range becomes {span} ({count} frame)",
   "range.becomes.other": "Clip range becomes {span} ({count} frames)",
-  "range.display": "Clip {first}–{last} · {frames} · {seconds} s",
+  "range.display": "{frames} · {seconds} s",
   "range.edit_not_done": "Step 1 is not finished, so the clip range cannot be set yet",
   "range.frames.one": "{count} frame",
   "range.frames.other": "{count} frames",

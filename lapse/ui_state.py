@@ -164,10 +164,10 @@ Clip range (UI-R24): the top-level `range` is
 window may set the range, and why not; the fewest frames; the export rate; the key frames out of
 the range, which the page draws `◇`, also in the key column of the table). With step 1 done and a
 range, step 1's `display` carries `range` (`{first, last, frames, seconds, fps, text, undecided}`,
-the line "剪辑 0012–0284 · 273 帧 · 成片 9.1 秒" the page shows when step 1 is selected) and `scan`
-(the scan result, the range line's tip). While the suggestion is pending (`undecided`, the keys
-采用建议范围 / 保留全部 are offered) the page keeps showing `text`, the scan result, and the
-parameters still follow a drag; `text` is never changed. With `can_edit`
+the line "273 帧 · 成片 9.1 秒" the page shows when step 1 is selected; the two frame numbers are
+the parameters') and `scan` (the scan result, the range line's tip). While the suggestion is
+pending (`undecided`, the keys 采用建议范围 / 保留全部 are offered) the page keeps showing `text`,
+the scan result, and the parameters still follow a drag; `text` is never changed. With `can_edit`
 it also lists the parameters `range_in` and `range_out` (text `NNNN`, - and + one frame, the range
 staying 2 frames or more). The key "keep all" (`display.choice`) is offered while the choice is
 pending, and once the range was cut by hand (the execute key then reads "back to suggested"); when
@@ -814,8 +814,6 @@ def _range_line(project: Project, frame_count: int) -> dict[str, Any]:
         "fps": fps,
         "text": t(
             "range.display",
-            first=f"{first:04d}",
-            last=f"{last:04d}",
             frames=tn("range.frames", frames),
             seconds=f"{seconds:.1f}",
         ),

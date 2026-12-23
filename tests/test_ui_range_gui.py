@@ -235,14 +235,14 @@ def test_dragging_the_in_grip_changes_the_page_and_saves_once_on_release(tmp_pat
     calls = spy_on_saves(window)
     before = stored_bytes(project_dir)
     start = info(app, window)
-    assert start["range"].startswith("剪辑 0010–0049 · 40 帧")
+    assert start["range"].startswith("40 帧 · 成片")
     assert start["caption"] == "40 帧 · 剪辑 0010–0049"
     x, y = center(start["gripIn"])
     pointer(app, window, "press", x, y)
     x, y = plot_x(start, 25), plot_y(start)
     pointer(app, window, "move", x, y)
     during = info(app, window)
-    assert during["range"].startswith("剪辑 0025–0049 · 25 帧")
+    assert during["range"].startswith("25 帧 · 成片")
     assert during["caption"] == "25 帧 · 剪辑 0025–0049"
     assert during["params"][0].endswith("0025")
     assert during["hatch"] == pytest.approx(start["plot"]["w"] * 25 / (COUNT - 1), abs=1.5)
@@ -253,7 +253,7 @@ def test_dragging_the_in_grip_changes_the_page_and_saves_once_on_release(tmp_pat
     assert calls == [(25, 49)]
     assert digest(stored_bytes(project_dir)) != digest(before)
     after = info(app, window)
-    assert after["range"].startswith("剪辑 0025–0049 · 25 帧")
+    assert after["range"].startswith("25 帧 · 成片")
     assert window.session.project.clip_range == (25, 49)
     window.close()
 
@@ -266,7 +266,7 @@ def test_the_dragged_end_stops_at_the_limits(tmp_path):
     pointer(app, window, "press", x, y)
     x, y = plot_x(start, 58), plot_y(start)  # past the out-point
     pointer(app, window, "move", x, y)
-    assert info(app, window)["range"].startswith("剪辑 0048–0049 · 2 帧")
+    assert info(app, window)["range"].startswith("2 帧 · 成片")
     pointer(app, window, "release", x, y)
     wait(app, 0.6)
     assert calls == [(48, 49)] and window.session.project.clip_range == (48, 49)
@@ -288,7 +288,7 @@ def test_a_press_9_px_away_from_the_line_still_changes_the_frame(tmp_path):
     near = round((x - start["plot"]["l"]) / start["plot"]["w"] * (COUNT - 1))
     assert near != 30 and info(app, window)["current"] == str(near)
     assert calls == [] and stored_bytes(project_dir) == before
-    assert info(app, window)["range"].startswith("剪辑 0010–0049")
+    assert info(app, window)["range"].startswith("40 帧 · 成片")
     window.close()
 
 
@@ -305,11 +305,11 @@ def test_escape_during_a_drag_restores_the_range_and_the_frame(tmp_path):
     pointer(app, window, "press", x, y)
     x, y = plot_x(start, 35), plot_y(start)
     pointer(app, window, "move", x, y)
-    assert info(app, window)["range"].startswith("剪辑 0010–0035 · 26 帧")
+    assert info(app, window)["range"].startswith("26 帧 · 成片")
     press_key(window, Qt.Key.Key_Escape)
     wait(app, 0.4)
     after = info(app, window)
-    assert after["range"].startswith("剪辑 0010–0049 · 40 帧")
+    assert after["range"].startswith("40 帧 · 成片")
     assert after["caption"] == "40 帧 · 剪辑 0010–0049"
     pointer(app, window, "release", x, y)
     wait(app, 0.6)
@@ -329,7 +329,7 @@ def test_a_system_interruption_of_a_drag_drops_it_without_saving(tmp_path):
     pointer(app, window, "press", x, y)
     x, y = plot_x(start, 25), plot_y(start)
     pointer(app, window, "move", x, y)
-    assert info(app, window)["range"].startswith("剪辑 0025–0049")
+    assert info(app, window)["range"].startswith("25 帧 · 成片")
     evaluate(
         app,
         window,
@@ -338,7 +338,7 @@ def test_a_system_interruption_of_a_drag_drops_it_without_saving(tmp_path):
     )
     wait(app, 0.4)
     after = info(app, window)
-    assert after["range"].startswith("剪辑 0010–0049 · 40 帧")
+    assert after["range"].startswith("40 帧 · 成片")
     assert after["caption"] == "40 帧 · 剪辑 0010–0049"
     pointer(app, window, "release", x, y)
     wait(app, 0.6)
@@ -370,7 +370,7 @@ def test_while_the_suggestion_is_pending_the_display_keeps_the_scan_text(tmp_pat
     pointer(app, window, "release", x, y)
     wait(app, 0.6)
     assert calls == [(5, 59)]
-    assert info(app, window)["range"].startswith("剪辑 0005–0059 · 55 帧")  # chosen now
+    assert info(app, window)["range"].startswith("55 帧 · 成片")  # chosen now
     window.close()
 
 
@@ -380,7 +380,7 @@ def test_the_range_line_comes_once_the_range_is_chosen(tmp_path):
     app, window, project_dir = range_window(tmp_path / "a", **PENDING)
     click(app, window, "[data-execute]")  # 采用建议范围
     assert window.session.project.clip_range == (10, 59)
-    assert info(app, window)["range"].startswith("剪辑 0010–0059 · 50 帧")
+    assert info(app, window)["range"].startswith("50 帧 · 成片")
     window.close()
     release_windows()
     app, window, project_dir = range_window(tmp_path / "b", **PENDING)
@@ -389,7 +389,7 @@ def test_the_range_line_comes_once_the_range_is_chosen(tmp_path):
         window.session.project.clip_range == (0, COUNT - 1) and window.session.project.range_chosen
     )
     got = info(app, window)
-    assert got["range"].startswith("剪辑 0000–0059 · 60 帧") and len(got["params"]) == 2
+    assert got["range"].startswith("60 帧 · 成片") and len(got["params"]) == 2
     window.close()
 
 
@@ -499,7 +499,7 @@ LAYOUT = """(() => {
     && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
   const strip = q('.strip');
   const text = strip.querySelector('.text');
-  const stacked = strip.dataset.ranged === 'stack';  // the suggestion is pending: the scan text
+  const stacked = strip.querySelector('[data-range]') === null;  // pending: the scan text
   if (text === null) return ['no text'];
   const range = textBox(text);
   const mine = range.getBoundingClientRect();
@@ -514,6 +514,9 @@ LAYOUT = """(() => {
   if (fields.length !== 2) out.push('parameters: ' + fields.length);
   fields.forEach((f) => {
     const r = box(f);
+    if (r.top - box(strip).top < 3 - 0.01 || box(strip).bottom - r.bottom < 3 - 0.01) {
+      out.push('parameter closer than 3 px to the display edge: ' + f.textContent);
+    }
     const t = textBox(f).getBoundingClientRect();
     if (!inside(t, r)) out.push('parameter text outside its key: ' + f.textContent);
     if (!inside(r, box(strip))) out.push('parameter outside the display: ' + f.textContent);
@@ -586,6 +589,29 @@ def test_the_new_keys_and_texts_lie_inside_their_boxes(language, size):
         bad += [f"{label}: {found}" for found in js_json(app, window, LAYOUT)]
     window.close()
     assert bad == []
+
+
+FIELDS = (
+    "Array.from(document.querySelectorAll('.strip .fld')).map(e => { const r ="
+    " e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })"
+)
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
+def test_in_and_out_do_not_move_when_the_suggestion_is_decided(language, size):
+    app, window = open_window(edit_state(chosen=False, clip=(17, 1061), suggested=(30, 1061)), size)
+    viewport_or_skip(app, window, size)
+    select_step_1(app, window)
+    pending = js_json(app, window, FIELDS)
+    assert len(pending) == 2 and js_json(
+        app, window, "document.querySelector('[data-range]') === null"
+    )
+    push(app, window, edit_state(chosen=True, clip=(17, 1061), suggested=(30, 1061)))
+    select_step_1(app, window)
+    decided = js_json(app, window, FIELDS)
+    assert js_json(app, window, "document.querySelector('[data-range]') !== null")
+    window.close()
+    assert decided == pending
 
 
 def test_a_key_frame_outside_the_range_is_drawn_hollow_and_dim():

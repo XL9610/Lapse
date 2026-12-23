@@ -1133,26 +1133,14 @@ html[lang="en"] .strip .text {
   font-size: 12px;
 }
 
-/* step 1 with its In / Out parameters: the range line on the first row, the parameters at the
-   right end of the second */
-.strip[data-ranged="true"] {
-  flex-wrap: wrap;
-  align-content: center;
-  row-gap: 1px;
-}
-
-.strip[data-ranged="true"] .text {
-  flex: 1;
-  white-space: nowrap;
-  line-height: 16px;
-}
-
-/* the suggestion is pending: the scan text keeps its place, up to two lines, and In and Out are
-   stacked at the right end */
+/* step 1 with its In / Out parameters, decided or not: the text (the range line, or the scan text
+   while the suggestion is pending, up to two lines) on the left, centred, In over Out at the right
+   end with at least 3 px of the display above and below the pair */
 .strip[data-ranged="stack"] {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: 1fr 1fr;
+  grid-template-rows: 15px 15px;
+  align-content: center;
   align-items: center;
   gap: 0 6px;
 }
@@ -1179,20 +1167,10 @@ html[lang="en"] .strip .text {
 .strip[data-ranged="stack"] .fld {
   grid-column: 3;
   justify-self: end;
-  padding: 1px 8px;
-}
-
-.strip[data-ranged="true"] .brk {
-  flex-basis: 100%;
-  height: 0;
-}
-
-.strip[data-ranged="true"] .fld {
-  padding: 1px 8px;
-}
-
-.strip[data-ranged="true"] .fld:first-of-type {
-  margin-left: auto;
+  box-sizing: border-box;
+  height: 15px;
+  padding: 0 8px;
+  line-height: 15px;
 }
 
 /* frame, transport, source */

@@ -69,7 +69,7 @@ def test_the_range_survives_closing_and_opening(rig, tmp_path):
     assert session.load_folder(folder)
     rig.settle()
     assert session.project.clip_range == (2, 7) and session.project.range_chosen
-    assert step1(session)["display"]["range"]["text"].startswith("剪辑 0002–0007 · 6 帧")
+    assert step1(session)["display"]["range"]["text"].startswith("6 帧 · 成片")
 
 
 REFUSED = [
@@ -292,7 +292,7 @@ def test_while_the_suggestion_is_pending_the_scan_text_stays_and_the_parameters_
     assert session.adopt_suggested_range()
     display = step1(session)["display"]
     assert not display["range"]["undecided"] and "undecided" not in display
-    assert display["range"]["text"].startswith("剪辑 0003–0009 · 7 帧")
+    assert display["range"]["text"].startswith("7 帧 · 成片")
     assert session.keep_all_frames()  # chosen: all frames, and 保留全部 is gone
     assert not step1(session)["display"]["range"]["undecided"]
 
@@ -329,9 +329,7 @@ def test_the_step_1_display_follows_the_range_and_the_frame_rate(fps, clip):
     word = "1 帧" if frames == 1 else f"{frames} 帧"
     assert display["text"] == "已完成 · 285 张 ARW"  # the scan text stays, as the range line's tip
     assert display["scan"] == display["text"]
-    assert display["range"]["text"] == (
-        f"剪辑 {clip[0]:04d}–{clip[1]:04d} · {word} · 成片 {seconds(frames, fps)} 秒"
-    )
+    assert display["range"]["text"] == (f"{word} · 成片 {seconds(frames, fps)} 秒")
     assert display["range"]["frames"] == frames and display["range"]["fps"] == fps
     assert state["range"]["fps"] == fps
     assert state["project"]["caption"] == f"{frames} 帧 · 剪辑 {clip[0]:04d}–{clip[1]:04d}"
@@ -341,7 +339,7 @@ def test_the_quoted_example():
     project = with_steps(1)
     project.clip_range = (12, 284)
     state = build_state(project, CONFIGURED, frame_count=285, range_edit=EDIT)
-    assert state["steps"][0]["display"]["range"]["text"] == "剪辑 0012–0284 · 273 帧 · 成片 9.1 秒"
+    assert state["steps"][0]["display"]["range"]["text"] == "273 帧 · 成片 9.1 秒"
 
 
 def test_the_parameters_move_one_frame_and_keep_two_frames():
@@ -385,7 +383,7 @@ def test_english(rig, english, tmp_path):
     state = session.state(CONFIG)
     step = state["steps"][0]
     fps = session.project.export.fps
-    assert step["display"]["range"]["text"] == (f"Clip 0003–0009 · 7 frames · {seconds(7, fps)} s")
+    assert step["display"]["range"]["text"] == (f"7 frames · {seconds(7, fps)} s")
     assert [p["label"] for p in step["display"]["parameters"]] == ["In", "Out"]
     assert state["steps"][1]["display"]["text"] == (
         "1 keyframe · press 1 to add, 0 to remove · Outside range: 1"

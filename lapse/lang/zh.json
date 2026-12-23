@@ -464,7 +464,7 @@
   "range.back_to_suggested": "改回建议范围",
   "range.becomes.one": "剪辑范围改为 {span}（{count} 帧）",
   "range.becomes.other": "剪辑范围改为 {span}（{count} 帧）",
-  "range.display": "剪辑 {first}–{last} · {frames} · 成片 {seconds} 秒",
+  "range.display": "{frames} · 成片 {seconds} 秒",
   "range.edit_not_done": "步骤 1 还没完成，还不能设剪辑范围",
   "range.frames.one": "{count} 帧",
   "range.frames.other": "{count} 帧",
