@@ -457,3 +457,50 @@ def test_once_the_exports_start_no_old_image_stays_next_to_the_new_ones(env):  #
     for stem in changed:  # an image either has its stamp, or is gone
         assert not (proj / "render" / f"{stem}.jpg").exists()
         assert not (proj / "render" / f"{stem}.stamp").exists()
+
+
+def test_a_failed_export_names_frame_file_command_and_lightcraft_s_own_words(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+    runner.libraries.fail_export = lambda out: out.stem == Path(frames[2].file).stem
+    with pytest.raises(LightCraftRenderError) as error:
+        render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+    text = str(error.value)
+    assert f"第 {frames[2].position} 帧 {frames[2].file}" in text and "app.export" in text
+    assert "the photo file is not there" in text  # the `error` of the line, not an exit code
+
+
+def test_a_failed_write_names_the_frame_and_the_error_of_the_line(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+
+    def tamper(file, settings):
+        raise KeyError("no such photo id")
+
+    runner.libraries.tamper = tamper
+    with pytest.raises(LightCraftRenderError) as error:
+        render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+    text = str(error.value)
+    assert "develop.get" in text and "no such photo id" in text and "第 " in text
+    assert commands_of(runner, "export") == []
+
+
+def test_a_script_line_that_is_not_json_is_the_exit_code_and_the_stderr_line(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+    runner.libraries.bad_script = True
+    with pytest.raises(LightCraftRenderError, match=r"退出码为 1.*line 3"):
+        render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+
+
+def test_export_results_are_matched_by_the_file_they_name_not_by_position(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+    runner.libraries.reported_path = lambda out: str(out.with_name("somewhere-else.jpg"))
+    with pytest.raises(LightCraftRenderError, match="不属于任何一帧"):
+        render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+    assert not list((proj / "render").glob("*.stamp"))  # no frame was counted done by position

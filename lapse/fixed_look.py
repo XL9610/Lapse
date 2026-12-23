@@ -568,7 +568,7 @@ def generate_look(
     make_dir(empty, parents=True)
     look_dir = project_dir / LOOK_DIR
     written: list[Path] = []
-    steps = [0, sum(2 * len(pick_probes(pick_samples(items))) + 3 for items in models.values())]
+    steps = [0, sum(2 * len(pick_probes(pick_samples(items))) + 2 for items in models.values())]
 
     def tick() -> None:
         steps[0] += 1
@@ -623,7 +623,7 @@ def generate_look(
                     source = SINGLE
                     lines.append(LOOK_SINGLE_LINE.format(model=model, file=reference[1]))
             else:
-                tick()
+                steps[1] -= 1  # nothing to calibrate
             dng_path = where / "reference.dng"
             result = runner(
                 [cli, "render", footage / reference[1], "-o", dng_path],

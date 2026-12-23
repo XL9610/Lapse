@@ -139,7 +139,9 @@ def test_headless_reports_the_phases_of_steps_3_and_4_in_order(staged):
     events = []
     run_steps(staged, 3, 4, phase=lambda *event: events.append(event))
     kinds = [e[0] for e in events]
-    assert kinds == sorted(kinds, key=["restore", "readback", "whitebalance", "transition"].index)
+    assert kinds == sorted(
+        kinds, key=["restore", "look", "readback", "whitebalance", "transition"].index
+    )
     assert events[0] == ("restore", 0, None)
     restore = [e for e in events if e[0] == "restore"]
     assert restore[-1][1] == restore[-1][2] == FOLDER_FRAMES

@@ -514,3 +514,63 @@ def test_a_key_frame_that_lost_the_profile_is_listed_and_the_next_edit_puts_it_b
         json.loads(a[5]) for a, _ in rig.calls[before:] if len(a) > 5 and a[4] == "develop.merge"
     ]
     assert merges == [{"settings": {"profile": {"id": entry["id"], "amount": 100.0}}}]
+
+
+# --- the results, the phases, the help ---------------------------------------------------------
+
+
+def test_the_json_summary_has_look_and_look_overridden(rig, tmp_path, capsys):
+    assert go(rig, tmp_path, "--json") == 0
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["look"]["changed"] is False
+    (profile,) = summary["look"]["profiles"]
+    assert (profile["model"], profile["source"]) == (MODEL, "calibrated")
+    assert profile["file"].startswith("lapse-") and summary["look_overridden"] == []
+    assert go(rig, tmp_path, "--json", "--no-fixed-look") == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["look"] is None
+
+
+def test_the_look_phase_comes_after_the_restore_and_before_the_read_back(rig, tmp_path):
+    from lapse import headless
+    from lapse.headless import RunOptions
+
+    events = []
+    guard.init([rig.footage])
+    options = RunOptions(
+        rig.footage.resolve(),
+        tmp_path / "proj",
+        tmp_path / "x.mp4",
+        clip_range=SUGGESTED,
+        to_step=4,
+    )
+    headless.run_headless(
+        options,
+        reader=rig.reader,
+        decoder=rig.decoder,
+        runner=rig,
+        out=lambda text: None,
+        phase=lambda *event: events.append(event),
+    )
+    kinds = [e[0] for e in events]
+    assert kinds.index("look") < kinds.index("readback")
+    look = [e for e in events if e[0] == "look"]
+    assert look[0][1] == 0 and look[-1][1] == look[-1][2]  # from nothing done to all done
+    assert [e[1] for e in look] == sorted(e[1] for e in look)
+
+
+def test_the_help_of_the_switch_says_the_picture_may_flicker_or_jump_in_colour(capsys):
+    import lapse.__main__ as entry
+
+    with pytest.raises(SystemExit):
+        entry.main(["run", "--help"])
+    text = capsys.readouterr().out
+    assert "--no-fixed-look" in text and "画面可能闪动或跳色" in text and "--rebuild-look" in text
+
+
+def test_the_mcp_run_parameter_fixed_look_defaults_to_true(tmp_path):
+    import inspect
+
+    from lapse import mcp_server
+
+    source = inspect.getsource(mcp_server)
+    assert "fixed_look: bool = True" in source and "fixed_look=fixed_look" in source

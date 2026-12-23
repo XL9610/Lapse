@@ -61,8 +61,9 @@ LIBRARY_NAME = "render-library-{number}"
 SCRIPT_NAME = "render-library-{number}.script.jsonl"
 EXPORT_ENVIRONMENT = {"LIGHTCRAFT_PROFILE": "1"}
 
-RENDER_LIBRARY_EXIT = "渲染资料库 {library}：{command} 的进程退出码为 {code}"
-RENDER_COMMAND_FAILED = "渲染资料库 {library}：命令 {command} 没有成功（第 {frame} 帧 {file}）"
+RENDER_LIBRARY_EXIT = "渲染资料库 {library}：{command} 的进程退出码为 {code}（{stderr}）"
+RENDER_COMMAND_ERROR = "渲染资料库 {library}：第 {frame} 帧 {file} 的命令 {command} 失败：{error}"
+RENDER_SCRIPT_ERROR = "渲染资料库 {library}：命令 {command} 失败：{error}"
 RENDER_RESULT_MISSING = "渲染资料库 {library}：命令 {command} 没有结果（第 {frame} 帧 {file}）"
 RENDER_READBACK_DIFFERS = (
     "第 {frame} 帧 {file}：写进渲染资料库的设置和读回的不一样（{item}），这一批没有出图"
@@ -142,6 +143,32 @@ def _result_lines(stdout: bytes) -> list[dict[str, Any]]:
             if isinstance(value, dict):
                 lines.append(value)
     return lines
+
+
+def _first_failure(lines: Sequence[Mapping[str, Any]]) -> int | None:
+    """The index of the first result line whose `ok` is not true (§1.3: the script stops there)."""
+    return next((i for i, line in enumerate(lines) if line.get("ok") is not True), None)
+
+
+def _exit_error(library: Path, result: Any) -> LightCraftRenderError:
+    stderr = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
+    return LightCraftRenderError(
+        RENDER_LIBRARY_EXIT.format(
+            library=library,
+            command="--script",
+            code=result.returncode,
+            stderr=stderr[0] if stderr else "-",
+        )
+    )
+
+
+def _exported_path(line: Mapping[str, Any]) -> Path | None:
+    """`result.files[0].path` of an `app.export` result line (§1.3), None when it has none."""
+    result = line.get("result")
+    files = result.get("files") if isinstance(result, dict) else None
+    first = files[0] if isinstance(files, list) and files else None
+    path = first.get("path") if isinstance(first, dict) else None
+    return Path(path) if isinstance(path, str) else None
 
 
 class LookNotApplied(LightCraftRenderError):
@@ -327,23 +354,22 @@ class RenderBatch:
         """The result lines of a script that must all succeed, one per command and in order."""
         library = library_path(self.project_dir, number)
         result = self.script_run(number, commands)
-        if result.returncode != 0:
+        lines = _result_lines(result.stdout)
+        bad = _first_failure(lines)
+        if bad is not None:  # the line says what went wrong: before the exit code
             raise LightCraftRenderError(
-                RENDER_LIBRARY_EXIT.format(
-                    library=library, command="--script", code=result.returncode
+                RENDER_SCRIPT_ERROR.format(
+                    library=library,
+                    command=lines[bad].get("command"),
+                    error=lines[bad].get("error"),
                 )
             )
-        lines = _result_lines(result.stdout)
+        if result.returncode != 0:
+            raise _exit_error(library, result)
         for index, command in enumerate(commands):
             if index >= len(lines) or lines[index].get("command") != command["command"]:
                 raise LightCraftRenderError(
                     RENDER_RESULT_MISSING.format(
-                        library=library, command=command["command"], frame="-", file="-"
-                    )
-                )
-            if lines[index].get("ok") is not True:
-                raise LightCraftRenderError(
-                    RENDER_COMMAND_FAILED.format(
                         library=library, command=command["command"], frame="-", file="-"
                     )
                 )
@@ -366,13 +392,21 @@ class RenderBatch:
                 {"command": "develop.get", "params": {"id": job.photo_id}},
             ]
         result = self.script_run(number, commands)
-        if result.returncode != 0:
+        lines = _result_lines(result.stdout)
+        bad = _first_failure(lines)
+        if bad is not None:  # which frame, which file, which command, and LightCraft's own words
+            job = jobs[bad // 3]
             raise LightCraftRenderError(
-                RENDER_LIBRARY_EXIT.format(
-                    library=library, command="--script", code=result.returncode
+                RENDER_COMMAND_ERROR.format(
+                    library=library,
+                    frame=job.frame.position,
+                    file=job.frame.file,
+                    command=lines[bad].get("command"),
+                    error=lines[bad].get("error"),
                 )
             )
-        lines = _result_lines(result.stdout)
+        if result.returncode != 0:
+            raise _exit_error(library, result)
         for index, command in enumerate(commands):
             job = jobs[index // 3]
             where = {
@@ -383,8 +417,6 @@ class RenderBatch:
             }
             if index >= len(lines) or lines[index].get("command") != command["command"]:
                 raise LightCraftRenderError(RENDER_RESULT_MISSING.format(**where))
-            if lines[index].get("ok") is not True:
-                raise LightCraftRenderError(RENDER_COMMAND_FAILED.format(**where))
         if len(lines) > len(commands):
             raise LightCraftRenderError(
                 RENDER_LINE_UNEXPECTED.format(
@@ -416,10 +448,20 @@ class RenderBatch:
             for job in jobs
         ]
         failed: list[LightCraftRenderError] = []
-        seen = 0
+        by_path = {job.out: job for job in jobs}
+
+        def running() -> Job | None:
+            """The frame whose export is the next one (the one a failure line is about)."""
+            return next((job for job in jobs if not job.done and not job.suspect), None)
+
+        def unexpected(line: Mapping[str, Any]) -> None:
+            failed.append(
+                LightCraftRenderError(
+                    RENDER_LINE_UNEXPECTED.format(library=library, command=line.get("command"))
+                )
+            )
 
         def on_line(text: str) -> None:
-            nonlocal seen
             if not text.strip().startswith("{"):
                 return
             try:
@@ -428,34 +470,42 @@ class RenderBatch:
                 return
             if not isinstance(line, dict):
                 return
-            if seen >= len(jobs) or line.get("command") != "app.export":
+            if line.get("command") != "app.export":
+                unexpected(line)
+                return
+            if line.get("ok") is not True:  # the script stops here (§1.3): `error` says why
+                job = running()
+                if job is None:
+                    unexpected(line)
+                    return
+                job.suspect = True
                 failed.append(
                     LightCraftRenderError(
-                        RENDER_LINE_UNEXPECTED.format(library=library, command=line.get("command"))
+                        RENDER_COMMAND_ERROR.format(
+                            library=library,
+                            frame=job.frame.position,
+                            file=job.frame.file,
+                            command="app.export",
+                            error=line.get("error"),
+                        )
                     )
                 )
                 return
-            job, seen = jobs[seen], seen + 1
+            job = by_path.get(_exported_path(line))  # by the file it names, not by position
+            if job is None or job.done:
+                unexpected(line)
+                return
             where = {"frame": job.frame.position, "file": job.frame.file}
-            result = line.get("result")
-            named = result.get("path") if isinstance(result, dict) else None
-            if line.get("ok") is not True or (named is not None and Path(named) != job.out):
-                job.suspect = True
-                failed.append(
-                    LightCraftRenderError(
-                        RENDER_COMMAND_FAILED.format(library=library, command="app.export", **where)
-                    )
-                )
-            elif not job.out.exists():
+            if not job.out.exists():
                 job.suspect = True
                 failed.append(LightCraftRenderError(RENDER_EXPORT_NO_FILE.format(**where)))
-            else:
-                write_text(job.stamp, job.stamp_text)
-                with self.lock:
-                    job.done = True
-                    self.done += 1
-                    if self.progress is not None:
-                        self.progress(self.done, self.total)
+                return
+            write_text(job.stamp, job.stamp_text)
+            with self.lock:
+                job.done = True
+                self.done += 1
+                if self.progress is not None:
+                    self.progress(self.done, self.total)
 
         try:
             try:
@@ -467,8 +517,9 @@ class RenderBatch:
                     on_line=on_line,
                 )
             finally:
-                if seen < len(jobs):  # the export the process was in when it ended
-                    jobs[seen].suspect = True
+                job = running()
+                if job is not None:  # the export the process was in when it ended
+                    job.suspect = True
         except OSError as error:
             if error.errno != errno.ENOSPC:
                 raise
@@ -477,14 +528,10 @@ class RenderBatch:
             self.disk_usage(self.project_dir).free < self.one_frame()
         ):
             raise self.full(self.one_frame())
-        if failed:
+        if failed:  # the line that says what failed comes before the exit code
             raise failed[0]
         if result.returncode != 0:
-            raise LightCraftRenderError(
-                RENDER_LIBRARY_EXIT.format(
-                    library=library, command="--script", code=result.returncode
-                )
-            )
+            raise _exit_error(library, result)
         undone = [job for job in jobs if not job.done]
         if undone:  # a clean exit with frames that never got a result line
             undone[0].suspect = True

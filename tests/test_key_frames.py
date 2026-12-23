@@ -68,7 +68,8 @@ def test_the_stage_renders_exactly_the_key_frames(staged):
     project = staged.options.project
     assert preview_files(staged) == sorted(f"{s}{x}" for s in stems for x in (".jpg", ".stamp"))
     for stem in stems:
-        assert (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8") == STAMP
+        stamp = (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8")
+        assert stamp.startswith(STAMP + " profile=")  # and the SHA-256 of the profile file
         assert (project / "settings" / f"{stem}.json").is_file()
     assert sorted(p.stem for p in (project / "settings").glob("*.json")) == stems
 

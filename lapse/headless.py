@@ -62,6 +62,14 @@ applies it then.
 Steps 5 to 7 render the frames from the render libraries (`lapse.render_library`, two passes, two
 processes, LC-R19); only the trial renders of LC-R15 still call `render`.
 
+Fixed camera profile (LC-R17, LC-R21): `RunOptions.fixed_look` (default on, `--no-fixed-look`) and
+`rebuild_look` (`--rebuild-look`). `_Run.ensure_look` makes or reuses the profile in `look/`
+(`lapse.fixed_look.prepare_look`, the `look` phase) when step 3 or a later start needs it; step 4
+writes every frame's white balance in full and records the profile it was built with
+(`Project.look_basis`), the renders get `look=` so each frame is rendered with its model's profile.
+A changed profile, or the option switched, makes step 4 stale (`look_staleness` at the start of a
+run). `RunResult.look` and `look_overridden` are the summary's `look` and `look_overridden`.
+
 LightCraft version (LC-R1, LC-R16): a run that uses LightCraft first asks `--version` and
 `lens.databaseStatus` (`_Run.check_lightcraft`) and decides with `lapse.lc_version`
 `lightcraft_staleness` whether step 4 (and the steps after it) are stale because the version or
@@ -1055,9 +1063,9 @@ class _Run:
     def read_grading(self) -> str:
         project = self.project
         phase = self.phase
+        self.ensure_look()  # the `look` phase comes before the read-back's
         if phase:
             phase("readback", 0, None)
-        self.ensure_look()
         self.base = self.rebuilt_base() if self.lc_stale() else self.ensure_base()
         filled = [name for name, params in project.keyframes.items() if not params]
         for name in filled:

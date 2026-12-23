@@ -78,6 +78,8 @@ class Libraries:
         self.on_command: Callable[[str], None] | None = None  # called before each script command
         self.drop_last_export_line = False  # the program ends cleanly without its last line
         self.extra_line: dict | None = None  # one more result line after the first export
+        self.reported_path: Callable[[Path], str] = str  # the path an export's result line names
+        self.bad_script = False  # every script is refused as the program refuses a bad line
         self.drop_profiles = False  # `profile.import` imports nothing (LC-R20 item 1)
 
     def state(self, library: str) -> dict[str, Any]:
@@ -95,6 +97,7 @@ class Libraries:
             message = (
                 f"lightcraft-cli: {library}: This library is already open in lightcraft-cli "
                 "0.23.0 (process 54496 on this computer). Close it there first.\n"
+                "To use it from another program, start `lightcraft-cli mcp --library` instead.\n"
             )
             return subprocess.CompletedProcess(args, 1, b"", message.encode())
         if args[4] == "--script":
@@ -147,6 +150,9 @@ class Libraries:
         self, args, library: str, on_line, env, cancelled, outputs
     ) -> subprocess.CompletedProcess:
         text = Path(args[5]).read_text(encoding="utf-8")
+        if self.bad_script:  # a line that is not JSON: no stdout at all, the file and line named
+            message = f"lightcraft-cli: {args[5]}: line 3: not a JSON object\n"
+            return subprocess.CompletedProcess(args, 1, b"", message.encode())
         commands = [json.loads(line) for line in text.splitlines()]
         with self.lock:
             self.scripts.append((library, commands))
@@ -162,11 +168,16 @@ class Libraries:
                     raise guard.RunCancelled("cancelled")
                 if self.on_command is not None:
                     self.on_command(name)
-                line: dict[str, Any] = {"command": name, "ok": True}
-                if name == "app.export":
-                    self.export(library, params, line, args, cancelled, outputs)
-                else:
-                    line["result"] = self.command(library, name, params)
+                line: dict[str, Any] = {"command": name, "ms": 1.5, "ok": True}
+                try:
+                    if name == "app.export":
+                        self.export(library, params, line, args, cancelled, outputs)
+                    else:
+                        line["result"] = self.command(library, name, params)
+                except (KeyError, AssertionError) as error:  # an id or a command that is not there
+                    line = {"command": name, "error": f"{name}: {error}", "ok": False}
+                if not line["ok"]:  # a failed line has no `ms` and no `result`
+                    line = {"command": name, "error": line.get("error", "failed"), "ok": False}
                 if (
                     self.drop_last_export_line
                     and index == len(commands) - 1
@@ -185,8 +196,10 @@ class Libraries:
         finally:
             with self.lock:
                 self.running -= 1
+        failed = bool(lines) and not json.loads(lines[-1])["ok"]
         stdout = ("\n".join(lines) + "\n").encode()
-        return subprocess.CompletedProcess(args, 0, stdout, self.stderr.encode())
+        stderr = self.stderr + ("lightcraft-cli: 1 command(s) failed\n" if failed else "")
+        return subprocess.CompletedProcess(args, 1 if failed else 0, stdout, stderr.encode())
 
     def export(self, library: str, params: dict, line: dict, args, cancelled, outputs) -> None:
         if self.hold is not None:
@@ -196,6 +209,7 @@ class Libraries:
         file = state["photos"][params["ids"][0]]
         if self.fail_export(out):
             line["ok"] = False
+            line["error"] = f"cannot export {file}: the photo file is not there"
             return
         self.make_image(out, file, params["longEdge"], params["quality"])
         with self.lock:
@@ -216,7 +230,17 @@ class Libraries:
             ]
             self.legacy.append(legacy)
             self.record(legacy, out.parent.parent, outputs)
-        line["result"] = {"path": str(out)}
+        size = out.stat().st_size if out.exists() else 0
+        line["result"] = {
+            "bytes": size,
+            "files": [
+                {
+                    "path": self.reported_path(out),
+                    "bytes": size,
+                    "height": params["longEdge"] * 9 // 16,
+                }
+            ],
+        }
 
 
 class LibraryRunner:

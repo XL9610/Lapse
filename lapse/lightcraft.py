@@ -313,7 +313,10 @@ def check_library_busy(result: Any, library: PathArg) -> None:
     the program and process number are those of the original message (LC-R18 item 5)."""
     if result.returncode == 0:
         return
-    found = _ALREADY_OPEN.search(result.stderr.decode("utf-8", errors="replace"))
+    first = result.stderr.decode("utf-8", errors="replace").splitlines()[
+        :1
+    ]  # a second line follows
+    found = _ALREADY_OPEN.search(first[0]) if first else None
     if found:
         template = LC_LIBRARY_BUSY
         if Path(library).name == KEYFRAME_LIBRARY:

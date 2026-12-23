@@ -567,12 +567,13 @@ def test_a_migrated_library_is_not_migrated_when_it_is_opened_again(old_library,
 def test_a_camera_that_stays_relative_is_not_migrated_again_and_again(old_library, tmp_path):
     old_library.fresh = {"mode": "asShot", "temp": 6500.0, "tint": 0.0}  # no `scale` on 0.23.0
     old_library.photos[13]["wb"] = dict(old_library.fresh)
-    assert go(old_library, tmp_path) == 0
+    # a relative scale cannot use the fixed profile (LC-R17 item 7); this test is the migration
+    assert go(old_library, tmp_path, "--no-fixed-look") == 0
     assert len(old_library.scripts) == 1
     keyframes = load_project(tmp_path).keyframes
     assert all("scale" not in keyframes[n]["wb"] for n in (OLD, CUSTOM, NEW))
     assert all(keyframes[n]["process"] == FRESH_PROCESS for n in (OLD, CUSTOM, NEW))
-    assert go(old_library, tmp_path) == 0
+    assert go(old_library, tmp_path, "--no-fixed-look") == 0
     assert len(old_library.scripts) == 1 and old_library.result.library_migrated == []
 
 

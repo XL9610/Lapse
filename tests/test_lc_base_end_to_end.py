@@ -71,7 +71,7 @@ class LibraryRig(Rig):
                 self.calls.append((list(args), Path(cwd)))
                 stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
                 return subprocess.CompletedProcess(args, 0, stdout, b"")
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
 
 
 @pytest.fixture(autouse=True)
