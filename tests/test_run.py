@@ -24,9 +24,12 @@ from lapse.core.project import from_dict
 from lapse.core.visual import apply_lut
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
+from lapse.lightcraft import NEW_PROCESS
+from tests.lc_info import info_reply
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
-BASE = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
+# the recording is 0.21.1's until the 0.23.0 ones are committed: `process` is the new version's
+BASE = {**json.loads(FIXTURE.read_text(encoding="utf-8"))["result"], "process": NEW_PROCESS}
 START = datetime(2026, 1, 1, 5, 0, 0)
 # Frames 0-3 and 34-35 are stray runs around the long run 4-33 (30 frames).
 GAPS_AFTER = {3, 33}
@@ -47,6 +50,9 @@ class Rig:
         self.fail_render_in = None
         self.portrait = False
         self.result = None
+        self.version = "0.23.0"
+        self.lenses = 0
+        self.lens_state = "idle"
 
     def times(self, index):
         seconds = 2 * index + 58 * sum(1 for g in GAPS_AFTER if g < index)
@@ -72,6 +78,9 @@ class Rig:
 
     def __call__(self, args, *, outputs, cwd, cancelled=None):
         self.calls.append((list(args), Path(cwd)))
+        info = info_reply(args, self.version, self.lenses, self.lens_state)
+        if info is not None:
+            return info
         if args[1] == "render":
             return self.render(args)
         command = args[4]
@@ -102,7 +111,7 @@ class Rig:
     def calls_of(self, command):
         if command == "render":
             return [a for a, _ in self.calls if a[1] == "render"]
-        return [a for a, _ in self.calls if a[1] == "run" and a[4] == command]
+        return [a for a, _ in self.calls if a[1] == "run" and len(a) > 4 and a[4] == command]
 
     def render_names(self, folder):
         return sorted(
@@ -570,7 +579,7 @@ def test_relative_paths(rig, tmp_path, monkeypatch):
     assert (tmp_path / "rel-proj" / "project.json").is_file()
     for args, cwd in rig.calls:
         assert cwd.is_absolute()
-        if args[1] == "run":
+        if args[1] == "run" and args[2] == "--library":
             assert Path(args[3]).is_absolute()
 
 

@@ -23,6 +23,7 @@ from lapse.project import open_project
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import Session
 from lapse.ui_state import apply_patch, state_payload
+from tests.lc_info import info_reply
 from tests.test_run import FOLDER_FRAMES, SUGGESTED, Rig, probe_frames, probe_size
 
 CONFIG = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
@@ -743,13 +744,17 @@ def test_the_summed_space_check_fails_before_any_write(tmp_path, monkeypatch):
         monkeypatch.setitem(
             render.render_export_frames.__kwdefaults__, "disk_usage", lambda path: Usage(1, 0, free)
         )
-        calls = len(made.stand.calls)
+
+        def work():  # the two version questions before step 1 do not count
+            return [a for a, _ in made.stand.calls if info_reply(a) is None]
+
+        calls = len(work())
         assert made.session.start_export()
         made.settle()
         text = made.dialog()["condition"]["text"]
         assert text.startswith(f"{drive_label(made.project_dir)}空间不够：")
         assert export._size_text(2 * each) in text
-        assert len(made.stand.calls) == calls and not (made.project_dir / "render").exists()
+        assert len(work()) == calls and not (made.project_dir / "render").exists()
     finally:
         made.close()
 

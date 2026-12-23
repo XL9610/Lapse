@@ -1,0 +1,495 @@
+"""LC-AC25 and LC-AC26 (spec 12 LC-R16) with the stand-in CLI, and the 0.23.0 structures of spec 12
+§1.2 (LC-R8) as inline data."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_run import BASE, FOLDER_FRAMES, SUGGESTED, Rig, go, listing, load_project, rig  # noqa: F401
+
+from lapse import guard
+from lapse.core.workflow import Status
+from lapse.lc_migrate import (
+    check_migrated,
+    migration_script,
+    needs_migration,
+)
+from lapse.lc_version import lightcraft_staleness
+from lapse.lightcraft import (
+    NEW_PROCESS,
+    LightCraftFormatError,
+    _parse_catalog,
+    _parse_develop,
+    _parse_import,
+    parse_lens_database,
+)
+from lapse.render import stamp_text_of, stamp_version
+
+FRAMES = SUGGESTED[1] - SUGGESTED[0] + 1
+
+
+@pytest.fixture(autouse=True)
+def _reset_guard():
+    yield
+    guard.reset()
+
+
+# --- LC-R8: the 0.23.0 structures ------------------------------------------------------------
+
+
+def test_import_result_with_skipped_is_accepted():
+    result = {
+        "imported": [3],
+        "duplicates": [],
+        "failed": [],
+        "scanned": 1,
+        "sidecars": 0,
+        "skipped": {"unreadable": 0, "unsupported": 0},
+    }
+    assert _parse_import(result) == ([3], [], [])
+
+
+@pytest.mark.parametrize(
+    "skipped",
+    [
+        {"unreadable": 0},
+        {"unreadable": 0, "unsupported": "0"},
+        [],
+        {"x": 1, **{"unreadable": 0, "unsupported": 0}},
+    ],
+)
+def test_import_result_with_a_bad_skipped_names_the_field(skipped):
+    result = {
+        "imported": [],
+        "duplicates": [],
+        "failed": [],
+        "scanned": 0,
+        "sidecars": 0,
+        "skipped": skipped,
+    }
+    with pytest.raises(LightCraftFormatError, match=r"library\.import: result\.skipped"):
+        _parse_import(result)
+
+
+def test_catalog_photos_may_carry_a_path_which_is_not_kept():
+    result = {"photos": [{"id": 1, "fileName": "A.ARW", "path": "/x/A.ARW"}]}
+    assert _parse_catalog(result) == [(1, "A.ARW")]
+    with pytest.raises(LightCraftFormatError, match=r"photos\[0\]\.path"):
+        _parse_catalog({"photos": [{"id": 1, "fileName": "A.ARW", "path": 3}]})
+
+
+def test_develop_get_with_a_kelvin_scale_and_process_19_is_accepted():
+    result = json.loads(json.dumps(BASE))
+    result["wb"] = {"mode": "asShot", "scale": "kelvin", "temp": 5396.0, "tint": 4.0}
+    result["process"] = 19
+    grading = _parse_develop(result, 1, "A.ARW")
+    assert (grading.wb.scale, grading.wb.temp, grading.result["process"]) == ("kelvin", 5396.0, 19)
+
+
+@pytest.mark.parametrize("lenses", [0, 1568])
+def test_lens_database_status_is_parsed(lenses):
+    status = parse_lens_database(
+        {"dir": None if lenses == 0 else "<dir>", "download": {"state": "idle"}, "lenses": lenses}
+    )
+    assert (status.lenses, status.downloading) == (lenses, False)
+    busy = parse_lens_database({"dir": "<d>", "download": {"state": "running"}, "lenses": 3})
+    assert busy.downloading
+
+
+@pytest.mark.parametrize(
+    ("result", "where"),
+    [
+        ({"dir": None, "download": {"state": "idle"}}, "lens.databaseStatus: result.lenses"),
+        ({"dir": None, "download": {"state": "idle"}, "lenses": "3"}, "result.lenses"),
+        ({"dir": 4, "download": {"state": "idle"}, "lenses": 3}, "result.dir"),
+        ({"dir": None, "download": {}, "lenses": 3}, "result.download.state"),
+        ({"dir": None, "download": {"state": "idle"}, "lenses": 3, "x": 1}, "result.x"),
+        ([], "result"),
+    ],
+)
+def test_lens_database_status_with_a_bad_structure_names_the_field(result, where):
+    with pytest.raises(LightCraftFormatError, match=where.replace(".", r"\.")):
+        parse_lens_database(result)
+
+
+# --- LC-R16 items 1 to 3 ---------------------------------------------------------------------
+
+
+def project_json(tmp_path):
+    return tmp_path / "proj" / "project.json"
+
+
+def edit_project(tmp_path, change):
+    path = project_json(tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_the_read_back_records_the_version_and_the_lens_count(rig, tmp_path):  # noqa: F811
+    rig.lenses = 1568
+    assert go(rig, tmp_path) == 0
+    data = json.loads(project_json(tmp_path).read_text(encoding="utf-8"))
+    assert data["lightcraft"] == {"version": "0.23.0", "lenses": 1568}
+    assert not rig.result.lightcraft_version_changed and not rig.result.lens_database_changed
+
+
+def test_a_new_version_makes_step_4_stale_and_everything_renders_again(rig, tmp_path, capsys):  # noqa: F811
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    rig.version = "0.24.0"
+    preview, render = len(rig.render_names("preview")), len(rig.render_names("render"))
+    assert go(rig, tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "LightCraft 的版本从 0.23.0 变成了 0.24.0，需要重新读回并重新渲染。" in out
+    assert rig.result.lightcraft_version_changed is True
+    assert rig.result.lens_database_changed is False
+    assert len(rig.render_names("preview")) - preview == FRAMES
+    assert len(rig.render_names("render")) - render == FRAMES
+    assert load_project(tmp_path).lightcraft.version == "0.24.0"
+
+
+def test_the_same_version_renders_nothing_again(rig, tmp_path, capsys):  # noqa: F811
+    assert go(rig, tmp_path) == 0
+    renders = len(rig.calls_of("render"))
+    assert go(rig, tmp_path) == 0
+    assert rig.result.lightcraft_version_changed is False
+    assert len(rig.calls_of("render")) == renders
+    assert "变成了" not in capsys.readouterr().out
+
+
+def test_a_project_without_a_record_counts_as_the_old_version(rig, tmp_path, capsys):  # noqa: F811
+    assert go(rig, tmp_path) == 0
+    edit_project(tmp_path, lambda data: data.pop("lightcraft"))
+    capsys.readouterr()
+    assert go(rig, tmp_path) == 0
+    assert "LightCraft 的版本从 旧版本 变成了 0.23.0，需要重新读回并重新渲染。" in (
+        capsys.readouterr().out
+    )
+    assert rig.result.lightcraft_version_changed is True
+
+
+def test_a_changed_lens_count_alone_has_its_own_line_and_flag(rig, tmp_path, capsys):  # noqa: F811
+    rig.lenses = 1568
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    rig.lenses = 0
+    renders = len(rig.render_names("render"))
+    assert go(rig, tmp_path) == 0
+    out = capsys.readouterr().out
+    assert (
+        "LightCraft 的镜头数据库变了（原来 1568 支镜头，现在 0 支），镜头校正会不同，"
+        "需要重新读回并重新渲染。"
+    ) in out
+    assert "版本从" not in out
+    assert (rig.result.lens_database_changed, rig.result.lightcraft_version_changed) == (
+        True,
+        False,
+    )
+    assert len(rig.render_names("render")) - renders == FRAMES
+    assert load_project(tmp_path).lightcraft.lenses == 0
+
+
+def test_a_lens_database_being_downloaded_is_neither_recorded_nor_compared(rig, tmp_path, capsys):  # noqa: F811
+    rig.lenses = 1568
+    assert go(rig, tmp_path) == 0
+    capsys.readouterr()
+    rig.lenses, rig.lens_state = 7, "downloading"
+    renders = len(rig.calls_of("render"))
+    assert go(rig, tmp_path) == 0
+    assert "LightCraft 正在下载镜头数据库，这次没有检查它有没有变化。" in capsys.readouterr().out
+    assert rig.result.lens_database_changed is False
+    assert len(rig.calls_of("render")) == renders
+    assert load_project(tmp_path).lightcraft.lenses == 1568
+
+
+def test_the_staleness_function_reads_files_and_the_given_numbers_only(rig, tmp_path):  # noqa: F811
+    assert go(rig, tmp_path) == 0
+    folder = tmp_path / "proj"
+    before = listing(folder)
+    guard.reset()  # no guard, no program: it only reads
+    same = lightcraft_staleness(folder, "0.23.0", 0)
+    assert not same.stale
+    moved = lightcraft_staleness(folder, "0.24.0", 0)
+    assert (moved.version_changed, moved.recorded_version, moved.version) == (
+        True,
+        "0.23.0",
+        "0.24.0",
+    )
+    lens = lightcraft_staleness(folder, "0.23.0", 9)
+    assert (lens.lens_database_changed, lens.recorded_lenses, lens.lenses) == (True, 0, 9)
+    assert not lightcraft_staleness(folder, None, None).stale  # LightCraft not configured
+    assert not lightcraft_staleness(folder, "0.23.0", None).stale  # lens count unknown
+    assert not lightcraft_staleness(tmp_path / "none", "0.23.0", 0).stale
+    assert listing(folder) == before
+
+
+def test_the_staleness_function_ignores_a_project_whose_step_4_is_not_done(rig, tmp_path):  # noqa: F811
+    assert go(rig, tmp_path, "--to", "3") == 0
+    assert load_project(tmp_path).workflow.status(4) is Status.NOT_DONE
+    assert not lightcraft_staleness(tmp_path / "proj", "0.99.0", 5).stale
+
+
+def test_a_stale_step_4_is_marked_for_the_steps_after_it(rig, tmp_path, capsys):  # noqa: F811
+    assert go(rig, tmp_path) == 0
+    rig.version = "0.24.0"
+    assert go(rig, tmp_path, "--from", "5") == 2  # refused: step 3's read-back must be redone
+    workflow = load_project(tmp_path).workflow
+    assert all(workflow.is_stale(step) for step in (4, 5, 6)) or workflow.is_stale(4)
+    assert "LightCraft 的版本从 0.23.0 变成了 0.24.0" in capsys.readouterr().err
+
+
+def test_a_direct_step_7_refuses_frames_of_two_versions(rig, tmp_path, capsys):  # noqa: F811
+    assert go(rig, tmp_path) == 0
+    stamps = sorted((tmp_path / "proj" / "render").glob("*.stamp"))
+    text = stamps[0].read_text(encoding="utf-8")
+    assert stamp_version(text) == "0.23.0"
+    stamps[0].write_text(text.replace("0.23.0", "0.21.1"), encoding="utf-8")
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--from", "7") == 1
+    err = capsys.readouterr().err
+    assert "不是 0.23.0 渲染的" in err and stamps[0].name.replace(".stamp", ".ARW") in err
+
+
+def test_a_stamp_names_the_version_and_a_stamp_without_one_is_none():
+    assert stamp_text_of(960, 90, "0.23.0") == "size=960 quality=90 version=0.23.0"
+    assert stamp_text_of(960, 90, None) == "size=960 quality=90"
+    assert stamp_version("size=960 quality=90") is None
+
+
+@pytest.mark.parametrize("version", ["0.21.1", "0.22.9"])
+def test_an_older_lightcraft_makes_its_steps_unavailable(rig, tmp_path, capsys, version):  # noqa: F811
+    rig.version = version
+    assert go(rig, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert (
+        f"检测到 LightCraft {version}。Lapse 需要 0.23.0 或更新的版本，请升级 LightCraft。" in err
+    )
+    assert rig.calls_of("develop.get") == [] and rig.calls_of("render") == []
+
+
+# --- LC-R16 item 4: the migration ------------------------------------------------------------
+
+OLD = "DSC0004.ARW"
+CUSTOM = "DSC0033.ARW"
+NEW = "DSC0010.ARW"
+FRESH = {"mode": "asShot", "scale": "kelvin", "temp": 5396.0, "tint": 4.0}
+
+
+def graded(wb, process):
+    result = json.loads(json.dumps(BASE))
+    result["wb"], result["process"] = wb, process
+    return result
+
+
+class MigrationRig(Rig):
+    """A library that keeps its photos: `photo.reload` and the white balance commands of the
+    script change them as LightCraft 0.23.0 does (spec 12 LC-R16 item 4)."""
+
+    def __init__(self, footage):
+        super().__init__(footage)
+        self.photos = {}
+        self.scripts = []
+        self.selected = []
+        self.reloaded = False
+        self.stuck = False  # develop.wb leaves an as-shot photo at 6500 / 0
+        self.fail = None  # the command that answers not ok
+        self.keep_process = False
+        self.during = None  # a callback given the script's file name while it exists
+
+    def __call__(self, args, *, outputs, cwd, cancelled=None):
+        if len(args) > 4 and args[1] == "run" and Path(args[3]).name == "lightcraft-migrate-tmp":
+            return self.temporary(args)
+        if len(args) > 4 and args[4] == "--script":
+            return self.script(args)
+        if len(args) > 4 and args[4] == "develop.get":
+            photo = self.photos.get(json.loads(args[5])["id"])
+            if photo is not None:
+                self.calls.append((list(args), Path(cwd)))
+                text = json.dumps({"ok": True, "result": photo}) + "\n"
+                return subprocess.CompletedProcess(args, 0, text.encode(), b"")
+        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+
+    def temporary(self, args):
+        """The fresh library of the check: every photo imported as it is now (kelvin, 19)."""
+        self.calls.append((list(args), Path()))
+        command = args[4]
+        result = {}
+        if command == "library.xmpPreferences":
+            result = {"autoWrite": False}
+        elif command == "library.import":
+            result = {"imported": [101, 102], "duplicates": [], "failed": [], "scanned": 2}
+            result["sidecars"] = 0
+        elif command == "catalog.query":
+            result = {"photos": [{"id": 101, "fileName": OLD}, {"id": 102, "fileName": NEW}]}
+        elif command == "develop.get":
+            result = graded(FRESH, NEW_PROCESS)
+        text = json.dumps({"ok": True, "result": result}) + "\n"
+        return subprocess.CompletedProcess(args, 0, text.encode(), b"")
+
+    def script(self, args):
+        self.calls.append((list(args), Path()))
+        file = Path(args[5])
+        if self.during:
+            self.during(file)
+        commands = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
+        self.scripts.append(commands)
+        lines = []
+        for item in commands:
+            name, params = item["command"], item["params"]
+            ok = name != self.fail
+            if ok and name == "photo.reload":
+                self.reloaded = True
+            elif ok and name == "library.select":
+                self.selected = params["ids"]
+            elif ok and name == "develop.wb":
+                for photo_id in self.selected:
+                    if not self.stuck:
+                        self.photos[photo_id]["wb"] = dict(FRESH)
+            elif ok and name == "develop.adjust" and self.reloaded:
+                for photo_id in self.selected:
+                    self.photos[photo_id]["wb"] = {
+                        "mode": "custom",
+                        "scale": "kelvin",
+                        "temp": 8240.0,
+                        "tint": -3.7,
+                    }
+            elif ok and name == "develop.updateProcess" and not self.keep_process:
+                for photo_id in params["ids"]:
+                    self.photos[photo_id]["process"] = NEW_PROCESS
+            lines.append(json.dumps({"command": name, "ok": ok, "result": {}}))
+        return subprocess.CompletedProcess(args, 0, ("\n".join(lines) + "\n").encode(), b"")
+
+
+@pytest.fixture
+def old_library(tmp_path, monkeypatch):
+    """A project made by the same version whose library holds two old key frames and one new."""
+    footage = tmp_path / "footage"
+    footage.mkdir()
+    for i in range(FOLDER_FRAMES):
+        (footage / f"DSC{i:04d}.ARW").write_bytes(b"raw %d" % i)
+    stand = MigrationRig(footage)
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(tmp_path / "lightcraft-cli"))
+    monkeypatch.delenv("LAPSE_FFMPEG", raising=False)
+    import lapse.__main__ as entry
+    from lapse import headless
+
+    def run_with_stand_ins(options, **kwargs):
+        stand.result = headless.run_headless(
+            options, reader=stand.reader, decoder=stand.decoder, runner=stand, **kwargs
+        )
+        return stand.result
+
+    monkeypatch.setattr(entry, "run_headless", run_with_stand_ins)
+    assert go(stand, tmp_path) == 0
+    data = json.loads(project_json(tmp_path).read_text(encoding="utf-8"))
+    data["keyframes"][NEW] = graded(FRESH, NEW_PROCESS)
+    project_json(tmp_path).write_text(json.dumps(data), encoding="utf-8")
+    stand.catalog = {OLD: 11, CUSTOM: 12, NEW: 13}
+    stand.photos = {
+        11: graded({"mode": "asShot", "temp": 6500.0, "tint": 0.0}, 8),
+        12: graded({"mode": "custom", "temp": 7400.0, "tint": 6.0}, 8),
+        13: graded(FRESH, NEW_PROCESS),
+    }
+    (tmp_path / "proj" / "lightcraft-library").mkdir(exist_ok=True)
+    (tmp_path / "proj" / "lightcraft-library" / "library.sqlite").write_bytes(b"db")
+    yield stand
+    guard.reset()
+
+
+def test_the_old_key_frames_are_backed_up_and_migrated_in_one_script(old_library, tmp_path, capsys):
+    capsys.readouterr()
+    assert go(old_library, tmp_path) == 0
+    backup = tmp_path / "proj" / "lightcraft-library.before-0.23.0"
+    assert (backup / "library.sqlite").read_bytes() == b"db"
+    (commands,) = old_library.scripts
+    assert [(c["command"], c["params"]) for c in commands] == [
+        ("photo.reload", {"ids": [11, 13, 12], "wait": True}),
+        ("library.select", {"ids": [11]}),
+        ("develop.wb", {"mode": "asShot"}),
+        ("library.select", {"ids": [12]}),
+        ("develop.adjust", {"control": "wb.temp", "delta": 0}),
+        ("develop.updateProcess", {"ids": [11, 12]}),
+    ]
+    assert sorted(old_library.result.library_migrated) == [OLD, CUSTOM]
+    assert f"备份在 {backup}" in capsys.readouterr().out
+    keyframes = load_project(tmp_path).keyframes
+    assert keyframes[OLD]["wb"] == FRESH and keyframes[CUSTOM]["wb"]["temp"] == 8240.0
+    assert all(keyframes[n]["process"] == NEW_PROCESS for n in (OLD, CUSTOM, NEW))
+    # the script and the temporary library are gone, and everything is inside the project folder
+    names = {p.name for p in (tmp_path / "proj").iterdir()}
+    assert not names & {"lightcraft-migrate-script.jsonl", "lightcraft-migrate-tmp"}
+
+
+def test_the_script_file_exists_while_it_runs_inside_the_project_folder(old_library, tmp_path):
+    seen = []
+    old_library.during = lambda file: seen.append((file.parent, file.exists()))
+    assert go(old_library, tmp_path) == 0
+    assert seen == [(tmp_path / "proj", True)]
+
+
+def test_an_existing_backup_is_not_copied_again(old_library, tmp_path):
+    backup = tmp_path / "proj" / "lightcraft-library.before-0.23.0"
+    backup.mkdir()
+    (backup / "marker").write_bytes(b"first")
+    assert go(old_library, tmp_path) == 0
+    assert sorted(p.name for p in backup.iterdir()) == ["marker"]
+
+
+def test_all_new_key_frames_make_no_migration_call(old_library, tmp_path):
+    for photo in old_library.photos.values():
+        photo["process"], photo["wb"] = NEW_PROCESS, dict(FRESH)
+    assert go(old_library, tmp_path) == 0
+    assert old_library.scripts == [] and old_library.result.library_migrated == []
+    assert not (tmp_path / "proj" / "lightcraft-library.before-0.23.0").exists()
+
+
+def failed_migration(old_library, tmp_path, capsys):
+    capsys.readouterr()
+    settings = tmp_path / "proj" / "settings"
+    before = listing(settings)
+    assert go(old_library, tmp_path) == 1
+    assert listing(settings) == before  # no frame parameters were written
+    return capsys.readouterr().err
+
+
+def test_an_as_shot_key_frame_that_does_not_match_a_fresh_import_fails_the_step(
+    old_library, tmp_path, capsys
+):
+    old_library.stuck = True  # still 6500 / 0 where a new library reads 5396 / 4
+    err = failed_migration(old_library, tmp_path, capsys)
+    assert OLD in err and "lightcraft-library.before-0.23.0" in err
+
+
+def test_a_failed_command_fails_the_step(old_library, tmp_path, capsys):
+    old_library.fail = "develop.updateProcess"
+    err = failed_migration(old_library, tmp_path, capsys)
+    assert "develop.updateProcess" in err and "lightcraft-library.before-0.23.0" in err
+
+
+def test_a_process_that_stays_old_fails_the_step(old_library, tmp_path, capsys):
+    old_library.keep_process = True
+    err = failed_migration(old_library, tmp_path, capsys)
+    assert "process" in err and "19" in err
+
+
+def test_the_pure_parts_of_the_migration():
+    old = graded({"mode": "asShot", "temp": 6500.0, "tint": 0.0}, 8)
+    new = graded(FRESH, NEW_PROCESS)
+    assert needs_migration(old) and not needs_migration(new)
+    script = migration_script([(1, old), (2, new)])
+    assert [c["command"] for c in script] == [
+        "photo.reload",
+        "library.select",
+        "develop.wb",
+        "develop.updateProcess",
+    ]
+    assert script[-1]["params"] == {"ids": [1]}
+    grading = _parse_develop(new, 2, "B.ARW")
+    assert check_migrated(grading, grading) is None
+    stale = _parse_develop(
+        graded({"mode": "asShot", "scale": "kelvin", "temp": 1.0, "tint": 4.0}, 19), 3, "C.ARW"
+    )
+    assert check_migrated(stale, grading) == "wb"
+    assert check_migrated(_parse_develop(old, 4, "D.ARW"), None) == "process"

@@ -17,6 +17,7 @@ from lapse.lightcraft import LightCraftConfig
 from lapse.project import open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import Session
+from tests.lc_info import info_reply
 
 FIRST = "DSC0000.ARW"
 GRADED = "graded"
@@ -42,6 +43,8 @@ class LibraryRig(Rig):
         self.libraries["project"] = {FIRST: (1, GRADED)}
 
     def __call__(self, args, *, outputs, cwd, cancelled=None):
+        if info_reply(args) is not None:
+            return info_reply(args)
         if args[1] == "run":
             kind = self.kind(args[3])
             command = args[4]

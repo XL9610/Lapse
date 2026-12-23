@@ -33,7 +33,7 @@ from tests.test_ui_session import (
     write_preview,
 )
 
-STAMP = "size=960 quality=90"
+STAMP = "size=960 quality=90 version=0.23.0 lenses=0"  # the stand-in CLI answers 0.23.0, 0 lenses
 NO_IMAGE = "这一帧还没有预览图。执行“视觉预览”会渲染整段画面。"
 
 

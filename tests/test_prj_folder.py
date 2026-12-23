@@ -256,7 +256,7 @@ def test_run_without_project_writes_the_data_in_dot_lapse(rig, tmp_path):
     assert set(os.listdir(rig.footage)) == before | {".lapse"}
     assert (data / "project.json").is_file() and not (data / lock.LOCK_FILE).exists()
     assert "footage" not in json.loads((data / "project.json").read_text(encoding="utf-8"))
-    libraries = {str(c[0][c[0].index("--library") + 1]) for c in rig.calls if c[0][1] == "run"}
+    libraries = {str(c[0][c[0].index("--library") + 1]) for c in rig.calls if "--library" in c[0]}
     assert libraries == {str(data / "lightcraft-library")}
     assert (tmp_path / "out.mp4").is_file()
     assert entry.main(run_args(rig, tmp_path, "--project", str(data), "--to", "3")) == 0
