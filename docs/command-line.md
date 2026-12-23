@@ -59,13 +59,13 @@ Check the output path before a long run: its folder must exist and must not be i
 | --- | --- | --- |
 | 1 | Open Folder | Meters every photo, finds gaps and stray frames |
 | 2 | Keyframes | Keeps the keyframes of the project; without any, takes the suggested ones |
-| 3 | Read Back | Reads the grades of the keyframes |
-| 4 | Transition | Works out the settings of every frame and evens out the exposure |
+| 3 | Edit in LightCraft | Reads the grades you made in the window |
+| 4 | Read Back & Transition | Works out the settings of every frame and evens out the exposure |
 | 5 | Visual Preview | Renders small pictures and measures them |
 | 6 | Visual Deflicker | Removes the flicker that is left, when needed |
-| 7 | Export | Renders the frames and writes the MP4 |
+| 7 | Render & Export | Renders the frames and writes the MP4 |
 
-The names of steps 3 and 4 differ from the window: there, step 3 is grading in LightCraft, and step 4 does both the reading back and the transition.
+The names are those of the window, but step 3 does not open LightCraft here: it only reads your grades. In the window, step 4 does that too.
 
 ### Options
 

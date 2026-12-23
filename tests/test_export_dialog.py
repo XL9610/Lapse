@@ -9,7 +9,7 @@ import pytest
 
 from lapse import guard, lock, ui_session
 from lapse.core.project import Project
-from lapse.core.workflow import Change
+from lapse.core.workflow import Change, export_check
 from lapse.export import OUTPUT_IN_PHOTO_FOLDER
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project
@@ -91,6 +91,24 @@ def test_stale_steps_name_the_reason_and_the_primary_says_which_to_rerun():
     assert shown["condition"]["title"] == "需要先重跑 3 个步骤"
     assert shown["primary"]["label"] == "重跑步骤 4、5、6，然后导出"
     assert "视觉去闪" in shown["condition"]["text"]
+
+
+def test_steps_that_never_ran_say_run_and_so_does_a_mix():
+    """WF-R4 (#321): "rerun" only when every step it names was completed before."""
+    p = fresh(1, 2, 3)
+    shown = dialog(p)
+    assert shown["condition"]["title"] == "需要先运行 2 个步骤"
+    assert shown["primary"]["label"] == "运行步骤 4、5，然后导出"
+    assert export_check(p.workflow, False).message.startswith("需要先运行步骤 4、5")
+    state = build_state(p, CONFIG, name="a", frame_count=1062, ffmpeg=True)
+    assert state["steps"][6]["rerun_text"] == "运行读回并过渡、视觉预览，然后导出"
+    p.workflow.complete(4)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # step 4 is stale, step 5 never ran
+    assert dialog(p)["primary"]["label"] == "运行步骤 4、5，然后导出"
+    p.workflow.complete(4)
+    p.workflow.complete(5)
+    p.workflow.set_input(Change.KEYFRAMES, ["b"])
+    assert dialog(p)["primary"]["label"] == "重跑步骤 4、5，然后导出"
 
 
 def test_a_stored_deflicker_that_went_stale_stays_on():

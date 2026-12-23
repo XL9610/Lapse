@@ -409,6 +409,18 @@ def test_a_program_that_never_answers_is_not_lightcraft(tmp_path, monkeypatch):
     assert page(session)["condition"]["title"] == "LightCraft 运行不了"
 
 
+@pytest.mark.parametrize(
+    ("code", "place"),
+    [("zh", "设置 > 常规 > 镜头配置文件"), ("en", "Settings > General > Lens profiles")],
+)
+def test_without_lens_profiles_the_page_says_where_to_get_them(code, place):
+    """UI-R26 item 2 (#321), with the names LightCraft uses in that language."""
+    i18n.set_language(code)
+    found = settings.Programs(check=lightcraft.VersionCheck("ok", "1", ""), lenses=0)
+    shown = settings.settings_state(found, False, Path("photos"))
+    assert place in row(shown, "lightcraft")["notes"][0]["text"]
+
+
 def test_the_english_page_has_no_chinese(tmp_path, answers, english):
     session = Session()
     session.start_setup()

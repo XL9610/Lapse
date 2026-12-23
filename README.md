@@ -76,11 +76,11 @@ The section PROGRAM has seven step keys and, after them, one execute key. **Clic
 
 Under FOLDERS on the left, click a folder that has a number. The number is how many ARW files it holds. Lapse starts metering by itself: it reads the exposure and the brightness of every photo.
 
-<!-- Screenshot: step 1 done, stray frames marked in the curve, "Use suggestion" on the execute key and "Keep all" beside it.
+<!-- Screenshot: step 1 done, stray frames marked in the curve, "Use suggested range" on the execute key and "Keep all" beside it.
 ![Choosing the clip range](docs/images/en/03-range.png)
 -->
 
-If Lapse finds gaps or stray frames, such as test shots at the start, it suggests a clip range. Press **Use suggestion** to accept it, or **Keep all** for every frame. To set your own range, go to a frame and press <kbd>I</kbd> for the first or <kbd>O</kbd> for the last frame of the film.
+If Lapse finds gaps or stray frames, such as test shots at the start, it suggests a clip range. Press **Use suggested range** to accept it, or **Keep all** for every frame. To set your own range, go to a frame and press <kbd>I</kbd> for the first or <kbd>O</kbd> for the last frame of the film.
 
 ### 2. Keyframes
 
@@ -88,7 +88,7 @@ If Lapse finds gaps or stray frames, such as test shots at the start, it suggest
 ![Keyframes](docs/images/en/04-keyframes.png)
 -->
 
-Keyframes are the frames you will grade. Press **Use suggestion**: Lapse marks the first and the last frame, and more where the light changes much. To add or remove one yourself, go to the frame and press <kbd>1</kbd> or <kbd>0</kbd>. <kbd>←</kbd> and <kbd>→</kbd> move by one frame.
+Keyframes are the frames you will grade. Press **Use suggested keys**: Lapse marks the first and the last frame, and more where the light changes much. To add or remove one yourself, go to the frame and press <kbd>1</kbd> or <kbd>0</kbd>. <kbd>←</kbd> and <kbd>→</kbd> move by one frame.
 
 ### 3. LightCraft Edit
 

@@ -1,0 +1,25 @@
+name: Something went wrong / 出了问题
+description: A step failed, the film looks wrong, or you got stuck. 某一步失败、成片不对，或者不知道怎么往下做。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything here is public. The diagnostics package holds no photos, but the names of your photo folders and files are in it.
+        这里的内容所有人都能看到。诊断包里没有照片，但有照片文件夹和照片文件的名字。
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, and what happened? / 你做了什么，结果怎样？
+      description: Name the step (1 to 7), and copy the amber message if there was one. 写上是第几步；有琥珀色提示的话，把那段文字抄下来。
+    validations:
+      required: true
+  - type: input
+    id: camera
+    attributes:
+      label: Camera and number of photos / 相机型号和照片张数
+      placeholder: Sony A7R V, 300
+  - type: textarea
+    id: package
+    attributes:
+      label: Diagnostics package / 诊断包
+      description: Press Export Diagnostics in the message or in Settings, save the zip and drop it here. 按提示里或“设置”里的“导出诊断包”，保存后把 zip 拖到这里。

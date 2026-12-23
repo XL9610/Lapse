@@ -88,6 +88,20 @@ def test_no_empty_value_no_cjk_in_english_and_ids_are_well_formed():
         assert not CJK.search(en[id_]), id_
 
 
+SPEC_ID = re.compile(r"\b[A-Z][A-Z0-9]*-(?:R|AC)\d|\bKI-\d")
+
+
+def test_no_spec_id_in_a_text():
+    """UI-R7: the ids of the spec mean nothing to a user."""
+    assert SPEC_ID.search("步骤 1 剪辑范围 (SEQ-R6)") and SPEC_ID.search("(I18N-AC1)")
+    assert [i for code in ("zh", "en") for i, v in table(code).items() if SPEC_ID.search(v)] == []
+
+
+def test_the_two_suggestion_keys_do_not_read_the_same():
+    for code in ("zh", "en"):
+        assert table(code)["range.adopt"] != table(code)["keys.adopt"]
+
+
 def _literal_ids():
     """(file, id, kind) of each id passed as a literal to `t(`, `text(` or `tn(` in lapse/."""
     found = []
@@ -439,11 +453,11 @@ MOVED = {
     ("lapse.headless", "STEP_NAMES"): (
         "打开文件夹",
         "关键帧",
-        "读回",
-        "过渡",
+        "LightCraft 编辑",
+        "读回并过渡",
         "视觉预览",
         "视觉去闪",
-        "导出",
+        "渲染导出",
     ),
     ("lapse.headless", "ROOT_FILE_CLI"): (
         "这是照片文件夹，项目数据只认它里面的 .lapse，根目录的 project.json 不会被读取。"
@@ -497,11 +511,11 @@ def test_status_text_equals_the_recorded_text_without_the_test_environment(tmp_p
     assert done.stdout == (
         "步骤 1/7 打开文件夹: 未执行\n"
         "步骤 2/7 关键帧: 未执行\n"
-        "步骤 3/7 读回: 未执行\n"
-        "步骤 4/7 过渡: 未执行\n"
+        "步骤 3/7 LightCraft 编辑: 未执行\n"
+        "步骤 4/7 读回并过渡: 未执行\n"
         "步骤 5/7 视觉预览: 未执行\n"
         "步骤 6/7 视觉去闪: 未执行\n"
-        "步骤 7/7 导出: 未执行\n"
+        "步骤 7/7 渲染导出: 未执行\n"
         "剪辑范围: 无\n"
         "关键帧: 0 个 ()\n"
         "最近输出: 无\n"
@@ -524,7 +538,7 @@ def test_english_lapse_run_text_output(english, rig, tmp_path, capsys):  # noqa:
     out = capsys.readouterr()
     assert not CJK.search(out.out + out.err)
     assert "Step 1/7 Open Folder: started" in out.out
-    assert "Step 7/7 Export: finished" in out.out
+    assert "Step 7/7 Render & Export: finished" in out.out
     assert "Summary" in out.out
     assert entry.main(["status", str(tmp_path / "proj")]) == 0
     status = capsys.readouterr().out
@@ -1080,7 +1094,7 @@ def test_rerun_steps_read_as_a_list_in_english(english, steps, label, check):
     from lapse.core.workflow import export_check
     from lapse.ui_state import _steps_list
 
-    workflow = _project(1, 3).workflow
+    workflow = _project(1, 3, 4, 5, 6, stale=[Change.KEYFRAMES]).workflow
     assert export_check(workflow, True).rerun == (4, 5, 6)
     assert i18n.tn("export.rerun_label", len(steps), steps=_steps_list(map(str, steps))) == label
     message = export_check(workflow, True).message
@@ -1093,7 +1107,8 @@ def test_rerun_steps_in_chinese_are_unchanged():
     from lapse.core.workflow import export_check
 
     i18n.set_language("zh")
-    message = export_check(_project(1, 3).workflow, True).message
+    workflow = _project(1, 3, 4, 5, 6, stale=[Change.KEYFRAMES]).workflow
+    message = export_check(workflow, True).message
     assert message == "需要先重跑步骤 4、5、6，可选择“重跑并导出”"
     assert i18n.tn("export.rerun_label", 2, steps="4、5") == "重跑步骤 4、5，然后导出"
 

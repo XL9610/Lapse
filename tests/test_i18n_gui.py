@@ -397,6 +397,30 @@ def test_english_step_6_display_status_is_readable(english, size):
     assert problems == []
 
 
+@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
+@pytest.mark.parametrize("code", ["zh", "en"])
+def test_the_texts_a_first_user_meets_fit(code, size):
+    """#321: the two suggestion keys, step 3 while LightCraft is open, the longest step name."""
+    i18n.set_language(code)
+    grading, preparing = state_of(widest(1), {3}), state_of(project(1, 3), {4}, progress={4: 35})
+    app, window = open_window(grading, size)
+    viewport_or_skip(app, window, size)
+    bad = []
+    for state, steps in (
+        (grading, (3, 4)),
+        (pending_range(), (1,)),
+        (suggested_keys(), (2,)),
+        (preparing, (4,)),
+    ):
+        push(app, window, state)
+        for step in steps:
+            click_step(app, window, step)
+            for script in (MEASURE, STRIP, CROWD):
+                bad += [f"step {step}: {found}" for found in js_json(app, window, script)]
+    window.close()
+    assert bad == []
+
+
 # The export dialog: the format line beside the keys of its foot, and each label of the settings
 # grid clear of the key after it.
 DIALOG = """(() => {

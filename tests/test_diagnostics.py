@@ -203,8 +203,8 @@ def test_a_run_logs_the_versions_the_steps_and_the_programs(logging_on, tmp_path
     text = packaged()
     assert re.search(r"Lapse \d.*\nPython 3\.12.*\nSystem: .*\nLightCraft ", text)
     for step in range(1, 6):
-        assert re.search(rf"step {step} \S+: start\n", text)
-        assert re.search(rf"step {step} \S+: done after \d+\.\d s\n", text)
+        assert re.search(rf"step {step} .+: start\n", text)
+        assert re.search(rf"step {step} .+: done after \d+\.\d s\n", text)
     assert len(re.findall(r"program exit 0 after .*'render', .*DSC\d{4}\.ARW", text)) == 8
     assert "35, 21" not in text and "163/5" not in text and NAME not in text
 
@@ -251,7 +251,9 @@ def test_the_package_has_no_user_name_no_position_and_no_picture(logging_on, tmp
     assert len(names) > 1
     for content in contents:
         text = content.decode("utf-8")
-        assert not re.search(r"ann|lee's|bob|张|三|5f20|4e09|%e5|xe5", text, re.IGNORECASE), text
+        assert not re.search(r"(?<!c)ann|lee's|bob|张|三|5f20|4e09|%e5|xe5", text, re.IGNORECASE), (
+            text
+        )
         for value in ("35, 21", "163/5", "138.7278", "/9j/", "AAAA"):
             assert value not in text
     assert text.count("DSC0001.ARW") == 8 and text.count("Mt Fuji") == 7  # one is a URL
@@ -304,7 +306,7 @@ def test_a_wrong_lightcraft_path(logging_on, tmp_path, monkeypatch):
     shoot.runner = guard.run  # the path itself is started
     assert shoot.run(5) == 1
     text = packaged()
-    assert re.search(r"step 3 \S+: failed after .* FileNotFoundError", text)
+    assert re.search(r"step 3 .+: failed after .* FileNotFoundError", text)
     assert re.search(r"program FileNotFoundError.*lightcraft-cli", text)
     assert "Traceback" in text
 
@@ -341,7 +343,7 @@ def test_a_cancel(logging_on, tmp_path, monkeypatch):
     assert shoot.run(5) == 130
     text = packaged()
     assert re.search(r"step 5 \S+: cancelled after", text)
-    assert re.search(r"step 4 \S+: done after", text) and "failed after" not in text
+    assert re.search(r"step 4 .+: done after", text) and "failed after" not in text
 
 
 def full(*args, **kwargs):

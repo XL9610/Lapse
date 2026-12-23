@@ -93,8 +93,7 @@ def test_stale_step_keeps_result_and_names_source():
     assert wf.steps[4].basis == basis
     assert wf.steps[4].basis[Change.CLIP_RANGE] == INITIAL[Change.CLIP_RANGE]
     (cause,) = wf.stale_causes(4)
-    assert "SEQ-R6" in cause.label
-    assert "步骤 1" in cause.label
+    assert cause.label == "步骤 1 剪辑范围"
 
 
 def test_caller_mutation_does_not_change_record():

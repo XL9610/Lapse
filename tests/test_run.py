@@ -503,19 +503,19 @@ def test_failure_preview_render(rig, tmp_path, capsys):
 
 def test_failure_ffmpeg(rig, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("LAPSE_FFMPEG", sys.executable)
-    assert_failed(tmp_path, capsys, go(rig, tmp_path), 7, "导出")
+    assert_failed(tmp_path, capsys, go(rig, tmp_path), 7, "渲染导出")
 
 
 def test_failure_fallback_engine_writes_nothing_in_step_7(rig, tmp_path, capsys):
     code = go(rig, tmp_path, "--engine", "fallback")
-    assert_failed(tmp_path, capsys, code, 7, "导出")
+    assert_failed(tmp_path, capsys, code, 7, "渲染导出")
     assert list((tmp_path / "proj" / "render").glob("*.jpg")) == []
 
 
 def test_failure_lightcraft_not_configured(rig, tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("LAPSE_LIGHTCRAFT_CLI")
     monkeypatch.setattr(entry, "load_env_local", lambda: None)
-    assert_failed(tmp_path, capsys, go(rig, tmp_path), 3, "读回")
+    assert_failed(tmp_path, capsys, go(rig, tmp_path), 3, "LightCraft 编辑")
 
 
 def test_existing_target_survives_a_failure_before_step_7(rig, tmp_path, capsys):
@@ -927,13 +927,13 @@ def test_status_states_are_read_only(rig, tmp_path, capsys):
     assert go(rig, tmp_path, "--to", "3") == 0
     before = listing(tmp_path)
     text = status_text(capsys, proj)
-    assert "步骤 3/7 读回: 已完成" in text and "步骤 4/7 过渡: 未执行" in text
+    assert "步骤 3/7 LightCraft 编辑: 已完成" in text and "步骤 4/7 读回并过渡: 未执行" in text
     assert "最近输出: 无" in text
     assert go(rig, tmp_path) == 0
     assert go(rig, tmp_path, "--range", "5,10", "--to", "1") == 0
     before = listing(tmp_path)
     text = status_text(capsys, proj)
-    assert "步骤 4/7 过渡: 已过期" in text and "步骤 1/7 打开文件夹: 已完成" in text
+    assert "步骤 4/7 读回并过渡: 已过期" in text and "步骤 1/7 打开文件夹: 已完成" in text
     assert "步骤 6/7 视觉去闪: 已过期" in text or "步骤 6/7 视觉去闪: 不需要" in text
     assert "剪辑范围: 5–10" in text
     (proj / "lapse.lock").write_text(
@@ -948,7 +948,7 @@ def test_status_leaves_a_project_with_steps_not_run_alone(rig, tmp_path, capsys)
     """WF-AC14: with steps that have not run."""
     assert go(rig, tmp_path, "--to", "3") == 0
     before = listing(tmp_path / "proj")
-    assert "步骤 4/7 过渡: 未执行" in status_text(capsys, tmp_path / "proj")
+    assert "步骤 4/7 读回并过渡: 未执行" in status_text(capsys, tmp_path / "proj")
     assert listing(tmp_path / "proj") == before
 
 
