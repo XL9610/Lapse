@@ -127,6 +127,8 @@ class Libraries:
                 lines.append(json.dumps(line))
                 if on_line is not None:
                     on_line(lines[-1])
+                if not line["ok"]:  # the script ends at the first command that fails
+                    break
         finally:
             with self.lock:
                 self.running -= 1

@@ -18,12 +18,12 @@ writes the full-clip 整帧 / 参考区域 side-by-side video to `comparison/seq
 Close the project in the Lapse UI first: the recipe runs steps 4 and 5 on it.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
-LC-AC10 prepares the check that LightCraft does not scan the photo folder's `.lapse` (Windows,
+LC-AC42 prepares the check that LightCraft does not scan the photo folder's `.lapse` (Windows,
 LAPSE_FOOTAGE_SKYTREE_SUNRISE): it lists the footage folder into `before.txt`, creates `.lapse` with
 a few JPEGs and three keyframes inside the clip range, and prints the steps (first
 `lapse run ... --to 2`, then LightCraft); `--after` writes `after.txt` and
 prints the differences outside `.lapse`. It starts no LightCraft.
-LC-AC6 (LAPSE_FOOTAGE_FUJI_SUNSET) and LC-AC9 (LAPSE_FOOTAGE_SKYTREE_SUNRISE) work like LC-AC10:
+LC-AC6 (LAPSE_FOOTAGE_FUJI_SUNSET) and LC-AC9 (LAPSE_FOOTAGE_SKYTREE_SUNRISE) work like LC-AC42:
 without `--after` they list the footage folder into `before.txt`, make `.lapse` with three
 keyframes and print the steps (steps 3 and 4 in the window, LightCraft by hand); `--after` writes
 `after.txt` and prints the differences outside `.lapse` and every `.xmp` there that is new or
@@ -1325,11 +1325,11 @@ def ui_ac18() -> Path:
 RECIPES["UI-AC18"] = ui_ac18
 
 
-LC_AC10_FRAMES = 5
-LC_AC10_FOLDER = "lapse-lc-ac10"
+LC_AC42_FRAMES = 5
+LC_AC42_FOLDER = "lapse-lc-ac42"
 
 
-def _lc_ac10_listing(footage: Path) -> list[str]:
+def _lc_ac42_listing(footage: Path) -> list[str]:
     """`path<TAB>size<TAB>mtime_ns` of every file under ``footage`` outside its `.lapse`."""
     lines = []
     for root, folders, files in os.walk(footage):
@@ -1344,7 +1344,7 @@ def _lc_ac10_listing(footage: Path) -> list[str]:
     return sorted(lines)
 
 
-def lc_ac10(after: bool = False) -> Path:
+def lc_ac42(after: bool = False) -> Path:
     """Prepare (and with ``after`` check) the LightCraft scan of `.lapse` on the sunrise footage.
 
     Without ``after``: write `before.txt`, make `<footage>/.lapse` with a few browse, preview and
@@ -1361,59 +1361,59 @@ def lc_ac10(after: bool = False) -> Path:
     load_env_local()
     footage_text = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
     if not footage_text:
-        raise SystemExit("LC-AC10 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
+        raise SystemExit("LC-AC42 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
     footage = Path(footage_text).resolve()
     if not footage.is_dir():
-        raise SystemExit(f"LC-AC10: {footage} is not a folder")
-    work = Path(tempfile.gettempdir()) / LC_AC10_FOLDER
+        raise SystemExit(f"LC-AC42: {footage} is not a folder")
+    work = Path(tempfile.gettempdir()) / LC_AC42_FOLDER
     before_file, after_file = work / "before.txt", work / "after.txt"
     guard.init([footage])
     guard.make_dir(work, parents=True, exist_ok=True)
     if after:
         if not before_file.is_file():
-            raise SystemExit(f"LC-AC10: {before_file} is missing; run without --after first")
+            raise SystemExit(f"LC-AC42: {before_file} is missing; run without --after first")
         old = before_file.read_text(encoding="utf-8").splitlines()
-        new = _lc_ac10_listing(footage)
+        new = _lc_ac42_listing(footage)
         guard.write_text(after_file, "\n".join(new) + "\n", encoding="utf-8")
         diff = [
             line
             for line in difflib.unified_diff(old, new, "before", "after", lineterm="", n=0)
             if not line.startswith(("---", "+++", "@@"))
         ]
-        print("LC-AC10 outside .lapse: " + ("\n".join(diff) if diff else "no difference"))
+        print("LC-AC42 outside .lapse: " + ("\n".join(diff) if diff else "no difference"))
         return after_file
     data_dir = project.default_dir(footage)
     if data_dir.exists():
-        raise SystemExit(f"LC-AC10: {data_dir} already exists; remove it by hand and run again")
-    listing = _lc_ac10_listing(footage)
+        raise SystemExit(f"LC-AC42: {data_dir} already exists; remove it by hand and run again")
+    listing = _lc_ac42_listing(footage)
     guard.write_text(before_file, "\n".join(listing) + "\n", encoding="utf-8")
     frames = load_folder(footage).frames
     if len(frames) < 3:
-        raise SystemExit(f"LC-AC10: {footage} has fewer than 3 ARW files")
+        raise SystemExit(f"LC-AC42: {footage} has fewer than 3 ARW files")
     opened = project.create(data_dir, footage)
-    meter_frames(data_dir, frames[:LC_AC10_FRAMES])
-    for frame in frames[:LC_AC10_FRAMES]:
+    meter_frames(data_dir, frames[:LC_AC42_FRAMES])
+    for frame in frames[:LC_AC42_FRAMES]:
         jpeg = browse_path(data_dir, frame).read_bytes()
         for folder in ("preview", "render"):
             guard.make_dir(data_dir / folder, parents=True, exist_ok=True)
             guard.write_bytes(data_dir / folder / f"{frame.path.stem}.jpg", jpeg)
     # Among the frames made above: the sunrise clip range starts at 0, the stray frames are at
     # the end, so these stay inside the range and LC-R4 imports all three.
-    picked = (frames[0], frames[LC_AC10_FRAMES // 2], frames[LC_AC10_FRAMES - 1])
+    picked = (frames[0], frames[LC_AC42_FRAMES // 2], frames[LC_AC42_FRAMES - 1])
     opened.keyframes = {frame.path.name: {} for frame in picked}
     project.save(data_dir, opened)
-    print(f"LC-AC10: wrote {data_dir} with browse, preview and render JPEGs and 3 keyframes.")
-    print(f"LC-AC10: file list of the footage folder before: {before_file}")
-    print("LC-AC10: steps 3 and 4 stay locked until steps 1 and 2 are done. Run first:")
+    print(f"LC-AC42: wrote {data_dir} with browse, preview and render JPEGs and 3 keyframes.")
+    print(f"LC-AC42: file list of the footage folder before: {before_file}")
+    print("LC-AC42: steps 3 and 4 stay locked until steps 1 and 2 are done. Run first:")
     print(f"  uv run lapse run {footage} -o {work / 'out'} --to 2")
     print("  then open the folder in Lapse (uv run lapse ui <footage folder>), click")
     print("  步骤 3 在 LightCraft 中打开 (the 3 keyframes lie inside the clip range, so LightCraft")
     print("  imports 3), look at the LightCraft library, close LightCraft, then run")
-    print("  uv run python tools/review.py LC-AC10 --after")
+    print("  uv run python tools/review.py LC-AC42 --after")
     return before_file
 
 
-RECIPES["LC-AC10"] = lc_ac10
+RECIPES["LC-AC42"] = lc_ac42
 
 
 def _lc_ac15_ratings(library: Path, cwd: Path) -> dict[int, object]:
@@ -1526,7 +1526,7 @@ def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
         if not before_file.is_file():
             raise SystemExit(f"{ac}: {before_file} is missing; run without --after first")
         old = before_file.read_text(encoding="utf-8").splitlines()
-        new = _lc_ac10_listing(footage)
+        new = _lc_ac42_listing(footage)
         guard.write_text(after_file, "\n".join(new) + "\n", encoding="utf-8")
         diff = [
             line
@@ -1546,7 +1546,7 @@ def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
     )
     if data_dir.exists() and not affected:
         raise SystemExit(f"{ac}: {data_dir} already exists; remove it by hand and run again")
-    listing = _lc_ac10_listing(footage)
+    listing = _lc_ac42_listing(footage)
     guard.write_text(before_file, "\n".join(listing) + "\n", encoding="utf-8")
     if affected:
         print(f"{ac}: {data_dir} holds lightcraft-library and no base.json (the recovery case).")
@@ -1561,13 +1561,13 @@ def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
     if len(frames) < 3:
         raise SystemExit(f"{ac}: {footage} has fewer than 3 ARW files")
     opened = project.create(data_dir, footage)
-    meter_frames(data_dir, frames[:LC_AC10_FRAMES])
-    for frame in frames[:LC_AC10_FRAMES]:
+    meter_frames(data_dir, frames[:LC_AC42_FRAMES])
+    for frame in frames[:LC_AC42_FRAMES]:
         jpeg = browse_path(data_dir, frame).read_bytes()
         for folder in ("preview", "render"):
             guard.make_dir(data_dir / folder, parents=True, exist_ok=True)
             guard.write_bytes(data_dir / folder / f"{frame.path.stem}.jpg", jpeg)
-    picked = (frames[0], frames[LC_AC10_FRAMES // 2], frames[LC_AC10_FRAMES - 1])
+    picked = (frames[0], frames[LC_AC42_FRAMES // 2], frames[LC_AC42_FRAMES - 1])
     opened.keyframes = {frame.path.name: {} for frame in picked}
     project.save(data_dir, opened)
     print(f"{ac}: wrote {data_dir} with 3 keyframes. File list before: {before_file}")
@@ -1901,7 +1901,7 @@ def lc_ac21() -> Path:
     footage = Path(text).resolve()
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac21-"))
     guard.init([footage])
-    before = _lc_ac10_listing(footage)
+    before = _lc_ac42_listing(footage)
     options = RunOptions(
         footage, work / "project", work / "out.mp4", from_step=1, to_step=4, wb_compensate=True
     )
@@ -1968,7 +1968,7 @@ def lc_ac21() -> Path:
     print(f"LC-AC21 key frames in frames.csv: {len(compensated)} compared, equal {keys_equal}")
     for name in sorted(set(compensated) | set(plain)):
         print(f"LC-AC21 key frame {name}: {compensated.get(name)} / {plain.get(name)}")
-    unchanged = _lc_ac10_listing(footage) == before
+    unchanged = _lc_ac42_listing(footage) == before
     ok = (
         places is not None
         and [p["frame"] for p in places] == list(LC_AC21_PLACES)
