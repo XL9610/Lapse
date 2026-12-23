@@ -260,3 +260,49 @@ def test_the_key_frame_library_open_in_lightcraft_says_to_close_it(monkeypatch, 
     text = str(error.value)
     assert str(library) in text and "lightcraft-gui 0.23.0 (process 777 on this computer)" in text
     assert "请先关掉 LightCraft" in text
+
+
+def test_every_exported_path_is_declared_to_the_guard_as_an_output(env):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+    render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+    paths = {Path(c["params"]["path"]) for _, cmds in commands_of(runner, "export") for c in cmds}
+    assert len(paths) == N
+    exports = [
+        (args, kwargs)
+        for args, kwargs in runner.runs
+        if kwargs["outputs"] and len(kwargs["outputs"]) > 1
+    ]
+    declared = {Path(o) for _, kwargs in exports for o in kwargs["outputs"]}
+    assert paths <= declared
+
+
+def test_an_export_path_in_the_photo_folder_is_refused_before_lightcraft_starts(env):  # noqa: F811
+    from lapse.render_library import Job, RenderBatch
+
+    footage, proj = env
+    project, frames = build(env, n=2)
+    (proj / "cache").mkdir(exist_ok=True)
+    runner = LibraryRunner()
+    jobs = [
+        Job(frame, footage / f"{n}.jpg", proj / f"{n}.stamp", "size=960 quality=90")
+        for n, frame in enumerate(frames)
+    ]
+    batch = RenderBatch(
+        proj,
+        footage,
+        project.clip_range[0],
+        jobs,
+        size=960,
+        quality=90,
+        cancelled=lambda: False,
+        runner=runner,
+        disk_usage=lambda path: None,
+        progress=None,
+        full=lambda needed: RuntimeError("full"),
+    )
+    with pytest.raises(guard.FootageWriteError):
+        batch.run()
+    assert runner.libraries.exports == [] and not list(footage.glob("*.jpg"))
+    assert commands_of(runner, "export") == []

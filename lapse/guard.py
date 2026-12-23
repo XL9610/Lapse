@@ -436,8 +436,8 @@ def _run_streaming(
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-                for reader in readers:
-                    reader.join()
+                for reader in readers:  # a child that keeps a pipe open must not hang the cancel
+                    reader.join(timeout=_TERMINATE_SECONDS)
                 raise RunCancelled(f"cancelled while running {argv[0]}")
             time.sleep(_POLL_SECONDS)
         for reader in readers:

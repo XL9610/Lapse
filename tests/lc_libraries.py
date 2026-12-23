@@ -15,6 +15,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from lapse import guard
+
 LIBRARY_PREFIX = "render-library-"
 
 
@@ -216,6 +218,8 @@ class LibraryRunner:
 
     def __call__(self, args, *, outputs, cwd, cancelled=None, env=None, on_line=None):
         self.all_calls.append(list(args))
+        for output in outputs:  # what `guard.run` does first: the declared outputs are checked
+            guard.check_write(output)
         self.runs.append((list(args), {"outputs": list(outputs), "cwd": cwd}))
         answered = self.libraries.answer(args, on_line, env, cancelled)
         if answered is None:

@@ -48,6 +48,9 @@ LC_MIGRATION_SCRIPT_FAILED = (
 LC_MIGRATION_LINK_FOUND = (
     "关键帧资料库里有符号链接或 junction（{path}），备份不跟随它们，迁移没有进行。"
 )
+LC_MIGRATION_BACKUP_NAMES_TAKEN = (
+    "迁移前的备份名字 {name} 到 {last} 都已经被占用，迁移没有进行。请先整理项目文件夹里的旧备份。"
+)
 LC_MIGRATION_BAD_VERSION = (
     "LightCraft 的版本号 {version} 里有不能用在文件夹名里的字符，迁移没有进行。"
 )
@@ -100,10 +103,13 @@ def _backup_names(project_dir: PathArg, version: str) -> list[Path]:
 
 def new_backup_folder(project_dir: PathArg, version: str) -> Path:
     """The first name not taken: an earlier backup is never overwritten (LC-R16 item 4)."""
-    for path in _backup_names(project_dir, version):
+    names = _backup_names(project_dir, version)
+    for path in names:
         if not (path.exists() or path.is_symlink()):
             return path
-    raise LibraryMigrationError(LC_MIGRATION_BAD_VERSION.format(version=version))
+    raise LibraryMigrationError(
+        LC_MIGRATION_BACKUP_NAMES_TAKEN.format(name=names[0].name, last=names[-1].name)
+    )
 
 
 def latest_backup(project_dir: PathArg, version: str) -> Path:

@@ -221,6 +221,7 @@ class RenderBatch:
         self,
         number: int,
         commands: list[dict[str, Any]],
+        written: Sequence[Path] = (),
         **extra: Any,
     ) -> Any:
         """One `run --library ... --script ...` process; the script file is removed after it."""
@@ -230,7 +231,7 @@ class RenderBatch:
         try:
             result = self.runner(
                 [self.cli, "run", "--library", library, "--script", script],
-                outputs=[library],
+                outputs=[library, *written],  # every file the process makes LightCraft write
                 cwd=self.project_dir,
                 cancelled=self.cancelled,
                 **extra,
@@ -328,7 +329,13 @@ class RenderBatch:
 
         try:
             try:
-                result = self.script_run(number, commands, env=EXPORT_ENVIRONMENT, on_line=on_line)
+                result = self.script_run(
+                    number,
+                    commands,
+                    [job.out for job in jobs],
+                    env=EXPORT_ENVIRONMENT,
+                    on_line=on_line,
+                )
             finally:
                 if seen < len(jobs):  # the export the process was in when it ended
                     jobs[seen].suspect = True

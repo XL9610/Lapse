@@ -701,3 +701,12 @@ def test_a_base_json_left_aside_by_a_killed_run_is_restored(rig, tmp_path):  # n
     aside.write_bytes(b"old")  # killed after the new file was made
     assert go(rig, tmp_path) == 0
     assert base.read_bytes() == kept and not aside.exists()
+
+
+def test_when_every_backup_name_is_taken_the_reason_says_so(tmp_path):
+    from lapse.lc_migrate import LibraryMigrationError, _backup_names, new_backup_folder
+
+    for path in _backup_names(tmp_path, "0.23.0"):
+        path.mkdir()
+    with pytest.raises(LibraryMigrationError, match="都已经被占用"):
+        new_backup_folder(tmp_path, "0.23.0")
