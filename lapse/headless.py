@@ -127,14 +127,11 @@ from lapse.fixed_look import (
     LookError,
     LookRecord,
     RenderLook,
-    dcp_paths,
     ensure_profiles,
-    frames_by_model,
-    generate_look,
-    look_check,
     look_staleness,
     look_value,
     overridden,
+    prepare_look,
 )
 from lapse.guard import RunCancelled, delete, make_dir, move, run, save_image
 from lapse.lc_migrate import migrate_keyframe_library
@@ -878,31 +875,24 @@ class _Run:
                 self.mark_look_stale()
             return
         first, last = self.first_last
-        by_model = frames_by_model(self.names, [m.camera_model for m in self.metas], first, last)
-        check = look_check(self.folder, self.lc_version, list(by_model), o.rebuild_look)
-        record = check.record
-        if not check.usable:
-            phase = self.phase
-            result = generate_look(
-                self.folder,
-                project.footage,
-                by_model,
-                first,
-                last,
-                version=self.lc_version or EXPECTED_VERSION,
-                runner=self.trial_runner,
-                cancelled=self.cancelled,
-                progress=phase and (lambda n, total: phase("look", n, total)),
-            )
-            record = result.record
-            self.notes += result.lines
-        assert record is not None
-        self.look_record = record
-        self.look = RenderLook(
-            {self.names[p]: model for model, items in by_model.items() for p, _ in items},
-            dcp_paths(self.folder, record),
-            {p.model: p.sha256 for p in record.profiles},
+        phase = self.phase
+        prepared = prepare_look(
+            self.folder,
+            project.footage,
+            self.names,
+            [m.camera_model for m in self.metas],
+            first,
+            last,
+            version=self.lc_version or EXPECTED_VERSION,
+            runner=self.trial_runner,
+            cancelled=self.cancelled,
+            progress=phase and (lambda n, total: phase("look", n, total)),
+            rebuild=o.rebuild_look,
         )
+        record = prepared.record
+        self.notes += prepared.lines
+        self.look_record = record
+        self.look = prepared.look
         if done and look_value(record) != project.look_basis:
             self.mark_look_stale()
 
@@ -1106,6 +1096,7 @@ class _Run:
                 version=self.lc_version or EXPECTED_VERSION,
                 verified_process=self.verified_process(),
                 runner=counting_runner,
+                on_migrate=phase and (lambda: phase("migrate", 0, None)),
             )
             self.library_migrated = list(migration.migrated)
             self.library_backup = migration.backup

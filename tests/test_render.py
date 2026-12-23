@@ -232,9 +232,17 @@ def test_runner_arguments(env, name):
         "longEdge": 1080,
         "quality": 90,
     }
-    first = [c["command"] for c in runner.libraries.scripts[0][1]]
+    passes = [[c["command"] for c in cmds] for _, cmds in runner.libraries.scripts]
+    first = next(p for p in passes if p[0] == "library.select")
     assert first == ["library.select", "develop.merge", "develop.get"]  # pass 1, then pass 2
     assert (proj / "settings" / f"{stem}.json").exists()
+    imports = [
+        c["params"]
+        for _, cmds in runner.libraries.scripts
+        for c in cmds
+        if c["command"] == "library.import"
+    ]
+    assert imports == [{"paths": [str(footage / name)], "mode": "add"}]  # the source photo
     assert runner.libraries.environments == [{"LIGHTCRAFT_PROFILE": "1"}]
     assert (proj / "render" / f"{stem}.jpg").exists()
     assert not list((proj / "cache").glob("*.jsonl"))

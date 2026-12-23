@@ -282,6 +282,7 @@ def migrate_keyframe_library(
     version: str,
     verified_process: int | None = None,
     runner: Callable[..., Any] = guard.run,
+    on_migrate: Callable[[], None] | None = None,
 ) -> Migration:
     """Migrate the key frames ``names`` of ``library`` when one of them is old, and check them
     (LC-R16 item 4). The caller records "verified under ``version``" only when this returns.
@@ -312,6 +313,8 @@ def migrate_keyframe_library(
     if old:
         backup = new_backup_folder(project_dir, version)  # this call's own backup
         make_backup(Path(library), project_dir, backup)
+        if on_migrate is not None:  # the migration commands are about to run
+            on_migrate()
         entries = [(before[name].id, before[name].result) for name in names]
         script = migration_script(entries, fresh_process)
         _run_script(script, library, project_dir, backup, runner)

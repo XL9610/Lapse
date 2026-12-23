@@ -437,6 +437,62 @@ def keyframe_applier(
     return apply
 
 
+@dataclass
+class PreparedLook:
+    """The profile a run or step 3 uses: the record, what the renders need, the notes to print and
+    whether it was made now."""
+
+    record: LookRecord
+    look: RenderLook
+    lines: list[str]
+    generated: bool
+
+
+def prepare_look(
+    project_dir: PathArg,
+    footage: Path,
+    names: Sequence[str],
+    models: Sequence[str | None],
+    first: int,
+    last: int,
+    *,
+    version: str,
+    runner: Callable[..., Any],
+    cancelled: Callable[[], bool] = lambda: False,
+    progress: Callable[[int, int], None] | None = None,
+    rebuild: bool = False,
+) -> PreparedLook:
+    """The fixed profile of the clip range ``first``..``last`` (LC-R17 items 2 and 5): the one in
+    `look/` when `look_check` says it can be used, else made now (`generate_look`). ``names`` and
+    ``models`` are the file name and camera model of every frame of the sequence by position.
+    This is what step 3 (before it imports the key frames) and step 4 (before the read-back) call;
+    `LookError` for a frame whose model cannot be read or a profile that cannot be made."""
+    by_model = frames_by_model(names, models, first, last)
+    check = look_check(project_dir, version, list(by_model), rebuild)
+    lines: list[str] = []
+    record = check.record
+    if not check.usable:
+        made = generate_look(
+            project_dir,
+            footage,
+            by_model,
+            first,
+            last,
+            version=version,
+            runner=runner,
+            cancelled=cancelled,
+            progress=progress,
+        )
+        record, lines = made.record, made.lines
+    assert record is not None
+    look = RenderLook(
+        {names[p]: model for model, items in by_model.items() for p, _ in items},
+        dcp_paths(project_dir, record),
+        {p.model: p.sha256 for p in record.profiles},
+    )
+    return PreparedLook(record, look, lines, not check.usable)
+
+
 # --- generation ------------------------------------------------------------------------------
 
 
