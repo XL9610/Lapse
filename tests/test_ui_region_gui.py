@@ -23,6 +23,7 @@ from tests.test_ui_shell import (
     release_windows,
     viewport_or_skip,
     wait,
+    wait_for,
     write_photo,
 )
 
@@ -109,11 +110,16 @@ def center(box: list[float]) -> tuple[float, float]:
     return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
 
 
-def press_key(app, window, selector: str) -> None:
+def press_key(app, window, selector: str, until=None) -> None:
+    """Press the key and wait until ``until()`` holds; without it (a press that must do nothing has
+    no condition to wait for) a fixed time."""
     x, y = center(box_of(app, window, selector))
     pointer(app, window, "press", x, y)
     pointer(app, window, "release", x, y)
-    wait(app, 0.3)
+    if until is None:
+        wait(app, 0.3)
+    else:
+        wait_for(app, until)
 
 
 def drag(app, window, photo_box, start, end, release=True) -> None:
@@ -139,11 +145,10 @@ def test_the_key_enters_the_mode_and_a_drag_saves_the_dragged_box(tmp_path):
     window.enter_region = enter
     window.set_region = lambda *box: calls.append(("set_region", *box))
     assert evaluate(app, window, "document.querySelector('[data-region-box]') === null")
-    press_key(app, window, "[data-region-key]")
+    selecting = "document.querySelector('[data-photo]').dataset.selecting"
+    press_key(app, window, "[data-region-key]", lambda: evaluate(app, window, selecting) == "true")
     assert calls == ["enter"]
-    assert (
-        evaluate(app, window, "document.querySelector('[data-photo]').dataset.selecting") == "true"
-    )
+    assert evaluate(app, window, selecting) == "true"
     assert evaluate(app, window, "document.querySelector('[data-region-box]') === null")  # none set
     photo_box = box_of(app, window, "[data-photo]")
     drag(app, window, photo_box, (0.2, 0.2), (0.6, 0.7), release=False)
@@ -152,12 +157,15 @@ def test_the_key_enters_the_mode_and_a_drag_saves_the_dragged_box(tmp_path):
     assert drawn[0] == pytest.approx(photo_box[0] + 0.2 * width, abs=2)  # the pointer's box
     assert drawn[3] == pytest.approx(photo_box[1] + 0.7 * height, abs=2)
     pointer(app, window, "release", photo_box[0] + 0.6 * width, photo_box[1] + 0.7 * height)
-    wait(app, 0.2)
+    wait_for(app, lambda: len(calls) == 2)
     assert len(calls) == 2 and calls[1][0] == "set_region"
     assert calls[1][1:] == pytest.approx((0.2, 0.2, 0.6, 0.7), abs=0.01)
     # the state brings the aligned box: the frame jumps to it
     window.state_changed.emit(region_state(photo, active=True, current=STORED))
-    wait(app, 0.8)
+    wait_for(
+        app,
+        lambda: abs(box_of(app, window, "[data-region-box]")[0] - photo_box[0] - 0.25 * width) <= 2,
+    )
     drawn = box_of(app, window, "[data-region-box]")
     assert drawn[0] == pytest.approx(photo_box[0] + 0.25 * width, abs=2)
     assert drawn[2] == pytest.approx(photo_box[0] + 0.75 * width, abs=2)
@@ -197,7 +205,7 @@ def test_a_click_a_pointercancel_and_esc_during_a_drag_save_nothing(tmp_path):
     wait(app, 0.3)
     assert calls == []
     QTest.keyClick(target, Qt.Key.Key_Escape)  # leaves the mode
-    wait(app, 0.3)
+    wait_for(app, lambda: calls == ["leave"])
     assert calls == ["leave"]
     window.close()
 
@@ -215,8 +223,8 @@ def test_clear_shows_only_in_the_mode_with_a_region_and_the_key_toggles(tmp_path
     calls: list = []
     window.clear_region = lambda: calls.append("clear")
     window.leave_region = lambda: calls.append("leave")
-    press_key(app, window, "[data-region-clear]")
-    press_key(app, window, "[data-region-key]")  # pressed again: leaves
+    press_key(app, window, "[data-region-clear]", lambda: calls == ["clear"])
+    press_key(app, window, "[data-region-key]", lambda: len(calls) == 2)  # pressed again: leaves
     assert calls == ["clear", "leave"]
     window.close()
 
@@ -234,9 +242,10 @@ def test_the_transition_parameter_switches_on_minus_and_plus(tmp_path):
         " e.getAttribute('aria-pressed')])",
     )
     assert len(fields) == 3 and fields[2][1] == "false"
-    press_key(app, window, '[data-param="curve"]')
-    press_key(app, window, '[data-adjust="minus"]')
-    press_key(app, window, '[data-adjust="plus"]')
+    chosen = "document.querySelector('[data-param=curve]').getAttribute('aria-pressed')"
+    press_key(app, window, '[data-param="curve"]', lambda: evaluate(app, window, chosen) == "true")
+    press_key(app, window, '[data-adjust="minus"]', lambda: len(calls) == 1)
+    press_key(app, window, '[data-adjust="plus"]', lambda: len(calls) == 2)
     assert calls == ["smooth", "smooth"]
     window.close()
 
@@ -261,7 +270,8 @@ def test_a_disabled_key_and_parameter_do_not_act_and_are_never_orange(tmp_path):
         "Array.from(document.querySelectorAll('.fld')).map(e => e.getAttribute('aria-pressed'))",
     )
     assert pressed == ["true", "false", "false"]  # the disabled one is not highlighted
-    press_key(app, window, '[data-adjust="plus"]')  # acts on the highlighted first parameter only
+    # acts on the highlighted first parameter only
+    press_key(app, window, '[data-adjust="plus"]', lambda: len(calls) > 0)
     assert calls == ["level_enabled"]
     look = js_json(
         app,
@@ -284,7 +294,7 @@ def test_the_remeter_notice_key_is_the_one_orange_key_and_remeters(tmp_path):
     window.remeter = lambda: calls.append("remeter")
     window.repair = lambda: calls.append("repair")
     assert evaluate(app, window, "document.querySelectorAll('.key.go').length") == 1
-    press_key(app, window, "[data-notice-action=remeter]")
+    press_key(app, window, "[data-notice-action=remeter]", lambda: len(calls) > 0)
     assert calls == ["remeter"]
     window.close()
 
