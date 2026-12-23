@@ -16,6 +16,7 @@ from lapse.lightcraft import LightCraftUnsupported
 from lapse.render import check_one_version
 from lapse.step3 import prepare_step3
 from tests.test_lc_version import CUSTOM, FRESH, NEW, OLD, graded, old_library  # noqa: F401
+from tests.test_mcp import bench  # noqa: F401
 from tests.test_run import FOLDER_FRAMES, SUGGESTED, go, load_project, rig  # noqa: F401
 
 
@@ -202,3 +203,24 @@ def test_the_quick_path_needs_every_key_frame_at_the_recorded_process(old_librar
     assert done.migrated == (CUSTOM,) and len(old_library.scripts) == 1
     assert prepare_step3  # (the preparation is the next layer up)
     assert graded(FRESH, 19)["process"] == 19
+
+
+def test_mcp_status_has_the_version_state_look_and_the_fixed_look_parameter(bench):
+    from mcp import Client
+
+    from tests.test_mcp import call, complete_run, drive
+
+    async def scenario():
+        async with Client(bench.params()) as client:
+            status = await complete_run(client, bench, range=[4, 30])
+            assert (status["lightcraft_version_state"], status["lightcraft_version"]) == (
+                "ok",
+                "0.23.0",
+            )
+            assert status["look"]["profiles"][0]["model"] == "ILCE"
+            assert status["look_overridden"] == []
+            await complete_run(client, bench, range=[4, 30], fixed_look=False)
+            again = (await call(client, "status", project=str(bench.project))).structured_content
+            assert again["look"] is None
+
+    drive(scenario())
