@@ -21,6 +21,9 @@ when unknown) says that a run rebuilding the frames did not apply `cache/wb_comp
 `wb_compensation` also reports the places whose verification failed. `status` also has
 `lightcraft_version_changed`, `lens_database_changed` (bools) and `library_migrated` (file names)
 of the last run (LC-R16); false and an empty list while a run is active or when unknown.
+`run`'s parameter `mask_transition` ("on" or "off", the CLI's `--mask-transition`, TR-R10) and
+`status`' `mask_notes` (the last run's masks that do not move; null while a run is active, when
+the option was off or when unknown).
 """
 
 import asyncio
@@ -174,6 +177,7 @@ def _check_values(
     crf: int | None,
     engine: str | None,
     steps: tuple[int, int],
+    mask_transition: str | None = None,
 ) -> None:
     """The value checks argparse does for the CLI options."""
     problems = []
@@ -193,6 +197,8 @@ def _check_values(
         problems.append(f"crf {crf} 不在 {CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 之间")
     if engine is not None and engine not in ENGINES:
         problems.append(f"engine {engine!r} 必须是 {', '.join(ENGINES)}")
+    if mask_transition not in (None, "on", "off"):
+        problems.append(f"mask_transition {mask_transition!r} 必须是 on 或 off")
     for name, step in zip(("from_step", "to_step"), steps, strict=True):
         if not 1 <= step <= 7:
             problems.append(f"{name} {step} 不在 1 到 7 之间")
@@ -318,6 +324,7 @@ def build_server(
             )
             result["lens_database_changed"] = bool(summary.get("lens_database_changed", False))
             result["library_migrated"] = list(summary.get("library_migrated", []))
+            result["mask_notes"] = summary.get("mask_notes")
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")
@@ -345,10 +352,12 @@ def build_server(
         crf: int | None = None,
         engine: str | None = None,
         wb_compensate: bool = False,
+        mask_transition: str | None = None,
     ) -> dict[str, Any]:
         """Start steps `from_step` to `to_step` (the CLI's --from and --to) in the background and
         return at once; poll `status`. Options are those of `lapse run`; `range` is [FIRST, LAST].
-        `wb_compensate` is `--wb-compensate` (LC-R15).
+        `wb_compensate` is `--wb-compensate` (LC-R15); `mask_transition` ("on" or "off") is
+        `--mask-transition` (TR-R10).
         Without `project` the data goes to the `.lapse` folder inside `footage`.
         """
         try:
@@ -361,7 +370,17 @@ def build_server(
                 step = active.step
                 where = f"步骤 {step} {STEP_NAMES[step - 1]}" if step else "正在启动"
                 raise _error("busy", f"已有运行在进行: 项目 {active.project},{where}")
-        _check_values(range, level, deflicker, resolution, fps, crf, engine, (from_step, to_step))
+        _check_values(
+            range,
+            level,
+            deflicker,
+            resolution,
+            fps,
+            crf,
+            engine,
+            (from_step, to_step),
+            mask_transition,
+        )
         options = RunOptions(
             footage=Path(footage).resolve(),
             project=folder,
@@ -374,6 +393,7 @@ def build_server(
             crf=crf,
             engine=engine,
             wb_compensate=wb_compensate,
+            mask_transition=None if mask_transition is None else mask_transition == "on",
             from_step=from_step,
             to_step=to_step,
         )

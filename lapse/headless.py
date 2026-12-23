@@ -59,6 +59,12 @@ the region only, so it is not stale for steps 2 to 6; it is stale when the engin
 differs. `--level` is allowed with `--from 7` when the run is a fallback run, because step 7
 applies it then.
 
+Mask transition (TR-R10): `RunOptions.mask_transition` (`--mask-transition on|off`, stored like the
+curve, off for a new or old project) makes the frames' masks move between the key frames
+(`lapse.core.mask_transition`), applied to the frames `build_frames` made. The masks that do not
+move are `RunResult.mask_notes` (the summary's `mask_notes`; None with the option off) and, after
+step 4's line, text lines; the first 5 and the total.
+
 LightCraft version (LC-R1, LC-R16): a run that uses LightCraft first asks `--version` and
 `lens.databaseStatus` (`_Run.check_lightcraft`) and decides with `lapse.lc_version`
 `lightcraft_staleness` whether step 4 (and the steps after it) are stale because the version or
@@ -97,7 +103,7 @@ from lapse.core.grading import GradeChange, diff_params, grade_summary
 from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, LightCraftRecord, Project
-from lapse.core.transition_frames import FrameResult
+from lapse.core.transition_frames import FrameResult, with_mask_transition
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.wb_jumps import WB_COMPENSATE_THRESHOLD, find_wb_jumps
 from lapse.core.workflow import Change, Status, Workflow
@@ -181,6 +187,20 @@ RUN_LINE_LENS_CHANGED = (
 )
 RUN_LINE_LENS_DOWNLOADING = "LightCraft 正在下载镜头数据库，这次没有检查它有没有变化。"
 RUN_LINE_LIBRARY_BACKUP = "关键帧资料库已迁移到新版本，迁移前的备份在 {backup}。"
+RUN_LINE_MASK_NOT_MOVED = (
+    "关键帧 {from_file} 和 {to_file} 的蒙版“{name}”没有过渡，会在 {to_file} 上突然变化：{reason}。"
+    "在 LightCraft 里把上一个关键帧的蒙版复制到下一个关键帧再调整，两边才对得上。"
+)
+RUN_LINE_MASK_NOT_MOVED_TOTAL = "没有过渡的蒙版共 {total} 个，上面只列出前 {listed} 个。"
+RUN_MASK_REASON_MISSING = "只有一个关键帧里有这个蒙版"
+RUN_MASK_REASON_DIFFERENT = "两边的组成不一样"
+RUN_MASK_REASON_UNSUPPORTED = "这种蒙版暂时不能过渡"
+RUN_MASK_REASONS = {
+    "missing": RUN_MASK_REASON_MISSING,
+    "different": RUN_MASK_REASON_DIFFERENT,
+    "unsupported": RUN_MASK_REASON_UNSUPPORTED,
+}
+MASK_NOTES_LISTED = 5
 
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
@@ -214,6 +234,7 @@ class RunOptions:
     region: tuple[float, float, float, float] | str | None = None
     remeter: bool = False
     wb_compensate: bool = False
+    mask_transition: bool | None = None  # TR-R10; None keeps the stored value
 
 
 @dataclass(frozen=True)
@@ -250,6 +271,7 @@ class RunResult:
     lightcraft_version_changed: bool = False
     lens_database_changed: bool = False
     library_migrated: list[str] = field(default_factory=list)
+    mask_notes: list[dict[str, Any]] | None = None  # TR-R10; None: the option is off
 
 
 class StepFailed(Exception):
@@ -351,6 +373,10 @@ FALLBACK_CURVE_WHY = (
     "--curve 在备用渲染下无效：备用渲染的影调曲线是固定的，请改用 LightCraft 或去掉 --curve"
 )
 
+FALLBACK_MASK_WHY = (
+    "--mask-transition 在备用渲染下无效：备用渲染不套用蒙版，请改用 LightCraft 或去掉该选项"
+)
+
 FALLBACK_SKIPPED = "已跳过（备用渲染不需要）"
 
 
@@ -390,6 +416,7 @@ def check_options(options: RunOptions) -> None:
         ("--range", options.clip_range, 1),
         ("--level", options.level, 4),
         ("--curve", options.curve, 4),
+        ("--mask-transition", options.mask_transition, 4),
         ("--region", options.region, 4),
         ("--resolution", options.resolution, 7),
         ("--fps", options.fps, 7),
@@ -410,6 +437,8 @@ def check_options(options: RunOptions) -> None:
             raise BadArgs(7, FALLBACK_DEFLICKER_WHY)
         if options.curve is not None:
             raise BadArgs(4, FALLBACK_CURVE_WHY)
+        if options.mask_transition is not None:
+            raise BadArgs(4, FALLBACK_MASK_WHY)
     if options.deflicker is not None and options.to_step < 6:
         raise BadArgs(
             6,
@@ -654,6 +683,7 @@ class _Run:
     lc_lens_changed: bool = False
     library_migrated: list[str] = field(default_factory=list)
     library_backup: Path | None = None
+    mask_notes: list[dict[str, Any]] | None = None  # TR-R10; None: the option is off
 
     @property
     def folder(self) -> Path:
@@ -825,6 +855,7 @@ class _Run:
                 on_phase=phase
                 and (lambda *event: phase(*event) if event[0] == "whitebalance" else None),
             )
+            self.move_masks()
             self.frames, fits = apply_record(
                 self.folder, self.frames, self.names, self.first_last, self.key_positions()
             )
@@ -1008,6 +1039,10 @@ class _Run:
         if o.curve is not None:
             project.curve = o.curve
         project.workflow.set_input(Change.CURVE, project.curve)
+        project.workflow.adopt_unrecorded(Change.MASK_TRANSITION, project.mask_transition)
+        if o.mask_transition is not None:
+            project.mask_transition = o.mask_transition
+        project.workflow.set_input(Change.MASK_TRANSITION, project.mask_transition)
         project.workflow.set_input(Change.REGION, project.region)
         self.frames = build_frames(
             self.folder,
@@ -1018,6 +1053,7 @@ class _Run:
             runner=self.runner,
             on_phase=self.phase,
         )
+        self.move_masks()
         record = self.compensate_white_balance() if o.wb_compensate else []
         write_record(self.folder, self.first_last, record)
         write_frames_csv(self.folder, self.frames)
@@ -1025,6 +1061,16 @@ class _Run:
         self.store()
         low, high = self.level_range()
         return f"{len(self.frames)} 帧,level 修正 {low:.3f} 到 {high:.3f}"
+
+    def move_masks(self) -> None:
+        """TR-R10: with the option on, the masks of `self.frames` move between the key frames."""
+        project = self.project
+        self.mask_notes = None
+        if project.mask_transition:
+            first, last = self.first_last
+            self.frames, self.mask_notes = with_mask_transition(
+                self.frames, project.keyframes, self.names, first, last, project.curve
+            )
 
     def key_positions(self) -> list[int]:
         """The positions of the key frames inside the clip range (LC-R15 item 6)."""
@@ -1271,6 +1317,24 @@ def wb_jumps_line(jumps: list[dict[str, Any]]) -> str:
     )
 
 
+def mask_notes_lines(notes: list[dict[str, Any]]) -> list[str]:
+    """The text lines for `mask_notes` (TR-R10 item 5): the first 5 and, above 5, the total."""
+    lines = [
+        RUN_LINE_MASK_NOT_MOVED.format(
+            from_file=n["from"],
+            to_file=n["to"],
+            name=n["name"],
+            reason=RUN_MASK_REASONS[n["reason"]],
+        )
+        for n in notes[:MASK_NOTES_LISTED]
+    ]
+    if len(notes) > MASK_NOTES_LISTED:
+        lines.append(
+            RUN_LINE_MASK_NOT_MOVED_TOTAL.format(total=len(notes), listed=MASK_NOTES_LISTED)
+        )
+    return lines
+
+
 def summary_event(result: RunResult) -> dict[str, Any]:
     """The `--json` summary line: the fields of `summary_lines` as one object."""
     event: dict[str, Any] = {"event": "summary", "clip_range": list(result.clip_range)}
@@ -1288,6 +1352,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     event["lightcraft_version_changed"] = result.lightcraft_version_changed
     event["lens_database_changed"] = result.lens_database_changed
     event["library_migrated"] = result.library_migrated
+    event["mask_notes"] = result.mask_notes
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -1477,6 +1542,8 @@ def run_headless(
                     out(WB_UNRECORDED)
                 if state.wb_compensation_line:
                     out(state.wb_compensation_line)
+                for line in mask_notes_lines(state.mask_notes or []):
+                    out(line)
         if number == 1 and state.photos_changed and on_photos_changed:
             on_photos_changed(state.photos_changed)
         if number == 3 and state.wb_jumps is not None and on_wb_jumps:
@@ -1517,6 +1584,7 @@ def run_headless(
         lightcraft_version_changed=state.lc_version_changed,
         lens_database_changed=state.lc_lens_changed,
         library_migrated=state.library_migrated,
+        mask_notes=state.mask_notes,
     )
     if emit:
         emit(summary_event(result))

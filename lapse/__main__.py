@@ -10,10 +10,12 @@ exist is an error, exit code 2, before the window opens). PySide6 is imported on
 UI (WF-R7); see `lapse.headless`. Without `--project` the project is `FOOTAGE/.lapse` (PRJ-R1),
 made by the first write; a `--project` inside FOOTAGE other than its `.lapse` is refused (exit 2,
 code `bad_args`) before anything is written. Options: `--range FIRST,LAST`, `--level 0-100`,
-`--curve {linear,smooth}`, `--region X0,Y0,X1,Y1|none` (SEQ-R9 reference region, 0 to 1, snapped
-to the metering grid; omitted keeps the stored one), `--remeter` (decode again the frames that
-have no metering grid row or camera white balance record, needed once for a project metered
-before they existed),
+`--curve {linear,smooth}`, `--mask-transition {on,off}` (TR-R10, masks move between key frames;
+omitted keeps the stored one, new and old projects are off; the summary's `mask_notes` lists the
+masks that do not move, null when off), `--region X0,Y0,X1,Y1|none` (SEQ-R9 reference region, 0
+to 1, snapped to the metering grid; omitted keeps the stored one), `--remeter` (decode again the
+frames that have no metering grid row or camera white balance record, needed once for a project
+metered before they existed),
 `--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
 `--fps {24,25,30}`, `--crf 14-28`, `--engine {lightcraft,fallback}`. Options left out keep an
 existing project's stored values (a new project gets level 100, curve linear, 1080p, 30 fps,
@@ -173,6 +175,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
     run.add_argument("--level", type=_level, metavar="0-100")
     run.add_argument("--curve", choices=("linear", "smooth"))
+    run.add_argument("--mask-transition", choices=("on", "off"))
     run.add_argument("--region", type=_region, metavar="X0,Y0,X1,Y1|none")
     run.add_argument(
         "--remeter",
@@ -370,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
         clip_range=args.clip_range,
         level=args.level,
         curve=args.curve,
+        mask_transition=None if args.mask_transition is None else args.mask_transition == "on",
         region=args.region,
         remeter=args.remeter,
         wb_compensate=args.wb_compensate,

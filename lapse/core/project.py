@@ -73,6 +73,7 @@ class Project:
     export: ExportSettings = field(default_factory=ExportSettings)
     workflow: Workflow = field(default_factory=Workflow)
     curve: str = "linear"  # TR-R9: "linear" or "smooth"
+    mask_transition: bool = False  # TR-R10: masks move between key frames
     region: tuple[float, float, float, float] | None = None  # SEQ-R9, grid-aligned, 0..1
     range_chosen: bool = False  # SEQ-R11: the user has settled the clip range; state only
     lightcraft: LightCraftRecord | None = None  # LC-R16; None: made before it was recorded
@@ -119,13 +120,15 @@ def _decode_changes(data: dict[str, Any]) -> dict[Change, Any]:
 
 
 def _unrecorded(step: int, status: Status, basis: dict[Change, Any]) -> dict[Change, Any]:
-    """A finished step of an older project has no TR-R9 curve or SEQ-R9 region in its basis:
-    record each as `None` (never recorded), which `Workflow.adopt_unrecorded` fills in on the
-    first change."""
+    """A finished step of an older project has no TR-R9 curve, TR-R10 mask transition or SEQ-R9
+    region in its basis: record each as `None` (never recorded), which
+    `Workflow.adopt_unrecorded` fills in on the first change."""
     if status is not Status.DONE:
         return basis
     missing = {
-        c: None for c in (Change.CURVE, Change.REGION) if c in dependencies(step) and c not in basis
+        c: None
+        for c in (Change.CURVE, Change.MASK_TRANSITION, Change.REGION)
+        if c in dependencies(step) and c not in basis
     }
     return basis | missing
 
@@ -149,6 +152,7 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
         "keyframes": _encode(project.keyframes),
         "level": _encode(asdict(project.level)),
         "curve": project.curve,
+        "mask_transition": project.mask_transition,
         "region": _encode(project.region),
         "range_chosen": project.range_chosen,
         "deflicker": _encode(asdict(project.deflicker)),
@@ -201,6 +205,7 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
         keyframes=_decode(data["keyframes"]),
         level=LevelSettings(**_decode(data["level"])),
         curve=data.get("curve", "linear"),
+        mask_transition=data.get("mask_transition", False),
         region=_region(data.get("region")),
         range_chosen=data.get("range_chosen", data["clip_range"] is not None),
         lightcraft=None if record is None else LightCraftRecord(**record),
