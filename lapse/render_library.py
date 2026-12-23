@@ -25,7 +25,6 @@ join the equality check.
 
 import errno
 import json
-import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -175,6 +174,8 @@ class RenderBatch:
     def each(self, step: Callable[[int, list[Job]], None]) -> None:
         """``step`` for each library in parallel; after all have ended, the first error is raised
         (a cancel only when nothing else failed)."""
+        if self.cancelled():
+            raise guard.RunCancelled("cancelled before a render pass")
         with ThreadPoolExecutor(max_workers=RENDER_LIBRARIES) as pool:
             futures = [pool.submit(step, n, jobs) for n, jobs in sorted(self.groups.items())]
         errors = [e for e in (f.exception() for f in futures) if e is not None]
@@ -220,7 +221,7 @@ class RenderBatch:
         number: int,
         commands: list[dict[str, Any]],
         **extra: Any,
-    ) -> subprocess.CompletedProcess[bytes]:
+    ) -> Any:
         """One `run --library ... --script ...` process; the script file is removed after it."""
         library = library_path(self.project_dir, number)
         script = self.project_dir / "cache" / SCRIPT_NAME.format(number=number)

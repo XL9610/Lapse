@@ -10,6 +10,7 @@ old `render` calls had, in `legacy` (`calls_of("render")` of the older tests).""
 import json
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,9 @@ class Libraries:
         self.fail_export: Callable[[Path], bool] = lambda path: False
         self.tamper: Callable[[str, dict], dict] = lambda file, settings: settings
         self.busy: str | None = None  # the library (folder name) that answers "already open"
-        self.hold: Callable[[], None] | None = None  # called before each export (tests wait here)
+        # called before each export with the script's arguments and its cancel check (tests wait
+        # here; raising `guard.RunCancelled` is the program being ended by a cancel)
+        self.hold: Callable[[Any, Callable[[], bool] | None], None] | None = None
         self.stderr = ""
 
     def state(self, library: str) -> dict[str, Any]:
@@ -54,7 +57,9 @@ class Libraries:
             library, {"photos": {}, "settings": {}, "selected": None, "autowrite": None}
         )
 
-    def answer(self, args, on_line=None, env=None) -> subprocess.CompletedProcess | None:
+    def answer(
+        self, args, on_line=None, env=None, cancelled=None
+    ) -> subprocess.CompletedProcess | None:
         if not is_render_library(args):
             return None
         library = str(args[3])
@@ -65,7 +70,7 @@ class Libraries:
             )
             return subprocess.CompletedProcess(args, 1, b"", message.encode())
         if args[4] == "--script":
-            return self.script(args, library, on_line, env)
+            return self.script(args, library, on_line, env, cancelled)
         result = self.command(library, args[4], json.loads(args[5]) if len(args) > 5 else {})
         envelope = {"ok": True, "result": result}
         return subprocess.CompletedProcess(args, 0, (json.dumps(envelope) + "\n").encode(), b"")
@@ -106,7 +111,7 @@ class Libraries:
             return self.tamper(file, json.loads(json.dumps(state["settings"][photo])))
         raise AssertionError(f"the stand-in does not know {name}")
 
-    def script(self, args, library: str, on_line, env) -> subprocess.CompletedProcess:
+    def script(self, args, library: str, on_line, env, cancelled) -> subprocess.CompletedProcess:
         text = Path(args[5]).read_text(encoding="utf-8")
         commands = [json.loads(line) for line in text.splitlines()]
         with self.lock:
@@ -121,7 +126,7 @@ class Libraries:
                 name, params = item["command"], item["params"]
                 line: dict[str, Any] = {"command": name, "ok": True}
                 if name == "app.export":
-                    self.export(library, params, line)
+                    self.export(library, params, line, args, cancelled)
                 else:
                     line["result"] = self.command(library, name, params)
                 lines.append(json.dumps(line))
@@ -135,9 +140,9 @@ class Libraries:
         stdout = ("\n".join(lines) + "\n").encode()
         return subprocess.CompletedProcess(args, 0, stdout, self.stderr.encode())
 
-    def export(self, library: str, params: dict, line: dict) -> None:
+    def export(self, library: str, params: dict, line: dict, args, cancelled) -> None:
         if self.hold is not None:
-            self.hold()
+            self.hold(args, cancelled)
         state = self.state(library)
         out = Path(params["path"])
         file = state["photos"][params["ids"][0]]
@@ -164,3 +169,54 @@ class Libraries:
             self.legacy.append(legacy)
             self.record(legacy, out.parent.parent)
         line["result"] = {"path": str(out)}
+
+
+class LibraryRunner:
+    """A stand-in for `guard.run` that answers the render libraries alone, for tests of
+    `render_frames` and its callers. `calls` are the exported frames in the shape of an old
+    `render` call, `(args, {"outputs": [...], "cwd": ...})`; `all_calls` is every call and `runs`
+    the script runs `(args, kwargs)`. `delay` slows each export, `exit_code` not 0 makes every
+    export fail, `write=False` answers success with no file, `hook(args, cancelled)` runs before
+    each export."""
+
+    def __init__(self, delay=0.0, exit_code=0, write=True, hook=None, footage=Path("footage")):
+        self.calls: list[tuple[list, dict]] = []
+        self.all_calls: list[list] = []
+        self.runs: list[tuple[list, dict]] = []
+        self.delay, self.exit_code, self.write, self.user_hook = delay, exit_code, write, hook
+        self.libraries = Libraries(footage, self.make_image, self.record)
+        self.libraries.fail_export = lambda out: self.exit_code != 0
+        self.libraries.hold = self.hold
+        self.image = b"jpg"
+
+    @property
+    def peak(self) -> int:
+        return self.libraries.peak
+
+    @property
+    def running(self) -> int:
+        return self.libraries.running
+
+    def make_image(self, out: Path, file: str, long_edge: int, quality: int) -> None:
+        if self.write:
+            out.write_bytes(self.image)
+
+    def record(self, args, cwd) -> None:
+        self.calls.append((args, {"outputs": [Path(args[4])], "cwd": cwd}))
+
+    def hold(self, args, cancelled) -> None:
+        if self.user_hook:
+            self.user_hook(args, cancelled)
+        if self.delay:
+            time.sleep(self.delay)
+
+    def render_calls(self) -> list:
+        return self.calls
+
+    def __call__(self, args, *, outputs, cwd, cancelled=None, env=None, on_line=None):
+        self.all_calls.append(list(args))
+        self.runs.append((list(args), {"outputs": list(outputs), "cwd": cwd}))
+        answered = self.libraries.answer(args, on_line, env, cancelled)
+        if answered is None:
+            raise AssertionError(f"unexpected program call: {args}")
+        return answered

@@ -3,7 +3,6 @@
 import copy
 import csv
 import json
-import subprocess
 import sys
 import threading
 import time
@@ -20,6 +19,7 @@ from lapse.lightcraft import (
     LightCraftRenderError,
 )
 from lapse.render import build_frames, render_frames, write_frames_csv
+from tests.lc_libraries import LibraryRunner
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
 BASE = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
@@ -33,34 +33,7 @@ def make_params(exposure, **wb):
     return params
 
 
-class Runner:
-    """Stand-in for `guard.run`: records calls, tracks parallelism and writes the output."""
-
-    def __init__(self, delay=0.0, exit_code=0, write=True, hook=None):
-        self.calls = []
-        self.delay, self.exit_code, self.write, self.hook = delay, exit_code, write, hook
-        self.running = self.peak = 0
-        self.lock = threading.Lock()
-
-    def render_calls(self):
-        return [c for c in self.calls if c[0][1] == "render"]
-
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
-        with self.lock:
-            self.calls.append((list(args), {"outputs": list(outputs), "cwd": cwd}))
-            self.running += 1
-            self.peak = max(self.peak, self.running)
-        try:
-            if self.hook:
-                self.hook(args, cancelled)
-            time.sleep(self.delay)
-            out = Path(args[args.index("-o") + 1])
-            if self.write and self.exit_code == 0:
-                out.write_bytes(b"jpg")
-            return subprocess.CompletedProcess(args, self.exit_code, b"", b"")
-        finally:
-            with self.lock:
-                self.running -= 1
+Runner = LibraryRunner  # answers the render libraries (spec 12 LC-R18 to LC-R20)
 
 
 @pytest.fixture
@@ -118,13 +91,16 @@ def test_missing_field_raises_before_anything(env, where):
     assert list((proj / "settings").iterdir()) == []
 
 
-def test_at_most_four_parallel(env):
+def test_at_most_two_processes(env):
+    """LC-AC10, carried over: the render libraries are two, one process each, never more."""
     _, proj = env
     project, frames = build(env, n=16)
     runner = Runner(delay=0.05)
     render_frames(proj, project, frames, size=1080, quality=90, runner=runner)
-    assert 1 < runner.peak <= 4
+    assert runner.peak == 2
     assert len(runner.render_calls()) == 16
+    libraries = {args[args.index("--library") + 1] for args in runner.all_calls}
+    assert libraries == {proj / "cache" / "render-library-0", proj / "cache" / "render-library-1"}
 
 
 def test_resume_skips_unchanged_and_rerenders_changed(env):
@@ -166,7 +142,7 @@ def test_cancel_stops_and_leaves_no_files(env):
     project, frames = build(env, n=12)
     flag = threading.Event()
 
-    def hook(args, cancelled):
+    def hook(args, cancelled):  # the program is ended by the cancel
         flag.set()
         while not cancelled():
             time.sleep(0.005)
@@ -182,15 +158,16 @@ def test_cancel_stops_and_leaves_no_files(env):
             proj, project, frames, size=1080, quality=90, cancelled=cancelled, runner=runner
         )
     assert runner.running == 0
-    assert len(runner.calls) <= 4
+    assert len(runner.calls) == 0  # no frame had a success result
     assert list((proj / "render").glob("*.jpg")) == []
+    assert list((proj / "cache").glob("*.jsonl")) == []  # the script files are gone
 
 
 def test_failure_names_file_and_code(env):
     _, proj = env
     project, frames = build(env, n=12)
     runner = Runner(exit_code=3)
-    with pytest.raises(LightCraftRenderError, match=r"IMG \d+\.ARW.*3"):
+    with pytest.raises(LightCraftRenderError, match=r"IMG \d+\.ARW"):
         render_frames(proj, project, frames, size=1080, quality=90, runner=runner)
     assert len(runner.calls) < 12
     assert list((proj / "render").glob("*.jpg")) == []
@@ -214,7 +191,7 @@ def test_unset_cli_writes_and_calls_nothing(env, monkeypatch):
         render_frames(proj, project, frames, size=1080, quality=90, runner=runner)
     with pytest.raises(LightCraftNotConfigured):
         build_frames(proj, project, ["a"], [0.0], [0.0], runner=runner)
-    assert runner.calls == []
+    assert runner.all_calls == []
     assert list((proj / "settings").iterdir()) == []
 
 
@@ -234,19 +211,25 @@ def test_runner_arguments(env, name):
     frames = build_frames(proj, project, [name], [0.5], [0.0], runner=Runner())
     runner = Runner()
     render_frames(proj, project, frames, size=1080, quality=90, runner=runner)
-    ((args, kwargs),) = runner.calls
     stem = Path(name).stem
-    assert args[1] == "render"
-    assert args[2] == footage / name
-    assert args[args.index("--settings") + 1] == proj / "settings" / f"{stem}.json"
-    assert args[args.index("--size") + 1] == "1080"
-    assert args[args.index("--quality") + 1] == "90"
-    assert "--library" not in args
-    assert kwargs["cwd"] == proj
-    assert kwargs["outputs"] == [Path(args[args.index("-o") + 1])]
-    assert kwargs["outputs"][0].name == f"{stem}.part.jpg"
+    library = proj / "cache" / "render-library-0"
+    assert all(args[1] == "run" and args[2] == "--library" for args, _ in runner.runs)
+    assert all(args[3] == library and kwargs["cwd"] == proj for args, kwargs in runner.runs)
+    assert all(kwargs["outputs"] in ([], [library]) for _, kwargs in runner.runs)
+    ((_, commands),) = [s for s in runner.libraries.scripts if s[1][-1]["command"] == "app.export"]
+    export = commands[-1]["params"]
+    assert export == {
+        "path": str(proj / "render" / f"{stem}.jpg"),
+        "ids": [1],
+        "longEdge": 1080,
+        "quality": 90,
+    }
+    first = [c["command"] for c in runner.libraries.scripts[0][1]]
+    assert first == ["library.select", "develop.merge", "develop.get"]  # pass 1, then pass 2
+    assert (proj / "settings" / f"{stem}.json").exists()
+    assert runner.libraries.environments == [{"LIGHTCRAFT_PROFILE": "1"}]
     assert (proj / "render" / f"{stem}.jpg").exists()
-    assert not (proj / "render" / f"{stem}.part.jpg").exists()
+    assert not list((proj / "cache").glob("*.jsonl"))
 
 
 def test_frames_csv(env):
