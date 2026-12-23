@@ -71,7 +71,9 @@ def test_both_tables_have_the_same_ids_and_placeholders():
     zh, en = table("zh"), table("en")
     assert set(zh) == set(en)
     for id_ in zh:
-        assert names(zh[id_]) == names(en[id_]), id_
+        # an English `.one` text may say "once" instead of showing the count
+        left = names(zh[id_]) - ({"count"} if id_.endswith(".one") else set())
+        assert left == names(en[id_]) - ({"count"} if id_.endswith(".one") else set()), id_
 
 
 # the one separator that is nothing in Chinese (the sentence mark ends the sentence there)
@@ -686,7 +688,8 @@ def _scenarios():
         )
         yield build_state(p, CONFIG_OK, {step}, phase="x", progress={step: None}, **common)
         yield build_state(p, CONFIG_OK, cancelled={step: 35, 1: (5, 100)}, **common)
-        yield build_state(p, CONFIG_OK, cancelled={step: None}, stopped_phase={step: "x"}, **common)
+        stopped = {step: "restore"}
+        yield build_state(p, CONFIG_OK, cancelled={step: None}, stopped_phase=stopped, **common)
     for remaining in (None, 30.0, 400.0, 5000.0, 9000.0):
         yield build_state(_project(), CONFIG_OK, {1}, metering=(5, 100, remaining), **common)
     over = _project(1, 3, 4, 5, keyframes={"a.ARW": {}})

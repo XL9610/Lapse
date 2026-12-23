@@ -237,7 +237,7 @@ from lapse.headless import (
     check_ready,
     run_headless,
 )
-from lapse.i18n import t
+from lapse.i18n import t, tn
 from lapse.lightcraft import (
     EXPECTED_VERSION,
     BaseRecoveryError,
@@ -519,7 +519,7 @@ def wb_jumps_text(jumps: list[dict[str, Any]]) -> str:
         for j in jumps[:WB_JUMPS_LISTED]
     )
     more = t("notice.wb_jumps.more") if len(jumps) > WB_JUMPS_LISTED else ""
-    return t("notice.wb_jumps.text", count=len(jumps), listed=listed, more=more)
+    return tn("notice.wb_jumps.text", len(jumps), listed=listed, more=more)
 
 
 def wb_jumps_notice(jumps: list[dict[str, Any]]) -> Notice:
@@ -625,6 +625,7 @@ class StepProgress:
         self.stages = PROGRESS_STAGES[step]
         self.percent = 0
         self.text = restore_text()
+        self.stage = "restore"  # the stage the text belongs to
         self._latest = -1
         self._fractions = [0.0] * len(self.stages)
         self._empty: set[int] = set()
@@ -655,7 +656,7 @@ class StepProgress:
         self.percent = max(self.percent, min(99, math.floor(100 * got / sum(weights))))
         text = self._text(name, done, total)
         if text:
-            self.text = text
+            self.text, self.stage = text, name
         return self.percent, self.text
 
     @staticmethod
@@ -730,7 +731,7 @@ def run_job(job: StepJob, context: TaskContext) -> None:
             now = steps.feed(name, done, total)
             if now != shown:
                 shown = now
-                context.publish(("phase", now[1], now[0]))
+                context.publish(("phase", now[1], now[0], steps.stage))
 
     result = run_headless(
         options,
@@ -1087,6 +1088,7 @@ class Session:
         # steps 4 to 6: what it is doing (`StepProgress`); memory only. `stopped_phase` is the
         # phase of a cancelled step 4, 5 or 6
         self.phase: str | None = None
+        self.phase_stage: str | None = None  # its stage code
         self.stopped_phase: dict[int, str] = {}
         self.metering: tuple[int, int, float | None] | None = None  # step 1: done, total, seconds
         # a load's metered frames by index (whole-frame brightness), memory only; None otherwise
@@ -1732,10 +1734,10 @@ class Session:
         """Submit ``job`` as the one heavy task; its step is `running` from here on."""
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
-        self.metering = self.fill = self.phase = None
+        self.metering = self.fill = self.phase = self.phase_stage = None
         self._stale = False
         if job.step in PROGRESS_STAGES:
-            self.percent, self.phase = 0, restore_text()
+            self.percent, self.phase, self.phase_stage = 0, restore_text(), "restore"
         self._refine_pending = False
         if job.step == 1:
             self.imported, self._cursor_moved = True, False
@@ -1827,7 +1829,7 @@ class Session:
                 self._progress_seen = run_id
                 self.refresh_folders()
         elif partial[0] == "phase":
-            _, self.phase, percent = partial
+            _, self.phase, percent, self.phase_stage = partial
             if percent is not None:
                 self.percent = percent
         elif partial[0] == "grades":
@@ -1887,8 +1889,8 @@ class Session:
             else:
                 self.cancelled[self.running] = self.percent
                 if self.running in PROGRESS_STAGES and self.phase is not None:
-                    # the phase name without its count: the display's chips need the room
-                    self.stopped_phase[self.running] = self.phase.split(" ")[0]
+                    # the stage code; the display looks its text up
+                    self.stopped_phase[self.running] = self.phase_stage
         step = self.running
         self._forget_counts()
         if step == 1:

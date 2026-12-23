@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from lapse import i18n
-from lapse.core.project import Project
+from lapse.core.project import DeflickerSettings, Project
 from lapse.core.workflow import Change
 from lapse.lightcraft import LightCraftConfig
 from tests.test_ui_shell import (
@@ -40,11 +40,23 @@ def click_step(app, window, step: int) -> None:
     wait(app, 0.15)
 
 
+# Whether the text of an element is cut: the width of a Range over its contents against the width
+# of its content box (tolerance 0.05 px, so a squeeze of a fraction of a pixel counts too).
+CUT = """const cut = (e) => {
+  const range = document.createRange();
+  range.selectNodeContents(e);
+  const style = getComputedStyle(e);
+  const room = e.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  return e.clientWidth > 0 && range.getBoundingClientRect().width > room + 0.05;
+};
+"""
+
 CODES = ["FOLDERS", "LOG", "MONITOR", "PROGRAM", "FRAME", "TRANSPORT", "SCOPE"]
 
 # Every piece of text in a key, measured against the key: one line (the text's line boxes have one
 # top), inside the key's box, not cut off (scroll width), clear of the lamp and the icon.
 MEASURE = """(() => {
+  /*CUT*/
   const out = [];
   const keys = document.querySelectorAll(
     '[data-step], [data-execute], [data-source], [data-transport]');
@@ -67,7 +79,7 @@ MEASURE = """(() => {
       const r = range.getBoundingClientRect();
       const problems = [];
       if (tops.size > 1) problems.push('wrapped');
-      if (own.scrollWidth > own.clientWidth + 1 && own.clientWidth > 0) problems.push('cut off');
+      if (cut(own)) problems.push('cut off');
       if (r.left < box.left - 0.5 || r.right > box.right + 0.5 || r.top < box.top - 0.5
           || r.bottom > box.bottom + 0.5) problems.push('outside the key');
       marks.forEach((m) => {
@@ -78,7 +90,7 @@ MEASURE = """(() => {
     }
   });
   return out;
-})()"""
+})()""".replace("/*CUT*/", CUT)
 
 LABELS = (
     "Array.from(document.querySelectorAll('[data-section] > .lbl:first-child')).map("
@@ -150,6 +162,7 @@ def test_english_keys_hold_their_text_and_sections_show_the_codes(english, size)
 # cell, and the siblings of a row (legend items and the section label, the status line and the
 # hints, the path, name and caption of the top bar) must not intersect or be cut off.
 CROWD = """(() => {
+  /*CUT*/
   const out = [];
   const textBox = (e) => {
     const range = document.createRange();
@@ -161,7 +174,7 @@ CROWD = """(() => {
   const row = (name, items, whole) => {
     const boxes = items.map((e) => (whole ? e.getBoundingClientRect() : textBox(e)));
     items.forEach((e, i) => {
-      if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0) {
+      if (cut(e)) {
         out.push(name + ': cut off: ' + e.textContent);
       }
       for (let j = i + 1; j < items.length; j++) {
@@ -189,10 +202,10 @@ CROWD = """(() => {
   row('top bar', Array.from(top.children), true);
   ['.name', '.meta'].forEach((s) => {
     const e = top.querySelector(s);
-    if (e && e.scrollWidth > e.clientWidth + 1) out.push('top bar cut off: ' + e.textContent);
+    if (e && cut(e)) out.push('top bar cut off: ' + e.textContent);
   });
   return out;
-})()"""
+})()""".replace("/*CUT*/", CUT)
 
 
 @pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
@@ -252,60 +265,123 @@ def test_english_uses_the_same_fonts_as_chinese_and_chinese_keeps_its_names(size
     assert seen["en"] == seen["zh"]
 
 
-# The step display (the strip under the keys): its status text must be readable, not cut to "Sug…",
-# and clear of the title and the parameter keys beside it.
+# The step display (the strip under the keys): its status text wraps to at most two lines (16 px
+# each), is not cut, stays inside the display and clear of the title, the bar and the parameter
+# keys.
 STRIP = """(() => {
   const out = [];
   const strip = document.querySelector('.strip');
   const text = strip.querySelector('.text');
   const full = text.textContent;
   const box = (e) => e.getBoundingClientRect();
-  if (text.scrollWidth > text.clientWidth + 1) {
-    out.push('status cut off: ' + full + ' (' + text.clientWidth + ' of ' + text.scrollWidth + ')');
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  const mine = range.getBoundingClientRect();
+  const lines = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
+  if (lines > 2 || mine.height > 32.5) out.push('more than two lines: ' + full);
+  if (text.scrollHeight > text.clientHeight + 0.05) out.push('status cut off: ' + full);
+  if (mine.width > text.clientWidth + 0.05) out.push('status wider than its box: ' + full);
+  if (mine.left < box(strip).left - 0.5 || mine.right > box(strip).right + 0.5
+      || mine.top < box(strip).top - 0.5 || mine.bottom > box(strip).bottom + 0.5) {
+    out.push('status outside the display: ' + full);
   }
-  const mine = box(text);
   Array.from(strip.children).filter((e) => e !== text).forEach((e) => {
     const r = box(e);
-    if (r.width > 0 && mine.left < r.right - 0.5 && r.left < mine.right - 0.5) {
-      out.push('status meets ' + e.className + ' ' + e.textContent);
+    if (r.width > 0 && mine.left < r.right - 0.5 && r.left < mine.right - 0.5
+        && mine.top < r.bottom - 0.5 && r.top < mine.bottom - 0.5) {
+      out.push('status meets ' + e.className + ' ' + e.textContent + ': ' + full);
     }
   });
-  const fields = Array.from(strip.querySelectorAll('.fld')).map(box);
-  fields.forEach((r) => {
-    if (r.right > box(strip).right + 0.5) out.push('parameter outside the display');
+  Array.from(strip.querySelectorAll('.fld')).forEach((f) => {
+    if (box(f).right > box(strip).right + 0.5) out.push('parameter outside the display');
   });
   return out;
 })()"""
 
 
-def display_problems(app, window, only_step=None, skip_step=None):
+def widest(*done: int) -> Project:
+    """A project with the widest deflicker parameters: radius 15, strength 100%."""
+    p = project(*done)
+    p.deflicker = DeflickerSettings(radius=15, strength=100.0)
+    return p
+
+
+def changed(change: Change, steps=(1, 3, 4, 5, 6)) -> Project:
+    """A project whose finished steps are stale for one change (every input recorded first)."""
+    p = widest()
+    for kind in Change:
+        p.workflow.set_input(kind, "a")
+    for step in steps:
+        p.workflow.complete(step)
+    p.workflow.set_input(change, "b")
+    return p
+
+
+def strip_states() -> list[tuple[str, dict]]:
+    """The states whose step display text must wrap and not be cut: suggested, not needed, done,
+    every stale reason, stopped at every stage, unfinished, running; radius 15, strength 100%."""
+    found: list[tuple[str, dict]] = []
+    few, many = [0.01, 0.09], [0.01] + [0.09] * 1000
+    for label, scores in (("one frame over", few), ("1000 over", many)):
+        found.append(
+            (
+                label,
+                state_of(widest(1, 3, 4, 5), scores=scores, frame_numbers=list(range(len(scores)))),
+            )
+        )
+    top = {"scores": [0.031], "frame_numbers": [0], "previews": 1}
+    not_needed = widest(1, 3, 4, 5)
+    not_needed.workflow.mark_not_needed(6)
+    found.append(("not needed", state_of(not_needed, **top)))
+    done = widest(1, 3, 4, 5, 6)
+    found.append(("done", state_of(done, **top)))
+    for change in Change:
+        found.append((f"stale {change.value}", state_of(changed(change), **top)))
+    found.append(("unfinished", state_of(widest(1, 2, 3), cancelled={4: 40})))
+    found.append(("unfinished 6", state_of(widest(1, 3, 4, 5), cancelled={6: 40})))
+    for step, stages in STOPPED.items():
+        for stage in stages:
+            p = widest(*range(1, step)) if step != 4 else widest(1, 2, 3)
+            found.append(
+                (
+                    f"stopped step {step} at {stage}",
+                    state_of(p, cancelled={step: 40}, stopped_phase={step: stage}),
+                )
+            )
+    found.append(("running", state_of(widest(1, 3, 4, 5), {6}, progress={6: 40})))
+    return found
+
+
+STOPPED = {
+    4: ("restore", "readback", "transition", "keyframes"),
+    5: ("restore", "preview", "score"),
+    6: ("restore", "score", "deflicker"),
+}
+
+
+def display_problems(app, window, only_step=None):
     bad = []
-    for number, state in enumerate(states()):
+    for label, state in strip_states():
         push(app, window, state)
         for step in range(1, 8):
-            if (only_step and step != only_step) or step == skip_step:
+            if only_step is not None and step != only_step:
                 continue
             click_step(app, window, step)
-            bad += [f"state {number} step {step}: {found}" for found in js_json(app, window, STRIP)]
+            bad += [f"{label} step {step}: {found}" for found in js_json(app, window, STRIP)]
     return bad
 
 
 @pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
 def test_english_step_display_status_is_readable(english, size):
-    app, window = open_window(states()[0], size)
+    app, window = open_window(strip_states()[0][1], size)
     viewport_or_skip(app, window, size)
-    assert display_problems(app, window, skip_step=6) == []
+    assert display_problems(app, window) == []
     window.close()
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="step 6 has three parameter keys beside the status; the strip has no room for the"
-    " English status next to them and the design has no second line (owner to decide)",
-)
 @pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
 def test_english_step_6_display_status_is_readable(english, size):
-    app, window = open_window(states()[0], size)
+    app, window = open_window(strip_states()[0][1], size)
     viewport_or_skip(app, window, size)
     problems = display_problems(app, window, only_step=6)
     window.close()
@@ -315,6 +391,7 @@ def test_english_step_6_display_status_is_readable(english, size):
 # The export dialog: the format line beside the keys of its foot, and each label of the settings
 # grid clear of the key after it.
 DIALOG = """(() => {
+  /*CUT*/
   const out = [];
   const dialog = document.querySelector('[data-export]');
   if (dialog === null) return ['no export dialog'];
@@ -344,10 +421,10 @@ DIALOG = """(() => {
     }
   });
   Array.from(foot.querySelectorAll('.key')).forEach((k) => {
-    if (k.scrollWidth > k.clientWidth + 1) out.push('key cut off: ' + k.textContent);
+    if (cut(k)) out.push('key cut off: ' + k.textContent);
   });
   return out;
-})()"""
+})()""".replace("/*CUT*/", CUT)
 
 
 def dialog_states():
@@ -356,9 +433,7 @@ def dialog_states():
     stale.workflow.set_input(Change.KEYFRAMES, ["b"])  # steps 4 and 5 stale: "Rerun Steps 4 and 5"
     for p in (done, stale):
         for portrait in (False, True):
-            yield state_of(
-                p, export_open=True, ffmpeg=True, export_portrait=portrait, export_dir=Path("out")
-            )
+            yield state_of(p, export_open=True, export_portrait=portrait, export_dir=Path("out"))
 
 
 @pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
@@ -374,29 +449,54 @@ def test_english_export_dialog_texts_stay_clear_of_the_keys(english, size):
     window.close()
 
 
-# The top bar with a long parent path: the folder name must survive whole, the parent path is cut.
+# The top bar: the folder name is never cut (a Range over it is as wide as its box), whatever the
+# parent path, unless the name itself is longer than 60% of the screen (then it is elided); the
+# caption on the right stays inside the screen.
 NAME = """(() => {
+  /*CUT*/
   const top = document.querySelector('.topbar .namescreen');
   const name = top.querySelector('.name');
   const parent = top.querySelector('.parent');
-  return {name: name.textContent, cut: name.scrollWidth > name.clientWidth + 1,
-          parent_cut: parent.scrollWidth > parent.clientWidth + 1,
-          width: name.getBoundingClientRect().width};
-})()"""
+  const meta = top.querySelector('.meta');
+  const screen = top.getBoundingClientRect();
+  const m = meta.getBoundingClientRect();
+  return {name: name.textContent, cut: cut(name), parent_cut: cut(parent),
+          meta_inside: m.right <= screen.right + 0.5 && m.left >= screen.left - 0.5,
+          meta_cut: cut(meta), width: name.getBoundingClientRect().width};
+})()""".replace("/*CUT*/", CUT)
+
+LONG_PATH = Path("/" + "/".join(["a_long_shoot_folder_name"] * 8)) / "footage"
+NAMES = ["leaf", "2026-05-03 sunrise", "x" * 120]
 
 
-@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
-def test_english_top_bar_keeps_the_folder_name_whole_with_a_long_path(english, size):
-    long_path = Path("/" + "/".join(["a_long_shoot_folder_name"] * 8)) / "footage"
-    p = Project(footage=long_path, clip_range=(0, 59))
+def top_bar_state(parent: Path, name: str) -> dict:
+    p = Project(footage=parent / name, clip_range=(0, 59))
     p.workflow.complete(1)
-    app, window = open_window(
-        build_state(p, CONFIGURED, name="2026-05-03 sunrise", frame_count=60, **TOOLS), size
-    )
+    return build_state(p, CONFIGURED, name=name, frame_count=60, **TOOLS)
+
+
+@pytest.mark.parametrize("code", ["zh", "en"])
+@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
+def test_top_bar_keeps_the_folder_name_whole_and_the_caption_inside(code, size):
+    i18n.set_language(code)
+    app, window = open_window(top_bar_state(Path("footage"), "leaf"), size)
     viewport_or_skip(app, window, size)
-    info = js_json(app, window, NAME)
+    bad = []
+    for parent in (Path("footage"), LONG_PATH):
+        for name in NAMES:
+            push(app, window, top_bar_state(parent, name))
+            info = js_json(app, window, NAME)
+            if len(name) > 100:
+                if not info["cut"]:
+                    bad.append(("long name must be elided", name[:10], info))
+            elif info["cut"]:
+                bad.append(("name cut", name, parent.name, info))
+            if parent is LONG_PATH and not info["parent_cut"]:
+                bad.append(("long parent path must be elided", name, info))
+            if not info["meta_inside"] or info["meta_cut"]:
+                bad.append(("caption pushed out", name, info))
     window.close()
-    assert info["parent_cut"] and not info["cut"], info
+    assert bad == []
 
 
 # The "not made" explanation under the monitor's title: a line longer than 360 px wraps inside the

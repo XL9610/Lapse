@@ -40,7 +40,7 @@ from typing import Any
 
 from lapse import guard
 from lapse.guard import PathArg
-from lapse.i18n import t
+from lapse.i18n import t, tn
 from lapse.sequence_cache import name_key
 
 CLI_VAR = "LAPSE_LIGHTCRAFT_CLI"
@@ -407,7 +407,7 @@ class ImportResult:
     def xmp_notice(self) -> str | None:
         """The load-summary line about XMP files in the footage folder, or None (LC-R11)."""
         if self.xmp_count > 0 or any(w["code"] == "unmappedXmp" for w in self.warnings):
-            return t("lc.xmp_notice", count=self.xmp_count)
+            return tn("lc.xmp_notice", self.xmp_count)
         return None
 
 

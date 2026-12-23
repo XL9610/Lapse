@@ -331,8 +331,9 @@ img {
 }
 
 .namescreen .name {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -340,12 +341,6 @@ img {
   font-size: 13px;
   font-weight: 500;
   margin-left: -8px;
-}
-
-/* English only (the page sets lang="en"): the longer caption leaves less room, so the parent path
-   gives way first and the folder name survives; Chinese keeps the shared shrink above */
-html[lang="en"] .namescreen .parent {
-  flex-shrink: 100;
 }
 
 .namescreen .meta {
@@ -1053,6 +1048,18 @@ html[lang="en"] .namescreen .parent {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* English only (the page sets lang="en"): a sentence wraps to two lines, never cut off, and the
+   spacer beside it takes no width */
+html[lang="en"] .strip .text {
+  white-space: normal;
+  line-height: 16px;
+  max-height: 32px;
+}
+
+html[lang="en"] .strip .grow {
+  flex: 0 0 0;
 }
 
 .strip .text[data-tone="muted"] {

@@ -205,7 +205,7 @@ def _list(items: Iterable[str]) -> str:
 
 
 def _steps_list(items: Iterable[str]) -> str:
-    """Step numbers for a sentence: `4`, `4 and 5`, `4, 5 and 6` (zh: `4、5、6`)."""
+    """Step numbers or names for a sentence: `4`, `4 and 5`, `4, 5 and 6` (zh: `4、5、6`)."""
     items = list(items)
     if len(items) < 2:
         return "".join(items)
@@ -395,7 +395,7 @@ def _rerun_text(rerun: tuple[int, ...]) -> str | None:
     """WF-R4: the steps to re-run before export by name, or None when nothing is needed."""
     if not rerun:
         return None
-    return t("state.rerun_text", names=_list(step_name(s) for s in rerun))
+    return t("state.rerun_text", names=_steps_list(step_name(s) for s in rerun))
 
 
 def _readback(step: int, state: str, changes: list[GradeChange] | None, *, short: bool) -> str:
@@ -797,7 +797,7 @@ def _display(
     *,
     no_project: bool,
 ) -> dict[str, Any]:
-    title = f"{step} " + t(f"step.key.{step}")  # the short name: the strip has little room
+    title = f"{step} " + t(f"step.title.{step}")
     bar = None
     tone = "plain"
     if no_project and step == 1:
@@ -819,7 +819,11 @@ def _display(
     elif state == "cancelled" and step == 1 and isinstance(cancelled, tuple):
         text, tone = t("display.resume", done=cancelled[0], total=cancelled[1]), "amber"
     elif state == "cancelled":
-        where = detail if stopped_phase is None else t("display.stopped_at", phase=stopped_phase)
+        where = (
+            detail
+            if stopped_phase is None
+            else t("display.stopped_at", phase=t(f"stage.short.{stopped_phase}"))
+        )
         text = (state_word(state) + " " + _percent_text(cancelled)).strip() + " · " + where
         tone = "amber"
     elif state == "stale":
@@ -892,7 +896,7 @@ def _execute(
         kept = (
             t("execute.metered_will_keep")
             if not metering or not metering[0]
-            else t("execute.metered_will_keep_n", count=metering[0])
+            else tn("execute.metered_will_keep_n", metering[0])
         )
         sub_tip = t("execute.resume_from_here", kept=kept)
         tip = f"{execute_about()}\n{label} · {sub_tip}"
@@ -1620,11 +1624,11 @@ def _export_condition(
         parts = []
         if stale:
             reasons = _list(dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s)))
-            names = _list(step_name(s) for s in stale)
+            names = _steps_list(step_name(s) for s in stale)
             parts.append(tn("export.condition.stale", len(stale), names=names, reasons=reasons))
         unfinished = [s for s in rerun if s not in stale]
         if unfinished:
-            names = _list(step_name(s) for s in unfinished)
+            names = _steps_list(step_name(s) for s in unfinished)
             parts.append(tn("export.condition.unfinished", len(unfinished), names=names))
         return {
             "title": tn("export.condition.rerun", len(rerun)),
@@ -1950,8 +1954,9 @@ def build_state(
     small line, the step display, the status line, the caption and `project.meter_label`;
     a step that a finished later step records as its cancelled upstream counts as cancelled too.
     `phase` is the phase text of the running step 4, 5 or 6, shown as the
-    step display's text with the bar; `stopped_phase` maps a stopped step to the phase it stopped
-    in (the display reads `未完成 N% · 停在<phase>`). Both None: the display is as before.
+    step display's text with the bar; `stopped_phase` maps a stopped step to the stage code it
+    stopped in (`restore`, `readback` ...; the display reads `未完成 N% · 停在<stage>`). Both None:
+    the display is as before.
     `previews` is the number of preview files on disk.
     `scores` are the VIS-R3 scores of the clip-range frames in order, None when unknown.
     `frame` is the timeline cursor (UI-R18, memory only) and `keyframe_frames` the frame indices

@@ -601,14 +601,6 @@
     <//>`;
   }
 
-  // The page decides on the code, never on the word; a hand-built state (the gui tests') has no
-  // code, so its words are read as the two they stood for
-  function sourceCode(source) {
-    if (source.state_code !== undefined) return source.state_code;
-    if (source.state === S('source.state.normal')) return 'normal';
-    return source.state === S('state.stale') ? 'stale' : source.state;
-  }
-
   // The three source keys sit at the right of the monitor's label row (UI-R5): the chosen one is
   // pressed with a green lamp, the small text is the source's state when it is not normal.
   function Sources({ state }) {
@@ -617,15 +609,14 @@
       ${SOURCES.map((id, i) => {
         const source = project === null ? null : project.sources[i];
         const current = source !== null && source.current;
-        const code = source === null ? null : sourceCode(source);
-        const sub = source === null || code === 'normal' ? '' : source.state;
+        const sub = source === null || source.state === S('source.state.normal') ? '' : source.state;
         return html`<button class=${'key source' + (current ? ' on' : '') + (source === null ? ' off' : '')}
           key=${id} data-source=${id} role="radio" aria-checked=${current ? 'true' : 'false'}
           aria-disabled=${source === null ? 'true' : 'false'} data-state=${source === null ? '' : source.state}
           data-state-code=${source === null ? '' : source.state_code}
           ...${tipOf(state.tips.sources[id], false)} onClick=${() => source !== null && call('set_source', id)}>
           <${Lamp} color=${current ? 'green' : 'off'} /><span class="sname">${S('source.name.' + id)}</span>
-          <span class="ssub mono" data-amber=${code === 'stale' ? 'true' : 'false'}>${sub}</span>
+          <span class="ssub mono" data-amber=${sub === S('state.stale') ? 'true' : 'false'}>${sub}</span>
         </button>`;
       })}
     </div>`;

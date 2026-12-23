@@ -200,7 +200,7 @@ def _clip_reason(value: Any, count: int | None) -> str | None:
     ):
         return _text("check.reason.clip_range")
     if count is not None and value[1] >= count:
-        return _text("check.reason.clip_end", count=count)
+        return _text("check.reason.clip_end." + ("one" if count == 1 else "other"), count=count)
     return None
 
 
