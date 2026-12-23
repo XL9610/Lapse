@@ -9,7 +9,7 @@ import numpy as np
 
 from lapse.core.keyframes import frame_params, resolve_keyframes, transition_keys
 from lapse.core.level import level
-from lapse.core.mask_transition import mask_interpolator, mask_notes
+from lapse.core.mask_transition import check_finite, mask_interpolator, mask_notes
 from lapse.core.transition import apply_level
 
 CSV_HEADER = ("position", "file", "lum", "corr", "exposure", "temperature", "tint", "is_keyframe")
@@ -71,10 +71,12 @@ def with_mask_transition(
     curve: str = "linear",
 ) -> tuple[list[FrameResult], list[dict]]:
     """``frames`` with each frame's masks moved between the keyframes (TR-R10), and the masks
-    that do not move (`mask_notes`). Only `masks` changes; with no keyframe in range, nothing."""
+    that do not move (`mask_notes`). Only `masks` changes; with no keyframe in range, nothing.
+    Raises `NonFiniteMaskNumber` for a NaN or infinite number in a mask of a keyframe."""
     keys = transition_keys(keyframes, names, first, last)
     if not keys:
         return list(frames), []
+    check_finite(keys, names)
     at = mask_interpolator(keys, curve)
     moved = [replace(f, params={**f.params, "masks": at(f.position)}) for f in frames]
     return moved, mask_notes(keys, names)

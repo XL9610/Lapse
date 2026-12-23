@@ -4,6 +4,7 @@ routine the other parameters use (linear or smooth)."""
 
 import copy
 import itertools
+import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -16,6 +17,15 @@ SHAPE_NUMBERS: dict[str, tuple[tuple[str, ...], ...]] = {
     "linear": (("start", "x"), ("start", "y"), ("end", "x"), ("end", "y")),
     "radial": (("center", "x"), ("center", "y"), ("rx",), ("ry",), ("angle",), ("feather",)),
 }
+
+
+class NonFiniteMaskNumber(ValueError):
+    """A number of a mask that would move is NaN or infinite: ``file`` is the key frame, ``name``
+    the mask's name and ``item`` the dotted place of the number inside the mask."""
+
+    def __init__(self, file: str, name: Any, item: str):
+        super().__init__(f"{file}: {name}: {item}")
+        self.file, self.name, self.item = file, name, item
 
 
 def _get(node: Any, path: Sequence[Any]) -> Any:
@@ -70,7 +80,7 @@ def _unwrap_angles(numbers: Sequence[dict]) -> None:
     for i in numbers[0].get("components", {}):
         previous = None
         for item in numbers:
-            shape = item["components"][i]["shape"]
+            shape = item.get("components", {}).get(i, {}).get("shape", {})
             if "angle" not in shape:
                 continue
             if previous is not None:
@@ -80,12 +90,46 @@ def _unwrap_angles(numbers: Sequence[dict]) -> None:
             previous = shape["angle"]
 
 
-def mismatch(a: Mapping, b: Mapping) -> str | None:
+def _id(mask: Any) -> Any:
+    """The `id` of ``mask`` when it has a usable one (a number or text), else None."""
+    ident = mask.get("id") if isinstance(mask, Mapping) else None
+    return ident if isinstance(ident, (int, str)) and not isinstance(ident, bool) else None
+
+
+def _supported(mask: Any) -> bool:
+    """Whether ``mask`` has everything the matching reads and every component is a linear or
+    radial gradient; a mask of a kind never recorded (brush, AI) may lack any of it."""
+    if _id(mask) is None or "invert" not in mask or not isinstance(mask.get("adjust"), Mapping):
+        return False
+    components = mask.get("components")
+    return isinstance(components, list) and all(
+        isinstance(c, Mapping)
+        and "op" in c
+        and "invert" in c
+        and isinstance(c.get("shape"), Mapping)
+        and c["shape"].get("kind") in SHAPE_NUMBERS
+        for c in components
+    )
+
+
+def check_finite(keys: Sequence[tuple[int, Mapping]], names: Sequence[str]) -> None:
+    """Raise `NonFiniteMaskNumber` for the first number of a supported mask that is NaN or
+    infinite; masks that are carried unchanged for being unsupported are not looked into."""
+    for position, params in keys:
+        for mask in params["masks"]:
+            if not _supported(mask):
+                continue
+            for path in _paths(mask):
+                if not math.isfinite(_get(mask, path)):
+                    item = ".".join(str(part) for part in path)
+                    raise NonFiniteMaskNumber(names[position], mask.get("name"), item)
+
+
+def mismatch(a: Any, b: Any) -> str | None:
     """None when masks ``a`` and ``b`` (same `id`, in two keyframes) match (TR-R10 item 1), else
-    the reason code: "unsupported" (a component is not a linear or radial gradient) or
-    "different" (anything else that differs)."""
-    parts = [*a["components"], *b["components"]]
-    if any(c["shape"]["kind"] not in SHAPE_NUMBERS for c in parts):
+    the reason code: "unsupported" (a mask lacks what the matching reads, or a component is not a
+    linear or radial gradient) or "different" (anything else that differs)."""
+    if not (_supported(a) and _supported(b)):
         return "unsupported"
     if len(a["components"]) != len(b["components"]) or a["invert"] != b["invert"]:
         return "different"
@@ -100,18 +144,33 @@ def mismatch(a: Mapping, b: Mapping) -> str | None:
     return None
 
 
-def _by_id(masks: Sequence[Mapping]) -> dict[Any, Mapping]:
-    found: dict[Any, Mapping] = {}
+def _by_id(masks: Sequence[Any]) -> dict[Any, Any]:
+    found: dict[Any, Any] = {}
     for mask in masks:
-        found.setdefault(mask["id"], mask)
+        if _id(mask) is not None:
+            found.setdefault(_id(mask), mask)
     return found
 
 
-def _pair_reasons(a: Sequence[Mapping], b: Sequence[Mapping]) -> list[tuple[Mapping, str | None]]:
-    """Each mask of ``a``, then each only in ``b``, with the reason it does not move or None."""
+def _pair_reasons(a: Sequence[Any], b: Sequence[Any]) -> list[tuple[Any, str | None]]:
+    """Each mask of ``a``, then each only in ``b``, with the reason it does not move or None.
+    A mask without a usable `id` cannot be matched: "unsupported"."""
     in_a, in_b = _by_id(a), _by_id(b)
-    pairs = [(m, "missing" if m["id"] not in in_b else mismatch(m, in_b[m["id"]])) for m in a]
-    return pairs + [(m, "missing") for m in b if m["id"] not in in_a]
+
+    def reason(mask: Any, other: Mapping) -> str | None:
+        if _id(mask) is None:
+            return "unsupported"
+        return "missing" if _id(mask) not in other else mismatch(mask, other[_id(mask)])
+
+    return [(m, reason(m, in_b)) for m in a] + [
+        (m, "missing" if _id(m) is not None else "unsupported")
+        for m in b
+        if _id(m) is None or _id(m) not in in_a
+    ]
+
+
+def _field(mask: Any, key: str) -> Any:
+    return mask.get(key) if isinstance(mask, Mapping) else None
 
 
 def mask_notes(keys: Sequence[tuple[int, Mapping]], names: Sequence[str]) -> list[dict]:
@@ -125,8 +184,8 @@ def mask_notes(keys: Sequence[tuple[int, Mapping]], names: Sequence[str]) -> lis
                     {
                         "from": names[pa],
                         "to": names[pb],
-                        "mask_id": mask["id"],
-                        "name": mask["name"],
+                        "mask_id": _field(mask, "id"),
+                        "name": _field(mask, "name"),
                         "reason": reason,
                     }
                 )
@@ -153,7 +212,7 @@ def mask_interpolator(
         raise ValueError("keyframe positions must be strictly ascending")
     masks = [_by_id(p["masks"]) for _, p in keys]
     moving = [
-        {mask["id"] for mask, reason in _pair_reasons(a["masks"], b["masks"]) if reason is None}
+        {_id(mask) for mask, reason in _pair_reasons(a["masks"], b["masks"]) if reason is None}
         for (_, a), (_, b) in itertools.pairwise(keys)
     ]
     runs: dict[tuple[int, int, Any], Callable[[int], dict]] = {}
@@ -182,9 +241,9 @@ def mask_interpolator(
         if position == positions[segment]:
             return copy.deepcopy(list(keys[segment][1]["masks"]))
         return [
-            _with_numbers(m, run_at(segment, m["id"])(position))
-            if m["id"] in moving[segment]
-            else copy.deepcopy(dict(m))
+            _with_numbers(m, run_at(segment, _id(m))(position))
+            if _id(m) in moving[segment]
+            else copy.deepcopy(m)
             for m in keys[segment][1]["masks"]
         ]
 
