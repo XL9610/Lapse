@@ -1687,3 +1687,23 @@ def test_streaming_run_cancel_does_not_wait_for_a_grandchild_that_holds_the_pipe
                 os.kill(int(pid_file.read_text()), signal.SIGTERM)
             except OSError:
                 pass
+
+
+def test_a_streaming_cancel_carries_the_stderr_read_until_then(ready):
+    _, project = ready
+    code = (
+        "import sys, time\n"
+        "print('out', flush=True)\n"
+        "print('[profile] camera look: x', file=sys.stderr, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    seen = threading.Event()
+    with pytest.raises(RunCancelled) as stopped:
+        run(
+            _python(code),
+            outputs=[],
+            cwd=project,
+            on_line=lambda text: seen.set(),
+            cancelled=lambda: seen.is_set() and time.sleep(0.5) is None,
+        )
+    assert b"camera look: x" in stopped.value.stderr

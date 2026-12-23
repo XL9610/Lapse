@@ -400,7 +400,10 @@ def test_the_notice_names_the_known_reasons():
     missing = ui_session.key_frames_notice(FileNotFoundError("x"), Path("/no/such/cli"))
     assert ui_session.LIGHTCRAFT_MISSING in missing["text"]
     format_error = ui_session.key_frames_notice(lightcraft.LightCraftFormatError("x"), None)
-    assert "LightCraft 的内容不对" not in format_error["text"] and "0.21.1" in format_error["text"]
+    assert (
+        "LightCraft 的内容不对" not in format_error["text"]
+        and lightcraft.EXPECTED_VERSION in format_error["text"]
+    )
 
 
 def test_a_cancel_in_the_stage_keeps_step_4_done_and_records_nothing(key_rig):

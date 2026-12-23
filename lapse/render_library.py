@@ -97,6 +97,7 @@ class Job:
     done: bool = False
     suspect: bool = False  # its export failed or was running when the process ended
     stamped: bool = False  # its stamp is written: the next run takes it as done
+    checked: bool = False  # done, and the stderr of its library's export had no `camera look`
 
 
 def library_index(position: int, first: int) -> int:
@@ -216,6 +217,7 @@ class RenderBatch:
         self.first_error: BaseException | None = None
         self.exporting = False  # the old images are gone, the exports have started
         self.discard = False  # an export showed the profile was not applied: nothing stays
+        self.failed = False  # an error other than a cancel was raised
 
     def cancelled(self) -> bool:
         """What the processes poll: the user's cancel, or the other library having failed."""
@@ -231,6 +233,12 @@ class RenderBatch:
             self.commit()
             self.each(self.export)
             self.stamp_all()  # the stderr of every export was checked: now the frames count
+        except guard.RunCancelled:
+            # only the user's cancel, with no other error: the frames whose own library's stderr
+            # was read and was clean up to the cancel stay (they were exported with the profile)
+            if self.user_cancelled() and not self.failed and not self.discard:
+                self.stamp_all(only_checked=True)
+            raise
         finally:
             self.clean()
 
@@ -245,6 +253,7 @@ class RenderBatch:
                 step(number, jobs)
             except BaseException as error:
                 with self.lock:
+                    self.failed = self.failed or not isinstance(error, guard.RunCancelled)
                     if self.first_error is None:
                         self.first_error = error
                 self.stop.set()
@@ -512,13 +521,19 @@ class RenderBatch:
 
         try:
             try:
-                result = self.script_run(
-                    number,
-                    commands,
-                    [job.out for job in jobs],
-                    env=EXPORT_ENVIRONMENT,
-                    on_line=on_line,
-                )
+                try:
+                    result = self.script_run(
+                        number,
+                        commands,
+                        [job.out for job in jobs],
+                        env=EXPORT_ENVIRONMENT,
+                        on_line=on_line,
+                    )
+                except guard.RunCancelled as cancel:
+                    if "camera look" not in cancel.stderr.decode("utf-8", errors="replace"):
+                        for job in jobs:  # exported before the cancel, and no line to fear
+                            job.checked = job.done
+                    raise
             finally:
                 job = running()
                 if job is not None:  # the export the process was in when it ended
@@ -547,14 +562,16 @@ class RenderBatch:
                 )
             )
         self.check_export_stderr(library, jobs, result.stderr.decode("utf-8", errors="replace"))
+        for job in jobs:
+            job.checked = True
 
-    def stamp_all(self) -> None:
+    def stamp_all(self, only_checked: bool = False) -> None:
         """With the profile on the stamps are written when the whole batch passed: until then an
         image has no stamp, so a failure, a cancel or a failed check leaves nothing the next run
         would take as done (LC-R20 item 3)."""
         for jobs in self.groups.values():
             for job in jobs:
-                if job.done and not job.stamped:
+                if job.done and not job.stamped and (job.checked or not only_checked):
                     write_text(job.stamp, job.stamp_text)
                     job.stamped = True
 

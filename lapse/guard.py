@@ -62,7 +62,10 @@ class GuardNotInitialisedError(PermissionError):
 
 
 class RunCancelled(Exception):
-    """`run` stopped the program, or never started it, because its cancel check turned true."""
+    """`run` stopped the program, or never started it, because its cancel check turned true.
+    `stderr` is what a streaming run had read from the program until then (b"" otherwise)."""
+
+    stderr: bytes = b""
 
 
 def init(footage_dirs: Iterable[PathArg], *, allow_empty: bool = False) -> None:
@@ -438,7 +441,9 @@ def _run_streaming(
                     process.wait()
                 for reader in readers:  # a child that keeps a pipe open must not hang the cancel
                     reader.join(timeout=_TERMINATE_SECONDS)
-                raise RunCancelled(f"cancelled while running {argv[0]}")
+                cancel = RunCancelled(f"cancelled while running {argv[0]}")
+                cancel.stderr = b"".join(chunks["err"])
+                raise cancel
             time.sleep(_POLL_SECONDS)
         for reader in readers:
             reader.join()
