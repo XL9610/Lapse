@@ -1087,6 +1087,10 @@ html[lang="en"] .strip .text {
   white-space: normal;
   line-height: 16px;
   max-height: 32px;
+  /* more than two lines: the second ends with an ellipsis (the whole text is in the tip) */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .strip .text[data-tone="muted"] {
@@ -1190,6 +1194,9 @@ html[lang="en"] .strip .text {
   white-space: normal;
   line-height: 16px;
   max-height: 32px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .strip[data-ranged="stack"] .grow {

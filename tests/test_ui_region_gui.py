@@ -397,7 +397,10 @@ EQUAL_KEYS = (
   const sub = document.querySelector('[data-execute] .sub');
   const key = document.querySelector('[data-execute]').getBoundingClientRect();
   const line = sub.getBoundingClientRect();
-  return {widths, cut: names.filter((n) => cut(n)).map((n) => n.textContent), sub: sub.textContent,
+  const text = document.querySelector('.strip .text');
+  const shown = {clamp: getComputedStyle(text).webkitLineClamp, height: text.getBoundingClientRect().height,
+    over: text.scrollHeight > text.clientHeight + 1, value: text.textContent};
+  return {shown, widths, cut: names.filter((n) => cut(n)).map((n) => n.textContent), sub: sub.textContent,
     lines: sub.getClientRects().length, inside: line.left >= key.left - 0.5 && line.right <= key.right + 0.5};
 })()"""
 )
@@ -426,5 +429,40 @@ def test_three_stale_reasons_do_not_widen_the_execute_key_or_cut_a_step_name(lan
     assert len(got["widths"]) == 8
     assert max(got["widths"]) - min(got["widths"]) <= 0.5
     assert got["cut"] == []
+    # the step display: at most two lines; a longer English text ends with an ellipsis (line clamp)
+    assert got["shown"]["height"] <= 32.5
+    if language == "en":
+        assert got["shown"]["clamp"] == "2"
+        if size == (1440, 900):
+            assert got["shown"]["over"], got["shown"]["value"]  # the case that was cut mid-sentence
     assert got["lines"] == 1 and got["inside"]
     assert got["sub"].count("、") + got["sub"].count(",") >= 2  # the three reasons are all there
+
+
+def test_under_the_settings_page_esc_closes_the_page_and_selection_mode_takes_no_input(tmp_path):
+    """A dialog over the window owns Esc and the pointer: selection mode stays as it is behind the
+    settings page, Esc closes the page instead of leaving the mode, and a drag starts nothing."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from lapse import settings
+
+    photo = write_photo(tmp_path / "a.jpg", (1920, 1080))
+    state = region_state(photo, active=True, current=STORED)
+    app, window = open_window(state, (1600, 1000))
+    photo_box = box_of(app, window, "[data-photo]")
+    calls: list = []
+    window.set_region = lambda *box: calls.append(("set_region", *box))
+    window.leave_region = lambda: calls.append("leave")
+    window.enter_region = lambda: calls.append("enter")
+    window.close_settings = lambda: calls.append("close_settings")
+    page = settings.settings_state(settings.Programs(), False, Path("y"))
+    push(app, window, state | {"settings": page})
+    wait_for(app, lambda: evaluate(app, window, "!!document.querySelector('[data-settings]')"))
+    drag(app, window, photo_box, (0.1, 0.1), (0.4, 0.4))
+    wait(app, 0.3)  # nothing is expected to happen
+    assert calls == []
+    QTest.keyClick(window.view.focusProxy() or window.view, Qt.Key.Key_Escape)
+    wait_for(app, lambda: calls != [])
+    assert calls == ["close_settings"]
+    window.close()
