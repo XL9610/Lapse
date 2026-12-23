@@ -18,8 +18,23 @@ from test_run import go, rig  # noqa: F401  (the `rig` fixture)
 
 import lapse
 import lapse.__main__ as entry
-from lapse import guard, i18n
+from lapse import guard, i18n, ui_session
 from lapse.core import text as core_text
+from lapse.core.grading import GradeChange
+from lapse.core.project import Project
+from lapse.core.workflow import Change
+from lapse.lightcraft import LightCraftConfig
+from lapse.project import read_project
+from lapse.reconcile import changed_notice
+from lapse.sequence_cache import CacheDiff
+from lapse.ui_state import (
+    SOURCE_STATES,
+    MonitorInput,
+    TableBase,
+    build_state,
+    build_table,
+    state_json,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 LANG_DIR = ROOT / "lapse" / "lang"
@@ -29,9 +44,6 @@ CJK = re.compile("[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
 # Files that still hold Chinese text in code; a later stage deletes each entry once it is moved
 # to the tables. At the end of stage 5 this list is empty.
 NOT_YET_MIGRATED = [
-    "lapse/ui_state.py",
-    "lapse/ui_session.py",
-    "lapse/app.py",
     "lapse/web/app.js",
     "lapse/web/index.html",
 ]
@@ -538,3 +550,314 @@ def test_english_mcp_replies(tmp_path):
     assert any("Open Folder" in reply for reply in replies)
     for reply in replies:
         assert not CJK.search(reply), reply
+
+
+# ---- I18N-AC5 (window state, stage 3)
+
+CONFIG_OK = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
+CONFIG_MISSING = LightCraftConfig(
+    cli=None, app=None, missing=("LAPSE_LIGHTCRAFT_CLI", "LAPSE_LIGHTCRAFT_APP")
+)
+CHINESE_NAME = "照片一.ARW"
+
+
+def _project(*done: int, stale=(), **fields) -> Project:
+    p = Project(footage=Path("footage"), **fields)
+    for change in Change:
+        p.workflow.set_input(change, "a")
+    for n in done:
+        p.workflow.complete(n)
+    for change in stale:
+        p.workflow.set_input(change, "b")
+    return p
+
+
+def _table_with_marks():
+    nan = float("nan")
+    base = TableBase(
+        frames=[0, 1, 2],
+        files=[CHINESE_NAME, "b.ARW", "c.ARW"],
+        times=[None, None, None],
+        shutter=[0.01, 0.01, None],
+        aperture=[8.0, 8.0, 8.0],
+        iso=[100.0, 100.0, 100.0],
+        lum=[1.0, nan, 1.0],
+        corr=[0.0, 0.0, 0.0],
+        key=[True, False, False],
+        marks=[[], [i18n.t("mark.stray")], [i18n.t("mark.gap"), i18n.t("mark.filled")]],
+        inside=[True, True, True],
+    )
+    return build_table(base, rendered={0: 1.0}, scores=[0.01, 0.2, 0.1], score_frames=[0, 1, 2])
+
+
+def _scenarios():
+    """Every kind of window state the spec lists, as `build_state` results."""
+    table = _table_with_marks()
+    grade = [GradeChange("a.ARW", ("light.shadows",))]
+
+    def row(count, lapse=False, children=False, dim=False):
+        return {
+            "name": CHINESE_NAME,
+            "path": "/photos/x",
+            "count": count,
+            "lapse": lapse,
+            "children": children,
+            "dim": dim,
+        }
+
+    folder_rows = {
+        "/photos": [row(3), row(3, lapse=True), row(0, dim=True), row(0, children=True), row(None)]
+    }
+    common = {"name": "p", "frame_count": 100, "table": table}
+    for config in (CONFIG_OK, CONFIG_MISSING):
+        yield build_state(None, config)
+        yield build_state(_project(), config, **common)
+    yield build_state(None, CONFIG_OK, folder_root="/photos", folder_rows={"/photos": []})
+    for done in ((), (1,), (1, 2, 3, 4), (1, 3, 4, 5), (1, 3, 4, 5, 6, 7)):
+        p = _project(*done, keyframes={"a.ARW": {}})
+        yield build_state(p, CONFIG_OK, **common)
+        yield build_state(p, CONFIG_OK, frame=1, keys={"add": True, "remove": False, "reason": "x"})
+    for change in Change:
+        p = _project(1, 3, 4, 5, 6, 7, stale=(change,))
+        yield build_state(p, CONFIG_OK, **common)
+    yield build_state(_project(1, 3, 4, 5, 6, 7), CONFIG_OK, **common, grade_changes=grade)
+    for step in (1, 3, 4, 5, 6):
+        p = _project(1, keyframes={"a.ARW": {}})
+        yield build_state(
+            p, CONFIG_OK, {step}, progress={step: 40}, metering=(5, 100, 12.0), **common
+        )
+        yield build_state(p, CONFIG_OK, {step}, phase="x", progress={step: None}, **common)
+        yield build_state(p, CONFIG_OK, cancelled={step: 35, 1: (5, 100)}, **common)
+        yield build_state(p, CONFIG_OK, cancelled={step: None}, stopped_phase={step: "x"}, **common)
+    for remaining in (None, 30.0, 400.0, 5000.0, 9000.0):
+        yield build_state(_project(), CONFIG_OK, {1}, metering=(5, 100, remaining), **common)
+    over = _project(1, 3, 4, 5, keyframes={"a.ARW": {}})
+    yield build_state(
+        over,
+        CONFIG_OK,
+        scores=[0.01, 0.2, 0.1],
+        frame_numbers=[0, 1, 2],
+        **common,
+        suggested=(1, 50),
+        suggested_keys=3,
+        detection=(2, 1),
+        imported=True,
+    )
+    yield build_state(
+        over, CONFIG_OK, scores=[0.0, 0.0, 0.0], frame_numbers=[0, 1, 2], **common, imported=True
+    )
+    yield build_state(_project(1), CONFIG_OK, **common, suggested=(1, 50), detection=(0, 0))
+    yield build_state(_project(1), CONFIG_OK, **common, suggested_keys=3, imported=True)
+    for importing in (True, False):
+        yield build_state(
+            _project(1, 3, 4),
+            CONFIG_OK,
+            {1} if importing else (),
+            monitor=MonitorInput(source="visual", available={"browse": True}, key_images=True),
+            **common,
+        )
+    yield build_state(_project(1), CONFIG_OK, browse_only=True, **common)
+    yield build_state(_project(1), CONFIG_OK, held=(4242, "Command line"), **common)
+    yield build_state(_project(1), CONFIG_OK, held=(-1, "Command line"), **common)
+    yield build_state(_project(1), CONFIG_OK, damaged=["bad value"], **common)
+    yield build_state(_project(1), CONFIG_OK, {3}, **common)
+    for notice in (
+        ui_session.browse_only_notice(),
+        ui_session.held_notice("Window", 12),
+        ui_session.stale_notice(None),
+        ui_session.wb_jumps_notice(
+            [{"frame": 3, "file": "a.ARW"}, {"frame": 9, "file": "b.ARW"}] * 4
+        ),
+        ui_session.repaired_notice(type("R", (), {"changed": []})()),
+        changed_notice(CacheDiff(added=["a"], removed=["b"], replaced=["c"]), (1, 5), ["x.ARW"]),
+    ):
+        yield build_state(_project(1), CONFIG_OK, notice=notice, **common)
+    task = {"phase": "render", "done": 3, "total": 10, "remaining": 20.0, "stopping": False}
+    results = (
+        {"kind": "done", "text": "ok"},
+        {"kind": "failed", "text": "boom"},
+        {"kind": "cancelled", "text": ""},
+        {"kind": "failed", "text": "boom", "step": 4},
+        {"kind": "cancelled", "text": "", "step": 4},
+    )
+    exported = _project(1, 3, 4, 5, 6, 7)
+    stale = _project(1, 3, 4, 5, 6, 7, stale=(Change.KEYFRAMES,))
+    unfinished = _project(1, 3)
+    for p in (exported, stale, unfinished):
+        for ffmpeg in (True, False):
+            yield build_state(
+                p, CONFIG_OK, export_open=True, ffmpeg=ffmpeg, **common, export_portrait=ffmpeg
+            )
+    yield build_state(
+        exported,
+        CONFIG_OK,
+        {5},
+        export_open=True,
+        ffmpeg=True,
+        **common,
+        export_clean={"freed": None},
+    )
+    for running in (
+        task,
+        task | {"phase": "deflicker", "total": 0},
+        task | {"phase": "encode"},
+        task | {"total": None},
+        task | {"stopping": True},
+        {"step": 4, "position": 1, "total": 3, "percent": None, "stopping": False},
+    ):
+        yield build_state(
+            exported, CONFIG_OK, export_open=True, ffmpeg=True, export_task=running, **common
+        )
+    for result in results:
+        for clean in (
+            None,
+            {"freed": None},
+            {"freed": 0},
+            {"freed": 2048},
+            {"freed": None, "error": "x"},
+        ):
+            yield build_state(
+                exported,
+                CONFIG_OK,
+                export_open=True,
+                ffmpeg=True,
+                export_result=result,
+                export_clean=clean,
+                **common,
+            )
+    yield build_state(
+        _project(1),
+        CONFIG_OK,
+        folder_root="/photos",
+        folder_rows=folder_rows,
+        recent=[{"path": "/p", "count": 2, "loaded": "x", "found": False, "lapse": True}],
+        **common,
+    )
+
+
+def _human_strings(state):
+    """Every string of the state a person reads: the file names and paths are not text."""
+    if state["project"] is not None:
+        state["project"]["table"]["cells"].pop("file", None)
+    for rows in state["folders"]["rows"].values():
+        for row in rows:
+            row["name"] = ""
+    found = []
+
+    def walk(value, where):
+        if isinstance(value, str):
+            found.append((where, value))
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                walk(item, f"{where}.{key}")
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                walk(item, f"{where}[{i}]")
+
+    walk(state, "")
+    return found
+
+
+def test_english_window_state_has_no_chinese(english):
+    count = 0
+    for state in _scenarios():
+        count += 1
+        state_json(state)
+        for where, text in _human_strings(state):
+            assert not CJK.search(text), (where, text)
+    assert count > 100
+
+
+def test_chinese_file_names_survive_in_english(english):
+    state = build_state(_project(1), CONFIG_OK, table=_table_with_marks())
+    assert state["project"]["table"]["cells"]["file"][0] == CHINESE_NAME
+    assert [c["name"] for c in state["project"]["table"]["columns"]][:3] == ["No.", "File", "Time"]
+
+
+def test_english_session_notices_have_no_chinese(english, tmp_path):
+    notices = []
+    for opener in ("ui", "other"):
+        notices.append(ui_session.held_notice(ui_session.opener_name(opener, "Another program"), 5))
+    error = ui_session.StepFailed(4, "read back", RuntimeError("boom"))
+    for reason in (None, "no disk"):
+        notices.append(ui_session.failure_notice(error, 4, reason))
+    notices.append(ui_session.key_frames_notice(RuntimeError("x"), None))
+    notices.append(ui_session.unsaved_notice(OSError(28, "full")))
+    notices.append(ui_session.project_unsaved_notice(OSError(28, "full")))
+    notices.append(ui_session.repair_failed_notice(OSError(28, "full")))
+    notices.append(ui_session.repair_failed_notice(ValueError("x")))
+    for _, title, text in ui_session.LIGHTCRAFT_NOTICES:
+        notices.append({"title": title, "text": text})
+    for notice in notices:
+        assert not has_cjk(notice), notice
+    assert not has_cjk(ui_session.STAGE_TEXTS) and not has_cjk(ui_session.OPENER_NAMES)
+    assert not has_cjk(ui_session.StepProgress(4).feed("readback", 0, 3))
+
+
+def test_english_session_text_through_the_settings(english, tmp_path):
+    session = ui_session.Session(tmp_path / "recent.json")
+    state = session.state(CONFIG_OK)
+    assert not has_cjk(state["steps"]) and not has_cjk(state["tips"])
+    assert not session.set_level_strength(500)
+    notice = session.state(CONFIG_OK)["notice"]
+    assert not has_cjk(notice) and notice["title"] == "Setting not changed"
+    session.close()
+
+
+def test_state_codes_are_the_same_in_both_languages(english):
+    p = _project(1, 3, 4, stale=(Change.KEYFRAMES,))
+    state = build_state(p, CONFIG_OK, cancelled={5: 10})
+    codes = [s["state_code"] for s in state["steps"]]
+    assert codes == ["done", "available", "done", "stale", "cancelled", "available", "available"]
+    assert [s["state"] for s in state["steps"]][:4] == ["Done", "Ready", "Done", "Stale"]
+    assert [s["id"] for s in state["project"]["sources"]] == ["browse", "visual", "deflick"]
+    assert {s["state_code"] for s in state["project"]["sources"]} <= set(SOURCE_STATES)
+    i18n.set_language("zh")
+    zh = build_state(p, CONFIG_OK, cancelled={5: 10})
+    assert [s["state_code"] for s in zh["steps"]] == codes
+    assert [s["state"] for s in zh["steps"]][:4] == ["已完成", "可用", "已完成", "过期"]
+
+
+# ---- I18N-AC6: switching the language
+
+
+def _sentences():
+    """The table values of 6 or more characters; an English one must be more than one word, as a
+    single word ("keyframes") is also a legitimate JSON key."""
+    values = {v for v in table("zh").values() if len(v) >= 6}
+    return values | {v for v in table("en").values() if len(v) >= 6 and " " in v}
+
+
+def _stored_text(folder: Path) -> str:
+    out = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_file() and path.suffix in {".json", ".csv", ".txt"}:
+            out.append(path.read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(out)
+
+
+@pytest.mark.parametrize(("first", "second"), [("zh", "en"), ("en", "zh")])
+def test_switching_language_keeps_the_steps(first, second, rig, tmp_path, capsys):  # noqa: F811
+    folder = tmp_path / "proj"
+    i18n.set_language(first)
+    assert go(rig, tmp_path, "--to", "4") == 0
+    capsys.readouterr()
+    opened = read_project(folder)
+    state_first = build_state(opened, CONFIG_OK, name="p", frame_count=36)
+    codes = [s["state_code"] for s in state_first["steps"]]
+    assert codes[:1] == ["done"] and "done" in codes[1:]
+    i18n.reset()
+    i18n.set_language(second)
+    reopened = read_project(folder)
+    state_second = build_state(reopened, CONFIG_OK, name="p", frame_count=36)
+    assert [s["state_code"] for s in state_second["steps"]] == codes
+    assert state_second["steps"][0]["state"] == i18n.t("state.done")
+    reopened.workflow.set_input(Change.CLIP_RANGE, "changed")
+    changed = build_state(reopened, CONFIG_OK)
+    stale = [s for s in changed["steps"] if s["state_code"] == "stale"]
+    assert stale
+    assert all(s["detail"] for s in stale)
+    if second == "en":
+        assert all(not has_cjk(s["detail"]) for s in stale)
+    stored = _stored_text(folder)
+    assert not [v for v in _sentences() if v in stored]

@@ -169,7 +169,7 @@ import math
 import os
 import stat
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -183,134 +183,139 @@ from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow, export_check
 from lapse.env import load_env_local
 from lapse.export import check_output, default_file_name
+from lapse.i18n import t, tn
 from lapse.lightcraft import LightCraftConfig
 from lapse.lock import UNKNOWN_PID
 
-STEP_NAMES = (
-    "打开文件夹",
-    "关键帧",
-    "LightCraft 编辑",
-    "读回并过渡",
-    "视觉预览",
-    "视觉去闪",
-    "渲染导出",
-)
+
+def step_name(step: int) -> str:
+    """The display name of UI step ``step`` (1 to 7)."""
+    return t(f"step.name.{step}")
+
+
+def state_word(code: str) -> str:
+    """The display word of a step state code (`STATE_CODES`, or `blocked`)."""
+    return t(f"state.{code}")
+
+
+def _list(items: Iterable[str]) -> str:
+    return t("state.list_sep").join(items)
+
+
 # The headless steps a UI step runs (UI-R15): step 4 is headless steps 3 and 4.
 HEADLESS_STEPS = {1: (1, 1), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = frozenset({3, 4, 5})
-STALE_REASONS = {
-    Change.CLIP_RANGE: "剪辑范围有改动",
-    Change.KEYFRAMES: "关键帧有改动",
-    Change.LC_GRADES: "调色有改动",
-    Change.LEVEL: "亮度平滑设置有改动",
-    Change.CURVE: "过渡方式有改动",
-    Change.REGION: "参考区域有改动",
-    Change.DEFLICKER_PARAMS: "去闪参数有改动",
-    Change.EXPORT_SETTINGS: "导出引擎有改动",
-}
 NEEDS = {2: (1,), 3: (1,), 4: (1,), 5: (1, 4), 6: (1, 4, 5), 7: (1,)}
 STRENGTH_STEP = 5
 THRESHOLD_STEP = 0.005
 THRESHOLD_RANGE = (0.005, 0.2)
 RADIUS_RANGE = (1, 15)
-RUNNING_TEXT = {1: "正在测光和生成浏览图", 3: "正在 LightCraft 中编辑"}
-ABOUT = (
-    "扫描素材文件夹：读 EXIF、测光、找断档和疑似乱帧",
-    "标记关键帧，在 LightCraft 里只调这些帧（1 添加 · 0 移除）",
-    "在 LightCraft 中给关键帧调色；调完回来运行步骤 4",
-    "读回关键帧的调色参数，在关键帧之间过渡，并自动平滑曝光",
-    "用每帧参数渲染小图，得到渲染后亮度曲线",
-    "按渲染后亮度去掉残余闪动；有帧超过阈值时建议运行",
-    "第 7 步：渲染导出。打开导出对话框",
-)
-EXPORT_CAUSES = {"stale": "已过期", "unfinished": "没有跑完", "rerun": "重跑过"}
-NOT_NEEDED_WHY = {6: "没有帧超过阈值"}
-TIPS = {
-    "columns": {
-        "index": "全序列的绝对帧号，和文件顺序一致",
-        "file": "RAW 文件名",
-        "time": "拍摄时间（EXIF）",
-        "shutter": "快门速度",
-        "aperture": "光圈",
-        "iso": "感光度",
-        "key": "关键帧：在 LightCraft 里只调这些帧",
-        "raw": "拍摄亮度：由曝光参数和画面测光得到，单位 EV",
-        "correction": "曝光修正：步骤 4 为抹平相邻帧的曝光台阶加的修正，单位 EV",
-        "rendered": "渲染后亮度：视觉预览测得的实际亮度",
-        "score": "去闪分数：这一帧相对前后帧的残余闪动，超过阈值时以琥珀色标出",
-        "flags": "标记：疑似乱帧、断档、补值",
-    },
-    "legend": {
-        "raw": "由曝光参数和画面测光得到的每帧亮度",
-        "target": "步骤 4 自动平滑曝光后的目标亮度",
-        "rendered": "步骤 5 视觉预览测得的实际亮度",
-        "deflick": "步骤 6 视觉去闪之后的亮度",
-        "keys": "关键帧的位置；点标记跳到那一帧",
-        "suspect": "色带上的橙红条纹：疑似乱帧的区间",
-        "range": "斜线部分在剪辑范围之外，不导出",
-    },
-    "transport": {
-        "previous": "上一帧（←）",
-        "play": "播放 / 暂停（空格）",
-        "next": "下一帧（→）",
-        "speed": "成片帧率，播放也按它走",
-        "add_key": "在当前帧添加关键帧（1）",
-        "remove_key": "移除当前帧的关键帧（0）",
-    },
-    "sources": {
-        "browse": "浏览图：监视器显示快速生成的浏览图",
-        "visual": "视觉预览：监视器显示步骤 5 渲染出的预览",
-        "deflick": "去闪后：监视器显示步骤 6 去闪之后的画面",
-    },
-    "controls": {
-        "close_notice": "关闭提示",
-        "repair": "一键修复：修好项目文件里不合法的值",
-        "decrease": "减小屏上反白的参数",
-        "increase": "增大屏上反白的参数",
-        "keyframe": "关键帧标记",
-    },
+# The step state codes; the state JSON keeps the display word in `state` and the code in
+# `state_code`. `blocked` is a step that cannot run yet; it is not one of the seven.
+STATE_CODES = ("available", "running", "done", "stale", "cancelled", "not_needed", "not_configured")
+ACTION_STATES = ("stale", "cancelled", "not_configured")
+SOURCE_STATES = ("normal", "stale", "not_made", "keyframes_only", "quick")
+TIP_KEYS = {
+    "columns": (
+        "index",
+        "file",
+        "time",
+        "shutter",
+        "aperture",
+        "iso",
+        "key",
+        "raw",
+        "correction",
+        "rendered",
+        "score",
+        "flags",
+    ),
+    "legend": ("raw", "target", "rendered", "deflick", "keys", "suspect", "range"),
+    "transport": ("previous", "play", "next", "speed", "add_key", "remove_key"),
+    "sources": ("browse", "visual", "deflick"),
+    "controls": ("close_notice", "repair", "decrease", "increase", "keyframe"),
 }
 COLUMNS = (
-    ("index", "序号"),
-    ("file", "文件名"),
-    ("time", "时间"),
-    ("shutter", "快门"),
-    ("aperture", "光圈"),
-    ("iso", "ISO"),
-    ("key", "◆"),
-    ("raw", "亮度"),
-    ("correction", "修正"),
-    ("rendered", "渲染后"),
-    ("score", "去闪"),
-    ("flags", "标记"),
+    "index",
+    "file",
+    "time",
+    "shutter",
+    "aperture",
+    "iso",
+    "key",
+    "raw",
+    "correction",
+    "rendered",
+    "score",
+    "flags",
 )
-SOURCES = (("browse", "浏览图"), ("visual", "视觉预览"), ("deflick", "去闪后"))
-BROWSE_ONLY_REASON = "这个文件夹不能写入，只能浏览"
-BROWSE_ONLY_LINE = "只能浏览 · 结果不会保存"
+SOURCES = ("browse", "visual", "deflick")
+SOURCE_IDS = SOURCES
+FPS_CHOICES = (24, 25, 30)
+OUTPUT_RATIOS = {"16:9": 16 / 9, "9:16": 9 / 16}
+
+
+def stale_reason(cause: Change) -> str:
+    return t(f"stale.{cause.value}")
+
+
+def source_word(code: str) -> str:
+    """The display word of a picture source's state (`SOURCE_STATES`)."""
+    return state_word("stale") if code == "stale" else t(f"source.state.{code}")
+
+
+def browse_only_reason() -> str:
+    return t("state.browse_only_reason")
+
+
+def browse_only_line() -> str:
+    return t("state.browse_only_line")
+
+
+def damaged_reason() -> str:
+    return t("state.damaged_reason")
+
+
+def damaged_line() -> str:
+    return t("state.damaged_line")
 
 
 def held_reason(opener: str, pid: int) -> str:
     """PRJ-R7, UI-R11: a live other process holds the folder; ``opener`` is its display name."""
     if pid == UNKNOWN_PID:
-        return "这个文件夹的锁文件读不出来，可能正被另一个程序使用，现在只能浏览"
-    return f"这个文件夹正被 {opener} 使用（进程 {pid}），现在只能浏览"
-
-
-DAMAGED_REASON = "项目文件损坏，先修复"
-DAMAGED_LINE = "项目文件损坏 · 先修复"
+        return t("state.held_unknown_reason")
+    return t("state.held_reason", opener=opener, pid=pid)
 
 
 def held_line(opener: str, pid: int) -> str:
     if pid == UNKNOWN_PID:
-        return "锁文件读不出来 · 只能浏览"
-    return f"被 {opener} 使用 · 只能浏览"
+        return t("state.held_unknown_line")
+    return t("state.held_line", opener=opener)
 
 
-SOURCE_IDS = tuple(source_id for source_id, _ in SOURCES)
-FPS_CHOICES = (24, 25, 30)
-OUTPUT_RATIOS = {"16:9 输出": 16 / 9, "9:16 输出": 9 / 16}
-STATES = ("可用", "运行中", "已完成", "过期", "未完成", "不需要", "未配置")
-ACTION_STATES = ("过期", "未完成", "未配置")
+def __getattr__(name: str) -> Any:
+    """The text constants tests import, for the language in use when they are read."""
+    if name == "STATES":
+        return tuple(state_word(code) for code in STATE_CODES)
+    if name == "STEP_NAMES":
+        return tuple(step_name(n) for n in range(1, 8))
+    if name == "STALE_REASONS":
+        return {cause: stale_reason(cause) for cause in Change}
+    if name == "BROWSE_ONLY_REASON":
+        return browse_only_reason()
+    if name == "DAMAGED_REASON":
+        return damaged_reason()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def about(step: int) -> str:
+    """What step ``step`` does (the first line of its tip)."""
+    return t(f"step.about.{step}")
+
+
+def execute_about() -> str:
+    """The first line of the execute key's tip."""
+    return t("execute.about")
 
 
 def _step_state(
@@ -320,26 +325,29 @@ def _step_state(
     running: Collection[int],
     cancelled: Mapping[int, Any],
 ) -> tuple[str, str]:
+    """The state code (`STATE_CODES`) of a step and its detail text."""
     if step in running:
-        return "运行中", ""
+        return "running", ""
     if step in LIGHTCRAFT_STEPS and not lightcraft.configured:
-        return "未配置", "、".join(lightcraft.missing)
+        return "not_configured", _list(lightcraft.missing)
     if workflow.status(step) is Status.NOT_DONE and (
         step in cancelled or workflow.runs.get(step, 0) > 0
     ):
-        return "未完成", "上次没有跑完"
+        return "cancelled", t("state.detail_unfinished")
     if workflow.is_stale(step):
-        reasons = [STALE_REASONS[cause] for cause in workflow.stale_causes(step)]
-        reasons += [STEP_NAMES[s - 1] + "没有跑完" for s in workflow.upstream_causes(step)]
+        reasons = [stale_reason(cause) for cause in workflow.stale_causes(step)]
+        reasons += [
+            t("step.cause.unfinished", name=step_name(s)) for s in workflow.upstream_causes(step)
+        ]
         export = workflow.export_cause() if step == 7 else None
         if export is not None:
-            reasons.append(STEP_NAMES[export[0] - 1] + EXPORT_CAUSES[export[1]])
-        return "过期", "、".join(dict.fromkeys(reasons))
+            reasons.append(t(f"step.cause.{export[1]}", name=step_name(export[0])))
+        return "stale", _list(dict.fromkeys(reasons))
     if workflow.status(step) is Status.NOT_NEEDED:
-        return "不需要", ""
+        return "not_needed", ""
     if workflow.status(step) is Status.DONE:
-        return "已完成", ""
-    return "可用", ""
+        return "done", ""
+    return "available", ""
 
 
 def _ever_done(workflow: Workflow, step: int) -> bool:
@@ -349,7 +357,7 @@ def _ever_done(workflow: Workflow, step: int) -> bool:
 def _blocker(
     workflow: Workflow, step: int, step_one_running: bool, has_keys: bool = True
 ) -> int | None:
-    """UI-R2 还不能做: the first earlier step that never completed, None when step can run.
+    """UI-R2 blocked: the first earlier step that never completed, None when step can run.
     Steps 3 and 4 also need key frames or a recorded step 2 (WF-R6a)."""
     if step == 1:
         return None
@@ -377,17 +385,21 @@ def _rerun_text(rerun: tuple[int, ...]) -> str | None:
     """WF-R4: the steps to re-run before export by name, or None when nothing is needed."""
     if not rerun:
         return None
-    return "重跑" + "、".join(STEP_NAMES[s - 1] for s in rerun) + "，然后导出"
+    return t("state.rerun_text", names=_list(step_name(s) for s in rerun))
 
 
 def _readback(step: int, state: str, changes: list[GradeChange] | None, *, short: bool) -> str:
     """The step 4 read-back line (LC-AC6): the full summary for the tip, only the count of changed
     key frames for the display (the strip is narrow); empty outside a plain state."""
-    if step != 4 or changes is None or state not in ("已完成", "可用"):
+    if step != 4 or changes is None or state not in ("done", "available"):
         return ""
     if not short:
-        return f"读回：{grade_summary(changes)}"
-    return f"读回 {len(changes)} 个关键帧有改动" if changes else "读回没有变化"
+        return t("state.readback", summary=grade_summary(changes))
+    return tn("state.readback_short", len(changes)) if changes else t("state.readback_none")
+
+
+def _running_word(percent: int | None) -> str:
+    return state_word("running") if percent is None else t("state.running_percent", percent=percent)
 
 
 def _tip(
@@ -403,24 +415,28 @@ def _tip(
 ) -> str:
     """The step's tip: what it does, then why it is in this state (UI-R12)."""
     if no_project and step == 1:
-        why = "还不能做：先在文件夹屏里点一个带数字的文件夹"
+        why = t("tip.why.no_folder")
     elif blocker is not None:
-        why = f"还不能做：需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}"
-    elif state == "运行中":
-        why = "运行中" if percent is None else f"运行中 {percent}%"
+        why = t("tip.why.blocked", step=blocker, name=step_name(blocker))
+    elif state == "running":
+        why = _running_word(percent)
     elif readback:
         why = readback
-    elif state == "已完成":
-        why = state
+    elif state == "done":
+        why = state_word(state)
     elif advice is not None:
-        why = f"建议做视觉去闪：{len(advice['frames'])} 帧超过阈值"
-    elif state == "可用":
-        why = "可以运行"
-    elif state == "不需要":
-        why = "不需要：" + NOT_NEEDED_WHY.get(step, "当前没有需要处理的内容")
+        why = tn("tip.why.advice", len(advice["frames"]))
+    elif state == "available":
+        why = t("tip.why.can_run")
+    elif state == "not_needed":
+        why = t("tip.why.not_needed", why=not_needed_why(step))
     else:
-        why = f"{state} · {detail}"
-    return f"{ABOUT[step - 1]}\n{why}"
+        why = f"{state_word(state)} · {detail}"
+    return f"{about(step)}\n{why}"
+
+
+def not_needed_why(step: int) -> str:
+    return t("state.none_over") if step == 6 else t("state.nothing_to_do")
 
 
 def _needs_action(state: str, advice: Any, blocker: int | None, no_project: bool) -> bool:
@@ -432,26 +448,26 @@ def _needs_action(state: str, advice: Any, blocker: int | None, no_project: bool
 def _phrase(entry: Mapping[str, Any]) -> tuple[str, bool]:
     """A step's state as the second tip line of the things that depend on it, and whether it needs
     action."""
-    n, state = entry["step"], entry["state"]
-    if state == "已完成":
-        return f"步骤 {n} 已完成", False
-    if state == "过期":
-        return f"步骤 {n} 已过期，需要重跑", True
-    if state == "未配置":
-        return f"步骤 {n} 没有配置", True
-    if state == "运行中":
-        return f"步骤 {n} 正在运行", False
-    if state == "不需要":
-        return f"步骤 {n} 不需要运行", False
+    n, state = entry["step"], entry["state_code"]
+    if state == "done":
+        return t("phrase.done", step=n), False
+    if state == "stale":
+        return t("phrase.stale", step=n), True
+    if state == "not_configured":
+        return t("phrase.not_configured", step=n), True
+    if state == "running":
+        return t("phrase.running", step=n), False
+    if state == "not_needed":
+        return t("phrase.not_needed", step=n), False
     if entry["blocked"] is not None:
-        return f"步骤 {n} 还不能做", True
-    return f"步骤 {n} 还没有运行", n != 6 or entry["suggested"]
+        return t("phrase.blocked", step=n), True
+    return t("phrase.not_run", step=n), n != 6 or entry["suggested"]
 
 
 def _key_tip(keys: Mapping[str, Any], which: str) -> tuple[str, bool]:
     """The second tip line of a key frame key: why it cannot be pressed, else the cursor frame."""
     if keys["reason"] is None:
-        return "当前帧不能改关键帧", True
+        return t("tip.key.no_change"), True
     # a missing table or a running step is something the user can fix; "already / not a key" is not
     needs_action = not keys["add"] and not keys["remove"]
     return keys["reason"], needs_action
@@ -465,13 +481,13 @@ def _speed_reason(
 ) -> str | None:
     """UI-R22: why the play row's rate keys cannot be pressed, or None when they can."""
     if held is not None:
-        return f"被 {held[1]} 使用"
+        return t("speed.held", opener=held[1])
     if damaged is not None:
-        return "项目文件损坏，先修复"
+        return damaged_reason()
     if browse_only:
-        return "只能浏览"
+        return state_word("browse_only")
     if running:
-        return f"正在运行步骤 {min(running)}"
+        return t("speed.running", step=min(running))
     return None
 
 
@@ -482,53 +498,65 @@ def _fixed_tips(
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """The fixed tips (UI-R12), each `{"text", "alert"}`: `text` is two lines, the `TIPS` text and
     the state of the open project, `alert` is true when that state needs action."""
-    none = ("没有打开的项目", True)
+    none = (t("tip.state.no_project"), True)
     if info is None:
         have = raw = target = rendered = score = keys = suspect = clip = marks = correction = none
-        transport_state = {key: none for key in TIPS["transport"]}
+        transport_state = {key: none for key in TIP_KEYS["transport"]}
         source_state = {key: none for key in SOURCE_IDS}
     else:
         table, scope, play = info["table"], info["scope"], info["play"]
         rows = table["rows"]
-        have = (f"共 {rows} 帧", False) if rows else ("还没有数据，先运行步骤 1", True)
-        raw = ("已测光", False) if rows else have
+        have = (tn("tip.state.frames", rows), False) if rows else (t("tip.state.no_data"), True)
+        raw = (t("tip.state.metered"), False) if rows else have
         advice = steps[5]["advice"]
         score = _phrase(steps[4])
-        if steps[4]["state"] == "已完成":
+        if steps[4]["state_code"] == "done":
             score = (
-                (f"{len(advice['frames'])} 帧超过阈值", True)
+                (tn("tip.state.over_threshold", len(advice["frames"])), True)
                 if advice
-                else ("没有帧超过阈值", False)
+                else (t("state.none_over"), False)
             )
         count = len(info["keyframe_frames"])
-        keys = (f"{count} 个关键帧", False) if count else ("还没有关键帧", False)
+        keys = (
+            (tn("tip.state.keyframes", count), False)
+            if count
+            else (t("tip.state.no_keyframes"), False)
+        )
         marked = sum(1 for m in table["marks"] if m)
-        marks = (f"{marked} 帧有标记", False) if marked else ("没有标记", False)
+        marks = (
+            (tn("tip.state.marked", marked), False) if marked else (t("tip.state.no_marks"), False)
+        )
         correction = _phrase(steps[3])
         rendered = _phrase(steps[4])
         target = (
-            ("自动平滑曝光已关，曲线画成虚线", False)
+            (t("tip.state.smooth_off"), False)
             if scope["target_dashed"]
-            else ("自动平滑曝光已开", False)
+            else (t("tip.state.smooth_on"), False)
         )
         suspect = (
-            (f"{len(scope['suspect'])} 帧疑似乱帧或断档", False)
+            (tn("tip.state.suspect", len(scope["suspect"])), False)
             if scope["suspect"]
-            else ("没有疑似乱帧", False)
+            else (t("tip.state.no_suspect"), False)
         )
         clip_range = info["clip_range"]
         clip = (
-            (f"剪辑范围 {clip_range[0]:04d}–{clip_range[1]:04d}", False)
+            (
+                t("tip.state.clip", first=f"{clip_range[0]:04d}", last=f"{clip_range[1]:04d}"),
+                False,
+            )
             if clip_range
-            else ("没有设置剪辑范围，导出全部帧", False)
+            else (t("tip.state.no_clip"), False)
         )
-        frame_text = (f"当前帧 {info['frame']:04d}", False)
+        frame_text = (t("tip.state.current_frame", frame=f"{info['frame']:04d}"), False)
         transport_state = {
             "previous": frame_text,
             "next": frame_text,
-            "play": ("正在播放" if play["playing"] else "已暂停", False),
+            "play": (
+                t("tip.state.playing") if play["playing"] else t("tip.state.paused"),
+                False,
+            ),
             "speed": (
-                (f"当前 {play['fps']} 帧/秒", False)
+                (t("tip.state.fps", fps=play["fps"]), False)
                 if speed_reason is None
                 else (speed_reason, True)
             ),
@@ -536,7 +564,11 @@ def _fixed_tips(
             "remove_key": _key_tip(info["keys"], "remove"),
         }
         source_state = {
-            s["id"]: (f"当前帧：{s['state']}", s["state"] != "正常") for s in info["sources"]
+            s["id"]: (
+                t("tip.state.source", state=s["state"]),
+                s["state_code"] != "normal",
+            )
+            for s in info["sources"]
         }
     column_state = {
         "index": have,
@@ -562,11 +594,11 @@ def _fixed_tips(
         "range": clip,
     }
     controls = {
-        "close_notice": ("这条提示不会自动消失", False),
-        "repair": ("原来的文件另存为 project.damaged.json", False),
-        "decrease": ("只有步骤 4 和 6 有参数可调", False),
-        "increase": ("只有步骤 4 和 6 有参数可调", False),
-        "keyframe": ("点一下，当前帧跳到这里", False),
+        "close_notice": (t("tip.state.close_notice"), False),
+        "repair": (t("tip.state.repair"), False),
+        "decrease": (t("tip.state.parameters"), False),
+        "increase": (t("tip.state.parameters"), False),
+        "keyframe": (t("tip.state.keyframe"), False),
     }
     states = {
         "columns": column_state,
@@ -577,10 +609,13 @@ def _fixed_tips(
     }
     return {
         group: {
-            key: {"text": f"{first}\n{states[group][key][0]}", "alert": states[group][key][1]}
-            for key, first in TIPS[group].items()
+            key: {
+                "text": f"{t(f'tip.{group}.{key}')}\n{states[group][key][0]}",
+                "alert": states[group][key][1],
+            }
+            for key in TIP_KEYS[group]
         }
-        for group in TIPS
+        for group in TIP_KEYS
     }
 
 
@@ -593,16 +628,18 @@ def _percent_text(cancelled: Any) -> str:
 
 
 def time_text(remaining: float | None) -> str:
-    """The remaining time of the step display's figure: 正在估算 until it is known."""
+    """The remaining time of the step display's figure: "estimating" until it is known."""
     if remaining is None:
-        return "正在估算"
+        return t("time.estimating")
     if int(remaining + 0.5) < 60:
-        return f"约 {max(int(remaining + 0.5), 1)} 秒"
+        return t("time.seconds", count=max(int(remaining + 0.5), 1))
     minutes = int(remaining / 60 + 0.5)
     if remaining < 3600 and minutes < 60:
-        return f"约 {minutes} 分钟"
+        return t("time.minutes", count=minutes)
     hours, minutes = divmod(minutes, 60)
-    return f"约 {hours} 小时" + (f" {minutes} 分钟" if minutes else "")
+    if minutes:
+        return t("time.hours_minutes", hours=hours, minutes=minutes)
+    return t("time.hours", hours=hours)
 
 
 def _small(
@@ -615,24 +652,24 @@ def _small(
     metering: tuple[int, int, float | None] | None = None,
 ) -> tuple[str, bool]:
     """The small line of a process key (UI-R2) and whether it is amber."""
-    if state == "运行中" and step == 1 and metering is not None:
+    if state == "running" and step == 1 and metering is not None:
         return f"{metering[0]} / {metering[1]}", False
-    if state == "运行中":
-        return ("运行中" if percent is None else f"运行中 {percent}%"), False
-    if state == "未完成":
+    if state == "running":
+        return _running_word(percent), False
+    if state == "cancelled":
         text = _percent_text(cancelled)
-        return ("未完成 " + text).strip(), True
+        return (state_word(state) + " " + text).strip(), True
     if suggested:
-        return "建议", True
-    return state, state == "过期"
+        return state_word("suggested"), True
+    return state_word(state), state == "stale"
 
 
 def _lamp(state: str, suggested: bool) -> str:
-    if state == "运行中":
+    if state == "running":
         return "white"
-    if state == "已完成":
+    if state == "done":
         return "green"
-    if state in ("过期", "未完成") or suggested:
+    if state in ("stale", "cancelled") or suggested:
         return "amber"
     return "off"
 
@@ -658,7 +695,7 @@ def _parameters(step: int, level: LevelSettings, deflicker: DeflickerSettings) -
     def strength(key: str, value: float) -> dict[str, Any]:
         return parameter(
             key,
-            "强度",
+            t("param.strength"),
             f"{value:g}%",
             value,
             clamp(value - STRENGTH_STEP, 0, 100),
@@ -669,8 +706,8 @@ def _parameters(step: int, level: LevelSettings, deflicker: DeflickerSettings) -
         return [
             parameter(
                 "level_enabled",
-                "平滑曝光",
-                "开" if level.enabled else "关",
+                t("param.smooth"),
+                t("param.on") if level.enabled else t("param.off"),
                 level.enabled,
                 not level.enabled,
                 not level.enabled,
@@ -683,7 +720,7 @@ def _parameters(step: int, level: LevelSettings, deflicker: DeflickerSettings) -
         return [
             parameter(
                 "threshold",
-                "阈值",
+                t("param.threshold"),
                 f"{threshold:.3f}",
                 threshold,
                 round(clamp(threshold - THRESHOLD_STEP, THRESHOLD_RANGE[0], THRESHOLD_RANGE[1]), 3),
@@ -691,8 +728,8 @@ def _parameters(step: int, level: LevelSettings, deflicker: DeflickerSettings) -
             ),
             parameter(
                 "radius",
-                "半径",
-                f"{radius} 帧",
+                t("param.radius"),
+                tn("param.radius_value", radius),
                 radius,
                 int(clamp(radius - 1, RADIUS_RANGE[0], RADIUS_RANGE[1])),
                 int(clamp(radius + 1, RADIUS_RANGE[0], RADIUS_RANGE[1])),
@@ -708,9 +745,9 @@ def _detection_text(
     """Step 1's result once it is done (UI-R20 item 6): the gaps, the stray frames and the range."""
     gaps, stray = counts
     if gaps + stray == 0:
-        return f"{frame_count} 帧 · 没有断档和乱帧"
+        return tn("scan.clean", frame_count)
     first, last = (0, frame_count - 1) if suggested is None else suggested
-    return f"断档 {gaps} 处 · 疑似乱帧 {stray} 张 · 建议剪辑 {first:04d}–{last:04d}"
+    return t("scan.detected", gaps=gaps, stray=stray, first=f"{first:04d}", last=f"{last:04d}")
 
 
 def _scan_text(
@@ -719,17 +756,17 @@ def _scan_text(
     """What the selected step knows about its result: scan, keyframes, previews, top score."""
     keys = 0 if project is None else len(project.keyframes)
     if step == 1 and frame_count is not None:
-        return f"{frame_count} 张 ARW"
+        return tn("scan.arw", frame_count)
     if step == 2:
         if not keys:
-            return "还没有关键帧 · 可以采用建议，或在当前帧按 1 自己添加"
-        return f"{keys} 个关键帧 · 在当前帧按 1 添加、0 移除"
+            return t("scan.no_keys")
+        return tn("scan.keys", keys)
     if step == 3:
-        return f"在 LightCraft 中给 {keys} 个关键帧调色，调完回来运行步骤 4"
+        return tn("scan.edit", keys)
     if step == 5 and previews is not None:
-        return "还没有预览" if not previews else f"已有 {previews} 张预览"
+        return t("scan.no_previews") if not previews else tn("scan.previews", previews)
     if step == 6 and scores is not None and len(scores) > 0:
-        return f"最高分 {max(scores):.4f}"
+        return t("scan.top_score", score=f"{max(scores):.4f}")
     return ""
 
 
@@ -750,41 +787,41 @@ def _display(
     *,
     no_project: bool,
 ) -> dict[str, Any]:
-    title = f"{step} {STEP_NAMES[step - 1]}"
+    title = f"{step} {step_name(step)}"
     bar = None
     tone = "plain"
     if no_project and step == 1:
-        title, text, tone = "没有载入序列", "在文件夹屏里点一个带数字的文件夹", "muted"
-    elif state == "运行中" and step == 1 and metering is not None:
+        title, text, tone = t("display.no_sequence"), t("display.no_sequence_hint"), "muted"
+    elif state == "running" and step == 1 and metering is not None:
         done, total, remaining = metering
-        text = "测光和生成浏览图"
+        text = t("display.metering")
         bar = {
             "percent": done * 100 // total if total else 0,
             "text": f"{done} / {total} · {time_text(remaining)}",
         }
-    elif state == "运行中":
-        text = phase or "运行中"
+    elif state == "running":
+        text = phase or state_word("running")
         bar = {"percent": percent, "text": "" if percent is None else f"{percent}%"}
     elif blocker is not None:
-        text, tone = f"需要先完成步骤 {blocker} {STEP_NAMES[blocker - 1]}", "muted"
-    elif state == "未配置":
-        text, tone = "未配置 · 需要在 .env.local 里设置 " + detail, "amber"
-    elif state == "未完成" and step == 1 and isinstance(cancelled, tuple):
-        text, tone = f"已完成 {cancelled[0]} / {cancelled[1]} 帧，再次运行会从这里继续", "amber"
-    elif state == "未完成":
-        where = detail if stopped_phase is None else f"停在{stopped_phase}"
-        text = ("未完成 " + _percent_text(cancelled)).strip() + " · " + where
+        text, tone = t("display.blocked", step=blocker, name=step_name(blocker)), "muted"
+    elif state == "not_configured":
+        text, tone = t("display.not_configured", detail=detail), "amber"
+    elif state == "cancelled" and step == 1 and isinstance(cancelled, tuple):
+        text, tone = t("display.resume", done=cancelled[0], total=cancelled[1]), "amber"
+    elif state == "cancelled":
+        where = detail if stopped_phase is None else t("display.stopped_at", phase=stopped_phase)
+        text = (state_word(state) + " " + _percent_text(cancelled)).strip() + " · " + where
         tone = "amber"
-    elif state == "过期":
-        text, tone = f"过期 · {detail}", "amber"
+    elif state == "stale":
+        text, tone = f"{state_word(state)} · {detail}", "amber"
     elif advice is not None:
         text, tone = " · ".join(part for part in (advice["text"], scan) if part), "amber"
     else:
-        text = " · ".join(part for part in (state, scan, readback) if part)
+        text = " · ".join(part for part in (state_word(state), scan, readback) if part)
         if step == 2:
             text = scan
         tone = "muted"
-    shown = [] if state in ("运行中", "未配置") or blocker is not None else parameters
+    shown = [] if state in ("running", "not_configured") or blocker is not None else parameters
     return {
         "title": title,
         "text": text,
@@ -809,42 +846,48 @@ def _execute(
     """The execute key (UI-R15): the one action the selected step can do now."""
     label, sub, style, action = "—", "", "plain", None
     if no_project and step == 1:
-        label = "等待选择"
-    elif state == "运行中":
+        label = t("execute.waiting")
+    elif state == "running":
         label, sub, action = (
-            ("停止测光", "已测的保留", "cancel")
+            (t("execute.stop_metering"), t("execute.metered_kept"), "cancel")
             if step == 1
-            else ("取消", "已完成的保留", "cancel")
+            else (t("execute.cancel"), t("execute.done_kept"), "cancel")
         )
     elif blocker is not None or step == 2:
         pass
-    elif state == "未配置":
-        label = "未配置"
-    elif state == "不需要":
-        label, sub = "不需要运行", NOT_NEEDED_WHY.get(step, "当前没有需要处理的内容")
+    elif state == "not_configured":
+        label = state_word(state)
+    elif state == "not_needed":
+        label, sub = t("execute.not_needed"), not_needed_why(step)
     elif step == 7:
-        label, sub, action = "打开导出…", "步骤 7", "open_export"
-        style = "orange" if state in ("可用", "过期") else "plain"
+        label, sub, action = t("execute.open_export"), t("execute.step_7"), "open_export"
+        style = "orange" if state in ("available", "stale") else "plain"
     elif step == 3:
-        label, action = "在 LightCraft 中打开", "run"
-        sub, style = ("再次编辑", "plain") if state == "已完成" else ("", "orange")
-    elif state == "已完成" and step == 1:
-        label = "已完成"
-    elif state == "已完成":
-        label, sub, action = f"重跑步骤 {step}", "结果是最新的", "run"
+        label, action = t("execute.open_lightcraft"), "run"
+        sub, style = (t("execute.edit_again"), "plain") if state == "done" else ("", "orange")
+    elif state == "done" and step == 1:
+        label = state_word(state)
+    elif state == "done":
+        label, sub, action = t("execute.rerun", step=step), t("execute.up_to_date"), "run"
     else:
-        label = ("重跑" if ever_done else "运行") + f"步骤 {step}"
-        sub = detail if advice is None else advice["text"].removeprefix("建议 · ")
+        label = t("execute.rerun" if ever_done else "execute.run", step=step)
+        sub = (
+            detail
+            if advice is None
+            else advice["text"].removeprefix(f"{state_word('suggested')} · ")
+        )
         style, action = "orange", "run"
     enabled = action is not None
-    if state == "运行中" and step == 1:
+    if state == "running" and step == 1:
         kept = (
-            "已测的会保留" if not metering or not metering[0] else f"已测的 {metering[0]} 帧会保留"
+            t("execute.metered_will_keep")
+            if not metering or not metering[0]
+            else t("execute.metered_will_keep_n", count=metering[0])
         )
-        sub_tip = f"{kept}，再次运行从这里继续"
-        tip = f"执行键：做选中步骤现在能做的那一个动作\n{label} · {sub_tip}"
+        sub_tip = t("execute.resume_from_here", kept=kept)
+        tip = f"{execute_about()}\n{label} · {sub_tip}"
     else:
-        tip = "执行键：做选中步骤现在能做的那一个动作\n" + (f"{label} · {sub}" if sub else label)
+        tip = execute_about() + "\n" + (f"{label} · {sub}" if sub else label)
     return {
         "label": label,
         "sub": sub,
@@ -854,6 +897,11 @@ def _execute(
         "tip": tip,
         "tip_alert": _needs_action(state, advice, blocker, no_project),
     }
+
+
+def _running_reason(running: Collection[int]) -> str:
+    step = next(iter(running))
+    return t("state.step_running", step=step, name=step_name(step))
 
 
 def _range_keys(
@@ -866,8 +914,8 @@ def _range_keys(
     held: tuple[int, str] | None = None,
 ) -> None:
     """UI-R20 item 6 (SEQ-R11): step 1 done with a suggested range that is not all frames turns
-    its execute key into the range choice, and its display gets the key 保留全部 while the choice
-    is pending. Edits ``entry`` (step 1) in place; with no choice to make it stays 已完成."""
+    its execute key into the range choice, and its display gets the key "keep all" while the
+    choice is pending. Edits ``entry`` (step 1) in place; with no choice to make it stays done."""
     if suggested is None or not frame_count:
         return
     everything = (0, frame_count - 1)
@@ -878,31 +926,34 @@ def _range_keys(
         return f"{frames[0]:04d}–{frames[1]:04d}"
 
     def sub(frames: tuple[int, int]) -> str:
-        return f"{span(frames)} · {frames[1] - frames[0] + 1} 帧"
+        return f"{span(frames)} · " + tn("range.frames", frames[1] - frames[0] + 1)
 
     current = project.clip_range
     pending = not project.range_chosen
     if pending:
-        label, target, action = "采用建议范围", suggested, "adopt_range"
+        label, target, action = t("range.adopt"), suggested, "adopt_range"
     elif current == suggested:
-        label, target, action = "改为保留全部", everything, "keep_all"
+        label, target, action = t("range.keep_all_now"), everything, "keep_all"
     else:
-        label, target, action = "改回建议范围", suggested, "adopt_range"
+        label, target, action = t("range.back_to_suggested"), suggested, "adopt_range"
     reason = None
     if browse_only:
-        reason = BROWSE_ONLY_REASON
+        reason = browse_only_reason()
     elif held is not None:
         reason = held_reason(held[1], held[0])
     elif running:
-        step = next(iter(running))
-        reason = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
+        reason = _running_reason(running)
 
     def tip(label: str, target: tuple[int, int], about: str) -> str:
         if reason is not None:
             state = reason
         else:
-            verb = "保持" if current == target else "改为"
-            state = f"{label} · 剪辑范围{verb} {span(target)}（{target[1] - target[0] + 1} 帧）"
+            frames = target[1] - target[0] + 1
+            state = f"{label} · " + t(
+                "range.keeps" if current == target else "range.becomes",
+                span=span(target),
+                count=frames,
+            )
         return f"{about}\n{state}"
 
     entry["execute"] = {
@@ -911,15 +962,15 @@ def _range_keys(
         "enabled": reason is None,
         "style": "orange" if pending else "plain",
         "action": action,
-        "tip": tip(label, target, "执行键：做选中步骤现在能做的那一个动作"),
+        "tip": tip(label, target, execute_about()),
         "tip_alert": pending,
     }
     if pending:
         entry["display"]["choice"] = {
-            "label": "保留全部",
+            "label": t("range.keep_all"),
             "enabled": reason is None,
             "action": "keep_all",
-            "tip": tip("保留全部", everything, "保留全部：不用建议范围，剪辑范围用全部帧"),
+            "tip": tip(t("range.keep_all"), everything, t("range.keep_all_about")),
             "tip_alert": False,
         }
 
@@ -931,35 +982,34 @@ def _keys_key(
     browse_only: bool,
     held: tuple[int, str] | None,
 ) -> None:
-    """WF-R6a, UI-R15: step 2 with step 1 done and no key frames offers the orange 采用建议关键帧
-    key and the amber 建议 lamp, also after the user removed them all. Edits ``entry`` (step 2)
-    in place; without a suggestion (or a running step 1) the key stays —."""
+    """WF-R6a, UI-R15: step 2 with step 1 done and no key frames offers the orange "use suggested
+    keyframes" key and the amber suggested lamp, also after the user removed them all. Edits
+    ``entry`` (step 2) in place; without a suggestion (or a running step 1) the key stays —."""
     reason = None
     if browse_only:
-        reason = BROWSE_ONLY_REASON
+        reason = browse_only_reason()
     elif held is not None:
         reason = held_reason(held[1], held[0])
     elif running:
-        step = next(iter(running))
-        reason = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
-    about = "执行键：做选中步骤现在能做的那一个动作"
-    label, sub = "采用建议关键帧", f"{suggested_keys} 个"
+        reason = _running_reason(running)
+    intro = execute_about()
+    label, sub = t("keys.adopt"), tn("keys.count", suggested_keys)
     entry["execute"] = {
         "label": label,
         "sub": sub,
         "enabled": reason is None,
         "style": "orange",
         "action": "adopt_keys",
-        "tip": f"{about}\n{label} · {sub}" if reason is None else f"{about}\n{reason}",
+        "tip": f"{intro}\n{label} · {sub}" if reason is None else f"{intro}\n{reason}",
         "tip_alert": True,
     }
     if reason is None:
         entry["suggested"] = True
         entry["lamp"] = "amber"
-        entry["small"], entry["small_amber"] = "建议", True
-        entry["display"]["text"] = f"建议 · {entry['display']['text']}"
+        entry["small"], entry["small_amber"] = state_word("suggested"), True
+        entry["display"]["text"] = f"{state_word('suggested')} · {entry['display']['text']}"
         entry["display"]["tone"] = "amber"
-        entry["tip"] = f"{ABOUT[1]}\n建议 · 采用建议关键帧"
+        entry["tip"] = f"{about(2)}\n{state_word('suggested')} · {label}"
         entry["tip_alert"] = True
 
 
@@ -969,32 +1019,41 @@ def _status_line(
     imported: int | None = None,
 ) -> str:
     for entry in steps:
-        if entry["state"] == "运行中":
-            text = RUNNING_TEXT.get(entry["step"], "正在" + entry["name"])
+        if entry["state_code"] == "running":
+            text = (
+                t(f"running.{entry['step']}")
+                if entry["step"] in (1, 3)
+                else t("running.step", name=entry["name"])
+            )
             if entry["step"] == 1 and metering is not None:
                 return f"{text} · {metering[0]} / {metering[1]}"
             return text if entry["progress"] is None else f"{text} · {entry['progress']}%"
-    if imported is not None and steps[0]["state"] == "已完成":
-        return f"已读取 {imported} 张照片 · 数据保存在这个文件夹的 .lapse 里"
-    stale = sum(1 for entry in steps if entry["state"] == "过期")
-    return "就绪" if stale == 0 else f"就绪 · {stale} 个步骤需要重跑"
+    if imported is not None and steps[0]["state_code"] == "done":
+        return tn("status.imported", imported)
+    stale = sum(1 for entry in steps if entry["state_code"] == "stale")
+    return t("status.ready") if stale == 0 else tn("status.ready_stale", stale)
 
 
 def caption(frame_count: int | None, clip_range: tuple[int, int] | None) -> str:
-    """UI-R14: "N 帧 · 剪辑 A–B" with N the frames in the clip and 4-digit absolute numbers."""
+    """UI-R14: "N frames · clip A–B" with N the frames in the clip and 4-digit absolute numbers."""
     if frame_count is None:
         return ""
     if clip_range is None:
-        return f"{frame_count} 帧"
+        return tn("caption.frames", frame_count)
     first, last = clip_range
-    return f"{last - first + 1} 帧 · 剪辑 {first:04d}–{last:04d}"
+    return t(
+        "caption.clip",
+        frames=tn("caption.frames", last - first + 1),
+        first=f"{first:04d}",
+        last=f"{last:04d}",
+    )
 
 
 def _caption_now(frame_count: int | None, clip_range: tuple[int, int] | None, reading: bool) -> str:
-    """The path screen's right text: 正在读取 while step 1 runs (with the photo count if known)."""
+    """The path screen's right text: "reading" while step 1 runs (with the photo count if known)."""
     if not reading:
         return caption(frame_count, clip_range)
-    return "正在读取" if not frame_count else f"{frame_count} 张 · 正在读取"
+    return t("caption.reading") if not frame_count else tn("caption.reading_count", frame_count)
 
 
 @dataclass(frozen=True)
@@ -1031,10 +1090,10 @@ def _shutter(seconds: float | None) -> str | None:
 
 def _empty_table() -> dict[str, Any]:
     return {
-        "columns": [{"key": key, "name": name} for key, name in COLUMNS],
+        "columns": [{"key": key, "name": t(f"column.{key}")} for key in COLUMNS],
         "rows": 0,
         "frames": [],
-        "cells": {key: [] for key, _ in COLUMNS if key != "flags"},
+        "cells": {key: [] for key in COLUMNS if key != "flags"},
         "marks": [],
         "inside": [],
         "over": [],
@@ -1140,9 +1199,9 @@ def build_scope(
     scope["rendered_dashed"] = workflow.is_stale(5)
     if workflow.status(6) is not Status.DONE:
         scope["over"] = list(over)
-    scope["suspect"] = [
-        i for i, marks in enumerate(base.marks) if "乱帧?" in marks or "断档" in marks
-    ]
+    # the one place that compares with table text: the marks `TableBase` carries are display text
+    stray, gap = t("mark.stray"), t("mark.gap")
+    scope["suspect"] = [i for i, marks in enumerate(base.marks) if stray in marks or gap in marks]
     return scope
 
 
@@ -1213,26 +1272,34 @@ def build_sources(
     key_images: bool = False,
 ) -> list[dict[str, Any]]:
     """The three picture sources and their state for the cursor's frame (UI-R5). `available` None
-    means nothing is known and no source is marked 未生成. In ``browse_only`` the browse source is
-    the 快速预览 and always 正常. While step 1 runs (``importing``) the browse source keeps its name
-    with the state 快速预览 and the other two are 未生成, whatever files exist. While step 5 is not
-    done, step 4 is and ``key_images`` (some key frame has an image), the 视觉预览 key reads
-    只有关键帧 (过期 while step 4 is stale), for the whole project and not the cursor's frame."""
+    means nothing is known and no source is marked not made. In ``browse_only`` the browse source is
+    the quick preview and always normal. While step 1 runs (``importing``) the browse source keeps
+    its name with the state quick and the other two are not made, whatever files exist. While step
+    5 is not done, step 4 is and ``key_images`` (some key frame has an image), the visual preview
+    key reads keyframes only (stale while step 4 is stale), for the whole project and not the
+    cursor's frame. `state` is the display word, `state_code` one of `SOURCE_STATES`."""
     stale = {"browse": False, "visual": workflow.is_stale(5), "deflick": workflow.is_stale(6)}
     sources = []
-    for source_id, name in SOURCES:
+    for source_id in SOURCES:
+        name = t(f"source.name.{source_id}")
         if browse_only and source_id == "browse":
-            name, state = "快速预览", "正常"
+            name, code = source_word("quick"), "normal"
         elif importing:
-            state = "快速预览" if source_id == "browse" else "未生成"
+            code = "quick" if source_id == "browse" else "not_made"
         elif source_id == "visual" and key_images and workflow.status(5) is not Status.DONE:
-            state = "过期" if workflow.is_stale(4) else "只有关键帧"
+            code = "stale" if workflow.is_stale(4) else "keyframes_only"
         elif available is not None and not available.get(source_id, False):
-            state = "未生成"
+            code = "not_made"
         else:
-            state = "过期" if stale[source_id] else "正常"
+            code = "stale" if stale[source_id] else "normal"
         sources.append(
-            {"id": source_id, "name": name, "state": state, "current": source_id == current}
+            {
+                "id": source_id,
+                "name": name,
+                "state": source_word(code),
+                "state_code": code,
+                "current": source_id == current,
+            }
         )
     return sources
 
@@ -1243,8 +1310,8 @@ def output_range(size: tuple[int, int] | None) -> tuple[str, dict[str, float]] |
     if size is None or size[0] <= 0 or size[1] <= 0:
         return None
     width, height = size
-    label = "16:9 输出" if width >= height else "9:16 输出"
-    aspect, target = width / height, OUTPUT_RATIOS[label]
+    ratio = "16:9" if width >= height else "9:16"
+    aspect, target = width / height, OUTPUT_RATIOS[ratio]
     if abs(aspect - target) < 1e-3:
         return None
     crop = {"x0": 0.0, "x1": 1.0, "y0": 0.0, "y1": 1.0}
@@ -1254,10 +1321,7 @@ def output_range(size: tuple[int, int] | None) -> tuple[str, dict[str, float]] |
     else:  # taller: the top and bottom go
         crop["y0"] = round((1 - aspect / target) / 2, 4)
         crop["y1"] = round(1 - crop["y0"], 4)
-    return label, crop
-
-
-NO_KEY_PREVIEW_REASON = "这一帧还没有预览图。执行“视觉预览”会渲染整段画面。"
+    return t(f"output.{ratio.replace(':', '_')}"), crop
 
 
 def _missing_reason(
@@ -1268,22 +1332,22 @@ def _missing_reason(
     key_only: bool = False,
 ) -> str:
     if source == "browse":
-        return "浏览图还没有生成。步骤 1 还没有处理这一帧。"
+        return t("missing.browse")
     if importing:
-        what = "视觉预览还没有生成。" if source == "visual" else "视觉去闪还没有执行。"
-        return what + "步骤 1 正在运行。"
+        what = t("missing.visual" if source == "visual" else "missing.deflick")
+        return what + t("missing.step_1_running")
     if source == "visual":
         if key_only:
-            return NO_KEY_PREVIEW_REASON
+            return t("missing.no_key_preview")
         if workflow.status(5) is not Status.DONE:
-            return "视觉预览还没有生成。步骤 5 还没有执行。"
-        return "这一帧的视觉预览文件缺失，需要重跑步骤 5。"
+            return t("missing.visual") + t("missing.step_5_not_run")
+        return t("missing.visual_file")
     if workflow.status(6) is not Status.DONE:
-        reason = "视觉去闪还没有执行。"
+        reason = t("missing.deflick")
         if advice is not None:
-            reason += f"{len(advice['frames'])} 帧超过阈值，建议执行步骤 6。"
+            reason += tn("missing.advice", len(advice["frames"]))
         return reason
-    return "这一帧的视觉预览或去闪参数缺失，需要重跑步骤 5、6。"
+    return t("missing.deflick_params")
 
 
 def _dash(value: str | None) -> str:
@@ -1301,8 +1365,8 @@ def build_monitor(
     importing: bool = False,
 ) -> dict[str, Any]:
     """The `project.monitor` value (UI-R5, UI-R22) for the cursor's frame and the chosen source.
-    While step 1 runs (``importing``) the browse source reads 快速预览 with the note
-    测光后换成浏览图 (else `note` is None)."""
+    While step 1 runs (``importing``) the browse source reads quick preview with the note
+    "replaced by the browse image after metering" (else `note` is None)."""
     cells = table["cells"]
     shutter, aperture, iso = (
         _dash(cells[key][row]) if row >= 0 else "--" for key in ("shutter", "aperture", "iso")
@@ -1313,9 +1377,9 @@ def build_monitor(
     out = output_range(size)
     quick = importing and current["id"] == "browse"
     return {
-        "source": "快速预览" if quick else current["name"],
-        "note": "测光后换成浏览图" if quick else None,
-        "frame": f"帧 {frame:04d}",
+        "source": source_word("quick") if quick else current["name"],
+        "note": t("monitor.quick_note") if quick else None,
+        "frame": t("monitor.frame", frame=f"{frame:04d}"),
         "shutter": shutter,
         "aperture": aperture,
         "iso": iso,
@@ -1323,10 +1387,10 @@ def build_monitor(
         "image": monitor.image,
         "size": None if size is None else list(size),
         "aspect": None if size is None else round(size[0] / size[1], 6),
-        "stale": has_image and current["state"] == "过期",
+        "stale": has_image and current["state_code"] == "stale",
         "output": None if out is None else out[0],
         "crop": None if out is None else out[1],
-        "missing": None if has_image else "未生成",
+        "missing": None if has_image else source_word("not_made"),
         "reason": None
         if has_image
         else _missing_reason(
@@ -1335,7 +1399,7 @@ def build_monitor(
             advice,
             importing,
             current["id"] == "visual"
-            and current["state"] in ("只有关键帧", "过期")
+            and current["state_code"] in ("keyframes_only", "stale")
             and workflow.status(5) is not Status.DONE,
         ),
     }
@@ -1374,7 +1438,7 @@ def build_readout(
     fps: int,
 ) -> dict[str, Any]:
     """The `project.readout` value (UI-R22): the film clock (at the export fps) and the three text
-    lines of the frame (帧, 曝光, 拍摄)."""
+    lines of the frame (frame, exposure, shot)."""
     cells = table["cells"]
     dim = clock_is_dim(frame, row, clip_range, table, fps)
     first = clip_range[0] if clip_range is not None else (table["frames"] or [frame])[0]
@@ -1396,11 +1460,11 @@ def build_readout(
     return {
         "clock": clock,
         "clock_dim": dim,
-        "frame": "帧 " + frame_value,
+        "frame": t("readout.frame", value=frame_value),
         "frame_value": frame_value,
-        "exposure": "曝光 " + exposure_value,
+        "exposure": t("readout.exposure", value=exposure_value),
         "exposure_value": exposure_value,
-        "shoot": "拍摄 " + shoot_value,
+        "shoot": t("readout.shoot", value=shoot_value),
         "shoot_value": shoot_value,
     }
 
@@ -1428,14 +1492,15 @@ def build_export_output(
 
 
 def _stale_reasons(workflow: Workflow, step: int) -> list[str]:
-    reasons = [STALE_REASONS[cause] for cause in workflow.stale_causes(step)]
-    return reasons + [STEP_NAMES[s - 1] + "没有跑完" for s in workflow.upstream_causes(step)]
+    reasons = [stale_reason(cause) for cause in workflow.stale_causes(step)]
+    return reasons + [
+        t("step.cause.unfinished", name=step_name(s)) for s in workflow.upstream_causes(step)
+    ]
 
 
-EXPORT_PHASES = {"render": "渲染中间帧", "deflicker": "去闪", "encode": "编码"}
-EXPORT_ENCODING_TEXT = "正在编码，请稍候"
-EXPORT_CANCELLED_TEXT = "没有生成文件。已渲染的中间帧保留，下次导出不用重新渲染。"
-EXPORT_FALLBACK_DEFLICKER_WHY = "备用渲染（无调色）不套用视觉去闪：请关掉套用，或改用 LightCraft"
+def export_phase(phase: str) -> str:
+    """The name of an export phase (`render`, `deflicker`, `encode`)."""
+    return t(f"export.phase.{phase}")
 
 
 def export_blocker(
@@ -1449,24 +1514,24 @@ def export_blocker(
     """Why the export cannot start now, None when it can (steps to re-run are not a reason here):
     the one rule of the primary key and of `Session.start_export`."""
     if not ffmpeg:
-        return "找不到 ffmpeg：请安装它并加入 PATH，或设置 LAPSE_FFMPEG"
+        return t("export.blocker.no_ffmpeg")
     if not output["allowed"]:
         return output["reason"]
     if running:
         step = min(running)
-        return f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行，等它完成后再导出"
+        return t("export.blocker.running", step=step, name=step_name(step))
     if project.export.engine == "fallback":
-        return EXPORT_FALLBACK_DEFLICKER_WHY if project.export.apply_deflicker else None
+        return t("export.blocker.fallback_deflicker") if project.export.apply_deflicker else None
     if not lightcraft.configured:
         return lightcraft.status
     return None
 
 
 def _time_text(seconds: float) -> str:
-    """The remaining time as 剩余约 N 分钟 (a minute or more) or N 秒."""
+    """The remaining time as N minutes (a minute or more) or N seconds."""
     if seconds >= 60:
-        return f"{math.ceil(seconds / 60)} 分钟"
-    return f"{max(1, math.ceil(seconds))} 秒"
+        return t("export.minutes", count=math.ceil(seconds / 60))
+    return t("export.seconds", count=max(1, math.ceil(seconds)))
 
 
 def size_text(size: int) -> str:
@@ -1481,7 +1546,7 @@ def size_text(size: int) -> str:
 
 
 def _clean_text(freed: int) -> str:
-    return f"已释放 {size_text(freed)}" if freed else "没有要清理的中间帧"
+    return t("export.freed", size=size_text(freed)) if freed else t("export.nothing_to_clean")
 
 
 def _export_run(task: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
@@ -1490,24 +1555,32 @@ def _export_run(task: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]
     its name, its place in the chain and its percent."""
     if "position" in task:
         step, percent = task["step"], task["percent"]
-        title = f"步骤 {step} {STEP_NAMES[step - 1]} · {task['position']} / {task['total']}"
-        text = "准备中" if percent is None else f"{percent}%"
+        title = t("export.step_title", step=step, name=step_name(step)) + (
+            f" · {task['position']} / {task['total']}"
+        )
+        text = t("export.preparing") if percent is None else f"{percent}%"
         bar = {"percent": percent, "text": "" if percent is None else f"{percent}%"}
         return (
             {"title": title, "text": text, "tone": "plain"},
             {"bar": bar, "stopping": task["stopping"]},
         )
     phase, done, total, remaining = task["phase"], task["done"], task["total"], task["remaining"]
-    title = EXPORT_PHASES[phase]
+    title = export_phase(phase)
     if phase == "encode":
         return (
-            {"title": title, "text": EXPORT_ENCODING_TEXT, "tone": "plain"},
+            {"title": title, "text": t("export.encoding"), "tone": "plain"},
             {"bar": {"percent": None, "text": ""}, "stopping": task["stopping"]},
         )
     if not total:
-        text, percent = ("准备中", None) if total is None else ("没有要渲染的帧", 100)
+        text, percent = (
+            (t("export.preparing"), None) if total is None else (t("export.nothing_to_render"), 100)
+        )
     else:
-        left = "正在估算" if remaining is None else f"剩余约 {_time_text(remaining)}"
+        left = (
+            t("time.estimating")
+            if remaining is None
+            else t("export.remaining", time=_time_text(remaining))
+        )
         text, percent = f"{done} / {total} · {left}", min(100, done * 100 // total)
     bar = {"percent": percent, "text": "" if percent is None else f"{percent}%"}
     return (
@@ -1528,34 +1601,35 @@ def _export_condition(
     output refused, another task running or ready, in that order."""
     if not ffmpeg:
         return {
-            "title": "找不到 ffmpeg",
-            "text": "导出视频需要 ffmpeg。请安装 ffmpeg 并加入 PATH，"
-            "或把 LAPSE_FFMPEG 设为它的路径。",
+            "title": t("export.condition.no_ffmpeg"),
+            "text": t("export.condition.no_ffmpeg_text"),
             "tone": "amber",
         }
     if rerun:
         stale = [s for s in rerun if workflow.is_stale(s)]
         parts = []
         if stale:
-            reasons = "、".join(
-                dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s))
-            )
-            names = "、".join(STEP_NAMES[s - 1] for s in stale)
-            parts.append(f"{names}已过期：{reasons}。直接导出会用旧的每帧参数。")
+            reasons = _list(dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s)))
+            names = _list(step_name(s) for s in stale)
+            parts.append(t("export.condition.stale", names=names, reasons=reasons))
         unfinished = [s for s in rerun if s not in stale]
         if unfinished:
-            names = "、".join(STEP_NAMES[s - 1] for s in unfinished)
-            parts.append(f"{names}还没有跑完。")
+            names = _list(step_name(s) for s in unfinished)
+            parts.append(t("export.condition.unfinished", names=names))
         return {
-            "title": f"需要先重跑 {len(rerun)} 个步骤",
+            "title": tn("export.condition.rerun", len(rerun)),
             "text": "".join(parts),
             "tone": "amber",
         }
     if refused is not None:
-        return {"title": "不能导出到这里", "text": refused, "tone": "amber"}
+        return {"title": t("export.condition.refused"), "text": refused, "tone": "amber"}
     if busy is not None:
-        return {"title": busy, "text": "等它完成后再导出", "tone": "amber"}
-    return {"title": "可以导出", "text": "所有步骤的结果都是最新的。", "tone": "ok"}
+        return {"title": busy, "text": t("export.condition.wait"), "tone": "amber"}
+    return {
+        "title": t("export.condition.ready"),
+        "text": t("export.condition.ready_text"),
+        "tone": "ok",
+    }
 
 
 def _export_result(result: Mapping[str, Any]) -> dict[str, str]:
@@ -1563,17 +1637,22 @@ def _export_result(result: Mapping[str, Any]) -> dict[str, str]:
     cancelled; one that stopped at a step before the export names the step."""
     step = result.get("step")
     if step is not None:
-        at = f"停在步骤 {step} {STEP_NAMES[step - 1]}"
-        kept = "已完成的步骤保留，没有导出。"
+        at = t("export.result.stopped_at", step=step, name=step_name(step))
+        kept = t("export.result.steps_kept")
         if result["kind"] == "failed":
-            text = f"{at}：{result['text']}。{kept}"
-            return {"title": "导出没有完成", "text": text, "tone": "amber"}
-        return {"title": "已取消导出", "text": f"{at}，已取消。{kept}", "tone": "amber"}
+            text = t("export.result.failed_at", at=at, text=result["text"], kept=kept)
+            return {"title": t("export.result.failed"), "text": text, "tone": "amber"}
+        text = t("export.result.cancelled_at", at=at, kept=kept)
+        return {"title": t("export.result.cancelled"), "text": text, "tone": "amber"}
     if result["kind"] == "done":
-        return {"title": "导出完成", "text": result["text"], "tone": "ok"}
+        return {"title": t("export.result.done"), "text": result["text"], "tone": "ok"}
     if result["kind"] == "failed":
-        return {"title": "导出没有完成", "text": result["text"], "tone": "amber"}
-    return {"title": "已取消导出", "text": EXPORT_CANCELLED_TEXT, "tone": "amber"}
+        return {"title": t("export.result.failed"), "text": result["text"], "tone": "amber"}
+    return {
+        "title": t("export.result.cancelled"),
+        "text": t("export.result.cancelled_text"),
+        "tone": "amber",
+    }
 
 
 def _export_deflicker(project: Project) -> dict[str, Any]:
@@ -1584,11 +1663,11 @@ def _export_deflicker(project: Project) -> dict[str, Any]:
     if on or fresh:
         reason = ""
     elif workflow.status(6) is Status.NOT_NEEDED:
-        reason = "步骤 6 当前不需要，没有可套用的结果"
+        reason = t("export.deflicker.not_needed")
     elif workflow.status(6) is Status.DONE:
-        reason = "步骤 6 已过期，没有可套用的结果"
+        reason = t("export.deflicker.stale")
     else:
-        reason = "步骤 6 还没有跑，没有可套用的结果"
+        reason = t("export.deflicker.not_run")
     return {"on": on, "enabled": on or fresh, "reason": reason}
 
 
@@ -1623,7 +1702,7 @@ def build_export_dialog(
     count = frame_count if clip is None or frame_count is None else clip[1] - clip[0] + 1
     title = name
     if count is not None:
-        title += f" · {count:,} 帧"
+        title += " · " + tn("export.title_frames", count)
     if clip is not None:
         title += f" · {clip[0]:04d}–{clip[1]:04d}"
     tips: dict[str, dict[str, Any]] = {}
@@ -1640,7 +1719,9 @@ def build_export_dialog(
         for value, text in zip(values, texts, strict=True):
             chosen = value == current
             what = f"{label} {text}" + (about[value] if about else "")
-            tips[f"{key}_{value}"] = _tip_of(what, "已选中" if chosen else "点一下选用")
+            tips[f"{key}_{value}"] = _tip_of(
+                what, t("export.chosen") if chosen else t("export.click_to_choose")
+            )
             options.append({"value": value, "label": text, "selected": chosen})
         return options
 
@@ -1654,17 +1735,21 @@ def build_export_dialog(
         "text": px[chosen_size],
         "options": choices(
             "size",
-            "分辨率",
+            t("export.resolution"),
             list(sizes),
             chosen_size,
             list(sizes),
-            {label: f"：成片 {text}" for label, text in px.items()},
+            {label: t("export.size_about", size=text) for label, text in px.items()},
         ),
     }
     fps = {
         "value": settings.fps,
-        "text": "fps" if count is None else f"fps · 成片 {count / settings.fps:.1f} s",
-        "options": choices("fps", "帧率", FPS_CHOICES, settings.fps, [str(n) for n in FPS_CHOICES]),
+        "text": "fps"
+        if count is None
+        else t("export.fps_text", seconds=f"{count / settings.fps:.1f}"),
+        "options": choices(
+            "fps", t("export.frame_rate"), FPS_CHOICES, settings.fps, [str(n) for n in FPS_CHOICES]
+        ),
     }
     values = list(range(CRF_LOW_QUALITY, CRF_HIGH_QUALITY - 1, -1))
     crf = {
@@ -1672,82 +1757,112 @@ def build_export_dialog(
         "text": f"CRF {settings.crf}",
         "values": values,
         "index": values.index(settings.crf),
-        "low": "低",
-        "high": "高",
+        "low": t("export.low"),
+        "high": t("export.high"),
     }
-    tips["crf"] = _tip_of("质量（CRF）：数字越小画质越高，文件越大", f"现在是 CRF {settings.crf}")
-    engines = {"lightcraft": "LightCraft", "fallback": "备用渲染（无调色）"}
+    tips["crf"] = _tip_of(t("export.crf_about"), t("export.crf_now", crf=settings.crf))
+    engines = {"lightcraft": "LightCraft", "fallback": t("export.fallback_engine")}
     engine = {
         "value": settings.engine,
         "options": choices(
-            "engine", "渲染引擎", list(engines), settings.engine, list(engines.values())
+            "engine", t("export.engine"), list(engines), settings.engine, list(engines.values())
         ),
     }
     deflicker = _export_deflicker(project)
     tips["deflicker"] = _tip_of(
-        "视觉去闪：把步骤 6 的去闪结果套用到导出",
-        ("已套用" if deflicker["on"] else "没有套用")
-        + ("" if deflicker["enabled"] else "：" + deflicker["reason"]),
+        t("export.deflicker_about"),
+        (t("export.applied") if deflicker["on"] else t("export.not_applied"))
+        + ("" if deflicker["enabled"] else t("export.reason_sep") + deflicker["reason"]),
     )
     tips["choose"] = _tip_of(
-        "选择位置：换一个保存导出文件的位置",
-        output["reason"] or "现在是 " + os.path.basename(output["path"]),
+        t("export.choose_about"),
+        output["reason"] or t("export.now_is", name=os.path.basename(output["path"])),
         output["reason"] is not None,
     )
-    tips["path"] = _tip_of("导出文件：成片保存到这里", output["path"])
+    tips["path"] = _tip_of(t("export.path_about"), output["path"])
     rerun = export_rerun(workflow, settings)
     why = export_blocker(project, output, ffmpeg=ffmpeg, lightcraft=lightcraft, running=running)
-    steps = "、".join(str(s) for s in rerun)
-    label = f"重跑步骤 {steps}，然后导出" if rerun else "导出"
-    primary = {"label": label, "enabled": why is None, "reason": "可以导出" if why is None else why}
+    steps = _list(str(s) for s in rerun)
+    label = t("export.rerun_label", steps=steps) if rerun else t("export.label")
+    primary = {
+        "label": label,
+        "enabled": why is None,
+        "reason": t("export.condition.ready") if why is None else why,
+    }
     tips["primary"] = _tip_of(
-        f"{label}：用当前设置生成视频" if not rerun else f"{label}：先重跑过期的步骤，再生成视频",
+        t("export.primary_about", label=label)
+        if not rerun
+        else t("export.primary_about_rerun", label=label),
         primary["reason"],
         why is not None,
     )
     run = None
-    cancel = {"label": "取消", "enabled": True, "action": "close_export", "step": None}
-    tips["cancel"] = _tip_of("取消：关上导出窗口，不导出", "设置已经保存")
+    cancel = {"label": t("export.cancel"), "enabled": True, "action": "close_export", "step": None}
+    tips["cancel"] = _tip_of(t("export.cancel_about"), t("export.saved"))
     busy = None
     if running:
         step = min(running)
-        busy = f"步骤 {step} {STEP_NAMES[step - 1]} 正在运行"
+        busy = t("state.step_running", step=step, name=step_name(step))
     condition = _export_condition(
         workflow, rerun, ffmpeg=ffmpeg, refused=output["reason"], busy=busy
     )
     if task is not None:
         condition, run = _export_run(task)
         at = task.get("step", 7)
-        primary = {"label": "导出中", "enabled": False, "reason": "正在导出"}
-        tips["primary"] = _tip_of("导出中：正在生成视频", "正在导出")
+        primary = {
+            "label": t("export.exporting"),
+            "enabled": False,
+            "reason": t("export.in_progress"),
+        }
+        tips["primary"] = _tip_of(t("export.exporting_about"), t("export.in_progress"))
         if task["stopping"]:
-            cancel = {"label": "正在取消…", "enabled": False, "action": "cancel_step", "step": at}
-            tips["cancel"] = _tip_of("取消导出：正在停止", "停下之后会告诉你")
+            cancel = {
+                "label": t("export.cancelling"),
+                "enabled": False,
+                "action": "cancel_step",
+                "step": at,
+            }
+            tips["cancel"] = _tip_of(t("export.cancelling_about"), t("export.cancelling_state"))
         else:
-            cancel = {"label": "取消导出", "enabled": True, "action": "cancel_step", "step": at}
+            cancel = {
+                "label": t("export.cancel_export"),
+                "enabled": True,
+                "action": "cancel_step",
+                "step": at,
+            }
             tips["cancel"] = _tip_of(
-                "取消导出：停止导出，不生成文件",
-                "已完成的步骤保留" if at != 7 else "已渲染的中间帧保留",
+                t("export.cancel_export_about"),
+                t("export.steps_kept") if at != 7 else t("export.frames_kept"),
             )
     elif result is not None:
         condition = _export_result(result)
-        cancel = {"label": "关闭", "enabled": True, "action": "close_export", "step": None}
-        tips["cancel"] = _tip_of("关闭：关上导出窗口", "设置已经保存")
+        cancel = {
+            "label": t("export.close"),
+            "enabled": True,
+            "action": "close_export",
+            "step": None,
+        }
+        tips["cancel"] = _tip_of(t("export.close_about"), t("export.saved"))
     clean_key = None
     if clean is not None and result is not None and result["kind"] == "done":
         if clean["freed"] is None:
             can = not running
             error = clean.get("error") or ""
-            clean_key = {"kind": "offer", "label": "清理中间帧", "enabled": can, "text": error}
+            clean_key = {
+                "kind": "offer",
+                "label": t("export.clean"),
+                "enabled": can,
+                "text": error,
+            }
             tips["clean"] = _tip_of(
-                "清理中间帧：删除导出用的中间帧，成片不受影响",
-                error or ("可以清理" if can else "有步骤正在运行"),
+                t("export.clean_about"),
+                error or (t("export.can_clean") if can else t("export.step_running")),
                 bool(error) or not can,
             )
         else:
             text = _clean_text(clean["freed"])
             clean_key = {"kind": "cleaned", "label": "", "enabled": False, "text": text}
-            tips["clean"] = _tip_of("清理中间帧：已经清理", text)
+            tips["clean"] = _tip_of(t("export.cleaned_about"), text)
     return {
         "open": is_open,
         "title": title,
@@ -1756,7 +1871,7 @@ def build_export_dialog(
         "crf": crf,
         "engine": engine,
         "deflicker": deflicker,
-        "footer": f"H.264 · yuv420p · BT.709 · 中心裁成 {'9:16' if portrait else '16:9'}",
+        "footer": t("export.footer", ratio="9:16" if portrait else "16:9"),
         "condition": condition,
         "primary": primary,
         "cancel": cancel,
@@ -1876,20 +1991,20 @@ def build_state(
         metering = None
     elif metering is None and frame_count:  # nothing reported yet: the photos the folder lists
         metering = (0, frame_count, None)
-    why = BROWSE_ONLY_REASON if held is None or browse_only else held_reason(held[1], held[0])
+    why = browse_only_reason() if held is None or browse_only else held_reason(held[1], held[0])
     if damaged is not None:
-        why = DAMAGED_REASON
+        why = damaged_reason()
     steps = []
-    for step, step_name in enumerate(STEP_NAMES, start=1):
+    for step in range(1, 8):
         state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
         refused = damaged is not None or ((browse_only or held is not None) and step > 1)
         if refused:
-            state, detail = "还不能做", why
+            state, detail = "blocked", why
         advice = None
         if (
             step == 6
             and scores is not None
-            and state in ("可用", "不需要")
+            and state in ("available", "not_needed")
             and workflow.status(5) is Status.DONE
             and not workflow.is_stale(5)
             and frame_numbers is not None
@@ -1897,17 +2012,17 @@ def build_state(
         ):
             over = flagged(scores, deflicker.threshold)[1]
             if over:
-                state = "可用"
-                text = f"建议 · {len(over)} 帧超过阈值"
+                state = "available"
+                text = f"{state_word('suggested')} · " + tn("advice.over", len(over))
                 advice = {"text": text, "frames": [frame_numbers[i] for i in over]}
             else:
-                state = "不需要"
-        percent = None if progress is None or state != "运行中" else progress.get(step)
-        stopped = cancelled.get(step) if state == "未完成" else None
+                state = "not_needed"
+        percent = None if progress is None or state != "running" else progress.get(step)
+        stopped = cancelled.get(step) if state == "cancelled" else None
         has_keys = project is not None and bool(project.keyframes)
         blocked = 1 if refused else _blocker(workflow, step, 1 in running, has_keys)
-        # with a project open an 未配置 step shows what to configure rather than 还不能做
-        blocker = None if state == "未配置" and not no_project else blocked
+        # with a project open a not set up step shows what to configure rather than blocked
+        blocker = None if state == "not_configured" and not no_project else blocked
         small, small_amber = _small(
             step, state, percent, stopped, advice is not None, no_project, metering
         )
@@ -1915,15 +2030,16 @@ def build_state(
         steps.append(
             {
                 "step": step,
-                "name": step_name,
-                "state": state,
+                "name": step_name(step),
+                "state": state_word(state),
+                "state_code": state,
                 "detail": detail,
                 "progress": percent,
                 "advice": advice,
                 "suggested": advice is not None,
                 "blocked": blocked,
                 "cancelled": stopped,
-                "dim": no_project or state == "未配置" or blocker is not None,
+                "dim": no_project or state == "not_configured" or blocker is not None,
                 "lamp": "off"
                 if no_project or blocker is not None
                 else _lamp(state, advice is not None),
@@ -1941,8 +2057,10 @@ def build_state(
                     _parameters(step, level, deflicker),
                     _readback(step, state, grade_changes, short=True),
                     metering,
-                    phase if state == "运行中" and step in running else None,
-                    None if stopped_phase is None or state != "未完成" else stopped_phase.get(step),
+                    phase if state == "running" and step in running else None,
+                    None
+                    if stopped_phase is None or state != "cancelled"
+                    else stopped_phase.get(step),
                     no_project=no_project,
                 ),
                 "execute": _execute(
@@ -1973,14 +2091,14 @@ def build_state(
                 else {}
             )
         )
-    if project is not None and steps[0]["state"] == "已完成":
+    if project is not None and steps[0]["state_code"] == "done":
         _range_keys(steps[0], project, suggested, frame_count, running, browse_only, held)
         if detection is not None and frame_count:
             steps[0]["display"]["text"] = _detection_text(detection, frame_count, suggested)
     if (
         project is not None
         and suggested_keys
-        and steps[0]["state"] == "已完成"
+        and steps[0]["state_code"] == "done"
         and not project.keyframes
     ):
         _keys_key(steps[1], suggested_keys, running, browse_only, held)
@@ -1996,8 +2114,8 @@ def build_state(
         steps if damaged is not None else steps[1:] if browse_only or held is not None else ()
     ):
         entry["display"]["text"] = why
-        entry["tip"] = f"{ABOUT[entry['step'] - 1]}\n{why}"
-        entry["execute"]["tip"] = f"执行键：做选中步骤现在能做的那一个动作\n{why}"
+        entry["tip"] = f"{about(entry['step'])}\n{why}"
+        entry["execute"]["tip"] = f"{execute_about()}\n{why}"
     speed_reason = _speed_reason(running, browse_only, held, damaged)
     info = None
     if project is not None:
@@ -2034,7 +2152,7 @@ def build_state(
             table, row, frame, project.clip_range, frame_count, project.export.fps
         )
         if damaged is not None:  # no value of the file is shown: the dialog never opens
-            output = {"path": "", "default": True, "reason": DAMAGED_REASON, "allowed": False}
+            output = {"path": "", "default": True, "reason": damaged_reason(), "allowed": False}
             dialog = {"open": False, "locked": False}
             readout |= {"clock": CLOCK_DIM, "clock_dim": True}
         info = {
@@ -2048,9 +2166,11 @@ def build_state(
             "caption": _caption_now(
                 frame_count, None if damaged is not None else project.clip_range, 1 in running
             ),
-            "meter_label": "" if metering is None else f"已测光 {metering[0]} / {metering[1]}",
+            "meter_label": ""
+            if metering is None
+            else t("state.metered_label", done=metering[0], total=metering[1]),
             "log_note": (
-                f"正在读取 {frame_count} 张照片的拍摄信息…"
+                tn("state.reading_info", frame_count)
                 if 1 in running and frame_count and table["rows"] == 0
                 else ""
             ),
@@ -2126,28 +2246,26 @@ def build_state(
                 "label": "LIGHTCRAFT"
                 + ("" if lightcraft_version is None else f" {lightcraft_version}"),
                 "tip_alert": not lightcraft.configured,
-                "tip": "LightCraft：给关键帧调色的程序\n"
+                "tip": t("tool.lightcraft")
+                + "\n"
                 + (
-                    "可用"
+                    state_word("available")
                     if lightcraft.configured
-                    else "未配置：需要在 .env.local 里设置 " + "、".join(lightcraft.missing)
+                    else t("tool.lightcraft_missing", missing=_list(lightcraft.missing))
                 ),
             },
             "ffmpeg": {
                 "on": ffmpeg,
                 "label": "FFMPEG",
                 "tip_alert": not ffmpeg,
-                "tip": "ffmpeg：导出视频用的程序\n"
-                + (
-                    "可用"
-                    if ffmpeg
-                    else "找不到：请安装 ffmpeg 并加入 PATH，或把 LAPSE_FFMPEG 设为它的路径"
-                ),
+                "tip": t("tool.ffmpeg")
+                + "\n"
+                + (state_word("available") if ffmpeg else t("tool.ffmpeg_missing")),
             },
         },
-        "status_line": BROWSE_ONLY_LINE
+        "status_line": browse_only_line()
         if browse_only
-        else DAMAGED_LINE
+        else damaged_line()
         if damaged is not None
         else held_line(held[1], held[0])
         if held is not None
@@ -2160,15 +2278,15 @@ def _focus_step(steps: Sequence[Mapping[str, Any]]) -> int:
     first that is stale, unfinished or advised (step 1 with its range choice pending too); else the
     first that can be run; else step 1. A step that is blocked or not configured is never chosen."""
     for entry in steps:
-        if entry["state"] == "运行中":
+        if entry["state_code"] == "running":
             return entry["step"]
-    open_steps = [e for e in steps if e["blocked"] is None and e["state"] != "未配置"]
+    open_steps = [e for e in steps if e["blocked"] is None and e["state_code"] != "not_configured"]
     for entry in open_steps:
         pending = entry["step"] in (1, 2) and entry["execute"]["style"] == "orange"
-        if entry["state"] in ("过期", "未完成") or entry["suggested"] or pending:
+        if entry["state_code"] in ("stale", "cancelled") or entry["suggested"] or pending:
             return entry["step"]
     for entry in open_steps:
-        if entry["state"] == "可用":
+        if entry["state_code"] == "available":
             return entry["step"]
     return 1
 
@@ -2277,17 +2395,17 @@ def _folder_tip(row: Mapping[str, Any], current: bool) -> dict[str, Any]:
     """A folder row's tip (UI-R12): the full path, then its state; amber for a missing folder."""
     count = row["count"]
     if current:
-        state = "当前载入的文件夹"
+        state = t("folder.current")
     elif row.get("found") is False:
-        state = "找不到这个文件夹，点了不会载入"
+        state = t("folder.not_found")
     elif row["dim"]:
-        state = "这里没有 ARW，点了不会载入"
+        state = t("folder.no_arw_dim")
     elif count:
-        state = f"{count} 张 ARW" + (" · 已有 Lapse 数据" if row["lapse"] else "")
+        state = tn("scan.arw", count) + (t("folder.has_data") if row["lapse"] else "")
     elif row["children"]:
-        state = "点一下展开或收起"
+        state = t("folder.expand")
     else:
-        state = "读不了这个文件夹" if count is None else "这里没有 ARW"
+        state = t("folder.unreadable") if count is None else t("folder.no_arw")
     return {"tip": f"{row['path']}\n{state}", "tip_alert": row.get("found") is False}
 
 

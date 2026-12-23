@@ -237,6 +237,7 @@ from lapse.headless import (
     check_ready,
     run_headless,
 )
+from lapse.i18n import t
 from lapse.lightcraft import (
     EXPECTED_VERSION,
     BaseRecoveryError,
@@ -275,22 +276,21 @@ from lapse.sequence_cache import (
 from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
-    BROWSE_ONLY_REASON,
-    DAMAGED_REASON,
-    EXPORT_PHASES,
     HEADLESS_STEPS,
     SOURCE_IDS,
-    STEP_NAMES,
     MonitorInput,
     TableBase,
     _ev,
     _folder_key,
     _text,
+    browse_only_reason,
     build_export_output,
     build_scope,
     build_state,
     build_table,
+    damaged_reason,
     export_blocker,
+    export_phase,
     export_rerun,
     folder_row,
     held_reason,
@@ -299,59 +299,66 @@ from lapse.ui_state import (
     play_start,
     play_step,
     step_frame,
+    step_name,
 )
 
 _REVISIONS = itertools.count(1)
-OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
-OTHER_OPENER = "其他程序"
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
 LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
-BROWSE_ONLY_NOTICE: Notice = {
-    "title": "只能浏览",
-    "text": "这个文件夹不能写入，只能浏览。把照片拷到硬盘上再处理",
-}
+def opener_name(opener: str, default: str | None = None) -> str:
+    """The display name of a lock opener code (`ui`, `cli`, `mcp`); ``default`` (else the code
+    itself) for any other."""
+    if opener in lock.OPENERS:
+        return t(f"opener.{opener}")
+    return opener if default is None else default
+
+
+def browse_only_notice() -> Notice:
+    return {"title": t("notice.browse_only.title"), "text": t("notice.browse_only.text")}
 
 
 def held_notice(opener: str, pid: int) -> Notice:
     """PRJ-R7, UI-R11: another live process uses the folder, which is shown read-only."""
-    return {"title": "文件夹被占用", "text": held_reason(opener, pid)}
+    return {"title": t("notice.held.title"), "text": held_reason(opener, pid)}
 
 
-REPAIR_ACTION = {"label": "一键修复", "key": "repair"}
-DAMAGED_PREFIX = "项目文件损坏："  # the notice's title says it, so its lines do not repeat it
+def repair_action() -> dict[str, str]:
+    return {"label": t("notice.repair.label"), "key": "repair"}
 
 
 def damaged_notice(items: Sequence[InvalidItem]) -> Notice:
     """PRJ-R11: the invalid values of `project.json`, one message per line (without the prefix
     the title carries), with the repair key."""
-    text = "\n".join(item.message.removeprefix(DAMAGED_PREFIX) for item in items)
-    return {"title": "项目文件损坏", "text": text, "action": dict(REPAIR_ACTION)}
+    prefix = t("notice.damaged.prefix")  # the title says it, so its lines do not repeat it
+    text = "\n".join(item.message.removeprefix(prefix) for item in items)
+    return {"title": t("notice.damaged.title"), "text": text, "action": repair_action()}
 
 
 def repair_failed_notice(error: Exception) -> Notice:
-    """Why `repair_project` did not repair, in plain Chinese; the repair key stays for a retry."""
+    """Why `repair_project` did not repair; the repair key stays for a retry."""
     if isinstance(error, lock.ProjectLocked):
         if error.pid == lock.UNKNOWN_PID:
-            text = "这个文件夹的锁文件读不出来，可能正被另一个程序使用，请稍后再修复"
+            text = t("notice.repair_failed.locked_unknown")
         else:
-            opener = OPENER_NAMES.get(error.opener, error.opener)
-            text = f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再修复"
+            opener = opener_name(error.opener)
+            text = t("notice.repair_failed.locked", opener=opener, pid=error.pid)
     elif isinstance(error, OSError):
-        text = f"{_why_not_written(error)}，项目文件没有修好。排除原因后再按一键修复"
+        text = t("notice.repair_failed.write", why=_why_not_written(error))
     else:
-        text = "项目文件读不出来，没有修好"
-    return {"title": "没有修复", "text": text, "action": dict(REPAIR_ACTION)}
+        text = t("notice.repair_failed.unreadable")
+    return {"title": t("notice.repair_failed.title"), "text": text, "action": repair_action()}
 
 
 def repaired_notice(result: Any) -> Notice:
     """PRJ-R11: what `repair_project` changed, one line each, and where the original went."""
+    title = t("notice.repaired.title")
     if not result.changed:
-        return _notice("已修复", "项目文件没有问题")
+        return _notice(title, t("cli.repair.fine"))
     lines = [item.text for item in result.changed]
-    lines.append("原来的文件另存为 project.damaged.json")
-    return _notice("已修复", "\n".join(lines))
+    lines.append(t("tip.state.repair"))
+    return _notice(title, "\n".join(lines))
 
 
 def unwritable(error: OSError) -> bool:
@@ -366,37 +373,30 @@ def unwritable(error: OSError) -> bool:
 def _why_not_written(error: OSError) -> str:
     winerror = getattr(error, "winerror", None)
     if error.errno == errno.ENOSPC or winerror == 112:
-        return "磁盘空间不足"
+        return t("write.disk_full")
     if winerror in (32, 33):
-        return "文件正被其他程序占用"
-    return "写入时出错"
+        return t("write.in_use")
+    return t("write.error")
 
 
 def unsaved_notice(error: OSError) -> Notice:
     """The notice for a write that failed for a reason other than the folder being unwritable."""
     why = _why_not_written(error)
-    return _notice("结果没有保存", f"{why}，测光结果没有存到文件夹里。排除原因后重新载入即可")
+    return _notice(t("notice.unsaved.title"), t("notice.unsaved.text", why=why))
 
 
 def project_unsaved_notice(error: OSError) -> Notice:
     """The same for the save of the project data the reconcile changed (the metering goes on)."""
     why = _why_not_written(error)
-    return _notice(
-        "项目数据没有保存",
-        f"{why}，按新照片调整过的剪辑范围和关键帧没有存进 project.json。排除原因后重新载入即可",
-    )
-
-
-STALE_RESTORED_TEXT = "文件夹里的照片刚才有变化，现在和上次测光时一致。请重新运行刚才的操作。"
-STALE_METERING_TEXT = "窗口已重新测光，完成后再运行刚才的操作。"
+    return _notice(t("notice.project_unsaved.title"), t("notice.project_unsaved.text", why=why))
 
 
 def stale_notice(change: Notice | None) -> Notice:
     """The one notice after a `stale_step` refusal: ``change`` is the `changed_notice` the
     re-check's reconcile made (None: the photos are the same as the cache again)."""
     if change is None:
-        return _notice("照片变了", STALE_RESTORED_TEXT)
-    return _notice("照片变了", change["text"] + STALE_METERING_TEXT)
+        return _notice(t("notice.stale.title"), t("notice.stale.restored"))
+    return _notice(t("notice.stale.title"), t("notice.stale.changed", text=change["text"]))
 
 
 def stale_refused(error: BaseException) -> bool:
@@ -441,9 +441,6 @@ class _BrowseOnly(Exception):
     """The folder cannot be written; the load starts again without storing anything."""
 
 
-CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
-NO_KEYS_TEXT = "这个项目还没有关键帧，请先在步骤 2 添加关键帧（在当前帧按 1，或采用建议）"
-CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
 FILL_BATCH = 16  # metered frames sent to the page at once while a load meters
 FILL_SLICE = 50  # colour files read between two looks at a cancel
@@ -451,7 +448,6 @@ FILL_COLORS = 1000  # cached colours read and sent at once after the info
 FILL_SECONDS = 0.25  # the longest a metered frame waits before it is sent
 FRONT_FROM = 10  # metered frames from which the scope marks how far the metering is
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
-LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
 
 
 def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> str | None:
@@ -470,52 +466,38 @@ def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> st
         and cli is not None
         and not Path(cli).is_file()
     ):
-        return LIGHTCRAFT_MISSING
+        return t("notice.lightcraft_missing")
     return None
 
 
-LIGHTCRAFT_NOTICES = (
-    (
-        BaseRecoveryError,
-        "读不到相机默认参数",
-        "这个项目的第一张照片已经在 LightCraft 图库里，Lapse 没能另外读出它的相机默认参数。"
-        "关掉 LightCraft，删除 .lapse 文件夹里的 lightcraft-library 文件夹，"
-        "再从“LightCraft 编辑”重新开始（关键帧的调色会丢失）",
-    ),
-    (
-        LightCraftCommandError,
-        "LightCraft 没有完成操作",
-        "LightCraft 没有完成这个操作，可能还开着或图库正被占用。关掉 LightCraft 后可以再运行一次",
-    ),
-    (
-        LightCraftFormatError,
-        "LightCraft 的内容不对",
-        "图库里的内容或 LightCraft 的回应不是 Lapse 预期的，再运行一次也不会好。"
-        "请确认 LightCraft 是 0.21.1，并先点“LightCraft 编辑”",
-    ),
+LIGHTCRAFT_FAILURES = (
+    (BaseRecoveryError, "recovery"),
+    (LightCraftCommandError, "command"),
+    (LightCraftFormatError, "format"),
 )
 
 
 def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
     """The (title, text) of a failure that LightCraft or its library caused, else None."""
     cause = error.error if isinstance(error, StepFailed) else error
-    for kind, title, text in LIGHTCRAFT_NOTICES:
+    for kind, code in LIGHTCRAFT_FAILURES:
         if isinstance(cause, kind):
-            return title, text
+            return t(f"notice.lightcraft.{code}.title"), t(f"notice.lightcraft.{code}.text")
     return None
 
 
 def failure_notice(error: BaseException, step: int, reason: str | None) -> Notice:
     """The UI-R11 notice of a failed step ``step`` (the UI's step number, no internal numbers,
-    command names or English of ours); "可以再运行一次" only where a re-run can help."""
-    name = STEP_NAMES[step - 1]
+    command names or English of ours); "can run again" only where a re-run can help."""
+    name = step_name(step)
+    title = t("notice.step_failed.title")
     if reason is not None:
-        return _notice("步骤没有完成", f"{name}没有完成：{reason}")
+        return _notice(title, t("notice.step_failed.text", name=name, reason=reason))
     found = lightcraft_failure(error)
     if found is not None:
         return _notice(*found)
     cause = error.error if isinstance(error, StepFailed) else error
-    return _notice("步骤没有完成", f"{name}没有完成：{cause}。可以再运行一次")
+    return _notice(title, t("notice.step_failed.retry", name=name, cause=cause))
 
 
 def key_frames_notice(error: BaseException, cli: Path | None) -> Notice:
@@ -523,25 +505,25 @@ def key_frames_notice(error: BaseException, cli: Path | None) -> Notice:
     reason = known_reason(error, cli, True)
     if reason is None:
         found = lightcraft_failure(error)
-        reason = found[1] if found is not None else "LightCraft 渲染出错"
+        reason = found[1] if found is not None else t("notice.lightcraft_render_failed")
     return _notice(
-        "关键帧图片没有生成",
-        f"读回和过渡已经保存。关键帧的调色图片没有渲染：{reason.rstrip('。')}。运行“视觉预览”会渲染整段画面。",
+        t("notice.key_images.title"),
+        t("notice.key_images.text", reason=reason.rstrip(t("notice.stop"))),
     )
 
 
 def wb_jumps_text(jumps: list[dict[str, Any]]) -> str:
     """The LC-R14 item 3 sentence for the window: the first 5 jumps with 4-digit frames (UI-R14)."""
-    listed = "、".join(f"第 {j['frame']:04d} 帧 {j['file']}" for j in jumps[:WB_JUMPS_LISTED])
-    more = "等" if len(jumps) > WB_JUMPS_LISTED else ""
-    return (
-        f"相机白平衡在剪辑范围内变了 {len(jumps)} 处（{listed}{more}），成片在这些位置可能跳色。"
-        "LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
+    listed = t("state.list_sep").join(
+        t("notice.wb_jumps.item", frame=f"{j['frame']:04d}", file=j["file"])
+        for j in jumps[:WB_JUMPS_LISTED]
     )
+    more = t("notice.wb_jumps.more") if len(jumps) > WB_JUMPS_LISTED else ""
+    return t("notice.wb_jumps.text", count=len(jumps), listed=listed, more=more)
 
 
 def wb_jumps_notice(jumps: list[dict[str, Any]]) -> Notice:
-    return _notice("白平衡跳变", wb_jumps_text(jumps))
+    return _notice(t("notice.wb_jumps.title"), wb_jumps_text(jumps))
 
 
 def export_job(job: StepJob, context: TaskContext) -> None:
@@ -585,8 +567,8 @@ def export_job(job: StepJob, context: TaskContext) -> None:
         reason = known_reason(error, lightcraft_config().cli, phase in (None, "render"))
         if reason is not None:
             raise RuntimeError(reason) from error
-        what = "导出" if phase is None else EXPORT_PHASES[phase]
-        raise RuntimeError(f"{what}失败，没有生成视频") from error
+        what = t("export.label") if phase is None else export_phase(phase)
+        raise RuntimeError(t("export.failed", what=what)) from error
 
 
 STEP4_STAGES = (
@@ -598,15 +580,39 @@ STEP4_STAGES = (
 STEP5_STAGES = (("restore", 15), ("preview", 60), ("score", 10))
 STEP6_STAGES = (("restore", 25), ("score", 15), ("deflicker", 30))
 PROGRESS_STAGES = {4: STEP4_STAGES, 5: STEP5_STAGES, 6: STEP6_STAGES}
-STAGE_TEXTS = {
-    "readback": "读回关键帧",
-    "transition": "计算过渡",
-    "keyframes": "渲染关键帧",
-    "preview": "渲染预览",
-    "score": "打分",
-    "deflicker": "计算去闪",
-}
-RESTORE_TEXT = "读取项目"
+STAGES = ("readback", "transition", "keyframes", "preview", "score", "deflicker")
+
+
+def stage_text(name: str) -> str:
+    return t(f"stage.{name}")
+
+
+def restore_text() -> str:
+    return t("stage.restore")
+
+
+def chain_failed_reason() -> str:
+    return t("notice.chain_failed")
+
+
+def __getattr__(name: str) -> Any:
+    """The text constants tests import, for the language in use when they are read."""
+    if name == "OPENER_NAMES":
+        return {opener: opener_name(opener) for opener in lock.OPENERS}
+    if name == "BROWSE_ONLY_NOTICE":
+        return browse_only_notice()
+    if name == "BROWSE_ONLY_REASON":
+        return browse_only_reason()
+    if name == "LIGHTCRAFT_MISSING":
+        return t("notice.lightcraft_missing")
+    if name == "STAGE_TEXTS":
+        return {stage: stage_text(stage) for stage in STAGES}
+    if name == "LIGHTCRAFT_NOTICES":
+        return tuple(
+            (kind, t(f"notice.lightcraft.{code}.title"), t(f"notice.lightcraft.{code}.text"))
+            for kind, code in LIGHTCRAFT_FAILURES
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class StepProgress:
@@ -618,7 +624,7 @@ class StepProgress:
     def __init__(self, step: int = 4, key_frames: bool = True) -> None:
         self.stages = PROGRESS_STAGES[step]
         self.percent = 0
-        self.text = RESTORE_TEXT
+        self.text = restore_text()
         self._latest = -1
         self._fractions = [0.0] * len(self.stages)
         self._empty: set[int] = set()
@@ -655,8 +661,9 @@ class StepProgress:
     @staticmethod
     def _text(name: str, done: int, total: int | None) -> str:
         if name == "restore":
-            return RESTORE_TEXT if total is None else f"{RESTORE_TEXT} {done} / {total}"
-        label = STAGE_TEXTS[name]
+            restore = restore_text()
+            return restore if total is None else f"{restore} {done} / {total}"
+        label = stage_text(name)
         if total == 0:
             return ""
         if name == "transition" or total is None:
@@ -691,9 +698,7 @@ def run_job(job: StepJob, context: TaskContext) -> None:
             context.publish(
                 (
                     "notice",
-                    _notice(
-                        "星级没有标上", "关键帧已在 LightCraft 打开但没有标 4 星，不影响调色。"
-                    ),
+                    _notice(t("notice.rating.title"), t("notice.rating.text")),
                 )
             )
         return
@@ -718,7 +723,7 @@ def run_job(job: StepJob, context: TaskContext) -> None:
 
     phase = None
     if job.step in PROGRESS_STAGES:
-        steps, shown = StepProgress(job.step, job.key_frames), (0, RESTORE_TEXT)
+        steps, shown = StepProgress(job.step, job.key_frames), (0, restore_text())
 
         def phase(name: str, done: int, total: int | None) -> None:
             nonlocal shown
@@ -981,11 +986,11 @@ def _table_base(
         marks = []
         if detected:
             if i in stray:
-                marks.append("乱帧?")
+                marks.append(t("mark.stray"))
             if i in after_gap:
-                marks.append("断档")
+                marks.append(t("mark.gap"))
             if lum is None or not math.isfinite(lum) or not math.isfinite(exposure[n]):
-                marks.append("补值")
+                marks.append(t("mark.filled"))
         base.frames.append(i)
         base.files.append(names[n])
         base.times.append(meta.capture_time)
@@ -1156,7 +1161,9 @@ class Session:
             self.notice = None
             return True
         if not project_dir.is_dir():
-            self.notice = _notice("没有载入", f"{project_dir} 不存在，请换一个文件夹")
+            self.notice = _notice(
+                t("notice.not_loaded.title"), t("notice.not_loaded.missing", folder=project_dir)
+            )
             return False
         try:
             footage = read_project(project_dir).footage
@@ -1164,14 +1171,12 @@ class Session:
             footage = project_dir.parent if error.project is None else error.project.footage
         except (OSError, ValueError, KeyError, TypeError):
             self.notice = _notice(
-                "没有载入", f"{project_dir} 里没有找到可用的项目数据，请换一个文件夹"
+                t("notice.not_loaded.title"), t("notice.not_loaded.no_data", folder=project_dir)
             )
             return False
         if not is_default_dir(project_dir, footage):
             self.notice = _notice(
-                "没有载入",
-                f"{project_dir} 是另外存放的项目数据，"
-                "界面只打开照片文件夹里的 .lapse。请直接选照片文件夹",
+                t("notice.not_loaded.title"), t("notice.not_loaded.elsewhere", folder=project_dir)
             )
             return False
         return self._take(project_dir, footage)
@@ -1185,7 +1190,9 @@ class Session:
             project = create(project_dir, Path(footage_dir))
         except (OSError, ValueError) as error:
             self._restore_guard(self.project)
-            self.notice = _notice("没有新建", f"无法新建项目：{error}。请检查文件夹后再试")
+            self.notice = _notice(
+                t("notice.not_created.title"), t("notice.not_created.text", error=error)
+            )
             return False
         if not self._take(project_dir, project.footage):
             return False
@@ -1208,11 +1215,10 @@ class Session:
         ``stoppable`` a running step 1 is not refused (the caller stops it)."""
         if self.running is None or (stoppable and self.running == 1):
             return False
-        name = STEP_NAMES[self.running - 1]
         if not self.browse_only:
             self.notice = self._refusal = _notice(
-                "没有载入",
-                f"步骤 {self.running} {name} 正在运行，先取消或等它结束",
+                t("notice.not_loaded.title"),
+                t("notice.not_loaded.busy", step=self.running, name=step_name(self.running)),
             )
         return True
 
@@ -1226,7 +1232,8 @@ class Session:
         except (OSError, ValueError, KeyError, TypeError) as error:
             self._restore_guard(previous)
             self.notice = _notice(
-                "没有载入", f"{project_dir} 里的项目数据读不了：{error}。请换一个文件夹"
+                t("notice.not_loaded.title"),
+                t("notice.not_loaded.unreadable", folder=project_dir, error=error),
             )
             return False
         self.close()
@@ -1284,7 +1291,7 @@ class Session:
         count = self._arw_count(footage)
         if not footage.is_dir() or not count:
             self.notice = _notice(
-                "没有载入", f"{footage} 不是装有 ARW 照片的文件夹，请换一个文件夹"
+                t("notice.not_loaded.title"), t("notice.not_loaded.no_arw", folder=footage)
             )
             return False
         if (
@@ -1310,7 +1317,8 @@ class Session:
                 return self._show_damaged(project_dir, footage, error.items)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 self.notice = _notice(
-                    "没有载入", f"{project_dir} 里的项目数据读不了：{error}。请换一个文件夹"
+                    t("notice.not_loaded.title"),
+                    t("notice.not_loaded.unreadable", folder=project_dir, error=error),
                 )
                 return False
             project.footage = footage
@@ -1438,7 +1446,7 @@ class Session:
                 refused = self._lock_notice(holders)
             if holders:
                 context.publish(
-                    ("held", holders[0].pid, OPENER_NAMES.get(holders[0].opener, OTHER_OPENER))
+                    ("held", holders[0].pid, opener_name(holders[0].opener, t("opener.other")))
                 )
                 raise _Held
             if refused is not None:
@@ -1590,7 +1598,7 @@ class Session:
         if self._locked:
             return None
         if self.browse_only:
-            return dict(BROWSE_ONLY_NOTICE)
+            return browse_only_notice()
         assert self.project_dir is not None
         created = not self.project_dir.exists()
         try:
@@ -1598,13 +1606,14 @@ class Session:
         except lock.ProjectLocked as error:
             if holders is not None:
                 holders.append(error)
-            opener = OPENER_NAMES.get(error.opener, error.opener)
+            opener = opener_name(error.opener)
             if error.pid == lock.UNKNOWN_PID:
                 return _notice(
-                    "没有写入", "这个文件夹的锁文件读不出来，可能正被另一个程序使用，请稍后再改"
+                    t("notice.not_written.title"), t("notice.not_written.locked_unknown")
                 )
             return _notice(
-                "没有写入", f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再改"
+                t("notice.not_written.title"),
+                t("notice.not_written.locked", opener=opener, pid=error.pid),
             )
         except OSError as error:
             if created:  # a folder this attempt made and could not fill is not left behind
@@ -1612,8 +1621,8 @@ class Session:
             return self._write_failed(
                 error,
                 _notice(
-                    "没有写入",
-                    f"{self.project_dir} 不能写入。请检查文件夹的权限，或关掉占用它的程序后再试",
+                    t("notice.not_written.title"),
+                    t("notice.not_written.unwritable", folder=self.project_dir),
                 ),
             )
         self._locked = True
@@ -1636,8 +1645,8 @@ class Session:
         self._locked = False
         self.browse_only = True
         self._shown = None
-        self.notice = dict(BROWSE_ONLY_NOTICE)
-        return dict(BROWSE_ONLY_NOTICE)
+        self.notice = browse_only_notice()
+        return browse_only_notice()
 
     @staticmethod
     def _remove_empty(folder: Path) -> None:
@@ -1690,7 +1699,7 @@ class Session:
         workflow = project.workflow
         if workflow.status(1) is Status.DONE and any(step in (3, 4) for step in steps):
             if not project.keyframes:
-                self._settle(False, _notice("还没有关键帧", NO_KEYS_TEXT))
+                self._settle(False, _notice(t("notice.no_keys.title"), t("notice.no_keys.text")))
                 return False
             if not self._ensure_lock():
                 return False
@@ -1701,7 +1710,8 @@ class Session:
                     save(self.project_dir, copied)
                 except OSError as error:
                     notice = _notice(
-                        "关键帧没有保存", f"无法保存步骤 2：{error}。请检查项目文件夹能否写入"
+                        t("notice.key_not_saved.title"),
+                        t("notice.key_not_saved.step_2", error=error),
                     )
                     return self._settle(False, self._write_failed(error, notice))
                 self.project = copied
@@ -1725,7 +1735,7 @@ class Session:
         self.metering = self.fill = self.phase = None
         self._stale = False
         if job.step in PROGRESS_STAGES:
-            self.percent, self.phase = 0, RESTORE_TEXT
+            self.percent, self.phase = 0, restore_text()
         self._refine_pending = False
         if job.step == 1:
             self.imported, self._cursor_moved = True, False
@@ -1858,7 +1868,7 @@ class Session:
         elif partial[0] == "failed" and self.running == 7:
             self.export_result = {"kind": "failed", "text": partial[1]}
         elif partial[0] == "failed" and self._chain is not None:
-            reason = partial[2] or CHAIN_FAILED_REASON
+            reason = partial[2] or chain_failed_reason()
             self.export_result = {"kind": "failed", "text": reason, "step": self.running}
         elif partial[0] == "failed":
             self.notice = partial[3]
@@ -1980,7 +1990,7 @@ class Session:
             self.export_result = {"kind": "cancelled", "text": "", "step": step}
         rerun = export_rerun(project.workflow, project.export)
         if self.export_result is None and step in rerun:  # ended, yet not done: no loop
-            self.export_result = {"kind": "failed", "text": CHAIN_FAILED_REASON, "step": step}
+            self.export_result = {"kind": "failed", "text": chain_failed_reason(), "step": step}
         if self.export_result is not None:
             return False
         if not rerun:
@@ -2040,7 +2050,7 @@ class Session:
         self.colors = self.deflick = None
         self._base = self._table = self._scope = None
         self.browse_only, self._memory = False, None
-        if self.notice == BROWSE_ONLY_NOTICE or self.held is not None or self.damaged is not None:
+        if self.notice == browse_only_notice() or self.held is not None or self.damaged is not None:
             self.notice = None
         self.held, self._held_known, self.damaged = None, {}, None
         self._preview_failed = set()
@@ -2234,18 +2244,31 @@ class Session:
         `keep_table` leaves the table and curves (and `project.rev`) alone, for a setting they do
         not show."""
         if self.project is None or self.project_dir is None:
-            return self._settle(False, _notice("设置没有改", "没有打开的项目，请先打开一个文件夹"))
+            return self._settle(
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"), t("notice.setting_unchanged.no_project")
+                ),
+            )
         if self.browse_only or self.held is not None or self.damaged is not None:
             return False
         if self.running is not None:
-            name = STEP_NAMES[self.running - 1]
             self.notice = self._refusal = _notice(
-                "设置没有改", f"步骤 {self.running} {name} 正在运行，请等它完成或取消后再改设置"
+                t("notice.setting_unchanged.title"),
+                t(
+                    "notice.setting_unchanged.running",
+                    step=self.running,
+                    name=step_name(self.running),
+                ),
             )
             return self._settle(False)
         if not valid:
             return self._settle(
-                False, _notice("设置没有改", f"{setting}需要是{allowed}，请重新输入")
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"),
+                    t("notice.setting_unchanged.invalid", setting=setting, allowed=allowed),
+                ),
             )
         copied = copy.deepcopy(self.project)
         before = inputs(copied)
@@ -2264,7 +2287,8 @@ class Session:
                 self._write_failed(
                     error,
                     _notice(
-                        "设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"
+                        t("notice.setting_not_saved.title"),
+                        t("notice.setting_not_saved.text", setting=setting, error=error),
                     ),
                 ),
             )
@@ -2319,8 +2343,8 @@ class Session:
 
         try:
             return self._set(
-                "剪辑范围",
-                "采用建议范围或保留全部",
+                t("setting.name.clip_range"),
+                t("setting.allowed.clip_range"),
                 True,
                 apply,
                 Change.CLIP_RANGE,
@@ -2328,7 +2352,11 @@ class Session:
             )
         except ValueError:  # the range does not fit: nothing was changed
             return self._settle(
-                False, _notice("设置没有改", "剪辑范围和文件夹里的照片对不上，请重新载入这个文件夹")
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"),
+                    t("notice.setting_unchanged.range_mismatch"),
+                ),
             )
 
     def adopt_suggested_range(self) -> bool:
@@ -2345,21 +2373,21 @@ class Session:
         if self.project is None or self.project_dir is None:
             return {"add": False, "remove": False, "reason": None}
         if self.damaged is not None:
-            return {"add": False, "remove": False, "reason": DAMAGED_REASON}
+            return {"add": False, "remove": False, "reason": damaged_reason()}
         if self.browse_only:
-            return {"add": False, "remove": False, "reason": BROWSE_ONLY_REASON}
+            return {"add": False, "remove": False, "reason": browse_only_reason()}
         if self.held is not None:
             reason = held_reason(self.held[1], self.held[0])
             return {"add": False, "remove": False, "reason": reason}
         if self.running is not None:
-            step = f"步骤 {self.running} {STEP_NAMES[self.running - 1]} 正在运行"
+            step = t("state.step_running", step=self.running, name=step_name(self.running))
             return {"add": False, "remove": False, "reason": step}
         if self._base is None:
-            return {"add": False, "remove": False, "reason": "还没有帧数据，先运行步骤 1"}
+            return {"add": False, "remove": False, "reason": t("tip.state.no_data")}
         if name is None:
-            return {"add": False, "remove": False, "reason": "当前帧不在这批照片里"}
+            return {"add": False, "remove": False, "reason": t("key.not_in_batch")}
         is_key = name_key(name) in {name_key(k) for k in self.project.keyframes}
-        reason = "这一帧已经是关键帧" if is_key else "这一帧不是关键帧"
+        reason = t("key.is_key") if is_key else t("key.not_key")
         return {"add": not is_key, "remove": is_key, "reason": reason}
 
     def _cursor_file(self) -> str | None:
@@ -2460,7 +2488,10 @@ class Session:
                 False,
                 self._write_failed(
                     error,
-                    _notice("关键帧没有保存", f"无法保存关键帧：{error}。请检查项目文件夹能否写入"),
+                    _notice(
+                        t("notice.key_not_saved.title"),
+                        t("notice.key_not_saved.keys", error=error),
+                    ),
                 ),
             )
         self.project = copied
@@ -2503,28 +2534,48 @@ class Session:
         return accepted
 
     def set_level_enabled(self, value: Any) -> bool:
-        return self._set_level("自动平滑曝光", "开或关", isinstance(value, bool), "enabled", value)
+        return self._set_level(
+            t("setting.name.smooth"),
+            t("setting.allowed.on_off"),
+            isinstance(value, bool),
+            "enabled",
+            value,
+        )
 
     def set_level_strength(self, value: Any) -> bool:
         valid = _number(value) and 0 <= value <= 100
         return self._set_level(
-            "自动平滑曝光的强度", "0 到 100 之间的数", valid, "strength", _as_float(value, valid)
+            t("setting.name.smooth_strength"),
+            t("setting.allowed.percent"),
+            valid,
+            "strength",
+            _as_float(value, valid),
         )
 
     def set_deflicker_threshold(self, value: Any) -> bool:
         valid = _number(value) and 0.005 <= value <= 0.2
         return self._set_deflicker(
-            "去闪阈值", "0.005 到 0.2 之间的数", valid, "threshold", _as_float(value, valid)
+            t("setting.name.threshold"),
+            t("setting.allowed.threshold"),
+            valid,
+            "threshold",
+            _as_float(value, valid),
         )
 
     def set_deflicker_radius(self, value: Any) -> bool:
         valid = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 15
-        return self._set_deflicker("去闪窗口半径", "1 到 15 之间的整数", valid, "radius", value)
+        return self._set_deflicker(
+            t("setting.name.radius"), t("setting.allowed.radius"), valid, "radius", value
+        )
 
     def set_deflicker_strength(self, value: Any) -> bool:
         valid = _number(value) and 0 <= value <= 100
         return self._set_deflicker(
-            "去闪强度", "0 到 100 之间的数", valid, "strength", _as_float(value, valid)
+            t("setting.name.deflicker_strength"),
+            t("setting.allowed.percent"),
+            valid,
+            "strength",
+            _as_float(value, valid),
         )
 
     def dismiss(self) -> None:
@@ -2955,8 +3006,8 @@ class Session:
         """EXP-R2: store the chosen output path, even a refused one (the state shows the reason).
         The path's folder becomes the last used one only when the path is allowed."""
         ok = self._set(
-            "导出位置",
-            "一个文件路径",
+            t("setting.name.export_output"),
+            t("setting.allowed.export_output"),
             isinstance(path, str) and bool(path),
             lambda p: (
                 self._export_changed()
@@ -3025,12 +3076,17 @@ class Session:
     def set_export_size(self, size: Any) -> bool:
         valid = isinstance(size, str) and size in EXPORT_SIZES
         return self._set_export(
-            "导出分辨率", "1080p 或 4K", valid, size=EXPORT_SIZES.get(size) if valid else None
+            t("setting.name.export_size"),
+            t("setting.allowed.export_size"),
+            valid,
+            size=EXPORT_SIZES.get(size) if valid else None,
         )
 
     def set_export_fps(self, fps: Any) -> bool:
         valid = isinstance(fps, int) and not isinstance(fps, bool) and fps in FRAME_RATES
-        return self._set_export("导出帧率", "24、25 或 30", valid, fps=fps)
+        return self._set_export(
+            t("setting.name.export_fps"), t("setting.allowed.export_fps"), valid, fps=fps
+        )
 
     def set_export_crf(self, crf: Any) -> bool:
         valid = (
@@ -3039,12 +3095,17 @@ class Session:
             and CRF_HIGH_QUALITY <= crf <= CRF_LOW_QUALITY
         )
         return self._set_export(
-            "导出质量", f"{CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 的整数", valid, crf=crf
+            t("setting.name.export_crf"),
+            t("setting.allowed.export_crf", high=CRF_HIGH_QUALITY, low=CRF_LOW_QUALITY),
+            valid,
+            crf=crf,
         )
 
     def set_export_engine(self, engine: Any) -> bool:
         valid = isinstance(engine, str) and engine in ENGINES
-        return self._set_export("渲染引擎", "lightcraft 或 fallback", valid, engine=engine)
+        return self._set_export(
+            t("export.engine"), t("setting.allowed.export_engine"), valid, engine=engine
+        )
 
     def set_export_deflicker(self, on: Any) -> bool:
         """EXP-R2: 套用 turns on only while step 6 is done and fresh; turning off always works."""
@@ -3058,7 +3119,10 @@ class Session:
             not on or fresh or (project is not None and project.export.apply_deflicker)
         )
         return self._set_export(
-            "视觉去闪套用", "开或关，打开前步骤 6 要已完成且没有过期", valid, apply_deflicker=on
+            t("setting.name.export_deflicker"),
+            t("setting.allowed.export_deflicker"),
+            valid,
+            apply_deflicker=on,
         )
 
     def _export_changed(self) -> bool:
@@ -3129,7 +3193,7 @@ class Session:
         except (guard.FootageWriteError, guard.GuardNotInitialisedError):
             raise
         except OSError:
-            self.clean_error = CLEAN_FAILED_REASON
+            self.clean_error = t("export.clean_failed")
         if self.on_change is not None:
             self.on_change()
         return True

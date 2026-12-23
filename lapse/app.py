@@ -51,6 +51,7 @@ from PySide6.QtWebEngineCore import (
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 
+from lapse.i18n import t
 from lapse.lightcraft import lightcraft_config
 from lapse.tasks import TaskScheduler
 from lapse.ui_session import Session
@@ -75,7 +76,9 @@ def _channel_script() -> QWebEngineScript:
 def _choose_save_file(window: QMainWindow, start: str) -> str:
     """The export flow's one native dialog (EXP-R2): the system save dialog for an .mp4 path,
     starting at `start`; "" when cancelled."""
-    path, _ = QFileDialog.getSaveFileName(window, "选择导出位置", start, "MP4 视频 (*.mp4)")
+    path, _ = QFileDialog.getSaveFileName(
+        window, t("dialog.export_title"), start, t("dialog.export_filter")
+    )
     if path and not path.lower().endswith(".mp4"):
         path += ".mp4"
     return path
