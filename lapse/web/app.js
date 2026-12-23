@@ -609,14 +609,14 @@
       ${SOURCES.map((id, i) => {
         const source = project === null ? null : project.sources[i];
         const current = source !== null && source.current;
-        const sub = source === null || source.state_code === 'normal' ? '' : source.state;
+        const sub = source === null || source.state === S('source.state.normal') ? '' : source.state;
         return html`<button class=${'key source' + (current ? ' on' : '') + (source === null ? ' off' : '')}
           key=${id} data-source=${id} role="radio" aria-checked=${current ? 'true' : 'false'}
           aria-disabled=${source === null ? 'true' : 'false'} data-state=${source === null ? '' : source.state}
           data-state-code=${source === null ? '' : source.state_code}
           ...${tipOf(state.tips.sources[id], false)} onClick=${() => source !== null && call('set_source', id)}>
           <${Lamp} color=${current ? 'green' : 'off'} /><span class="sname">${S('source.name.' + id)}</span>
-          <span class="ssub mono" data-amber=${source !== null && source.state_code === 'stale' ? 'true' : 'false'}>${sub}</span>
+          <span class="ssub mono" data-amber=${source !== null && source.state === S('state.stale') ? 'true' : 'false'}>${sub}</span>
         </button>`;
       })}
     </div>`;
@@ -1488,8 +1488,9 @@
         next.project.scope = old.project.scope;
       }
       shown = next;
-      lang = next.lang;
-      strings = next.strings;
+      // a state without them (a hand-built one) keeps the words the page already has
+      lang = next.lang || lang;
+      strings = next.strings || strings;
       document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
       if (apply === null) {
         pending = next;

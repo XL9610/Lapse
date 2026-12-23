@@ -77,7 +77,7 @@ MEASURE = """(() => {
 })()"""
 
 LABELS = (
-    "Array.from(document.querySelectorAll('[data-section] > .lbl')).map("
+    "Array.from(document.querySelectorAll('[data-section] > .lbl:first-child')).map("
     "(e) => ({section: e.parentElement.dataset.section, text: e.textContent.trim(),"
     " names: e.querySelectorAll('b').length}))"
 )

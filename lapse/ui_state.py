@@ -2430,7 +2430,13 @@ def state_json(state: dict[str, Any]) -> str:
 
 
 PATCH_ITEMS = 32
-WEB_STRINGS = ("web.", "column.", "source.name.")  # the ids of the page's own words (I18N-R5)
+WEB_STRINGS = (
+    "web.",
+    "column.",
+    "source.name.",
+    "source.state.",
+    "state.stale",
+)  # the ids of the page's own words (I18N-R5)
 
 
 def _same(a: Any, b: Any) -> bool:

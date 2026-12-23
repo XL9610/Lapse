@@ -136,6 +136,14 @@ def test_every_id_the_page_asks_for_is_in_the_table_and_the_state_carries_it(eng
     assert {key for key in zh if key.startswith("web.")} <= set(state["strings"])
 
 
+def test_the_state_always_carries_the_page_words_in_zh_too():
+    state = build_state(_project(1), CONFIG_OK)
+    assert state["lang"] == "zh"
+    words = state["strings"]
+    assert words["source.state.normal"] == "正常" and words["state.stale"] == "过期"
+    assert words["web.section.log"] == "每帧记录"
+
+
 def test_tables_are_in_the_package():
     for code in ("zh", "en"):
         assert (resources.files("lapse") / "lang" / f"{code}.json").is_file()
