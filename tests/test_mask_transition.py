@@ -482,3 +482,195 @@ def test_mcp_run_takes_mask_transition_and_status_reports_the_notes(tmp_path):
     drive(scenario())
     assert load_project(tmp_path, "proj").mask_transition is False
     assert listing(bench.footage) == before
+
+
+# masks of a shape never recorded, numbers that are not finite, names with control characters
+
+
+def _lacking(masks, edit):
+    out = copy.deepcopy(masks)
+    edit(out[0])
+    return out
+
+
+def _no_shape(mask):
+    del mask["components"][0]["shape"]
+
+
+def _no_kind(mask):
+    del mask["components"][0]["shape"]["kind"]
+
+
+def _no_op(mask):
+    del mask["components"][0]["op"]
+
+
+def _no_components(mask):
+    del mask["components"]
+
+
+def _no_adjust(mask):
+    del mask["adjust"]
+
+
+def _no_invert(mask):
+    del mask["invert"]
+
+
+def _no_id(mask):
+    del mask["id"]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_no_shape, _no_kind, _no_op, _no_components, _no_adjust, _no_invert, _no_id],
+)
+@pytest.mark.parametrize("side", ["earlier", "later"])
+def test_a_mask_lacking_what_matching_reads_is_unsupported_and_carried(edit, side):
+    a, b = LINEAR_A, LINEAR_B
+    a, b = (_lacking(a, edit), b) if side == "earlier" else (a, _lacking(b, edit))
+    for curve in ("linear", "smooth"):
+        keys = _keys(a, b)
+        assert mask_interpolator(keys, curve)(50) == a
+        assert mask_interpolator(keys, curve)(100) == b
+    note = mask_notes(_keys(a, b), NAMES)[0]
+    assert note["reason"] == (
+        "unsupported" if edit is not _no_id or side == "earlier" else "missing"
+    )
+    _, notes = with_mask_transition(
+        _frames_of(_keys(a, b)), dict(_named(_keys(a, b))), NAMES, 0, 100
+    )
+    assert notes[0]["reason"] == note["reason"]
+
+
+def _named(keys):
+    return [(NAMES[p], params) for p, params in keys]
+
+
+def _frames_of(keys):
+    from lapse.core.transition_frames import FrameResult
+
+    return [
+        FrameResult(p, NAMES[p], 0.0, 0.0, copy.deepcopy(keys[0][1]), False) for p in range(101)
+    ]
+
+
+def test_things_that_are_not_masks_are_carried_unchanged():
+    a = [*copy.deepcopy(LINEAR_A), "text", None, {"id": [1]}]
+    keys = _keys(a, LINEAR_B)
+    assert mask_interpolator(keys)(50)[1:] == a[1:]
+    assert [n["reason"] for n in mask_notes(keys, NAMES)] == ["unsupported"] * 3
+
+
+def test_unknown_keys_of_a_matching_mask_are_carried_from_the_earlier_keyframe():
+    a, b = copy.deepcopy(LINEAR_A), copy.deepcopy(LINEAR_B)
+    a[0]["extra"] = {"k": [1, 2]}
+    a[0]["components"][0]["shape"]["feather"] = 5.0
+    a[0]["components"][0]["other"] = "x"
+    b[0]["extra"] = {"k": [9]}
+    mid = mask_interpolator(_keys(a, b))(50)[0]
+    assert mid["extra"] == {"k": [1, 2]} and mid["components"][0]["other"] == "x"
+    assert mid["components"][0]["shape"]["feather"] == 5.0
+    assert mid["adjust"]["exposure"] == pytest.approx(-0.375)
+
+
+def test_a_brush_without_any_expected_key_does_not_stop_the_other_masks():
+    brush = {"id": 7, "name": "Brush", "strokes": [[0, 0, 1]]}
+    keys = _keys([*copy.deepcopy(LINEAR_A), brush], [*copy.deepcopy(LINEAR_B), brush])
+    out = mask_interpolator(keys, "smooth")(50)
+    assert out[0]["adjust"]["exposure"] == pytest.approx(-0.375) and out[1] == brush
+    assert mask_notes(keys, NAMES)[0]["reason"] == "unsupported"
+
+
+@pytest.mark.parametrize(
+    ("edit", "item"),
+    [
+        (lambda m: m[0]["adjust"].update(exposure=float("nan")), "adjust.exposure"),
+        (
+            lambda m: m[0]["components"][0]["shape"]["end"].update(y=float("inf")),
+            "components.0.shape.end.y",
+        ),
+    ],
+)
+def test_a_number_that_is_not_finite_stops_the_transition(edit, item):
+    from lapse.core.mask_transition import NonFiniteMaskNumber
+
+    bad = copy.deepcopy(LINEAR_B)
+    edit(bad)
+    keyframes = {NAMES[0]: _full(LINEAR_A, 0.0), NAMES[100]: _full(bad, 1.0)}
+    _, frames = _frames()
+    with pytest.raises(NonFiniteMaskNumber) as stop:
+        with_mask_transition(frames, keyframes, NAMES, 0, 100)
+    assert (stop.value.file, stop.value.name, stop.value.item) == (NAMES[100], "Sky", item)
+
+
+def test_the_step_fails_naming_the_file_the_mask_and_the_item(rig, tmp_path, capsys):
+    _mask_keyframes(rig, tmp_path, LINEAR_B)
+    project = load_project(tmp_path)
+    project.keyframes["DSC0033.ARW"]["masks"][0]["adjust"]["exposure"] = float("nan")
+    headless.save(tmp_path / "proj", project)
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--level", "0", "--mask-transition", "on", "--to", "4") != 0
+    text = capsys.readouterr()
+    want = headless.RUN_MASK_NOT_FINITE.format(
+        file="DSC0033.ARW", name="Sky", item="adjust.exposure"
+    )
+    assert want in text.out + text.err
+
+
+def test_mask_transition_in_project_json_must_be_a_boolean():
+    from lapse.core.project_check import check_data, safe_data
+
+    for value in (1, "on", None, [True]):
+        items = check_data({"mask_transition": value})
+        assert [i.key for i in items] == ["mask_transition"]
+        data, new = safe_data({"mask_transition": value}, items)
+        assert data["mask_transition"] is False and new["mask_transition"] is False
+    assert check_data({"mask_transition": True}) == []
+    assert check_data({"mask_transition": False}) == []
+    assert check_data({}) == []
+
+
+def test_control_characters_in_a_name_are_replaced_in_the_line_but_not_in_the_note():
+    note = {"from": "a", "to": "b", "mask_id": 1, "name": "S\x1b[31mk\ny\x7f", "reason": "missing"}
+    (line,) = headless.mask_notes_lines([note])
+    assert "S [31mk y " in line and not any(c in line for c in "\x1b\n\x7f")
+    assert note["name"] == "S\x1b[31mk\ny\x7f"
+
+
+def test_notes_are_null_until_step_4_has_run(rig, tmp_path, capsys):
+    _mask_keyframes(rig, tmp_path, LINEAR_B)
+    assert go(rig, tmp_path, "--level", "0", "--mask-transition", "on", "--to", "4") == 0
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--to", "3", "--json") == 0
+    assert _summary(capsys)["mask_notes"] is None
+    assert go(rig, tmp_path, "--from", "4", "--to", "4", "--json") == 0
+    assert _summary(capsys)["mask_notes"] == []
+    assert go(rig, tmp_path, "--from", "5", "--to", "5", "--json") == 0
+    assert _summary(capsys)["mask_notes"] is None
+
+
+# the window
+
+
+def test_every_change_has_a_reason_in_the_window():
+    from lapse.ui_state import STALE_REASONS
+
+    assert set(STALE_REASONS) == set(Change)
+    assert STALE_REASONS[Change.MASK_TRANSITION]
+
+
+def test_a_step_stale_for_the_mask_setting_has_a_status_and_a_reason():
+    from lapse.ui_state import STALE_REASONS, _stale_reasons
+    from tests.test_ui_state import CONFIGURED, project
+
+    p = project()
+    p.workflow.set_input(Change.MASK_TRANSITION, False)
+    for step in (4, 5, 6):
+        p.workflow.complete(step)
+    p.workflow.set_input(Change.MASK_TRANSITION, True)
+    from lapse.ui_state import build_state
+
+    for step in build_state(p, CONFIGURED)["steps"][3:6]:
+        assert (step["state"], step["detail"]) == ("过期", STALE_REASONS[Change.MASK_TRANSITION])
+    assert _stale_reasons(p.workflow, 5) == [STALE_REASONS[Change.MASK_TRANSITION]]
