@@ -1,6 +1,6 @@
 {
  "command": "catalog.query",
- "ms": 0.2,
+ "ms": 0.3,
  "ok": true,
  "result": {
   "photos": [
@@ -19,6 +19,7 @@
     "keywords": [],
     "kind": "raw",
     "label": null,
+    "path": "<LAPSE_FOOTAGE_FUJI_SUNSET>\\DSC00180.ARW",
     "previewOnly": null,
     "rating": 0,
     "title": "",
@@ -39,6 +40,7 @@
     "keywords": [],
     "kind": "raw",
     "label": null,
+    "path": "<LAPSE_FOOTAGE_FUJI_SUNSET>\\DSC00163.ARW",
     "previewOnly": null,
     "rating": 0,
     "title": "",

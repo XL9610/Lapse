@@ -1,6 +1,6 @@
 {
  "command": "develop.controls",
- "ms": 0.6,
+ "ms": 1.4,
  "ok": true,
  "result": [
   {
@@ -1432,6 +1432,20 @@
   {
    "decimals": 0,
    "default": 0.0,
+   "id": "optics.aiDefringe",
+   "label": "Amount",
+   "max": 100.0,
+   "min": 0.0,
+   "section": "optics",
+   "step": 1.0,
+   "track": {
+    "kind": "plain"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
    "id": "optics.defringePurple",
    "label": "Purple Amount",
    "max": 20.0,
@@ -1808,6 +1822,132 @@
    "value": 0.0
   },
   {
+   "decimals": 0,
+   "default": 100.0,
+   "id": "channelMixer.red.red",
+   "label": "Red from Red",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 100.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "channelMixer.red.green",
+   "label": "Red from Green",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "channelMixer.red.blue",
+   "label": "Red from Blue",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "channelMixer.green.red",
+   "label": "Green from Red",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 100.0,
+   "id": "channelMixer.green.green",
+   "label": "Green from Green",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 100.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "channelMixer.green.blue",
+   "label": "Green from Blue",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "channelMixer.blue.red",
+   "label": "Blue from Red",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "channelMixer.blue.green",
+   "label": "Blue from Green",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 100.0,
+   "id": "channelMixer.blue.blue",
+   "label": "Blue from Blue",
+   "max": 200.0,
+   "min": -200.0,
+   "section": "channelMixer",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 100.0
+  },
+  {
    "decimals": 2,
    "default": 0.0,
    "id": "crop.angle",
@@ -1820,6 +1960,194 @@
     "kind": "centered"
    },
    "value": 0.0
+  },
+  {
+   "decimals": 2,
+   "default": 0.0,
+   "id": "negative.exposure",
+   "label": "Exposure",
+   "max": 5.0,
+   "min": -5.0,
+   "section": "negative",
+   "step": 0.01,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.brightness",
+   "label": "Brightness",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.contrast",
+   "label": "Contrast",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.temp",
+   "label": "Temp",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "from": "#3a78d8",
+    "kind": "gradient",
+    "to": "#e0b030"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.tint",
+   "label": "Tint",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "from": "#3aa040",
+    "kind": "gradient",
+    "to": "#c040b0"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.saturation",
+   "label": "Saturation",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "from": "#7a7a7a",
+    "kind": "gradient",
+    "to": "#e04a3a"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.highlights",
+   "label": "Highlights",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.shadows",
+   "label": "Shadows",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.whites",
+   "label": "Whites",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.blacks",
+   "label": "Blacks",
+   "max": 50.0,
+   "min": -50.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.fade",
+   "label": "Fade",
+   "max": 100.0,
+   "min": -100.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 0,
+   "default": 0.0,
+   "id": "negative.glow",
+   "label": "Glow",
+   "max": 100.0,
+   "min": -100.0,
+   "section": "negative",
+   "step": 1.0,
+   "track": {
+    "kind": "centered"
+   },
+   "value": 0.0
+  },
+  {
+   "decimals": 1,
+   "default": 3.0,
+   "id": "negative.range",
+   "label": "Dynamic Range",
+   "max": 10.0,
+   "min": 1.0,
+   "section": "negative",
+   "step": 0.1,
+   "track": {
+    "kind": "plain"
+   },
+   "value": 3.0
   }
  ]
 }
