@@ -272,6 +272,28 @@ def test_a_cancel_in_the_middle_leaves_no_half_made_look(rig, tmp_path):
     assert not (tmp_path / "proj" / "cache" / "look").exists()
 
 
+def test_generation_reports_each_probe_render_and_each_step_and_ends_at_the_total(rig, tmp_path):
+    reported = []
+    models = {MODEL: [(i, f"DSC{i:04d}.ARW") for i in range(FIRST, LAST + 1)]}
+    (tmp_path / "proj").mkdir()
+    guard.init([rig.footage])
+    generate_look(
+        tmp_path / "proj",
+        rig.footage,
+        models,
+        FIRST,
+        LAST,
+        version="0.23.0",
+        runner=rig,
+        progress=lambda done, total: reported.append((done, total)),
+    )
+    renders = len(rig.look_programs.renders)  # probes of both rounds and the DNG
+    dones = [d for d, _ in reported]
+    assert dones == sorted(dones) and len(set(dones)) == len(dones)  # one report per render/step
+    assert reported[0][0] == 0 and reported[-1][0] == reported[-1][1]
+    assert len(reported) >= renders
+
+
 # --- LC-AC34: when the profile is made again --------------------------------------------------
 
 
