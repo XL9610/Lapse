@@ -938,7 +938,7 @@ img {
 /* program */
 .keys {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -1012,6 +1012,16 @@ img {
   font-size: 10px;
   line-height: 12px;
   opacity: 0.7;
+}
+
+/* a long label or small line (several stale reasons) never widens the key's column: one line with
+   an ellipsis, the whole text is in the tip and in the step display */
+.execute .label,
+.execute .sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stripline {
@@ -1182,7 +1192,7 @@ html[lang="en"] .strip .text {
 
 .transport {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 

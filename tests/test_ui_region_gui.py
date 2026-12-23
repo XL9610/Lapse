@@ -3,9 +3,12 @@
 and texts inside their boxes in both languages. Run with `--gui`. The session side is
 `tests/test_ui_region.py`."""
 
+from pathlib import Path
+
 import pytest
 
 from lapse import i18n
+from lapse.core.project import Project
 from lapse.ui_state import MonitorInput, TableBase, build_state, build_table, region_view
 from tests.test_i18n_gui import CUT, click_step
 from tests.test_ui_shell import (
@@ -372,3 +375,46 @@ def test_the_new_keys_and_texts_lie_inside_their_boxes(tmp_path, language, size,
     click_step(app, window, 4)
     assert js_json(app, window, LAYOUT) == []
     window.close()
+
+
+EQUAL_KEYS = (
+    "(() => {"
+    + CUT
+    + """
+  const keys = Array.from(document.querySelector('.keys').children);
+  const widths = keys.map((k) => k.getBoundingClientRect().width);
+  const names = Array.from(document.querySelectorAll('.keys .step .name'));
+  const sub = document.querySelector('[data-execute] .sub');
+  const key = document.querySelector('[data-execute]').getBoundingClientRect();
+  const line = sub.getBoundingClientRect();
+  return {widths, cut: names.filter((n) => cut(n)).map((n) => n.textContent), sub: sub.textContent,
+    lines: sub.getClientRects().length, inside: line.left >= key.left - 0.5 && line.right <= key.right + 0.5};
+})()"""
+)
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
+def test_three_stale_reasons_do_not_widen_the_execute_key_or_cut_a_step_name(language, size):
+    """Several stale reasons are common with region and transition: the execute key's small line is
+    one line with an ellipsis, the eight program keys keep equal widths, no step name is cut."""
+    from lapse.core.workflow import Change
+    from tests.test_ui_shell import state_of
+
+    changed = (Change.CLIP_RANGE, Change.CURVE, Change.REGION)
+    p = Project(footage=Path("footage"), clip_range=(17, 1061))
+    for change in Change:
+        p.workflow.set_input(change, "a")
+    for step in (1, 2, 3, 4):
+        p.workflow.complete(step)
+    for change in changed:
+        p.workflow.set_input(change, "b")
+    app, window = open_window(state_of(p), size)
+    viewport_or_skip(app, window, size)
+    click_step(app, window, 4)
+    got = js_json(app, window, EQUAL_KEYS)
+    window.close()
+    assert len(got["widths"]) == 8
+    assert max(got["widths"]) - min(got["widths"]) <= 0.5
+    assert got["cut"] == []
+    assert got["lines"] == 1 and got["inside"]
+    assert got["sub"].count("、") + got["sub"].count(",") >= 2  # the three reasons are all there
