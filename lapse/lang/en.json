@@ -122,7 +122,6 @@
   "execute.rerun": "Rerun Step {step}",
   "execute.resume_from_here": "{kept}; running again resumes from here",
   "execute.run": "Run Step {step}",
-  "execute.step_7": "Step 7",
   "execute.stop_metering": "Stop metering",
   "execute.up_to_date": "Result is up to date",
   "execute.waiting": "Waiting",

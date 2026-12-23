@@ -122,7 +122,6 @@
   "execute.rerun": "重跑步骤 {step}",
   "execute.resume_from_here": "{kept}，再次运行从这里继续",
   "execute.run": "运行步骤 {step}",
-  "execute.step_7": "步骤 7",
   "execute.stop_metering": "停止测光",
   "execute.up_to_date": "结果是最新的",
   "execute.waiting": "等待选择",

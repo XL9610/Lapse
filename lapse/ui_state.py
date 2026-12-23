@@ -61,10 +61,11 @@ the second line of their tips.
 
 Process keys (UI-R2): each step carries `state` (the seven words 可用, 运行中, 已完成, 过期, 未完成,
 不需要, 未配置), `lamp` ("green", "amber", "white" or "off"), `small` (the key's small line) and
-`small_amber`. A running step comes first, then 未配置, then 未完成 (a step in `cancelled`, the
-percent when it was cancelled or `(done, total)` for step 1, or a step that completed before
-(`workflow.runs`), which survives reopening; only while its status is not done, so a done step 3
-stays 已完成), then the workflow words. `suggested` is the amber 建议 of a 可用 step 6
+`small_amber`; step 2 has the amber lamp when nothing runs, step 1 is done and it has no key
+frames and was never recorded. A running step comes first, then 未配置, then 未完成 (a step in
+`cancelled`, the percent when it was cancelled or `(done, total)` for step 1, or a step that
+completed before (`workflow.runs`), which survives reopening; only while its status is not done, so
+a done step 3 stays 已完成), then the workflow words. `suggested` is the amber 建议 of a 可用 step 6
 (VIS-R4). `blocked` is the number N of the first earlier step that never completed (还不能做:
 step 2 to 4 need step 1, step 5 steps 1 and 4, step 6 step 5 (so 1 and 4 too), step 7 step 1;
 only whether a step ever completed counts, never whether it is stale; while step 1 runs steps
@@ -77,8 +78,9 @@ Step display and execute key (UI-R15): `display` is `{"title", "text", "tone", "
 for the selected step ("编号 名称", the one-line status with its reason or the scan result, the
 tone "plain", "muted" or "amber", the progress bar `{"percent", "text"}` of a running step or
 None, and the parameters of steps 4 and 6). `execute` is `{"label", "sub", "enabled", "style",
-"action", "tip"}` per the UI-R15 table: style "orange" (the one key to press now) or "plain",
-action "run", "cancel", "open_export" (step 7) or None. A parameter (UI-R8, UI-R9) is `{"key",
+"action", "tip"}` per the UI-R15 table: style "orange" (the one key to press now, never a
+disabled one) or "plain", action "run", "cancel", "open_export" (step 7) or None. A parameter
+(UI-R8, UI-R9) is `{"key",
 "label", "text", "value", "minus", "plus"}`: `minus` and `plus` are the values the - and + keys
 send (5% for strengths, 0.005 for the threshold, one frame for the radius, the toggle for smooth
 exposure), clamped to the range, so at an end they equal the current value. Steps 4 and 6 list
@@ -874,7 +876,7 @@ def _execute(
     elif state == "not_needed":
         label, sub = t("execute.not_needed"), not_needed_why(step)
     elif step == 7:
-        label, sub, action = t("execute.open_export"), t("execute.step_7"), "open_export"
+        label, action = t("execute.open_export"), "open_export"
         style = "orange" if state in ("available", "stale") else "plain"
     elif step == 3:
         label, action = t("execute.open_lightcraft"), "run"
@@ -970,7 +972,7 @@ def _range_keys(
         "label": label,
         "sub": sub(target),
         "enabled": reason is None,
-        "style": "orange" if pending else "plain",
+        "style": "orange" if pending and reason is None else "plain",
         "action": action,
         "tip": tip(label, target, execute_about()),
         "tip_alert": pending,
@@ -1008,7 +1010,7 @@ def _keys_key(
         "label": label,
         "sub": sub,
         "enabled": reason is None,
-        "style": "orange",
+        "style": "orange" if reason is None else "plain",
         "action": "adopt_keys",
         "tip": f"{intro}\n{label} · {sub}" if reason is None else f"{intro}\n{reason}",
         "tip_alert": True,
@@ -2106,6 +2108,15 @@ def build_state(
         _range_keys(steps[0], project, suggested, frame_count, running, browse_only, held)
         if detection is not None and frame_count:
             steps[0]["display"]["text"] = _detection_text(detection, frame_count, suggested)
+    if (
+        project is not None
+        and steps[0]["state_code"] == "done"
+        and steps[1]["state_code"] == "available"
+        and not project.keyframes
+        and not _ever_done(workflow, 2)
+        and not running
+    ):
+        steps[1]["lamp"] = "amber"  # UI-R2: step 2 is what steps 3 and 4 wait for
     if (
         project is not None
         and suggested_keys

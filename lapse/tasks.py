@@ -2,9 +2,9 @@
 
 A task takes a deep-copy snapshot of its inputs at submission, runs on a lane's worker thread and
 hands its result to a dispatcher, which runs the commit step on the UI thread. The commit step
-compares the version recorded at submission with the scheduler's global version at that moment
-and drops stale results. The heavy lane runs one task at a time in submission order; the preview
-lane keeps only the newest waiting request. Cancelling keeps the partial results already
+drops the result when the scheduler is shut down; whether a result still matches the current
+inputs is checked by its owner. The heavy lane runs one task at a time in submission order; the
+preview lane keeps only the newest waiting request. Cancelling keeps the partial results already
 published and ends the task 未完成.
 """
 
@@ -85,7 +85,6 @@ class TaskHandle:
         self,
         fn: TaskFn,
         snapshot: Any,
-        version: int,
         dispatcher: Dispatcher,
         on_commit: Callback | None,
         on_partial: Callback | None,
@@ -93,7 +92,6 @@ class TaskHandle:
         self._fn = fn
         self._snapshot = snapshot
         self._on_commit = on_commit
-        self.version = version
         self.error: BaseException | None = None
         self._state = TaskState.WAITING
         self._lock = threading.Lock()
@@ -185,26 +183,14 @@ class _Lane:
 
 
 class TaskScheduler:
-    """The global version plus the heavy and preview lanes (WF-R6)."""
+    """The heavy and preview lanes (WF-R6)."""
 
     def __init__(self, dispatcher: Dispatcher):
         self._dispatcher = dispatcher
         self._lock = threading.Lock()
-        self._version = 0
         self._shut = False
         self._heavy = _Lane("lapse-heavy", latest_only=False, run=self._run)
         self._preview = _Lane("lapse-preview", latest_only=True, run=self._run)
-
-    @property
-    def version(self) -> int:
-        with self._lock:
-            return self._version
-
-    def bump_version(self) -> int:
-        """Call whenever the inputs change; results of tasks submitted before become stale."""
-        with self._lock:
-            self._version += 1
-            return self._version
 
     def submit_heavy(
         self,
@@ -245,7 +231,7 @@ class TaskScheduler:
         on_partial: Callback | None,
     ) -> TaskHandle:
         snapshot = copy.deepcopy(inputs)
-        handle = TaskHandle(fn, snapshot, self.version, self._dispatcher, on_commit, on_partial)
+        handle = TaskHandle(fn, snapshot, self._dispatcher, on_commit, on_partial)
         lane.put(handle)
         return handle
 
@@ -272,13 +258,11 @@ class TaskScheduler:
         handle._ended.set()
 
     def _commit(self, handle: TaskHandle, result: Any) -> None:
-        """Runs on the dispatcher's thread: commit only if no input changed since submission and
-        the scheduler is not shut down."""
+        """Runs on the dispatcher's thread: commit unless the scheduler is shut down."""
         if self._shut:
             handle._state = TaskState.DISCARDED
             return
         with handle._lock:
-            current = handle.version == self.version
-            handle._state = TaskState.DONE if current else TaskState.DISCARDED
-        if current and handle._on_commit is not None:
+            handle._state = TaskState.DONE
+        if handle._on_commit is not None:
             handle._on_commit(result)
