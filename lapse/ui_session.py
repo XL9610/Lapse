@@ -276,7 +276,7 @@ from lapse.sequence_cache import (
     read_metas,
 )
 from lapse.step1 import Step1Result, detect_step1, run_step1
-from lapse.step3 import prepare_step3
+from lapse.step3 import prepare_step3, record_in_project
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
     BROWSE_ONLY_REASON,
@@ -714,6 +714,7 @@ def run_job(job: StepJob, context: TaskContext) -> None:
                 cancelled=context.cancelled,
                 runner=runner,
             )
+            record_in_project(job.project_dir, prepared)
         library = job.project_dir / "lightcraft-library"
         after = prepared.after_import if prepared else None
         result = edit_in_lightcraft(

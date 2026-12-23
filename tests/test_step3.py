@@ -224,3 +224,33 @@ def test_mcp_status_has_the_version_state_look_and_the_fixed_look_parameter(benc
             assert again["look"] is None
 
     drive(scenario())
+
+
+def test_the_window_records_the_verification_but_not_the_version(
+    old_library, tmp_path, monkeypatch
+):
+    """The window's step 3 verifies the library through the shared preparation and records that
+    (so its next step 3 makes no fresh import), without touching the version of the last read-back
+    (a version change is still seen by the staleness check)."""
+    path = tmp_path / "proj" / "project.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["lightcraft"].update(version="0.22.9", verified=None, process=None, scale=None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    window_step3(old_library, tmp_path, monkeypatch, (OLD, CUSTOM, NEW))
+    record = json.loads(path.read_text(encoding="utf-8"))["lightcraft"]
+    assert (
+        record["verified"] == "0.23.0" and record["process"] == 19 and record["scale"] == "kelvin"
+    )
+    assert record["version"] == "0.22.9"  # still the version of the last read-back
+    probes = [a for a, _ in old_library.calls if "lightcraft-migrate-tmp" in " ".join(map(str, a))]
+    again = len(probes)
+    window_step3(old_library, tmp_path, monkeypatch, (OLD, CUSTOM, NEW))
+    probes = [a for a, _ in old_library.calls if "lightcraft-migrate-tmp" in " ".join(map(str, a))]
+    assert len(probes) == again  # the second step 3 made no temporary library
+
+
+def test_a_project_without_a_record_gets_none_from_the_window(rig, tmp_path, monkeypatch):
+    assert go(rig, tmp_path, "--to", "2") == 0
+    window_step3(rig, tmp_path, monkeypatch, ("DSC0004.ARW", "DSC0033.ARW"))
+    data = json.loads((tmp_path / "proj" / "project.json").read_text(encoding="utf-8"))
+    assert "lightcraft" not in data

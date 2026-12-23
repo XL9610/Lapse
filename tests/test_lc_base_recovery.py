@@ -10,6 +10,7 @@ import pytest
 
 from lapse import guard, ui_session
 from lapse.lightcraft import (
+    EXPECTED_VERSION,
     BaseRecoveryError,
     LightCraftCommandError,
     LightCraftConfig,
@@ -414,7 +415,7 @@ NOTICE_COMMAND = (
 )
 NOTICE_FORMAT = (
     "图库里的内容或 LightCraft 的回应不是 Lapse 预期的，再运行一次也不会好。"
-    "请确认 LightCraft 是 0.21.1，并先点“LightCraft 编辑”"
+    f"请确认 LightCraft 是 {EXPECTED_VERSION}，并先点“LightCraft 编辑”"
 )
 
 

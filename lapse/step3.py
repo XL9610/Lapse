@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from lapse import guard
+from lapse.core.project import LightCraftRecord, Project
 from lapse.fixed_look import (
     PreparedLook,
     ensure_profiles,
@@ -49,7 +50,7 @@ from lapse.lightcraft import (
     lightcraft_config,
     read_back,
 )
-from lapse.project import BASE_FILE, ensure_base, read_project
+from lapse.project import BASE_FILE, ensure_base, read_project, save
 from lapse.sequence_cache import name_key
 
 
@@ -111,6 +112,44 @@ class Step3Prep:
     base: dict[str, Any]
     look: PreparedLook | None
     after_import: Callable[[Any], None] | None  # for `edit_in_lightcraft`
+
+
+def record_step3(project: Project, prep: Step3Prep, *, read_back: bool) -> None:
+    """Record in `project.lightcraft` what the preparation found (LC-R16 items 1 and 4); the caller
+    saves. With ``read_back`` (the run's step 3, which reads the key frames back) the version and
+    the lens count are recorded too; without it (the window's step 3, which only prepares) only the
+    verification is: the key frame library, checked under this version, has `process` and `scale`
+    as the fresh import has them. The version stays as the last read-back left it, so a version
+    change is still seen by `lightcraft_staleness`, and a project without a record gets none."""
+    info, old = prep.info, project.lightcraft
+    version = info.version or UNKNOWN_VERSION
+    if old is None and not read_back:
+        return
+    verified_before = old is not None and old.verified == version
+    process = old.process if old is not None and verified_before else None
+    scale = old.scale if old is not None and verified_before else None
+    verified = version if process is not None else None
+    if prep.migration is not None and prep.migration.verified:  # the check passed (or was not due)
+        process, verified, scale = prep.migration.process, version, prep.migration.scale
+    if read_back:
+        lenses = None if old is None else old.lenses
+        lenses = info.lenses if info.lenses is not None else lenses
+        project.lightcraft = LightCraftRecord(version, lenses, process, verified, scale)
+    elif old is not None:
+        project.lightcraft = LightCraftRecord(old.version, old.lenses, process, verified, scale)
+
+
+def record_in_project(project_dir: Path, prep: Step3Prep) -> None:
+    """The window's step 3: `record_step3` into the saved project (the verification only); a
+    folder with no project file yet records nothing."""
+    try:
+        project = read_project(project_dir)
+    except FileNotFoundError:
+        return
+    before = project.lightcraft
+    record_step3(project, prep, read_back=False)
+    if project.lightcraft != before:
+        save(project_dir, project)
 
 
 def restore_base(folder: Path) -> None:
@@ -278,6 +317,8 @@ __all__ = [
     "Step3Result",
     "prepare_step3",
     "read_info",
+    "record_in_project",
+    "record_step3",
     "rebuilt_base",
     "restore_base",
 ]

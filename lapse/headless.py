@@ -108,7 +108,7 @@ from lapse.core.frames import FrameMeta, read_tags
 from lapse.core.grading import GradeChange, diff_params, grade_summary
 from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
 from lapse.core.meter import decode_frame
-from lapse.core.project import LevelSettings, LightCraftRecord, Project
+from lapse.core.project import LevelSettings, Project
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.wb_jumps import WB_COMPENSATE_THRESHOLD, find_wb_jumps
@@ -184,7 +184,7 @@ from lapse.sequence_cache import (
 )
 from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
-from lapse.step3 import LightCraftInfo, prepare_step3, read_info, restore_base
+from lapse.step3 import LightCraftInfo, prepare_step3, read_info, record_step3, restore_base
 from lapse.wb_compensate import (
     apply_record,
     compensate,
@@ -1069,7 +1069,7 @@ class _Run:
             project.keyframes[name] = copy.deepcopy(self.base)
         if filled:
             project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
-        graded, migration = prep.graded, prep.migration
+        graded = prep.graded
         self.library_migrated = list(prep.result.library_migrated)
         self.library_backup = prep.result.backup
         if graded:
@@ -1088,17 +1088,7 @@ class _Run:
                 files = "、".join(self.look_overridden)
                 self.notes.append(LOOK_OVERRIDDEN_LINE.format(files=files))
         if self.lc_version is not None:
-            old = project.lightcraft
-            lenses = None if old is None else old.lenses
-            lenses = lenses if self.lc_lenses is None else self.lc_lenses
-            record = project.lightcraft
-            verified_before = record is not None and record.verified == self.lc_version
-            process = record.process if record is not None and verified_before else None
-            scale = record.scale if record is not None and verified_before else None
-            verified = self.lc_version if process is not None else None
-            if migration is not None and migration.verified:  # the check passed (or was not due)
-                process, verified, scale = migration.process, self.lc_version, migration.scale
-            project.lightcraft = LightCraftRecord(self.lc_version, lenses, process, verified, scale)
+            record_step3(project, prep, read_back=True)
         project.workflow.complete(3)
         self.store()
         self.grade_changes = changed
