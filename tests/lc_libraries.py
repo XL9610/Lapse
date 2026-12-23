@@ -357,6 +357,7 @@ class LookPrograms:
         self.refused: set[str] = set()
         self.partial: set[str] = set()
         self.without_jpeg: set[str] = set()
+        self.fit_text: Callable[[str], str] | None = None  # what the fit prints instead
         self.dng_fails = False
         self.dng_tags = dng_tags()
         self.calibrated_models: set[str] | None = None  # None: every model with >= 5 photos
@@ -389,6 +390,8 @@ class LookPrograms:
             applied = Path(env.get("LIGHTCRAFT_CAMERA_PROFILES", "")).glob("*.json")
             available = self.builtin or bool(list(applied))
             text += fit_line(seed, available)
+            if self.fit_text is not None:
+                text = self.fit_text(file)
         return subprocess.CompletedProcess(args, 0, b"", text.encode())
 
     def calibrate(self, args) -> subprocess.CompletedProcess:

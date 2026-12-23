@@ -223,6 +223,16 @@ def test_a_generation_that_cannot_finish_fails_naming_model_item_and_file_and_le
     assert rig.calls_of("render") == [] and rig.render_libraries.exports == []
 
 
+def test_a_fit_line_of_an_unknown_shape_fails_the_generation_naming_model_file_and_the_switch(
+    rig, tmp_path, capsys
+):
+    rig.look_programs.fit_text = lambda file: "[profile] Arw camera look: a shape not known\n"
+    assert go(rig, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert MODEL in err and "DSC00" in err and "--no-fixed-look" in err
+    assert not (tmp_path / "proj" / "look").exists()
+
+
 def test_a_photo_with_no_readable_model_fails_naming_the_file(rig, tmp_path, capsys):
     rig.look_programs.model_of = lambda file: None if file == "DSC0010.ARW" else "ILCE"
     assert go(rig, tmp_path) == 1
@@ -575,3 +585,65 @@ def test_the_mcp_run_parameter_fixed_look_defaults_to_true(tmp_path):
 
     source = inspect.getsource(mcp_server)
     assert "fixed_look: bool = True" in source and "fixed_look=fixed_look" in source
+
+
+# --- LC-R20 item 3 is a plain test for `camera look:` ------------------------------------------
+
+REFUSED_ONLY = (
+    "camera look: fitted matrix [[1,2,3],[4,5,6],[7,8,9]] tinted grey by 3.3x and no grey anchor "
+    "fixes it: refused\n[profile] camera look partial (tone, chroma)\n"
+)
+
+
+def preview_exports(rig):
+    return len(rig.render_names("preview"))
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [REFUSED_ONLY, "[profile] Arw camera look: a shape a newer LightCraft prints\n", fit_line(1)],
+    ids=["refused-only", "unknown-shape", "full-line"],
+)
+def test_any_camera_look_text_voids_the_batch_and_the_next_run_exports_every_frame(
+    rig, tmp_path, capsys, stderr
+):
+    rig.render_libraries.stderr = stderr
+    assert go(rig, tmp_path) == 1
+    assert "固定相机配置没有套上" in capsys.readouterr().err
+    preview = tmp_path / "proj" / "preview"
+    assert not list(preview.glob("*.jpg")) and not list(preview.glob("*.stamp"))
+    done = preview_exports(rig)
+    rig.render_libraries.stderr = ""
+    assert go(rig, tmp_path) == 0
+    assert preview_exports(rig) - done == FRAMES  # no frame of the voided batch was skipped
+
+
+def test_an_error_while_the_batch_is_checked_leaves_no_stamp_and_nothing_is_skipped(
+    rig, tmp_path, monkeypatch
+):
+    from lapse.render_library import RenderBatch
+
+    real = RenderBatch.check_export_stderr
+    seen = []
+
+    def check(self, library, jobs, stderr):
+        seen.append(library)
+        if len(seen) == 2:  # the second library's check fails in the middle
+            raise RuntimeError("the check broke")
+        return real(self, library, jobs, stderr)
+
+    monkeypatch.setattr(RenderBatch, "check_export_stderr", check)
+    assert go(rig, tmp_path) == 1
+    preview = tmp_path / "proj" / "preview"
+    assert not list(preview.glob("*.stamp")) and not list(preview.glob("*.jpg"))
+    done = preview_exports(rig)
+    monkeypatch.setattr(RenderBatch, "check_export_stderr", real)
+    assert go(rig, tmp_path) == 0
+    assert preview_exports(rig) - done == FRAMES
+
+
+def test_a_failed_export_with_a_camera_look_line_keeps_no_stamp(rig, tmp_path):
+    rig.render_libraries.stderr = fit_line(1)
+    rig.fail_render_in = "preview"  # one library's export fails and its stderr has the line too
+    assert go(rig, tmp_path) == 1
+    assert not list((tmp_path / "proj" / "preview").glob("*.stamp"))

@@ -198,3 +198,24 @@ def test_no_fit_line_gives_an_empty_list():
 def test_a_line_with_another_structure_is_an_explicit_error(text):
     with pytest.raises(LightCraftFormatError, match=r"\[profile\]"):
         parse_profile_stderr(text)
+
+
+# --- the cost of a line (a crafted line must not take minutes) ----------------------------------
+
+
+def test_a_hostile_line_is_matched_in_linear_time_and_a_huge_one_is_refused():
+    import time
+
+    hostile = "camera look: [[1]], CameraTone { knots: [1], chroma: [1] }, " * 100  # 6 KB
+    start = time.monotonic()
+    with pytest.raises(LightCraftFormatError, match=r"\[profile\]"):
+        parse_profile_stderr(hostile + "\n")
+    assert time.monotonic() - start < 2
+    start = time.monotonic()
+    with pytest.raises(LightCraftFormatError, match="字符"):
+        parse_profile_stderr("camera look: " + "[" * 200_000 + "\n")
+    spaced = "camera look: [[" + " " * 6000 + "x"
+    with pytest.raises(LightCraftFormatError):
+        parse_profile_stderr(spaced + "\n")
+    assert time.monotonic() - start < 2
+    assert parse_profile_stderr(fit_line(1))  # a real line is still read

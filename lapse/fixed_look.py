@@ -73,6 +73,10 @@ LOOK_TAG_MISSING = (
     "固定相机配置：机型 {model}：参考帧 {file} 的 DNG 里缺标签：{detail}。"
     "可以加 --no-fixed-look 按逐张拟合继续，画面可能闪动或跳色。"
 )
+LOOK_PROBE_FORMAT = (
+    "固定相机配置：机型 {model}：探测帧 {file} 渲染时 stderr 里的拟合行读不懂（{detail}）。"
+    "可以加 --no-fixed-look 按逐张拟合继续，画面可能闪动或跳色。"
+)
 LOOK_SINGLE_LINE = "{model}：可用的照片不够合成配色，只用了 {file} 一张的配色。"
 LOOK_NO_JPEG_LINE = (
     "固定相机配置：{model}：探测的照片里有 {count} 张没有内嵌 JPEG，不影响，它们照常套用配置。"
@@ -541,7 +545,12 @@ def _fits(
             raise LookError(
                 LOOK_PROBE_FAILED.format(model=model, file=name, code=result.returncode)
             )
-        fits[name] = parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
+        try:
+            fits[name] = parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
+        except LightCraftFormatError as error:
+            raise LookError(
+                LOOK_PROBE_FORMAT.format(model=model, file=name, detail=error)
+            ) from error
         tick()
     return fits
 

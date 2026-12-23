@@ -53,7 +53,6 @@ from lapse.lightcraft import (
     lightcraft_config,
     set_autowrite_off,
 )
-from lapse.look_stderr import parse_profile_stderr
 from lapse.sequence_cache import name_key
 
 RENDER_LIBRARIES = 2  # one process each (spec 12 §1.3: 4 are not faster than 2)
@@ -97,6 +96,7 @@ class Job:
     photo_id: int | None = None
     done: bool = False
     suspect: bool = False  # its export failed or was running when the process ended
+    stamped: bool = False  # its stamp is written: the next run takes it as done
 
 
 def library_index(position: int, first: int) -> int:
@@ -230,6 +230,7 @@ class RenderBatch:
             self.each(self.write_and_check)
             self.commit()
             self.each(self.export)
+            self.stamp_all()  # the stderr of every export was checked: now the frames count
         finally:
             self.clean()
 
@@ -500,7 +501,9 @@ class RenderBatch:
                 job.suspect = True
                 failed.append(LightCraftRenderError(RENDER_EXPORT_NO_FILE.format(**where)))
                 return
-            write_text(job.stamp, job.stamp_text)
+            if self.look is None:  # with the profile on the stamps wait for the stderr check
+                write_text(job.stamp, job.stamp_text)
+                job.stamped = True
             with self.lock:
                 job.done = True
                 self.done += 1
@@ -545,12 +548,23 @@ class RenderBatch:
             )
         self.check_export_stderr(library, jobs, result.stderr.decode("utf-8", errors="replace"))
 
+    def stamp_all(self) -> None:
+        """With the profile on the stamps are written when the whole batch passed: until then an
+        image has no stamp, so a failure, a cancel or a failed check leaves nothing the next run
+        would take as done (LC-R20 item 3)."""
+        for jobs in self.groups.values():
+            for job in jobs:
+                if job.done and not job.stamped:
+                    write_text(job.stamp, job.stamp_text)
+                    job.stamped = True
+
     def check_export_stderr(self, library: Path, jobs: Sequence[Job], stderr: str) -> None:
-        """With the fixed look on no photo may be fitted by LightCraft: a `camera look:` line means
-        the profile was not applied and everything this batch exported is void (LC-R20 item 3)."""
+        """With the fixed look on no photo may be fitted by LightCraft: any `camera look:` in the
+        stderr (whatever its shape) means the profile was not applied and everything this batch
+        exported is void (LC-R20 item 3)."""
         if self.look is None:
             return
-        if parse_profile_stderr(stderr):
+        if "camera look:" in stderr:
             self.discard = True
             raise LookNotApplied(
                 RENDER_LOOK_NOT_APPLIED.format(
@@ -562,14 +576,15 @@ class RenderBatch:
         return estimate_render_bytes(1, (self.size, self.size * 9 // 16))
 
     def clean(self) -> None:
-        """No success line, no output. Once the exports have started the image and stamp of every
-        frame without a success line go (an `app.export` may have half written its file), and all
-        of them when the profile was not applied. Before that nothing was touched."""
+        """No stamp, no image. Once the exports have started the image and stamp of every frame
+        that is not stamped go (an `app.export` may have half written its file; with the profile on
+        a stamp is only written when the whole batch passed), and all of them when the profile was
+        not applied. Before that nothing was touched."""
         if not self.exporting:
             return
         for jobs in self.groups.values():
             for job in jobs:
-                if self.discard or not job.done:
+                if self.discard or not job.stamped:
                     for path in (job.out, job.stamp):
                         if path.exists():
                             delete(path)

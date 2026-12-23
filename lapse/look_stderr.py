@@ -15,14 +15,20 @@ from dataclasses import dataclass
 from lapse.lightcraft import LightCraftFormatError
 
 LOOK_STDERR_SHAPE = "[profile]: camera look: 这一行的结构不认识"
+LOOK_STDERR_LONG = "[profile]: camera look: 这一行有 {count} 个字符，比拟合行可能的长度长得多"
 LOOK_STDERR_MATRIX = "[profile]: 矩阵不是 3×3（{count} 个数）"
 LOOK_STDERR_KNOTS = "[profile]: 影调结点不是成对的（{count} 个数）"
 
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+MAX_LINE = 8192  # a real fit line is about 1 KB; a longer one is not matched at all
+_ROW = r"\[[^\[\]]*\]"
+# brackets cannot nest inside a row, so no group can give characters back to another: the cost of
+# a match grows with the length of the line, not with its square
 _LINE = re.compile(
-    r"camera look:\s*(?P<matrix>\[\[.*?\]\]),\s*CameraTone\s*\{\s*knots:\s*(?P<knots>\[.*?\]),"
-    r"\s*chroma:\s*(?P<chroma>\[.*?\])\s*\},\s*hue/sat table\s*(?P<hue>true|false),"
-    r"\s*camera profile available\s*(?P<available>true|false),"
+    rf"camera look:\s*(?P<matrix>\[{_ROW}(?:\s*,\s*{_ROW})*\])\s*,\s*CameraTone\s*\{{\s*knots:\s*"
+    rf"(?P<knots>\[(?:\s*{_ROW}\s*,?)*\])\s*,\s*chroma:\s*(?P<chroma>{_ROW})\s*\}}\s*,"
+    r"\s*hue/sat table\s*(?P<hue>true|false)\s*,"
+    r"\s*camera profile available\s*(?P<available>true|false)\s*,"
     r"\s*DRO tone replaced\s*(?P<dro>true|false)"
 )
 
@@ -64,7 +70,9 @@ def parse_profile_stderr(text: str) -> list[LookLine]:
         if "refused" in raw and "CameraTone" not in raw:
             refused = True
             continue
-        found = _LINE.search(raw)
+        if len(raw) > MAX_LINE:
+            raise LightCraftFormatError(LOOK_STDERR_LONG.format(count=len(raw)))
+        found = _LINE.search(raw, raw.index("camera look:"))
         if found is None:
             raise LightCraftFormatError(LOOK_STDERR_SHAPE)
         matrix = _numbers(found["matrix"], "matrix")
