@@ -59,6 +59,8 @@ PREVIEW_SIZE = 960
 PREVIEW_QUALITY = 90
 EXPORT_JPEG_QUALITY = 95
 
+MAX_PARALLEL = 4  # tasks of LightCraft that run at once besides the export (the probe renders)
+
 
 class MixedVersionError(RuntimeError):
     """The frames step 7 would encode were not all rendered by one LightCraft version."""

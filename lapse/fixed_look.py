@@ -16,14 +16,25 @@ matched by file name (never built from a pattern).
 
 import hashlib
 import json
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from lapse.core.workflow import Status
 from lapse.dng import DngError, Tag, build_dcp, profile_name, read_tags
-from lapse.guard import PathArg, delete, make_dir, remove_tree, replace, write_bytes, write_text
+from lapse.guard import (
+    PathArg,
+    RunCancelled,
+    delete,
+    make_dir,
+    remove_tree,
+    replace,
+    write_bytes,
+    write_text,
+)
 from lapse.lightcraft import (
     LightCraftFormatError,
     LightCraftNotConfigured,
@@ -41,7 +52,7 @@ LOOK_FILE = "look.json"
 WORK_DIR = "look"  # below `cache/`
 SAMPLE_COUNT = 30
 PROBE_STEP = 3
-PROBE_SIZE = 960
+PROBE_SIZE = 320  # the fit line is the same as at 960 (spec 12 §1.3), at a third of the time
 PROBE_QUALITY = 90
 LOOK_ENVIRONMENT = "LIGHTCRAFT_CAMERA_PROFILES"
 PROFILE_ENVIRONMENT = "LIGHTCRAFT_PROFILE"
@@ -522,40 +533,75 @@ def _fits(
     model,
     tick,
 ) -> dict[str, list[LookLine]]:
-    """Render each of ``names`` small with the fit printed and parse the stderr of each."""
-    fits: dict[str, list[LookLine]] = {}
-    for index, name in enumerate(names):
+    """Render each of ``names`` small with the fit printed, `MAX_PARALLEL` at a time, and parse the
+    stderr of each. ``tick`` is called in this thread once per finished probe. After an error or a
+    cancel no further probe starts and the ones running are stopped (the first error in the order
+    of ``names`` is raised; a cancel raises `RunCancelled`); no probe image is left."""
+    from lapse.render import MAX_PARALLEL
+
+    stop = threading.Event()
+
+    def halted() -> bool:
+        return stop.is_set() or cancelled()
+
+    def probe(index: int, name: str):
         out = work / f"probe-{index}.jpg"
-        result = runner(
-            [
-                cli,
-                "render",
-                footage / name,
-                "-o",
-                out,
-                "--size",
-                str(PROBE_SIZE),
-                "--quality",
-                str(PROBE_QUALITY),
-            ],
-            outputs=[out],
-            cwd=cwd,
-            cancelled=cancelled,
-            env=dict(env),
-        )
-        if out.exists():
-            delete(out)
+        try:
+            if halted():
+                return None
+            result = runner(
+                [
+                    cli,
+                    "render",
+                    footage / name,
+                    "-o",
+                    out,
+                    "--size",
+                    str(PROBE_SIZE),
+                    "--quality",
+                    str(PROBE_QUALITY),
+                ],
+                outputs=[out],
+                cwd=cwd,
+                cancelled=halted,
+                env=dict(env),
+            )
+        except BaseException:
+            stop.set()
+            raise
+        finally:
+            if out.exists():
+                delete(out)
         if result.returncode != 0:
+            stop.set()
             raise LookError(
                 LOOK_PROBE_FAILED.format(model=model, file=name, code=result.returncode)
             )
         try:
-            fits[name] = parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
+            return parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
         except LightCraftFormatError as error:
+            stop.set()
             raise LookError(
                 LOOK_PROBE_FORMAT.format(model=model, file=name, detail=error)
             ) from error
-        tick()
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+        futures = [pool.submit(probe, index, name) for index, name in enumerate(names)]
+        for future in as_completed(futures):
+            if future.exception() is None and future.result() is not None:
+                tick()
+    fits: dict[str, list[LookLine]] = {}
+    for future in futures:
+        error = future.exception()
+        if error is not None and not isinstance(error, RunCancelled):
+            raise error
+    if cancelled():
+        raise RunCancelled("cancelled")
+    for name, future in zip(names, futures, strict=True):
+        error = future.exception()
+        if error is not None:
+            raise error
+        fits[name] = future.result()
     return fits
 
 

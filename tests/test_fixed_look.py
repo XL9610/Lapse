@@ -294,6 +294,88 @@ def test_generation_reports_each_probe_render_and_each_step_and_ends_at_the_tota
     assert len(reported) >= renders
 
 
+def probe_run(rig, tmp_path, runner, **kwargs):
+    models = {MODEL: [(i, f"DSC{i:04d}.ARW") for i in range(FIRST, LAST + 1)]}
+    (tmp_path / "proj").mkdir(exist_ok=True)
+    guard.init([rig.footage])
+    return generate_look(
+        tmp_path / "proj",
+        rig.footage,
+        models,
+        FIRST,
+        LAST,
+        version="0.23.0",
+        runner=runner,
+        **kwargs,
+    )
+
+
+def test_probe_renders_run_four_at_a_time_at_the_probe_size(rig, tmp_path):
+    import threading
+    import time
+
+    from lapse.fixed_look import PROBE_SIZE
+    from lapse.render import MAX_PARALLEL
+
+    assert (PROBE_SIZE, MAX_PARALLEL) == (320, 4)
+    lock, running, peak, sizes = threading.Lock(), [0], [0], []
+
+    def runner(args, **kwargs):
+        if "--size" not in args:
+            return rig(args, **kwargs)  # calibrate and the DNG
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+            sizes.append(args[args.index("--size") + 1])
+        time.sleep(0.05)
+        try:
+            return rig(args, **kwargs)
+        finally:
+            with lock:
+                running[0] -= 1
+
+    probe_run(rig, tmp_path, runner)
+    assert 2 <= peak[0] <= MAX_PARALLEL
+    assert set(sizes) == {str(PROBE_SIZE)}
+
+
+def test_a_cancel_during_the_probes_stops_the_running_ones_and_leaves_nothing(rig, tmp_path):
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def runner(args, cancelled=lambda: False, **kwargs):
+        calls.append(args)
+        started.set()
+        while not cancelled() and not release.is_set():
+            release.wait(0.01)
+        if cancelled():
+            raise guard.RunCancelled("cancelled")
+        return rig(args, **kwargs)
+
+    stop = threading.Event()
+    threading.Thread(target=lambda: (started.wait(5), stop.set()), daemon=True).start()
+    with pytest.raises(guard.RunCancelled):
+        probe_run(rig, tmp_path, runner, cancelled=stop.is_set)
+    assert len(calls) <= 4  # the ones queued behind the running four never started
+    assert not (tmp_path / "proj" / "look").exists()
+    assert not (tmp_path / "proj" / "cache" / "look").exists()
+
+
+def test_the_first_failed_probe_stops_the_others_and_is_named(rig, tmp_path):
+    def runner(args, **kwargs):
+        if "--size" in args and args[2].name == "DSC0019.ARW":
+            import subprocess
+
+            return subprocess.CompletedProcess(args, 3, b"", b"")
+        return rig(args, **kwargs)
+
+    with pytest.raises(LookError, match="DSC0019"):
+        probe_run(rig, tmp_path, runner)
+    assert not (tmp_path / "proj" / "cache" / "look").exists()
+
+
 # --- LC-AC34: when the profile is made again --------------------------------------------------
 
 
