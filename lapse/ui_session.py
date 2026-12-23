@@ -277,6 +277,7 @@ from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
     HEADLESS_STEPS,
+    MIN_CLIP_FRAMES,
     SOURCE_IDS,
     MonitorInput,
     TableBase,
@@ -2240,11 +2241,19 @@ class Session:
         return ok
 
     def _set(
-        self, setting: str, allowed: str, valid: bool, apply, change, inputs, keep_table=False
+        self,
+        setting: str,
+        allowed: str,
+        valid: bool,
+        apply,
+        change,
+        inputs,
+        keep_table=False,
+        reload=False,
     ) -> bool:
         """Validate, then set one value on a copy, save it and take the copy (UI-R8, UI-R9).
         `keep_table` leaves the table and curves (and `project.rev`) alone, for a setting they do
-        not show."""
+        not show; `reload` reads the table rows again (a clip range moves their flags)."""
         if self.project is None or self.project_dir is None:
             return self._settle(
                 False,
@@ -2295,7 +2304,9 @@ class Session:
                 ),
             )
         self.project = copied
-        if not keep_table:
+        if reload:
+            self._reload_table()
+        elif not keep_table:
             self._table = None
         return self._settle(True)
 
@@ -2332,9 +2343,15 @@ class Session:
         """SEQ-R11: settle the clip range on the suggestion (``adopt``) or on all frames; False
         when there is no choice to make, nothing was written or a task is running."""
         suggested, count = self.suggested_range(), self._frame_count()
-        if suggested is None or not count or suggested == (0, count - 1):
+        if not count:
             return False
-        target = suggested if adopt else (0, count - 1)
+        everything = (0, count - 1)
+        if suggested is None:
+            return False
+        if suggested == everything:  # nothing to go back to: 保留全部 once the range was cut
+            if adopt or self._clip() in (None, everything):
+                return False
+        target = suggested if adopt else everything
 
         def apply(copied: Project) -> bool:
             if copied.clip_range == target and copied.range_chosen:
@@ -2351,6 +2368,7 @@ class Session:
                 apply,
                 Change.CLIP_RANGE,
                 lambda p: p.clip_range,
+                reload=True,
             )
         except ValueError:  # the range does not fit: nothing was changed
             return self._settle(
@@ -2368,6 +2386,108 @@ class Session:
     def keep_all_frames(self) -> bool:
         """保留全部: the clip range is all frames and counts as chosen."""
         return self._range_choice(False)
+
+    def range_edit_state(self) -> dict[str, Any]:
+        """UI-R24 item 7: whether the clip range can be edited in the window (`can_edit`) and, when
+        it cannot, why (`reason`; None while no folder is open)."""
+        project = self.project
+        if project is None:
+            return {"can_edit": False, "reason": None}
+        reason = None
+        if self.damaged is not None:
+            reason = damaged_reason()
+        elif self.browse_only:
+            reason = browse_only_reason()
+        elif self.held is not None:
+            reason = held_reason(self.held[1], self.held[0])
+        elif self.running is not None:
+            reason = t("state.step_running", step=self.running, name=step_name(self.running))
+        elif project.workflow.status(1) is not Status.DONE:
+            reason = t("range.edit_not_done")
+        return {"can_edit": reason is None, "reason": reason}
+
+    def set_clip_ends(self, first: Any, last: Any) -> bool:
+        """UI-R24: the clip range becomes ``first``..``last`` (frame numbers, inclusive), stored as
+        `lapse run --range` stores it and counted as chosen (SEQ-R11). The single entry point of
+        the grips, I / O and the step 1 parameters. Step 1 not done, values that are not whole
+        numbers, an in-point after the out-point, under 2 frames or outside the sequence are
+        refused with the reason as a notice; nothing is saved then. True when the range is the
+        requested one (also when it already was)."""
+        count = self._frame_count()
+        project = self.project
+        if (
+            project is not None
+            and self.damaged is None
+            and not self.browse_only
+            and self.held is None
+            and self.running is None
+        ):
+            ints = all(isinstance(v, int) and not isinstance(v, bool) for v in (first, last))
+            why = None
+            if project.workflow.status(1) is not Status.DONE:
+                why = t("range.edit_not_done")
+            elif not ints:
+                why = t(
+                    "notice.setting_unchanged.invalid",
+                    setting=t("setting.name.clip_range"),
+                    allowed=t("setting.allowed.clip_ends"),
+                )
+            elif first > last:
+                why = t("notice.setting_unchanged.range_order")
+            elif first < 0 or not count or last >= count:
+                why = t("notice.setting_unchanged.range_outside")
+            elif last - first + 1 < MIN_CLIP_FRAMES:
+                why = t("notice.setting_unchanged.range_short")
+            if why is not None:
+                return self._settle(False, _notice(t("notice.setting_unchanged.title"), why))
+        target = (first, last)
+
+        def apply(copied: Project) -> bool:
+            if copied.clip_range == target and copied.range_chosen:
+                return False
+            set_clip_range(copied, target, count or 0)
+            copied.range_chosen = True
+            return True
+
+        try:
+            return self._set(
+                t("setting.name.clip_range"),
+                t("setting.allowed.clip_ends"),
+                True,
+                apply,
+                Change.CLIP_RANGE,
+                lambda p: p.clip_range,
+                reload=True,
+            )
+        except ValueError:  # the range does not fit: nothing was changed
+            return self._settle(
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"),
+                    t("notice.setting_unchanged.range_mismatch"),
+                ),
+            )
+
+    def set_range_in(self, value: Any) -> bool:
+        """The step 1 parameter 入点: the in-point becomes ``value``, the out-point stays."""
+        clip = self._clip()
+        return clip is not None and self.set_clip_ends(value, clip[1])
+
+    def set_range_out(self, value: Any) -> bool:
+        """The step 1 parameter 出点: the out-point becomes ``value``, the in-point stays."""
+        clip = self._clip()
+        return clip is not None and self.set_clip_ends(clip[0], value)
+
+    def set_range_from_cursor(self, end: Any) -> bool:
+        """I, O and 用当前帧: the cursor frame becomes the clip's in-point (``end`` "in") or
+        out-point ("out"), the other end stays; the same refusals as `set_clip_ends`."""
+        count = self._frame_count()
+        if end not in ("in", "out") or self.project is None or not count:
+            return False
+        first, last = self._clip() or (0, count - 1)
+        if end == "in":
+            return self.set_clip_ends(self.frame, last)
+        return self.set_clip_ends(first, self.frame)
 
     def key_state(self) -> dict[str, Any]:
         """Whether the keys 加关键帧 and 移除 can be pressed on the cursor frame, and why not."""
@@ -2943,6 +3063,7 @@ class Session:
             frame_numbers=self.frame_numbers,
             frame=self.frame,
             keyframe_frames=self._keyframe_frames(),
+            range_edit=self.range_edit_state(),
             keys=self.key_state(),
             table=table,
             scope=self._scope_state(table),

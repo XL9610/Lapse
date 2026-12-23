@@ -1127,6 +1127,39 @@ html[lang="en"] .strip .text {
   font-size: 12px;
 }
 
+/* step 1 (UI-R24): "use current frame" sits left of - and + */
+.adjust.use {
+  width: 80px;
+  font-size: 12px;
+}
+
+/* step 1 with its In / Out parameters: the range line on the first row, the parameters at the
+   right end of the second */
+.strip[data-ranged="true"] {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 1px;
+}
+
+.strip[data-ranged="true"] .text {
+  flex: 1;
+  white-space: nowrap;
+  line-height: 16px;
+}
+
+.strip[data-ranged="true"] .brk {
+  flex-basis: 100%;
+  height: 0;
+}
+
+.strip[data-ranged="true"] .fld {
+  padding: 1px 8px;
+}
+
+.strip[data-ranged="true"] .fld:first-of-type {
+  margin-left: auto;
+}
+
 /* frame, transport, source */
 .frame {
   flex: 1;
@@ -1375,6 +1408,58 @@ html[lang="en"] .strip .text {
   height: 7px;
   background: #e6ffee;
   transform: rotate(45deg);
+}
+
+/* a key frame out of the clip range (KF-R3): hollow and dimmed */
+.scope .keymark[data-outside="true"] span {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px #e6ffee;
+  opacity: 0.45;
+}
+
+/* the ends of the clip range (UI-R24): a thin light-green line and a grip on top of it, the grip's
+   hit area 16 x 16 px */
+.scope .trimline {
+  position: absolute;
+  top: -4px;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--data);
+  pointer-events: none;
+}
+
+.scope .grip {
+  position: absolute;
+  top: -10px;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 4;
+}
+
+/* the in grip hangs left of its line, the out grip right of it, clear of a key frame mark on it */
+.scope .grip[data-grip="in"] {
+  margin-left: -16px;
+  justify-items: end;
+}
+
+.scope .grip[data-grip="out"] {
+  justify-items: start;
+}
+
+.scope .grip span {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px 2px 0 0;
+  background: var(--data);
+}
+
+.scope .grip:hover span {
+  background: var(--data-bright);
 }
 
 .scope .overline {

@@ -159,6 +159,19 @@ stopped: the 清理中间帧 key after a done export, then the freed size), `loc
 runs, from the first step to the end: every setting is disabled and the dialog cannot be closed)
 and `tips` (`{text, alert}` for every key). The page only draws it.
 
+Clip range (UI-R24): the top-level `range` is
+`{can_edit, reason, min_frames, fps, keyframe_outside}` (`Session.range_edit_state`: whether the
+window may set the range, and why not; the fewest frames; the export rate; the key frames out of
+the range, which the page draws `◇`, also in the key column of the table). With step 1 done and a
+range, step 1's `display` carries `range` (`{first, last, frames, seconds, fps, text}`, the line
+"剪辑 0012–0284 · 273 帧 · 成片 9.1 秒" the page shows when step 1 is selected) and `scan` (the scan
+result that used to be the text, now the range line's tip; `text` is unchanged); with `can_edit`
+it also lists the parameters `range_in` and `range_out` (text `NNNN`, - and + one frame, the range
+staying 2 frames or more). The key "keep all" (`display.choice`) is offered while the choice is
+pending, and once the range was cut by hand (the execute key then reads "back to suggested"); when
+the suggestion is all frames only "keep all" is offered. Step 2 counts only the key frames inside
+the range and adds "范围外 M 个"; with none inside it reads like no key frames (UI-R15).
+
 What is sent (UI-R1, UI-R7): `state_payload` gives the complete state text, or, while the folder and
 `project.rev` are the same as in the state the page holds, a patch `{"patch": node}` of only what
 changed, so a progress tick or a played frame sends the percent or the cursor and not the curves,
@@ -216,6 +229,7 @@ def _steps_list(items: Iterable[str]) -> str:
 HEADLESS_STEPS = {1: (1, 1), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = frozenset({3, 4, 5})
 NEEDS = {2: (1,), 3: (1,), 4: (1,), 5: (1, 4), 6: (1, 4, 5), 7: (1,)}
+MIN_CLIP_FRAMES = 2  # the fewest frames a clip range may keep (UI-R24)
 STRENGTH_STEP = 5
 THRESHOLD_STEP = 0.005
 THRESHOLD_RANGE = (0.005, 0.2)
@@ -505,6 +519,7 @@ def _fixed_tips(
     steps: Sequence[Mapping[str, Any]],
     info: Mapping[str, Any] | None,
     speed_reason: str | None = None,
+    outside_keys: int = 0,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """The fixed tips (UI-R12), each `{"text", "alert"}`: `text` is two lines, the `TIPS` text and
     the state of the open project, `alert` is true when that state needs action."""
@@ -526,7 +541,7 @@ def _fixed_tips(
                 if advice
                 else (t("state.none_over"), False)
             )
-        count = len(info["keyframe_frames"])
+        count = len(info["keyframe_frames"]) - outside_keys
         keys = (
             (tn("tip.state.keyframes", count), False)
             if count
@@ -749,6 +764,62 @@ def _parameters(step: int, level: LevelSettings, deflicker: DeflickerSettings) -
     return []
 
 
+def _range_parameters(clip: tuple[int, int], frame_count: int) -> list[dict]:
+    """Step 1's parameters (UI-R24 item 3): the in-point and the out-point with the values their
+    - and + keys send, one frame each way, the range staying 2 frames or more."""
+    first, last = clip
+
+    def parameter(key: str, label: str, value: int, minus: int, plus: int) -> dict[str, Any]:
+        return {
+            "key": key,
+            "label": label,
+            "text": f"{value:04d}",
+            "value": value,
+            "minus": minus,
+            "plus": plus,
+        }
+
+    return [
+        parameter(
+            "range_in",
+            t("param.range_in"),
+            first,
+            max(first - 1, 0),
+            min(first + 1, last - MIN_CLIP_FRAMES + 1),
+        ),
+        parameter(
+            "range_out",
+            t("param.range_out"),
+            last,
+            max(last - 1, first + MIN_CLIP_FRAMES - 1),
+            min(last + 1, frame_count - 1),
+        ),
+    ]
+
+
+def _range_line(project: Project, frame_count: int) -> dict[str, Any]:
+    """Step 1's display once done (UI-R24 item 4): the clip range, its frames and the length of the
+    film at the export rate, to one decimal (half up, as the page rounds a live drag)."""
+    first, last = project.clip_range
+    frames = last - first + 1
+    fps = project.export.fps
+    seconds = math.floor(frames / fps * 10 + 0.5) / 10
+    return {
+        "first": first,
+        "last": last,
+        "frames": frames,
+        "seconds": seconds,
+        "fps": fps,
+        "text": t(
+            "range.display",
+            first=f"{first:04d}",
+            last=f"{last:04d}",
+            frames=tn("range.frames", frames),
+            seconds=f"{seconds:.1f}",
+        ),
+    }
+
+
 def _detection_text(
     counts: tuple[int, int], frame_count: int, suggested: tuple[int, int] | None
 ) -> str:
@@ -761,16 +832,22 @@ def _detection_text(
 
 
 def _scan_text(
-    step: int, project: Project | None, frame_count: int | None, previews: int | None, scores
+    step: int,
+    project: Project | None,
+    frame_count: int | None,
+    previews: int | None,
+    scores,
+    outside: int = 0,
 ) -> str:
-    """What the selected step knows about its result: scan, keyframes, previews, top score."""
-    keys = 0 if project is None else len(project.keyframes)
+    """What the selected step knows about its result: scan, keyframes, previews, top score.
+    `outside` is the number of key frames out of the clip range, which do not count (KF-R3)."""
+    keys = 0 if project is None else len(project.keyframes) - outside
     if step == 1 and frame_count is not None:
         return tn("scan.arw", frame_count)
     if step == 2:
         if not keys:
-            return t("scan.no_keys")
-        return tn("scan.keys", keys)
+            return t("scan.no_keys") + (" · " + t("scan.outside", count=outside) if outside else "")
+        return tn("scan.keys", keys) + (" · " + t("scan.outside", count=outside) if outside else "")
     if step == 3:
         return tn("scan.edit", keys)
     if step == 5 and previews is not None:
@@ -925,11 +1002,15 @@ def _range_keys(
 ) -> None:
     """UI-R20 item 6 (SEQ-R11): step 1 done with a suggested range that is not all frames turns
     its execute key into the range choice, and its display gets the key "keep all" while the
-    choice is pending. Edits ``entry`` (step 1) in place; with no choice to make it stays done."""
+    choice is pending. UI-R24 item 5: once the range was cut by hand (neither the suggested range
+    nor all frames) the execute key reads "back to suggested" and the display keeps "keep all";
+    with a suggested range that is all frames, only "keep all" is offered. Edits
+    ``entry`` (step 1) in place; with no choice to make it stays done."""
     if suggested is None or not frame_count:
         return
     everything = (0, frame_count - 1)
-    if suggested == everything:
+    only_all = suggested == everything
+    if only_all and project.clip_range in (None, everything):
         return
 
     def span(frames: tuple[int, int]) -> str:
@@ -966,16 +1047,17 @@ def _range_keys(
             )
         return f"{about}\n{state}"
 
-    entry["execute"] = {
-        "label": label,
-        "sub": sub(target),
-        "enabled": reason is None,
-        "style": "orange" if pending else "plain",
-        "action": action,
-        "tip": tip(label, target, execute_about()),
-        "tip_alert": pending,
-    }
-    if pending:
+    if not only_all:
+        entry["execute"] = {
+            "label": label,
+            "sub": sub(target),
+            "enabled": reason is None,
+            "style": "orange" if pending else "plain",
+            "action": action,
+            "tip": tip(label, target, execute_about()),
+            "tip_alert": pending,
+        }
+    if pending and not only_all or current not in (suggested, everything):
         entry["display"]["choice"] = {
             "label": t("range.keep_all"),
             "enabled": reason is None,
@@ -1938,6 +2020,7 @@ def build_state(
     imported: bool = False,
     focus_token: int = 0,
     focus_refine: bool = False,
+    range_edit: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The state for the page. `name` and `frame_count` describe the open project's header line.
 
@@ -1991,6 +2074,8 @@ def build_state(
     step 1 done it makes step 1's display text. `imported` is `Session.imported`: the status line
     reads 已读取 N 张照片 once step 1 is done and nothing runs. `focus_token` and `focus_refine`
     (`Session`) go into `project.focus`, the step the page selects when the token changes.
+    `range_edit` is `Session.range_edit_state` (UI-R24): `{"can_edit", "reason"}`, whether the clip
+    range can be changed in the window and why not; without it it cannot (the top-level `range`).
     """
     workflow = Workflow() if project is None else project.workflow
     level = LevelSettings() if project is None else project.level
@@ -2005,6 +2090,11 @@ def build_state(
     why = browse_only_reason() if held is None or browse_only else held_reason(held[1], held[0])
     if damaged is not None:
         why = damaged_reason()
+    edit = {"can_edit": False, "reason": None} if range_edit is None else dict(range_edit)
+    clip = None if project is None or damaged is not None else project.clip_range
+    # KF-R3: key frames out of the clip range are kept but do not count
+    outside = [f for f in keyframe_frames or () if clip is not None and not clip[0] <= f <= clip[1]]
+    inside_keys = 0 if project is None else max(len(project.keyframes) - len(outside), 0)
     steps = []
     for step in range(1, 8):
         state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
@@ -2030,14 +2120,24 @@ def build_state(
                 state = "not_needed"
         percent = None if progress is None or state != "running" else progress.get(step)
         stopped = cancelled.get(step) if state == "cancelled" else None
-        has_keys = project is not None and bool(project.keyframes)
+        has_keys = inside_keys > 0
         blocked = 1 if refused else _blocker(workflow, step, 1 in running, has_keys)
         # with a project open a not set up step shows what to configure rather than blocked
         blocker = None if state == "not_configured" and not no_project else blocked
         small, small_amber = _small(
             step, state, percent, stopped, advice is not None, no_project, metering
         )
-        scan = _scan_text(step, project, frame_count, previews, scores)
+        scan = _scan_text(step, project, frame_count, previews, scores, len(outside))
+        parameters = _parameters(step, level, deflicker)
+        if (
+            step == 1
+            and state == "done"
+            and edit["can_edit"]
+            and clip is not None
+            and frame_count
+            and clip[1] < frame_count
+        ):
+            parameters = _range_parameters(clip, frame_count)
         steps.append(
             {
                 "step": step,
@@ -2065,7 +2165,7 @@ def build_state(
                     advice,
                     blocker,
                     scan,
-                    _parameters(step, level, deflicker),
+                    parameters,
                     _readback(step, state, grade_changes, short=True),
                     metering,
                     phase if state == "running" and step in running else None,
@@ -2106,11 +2206,15 @@ def build_state(
         _range_keys(steps[0], project, suggested, frame_count, running, browse_only, held)
         if detection is not None and frame_count:
             steps[0]["display"]["text"] = _detection_text(detection, frame_count, suggested)
+        if clip is not None and frame_count and clip[1] < frame_count:
+            # UI-R24 item 4: the page shows the range line; the scan result is its hover tip
+            steps[0]["display"]["range"] = _range_line(project, frame_count)
+            steps[0]["display"]["scan"] = steps[0]["display"]["text"]
     if (
         project is not None
         and suggested_keys
         and steps[0]["state_code"] == "done"
-        and not project.keyframes
+        and not inside_keys
     ):
         _keys_key(steps[1], suggested_keys, running, browse_only, held)
     if (
@@ -2166,6 +2270,7 @@ def build_state(
             output = {"path": "", "default": True, "reason": damaged_reason(), "allowed": False}
             dialog = {"open": False, "locked": False}
             readout |= {"clock": CLOCK_DIM, "clock_dim": True}
+
         info = {
             "name": name,
             "parent": os.path.dirname(os.path.abspath(project.footage)).rstrip(os.sep) + os.sep,
@@ -2216,6 +2321,15 @@ def build_state(
         "lang": language(),
         "strings": texts(*WEB_STRINGS),
         "project": info,
+        "range": None
+        if project is None
+        else {
+            "can_edit": edit["can_edit"],
+            "reason": edit["reason"],
+            "min_frames": MIN_CLIP_FRAMES,
+            "fps": project.export.fps,
+            "keyframe_outside": outside,
+        },
         "folders": {
             "root": folder_root,
             "top": _folder_state(root_row or folder_row_blank(folder_root), current),
@@ -2252,7 +2366,7 @@ def build_state(
         if notice is None
         else {"title": notice["title"], "text": notice["text"]}
         | ({"action": dict(notice["action"])} if "action" in notice else {}),
-        "tips": _fixed_tips(steps, info, speed_reason),
+        "tips": _fixed_tips(steps, info, speed_reason, len(outside)),
         "tools": {
             "lightcraft": {
                 "on": lightcraft.configured,
@@ -2445,6 +2559,10 @@ WEB_STRINGS = (
     "source.name.",
     "source.state.",
     "state.stale",
+    "caption.clip",
+    "caption.frames.",
+    "range.display",
+    "range.frames.",
 )  # the ids of the page's own words (I18N-R5)
 
 

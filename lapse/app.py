@@ -14,7 +14,9 @@ The page talks back through a QWebChannel object `bridge` (`Bridge`): dismiss th
 `set_deflicker_strength` for the - / + keys of the step display (UI-R8, UI-R9). `set_frame`,
 `set_source`, `set_fps`, `toggle_play` and `step_frame` drive the monitor and the transport
 (UI-R5, UI-R22); `set_fps` is `Session.set_export_fps`, the project's one frame rate. `add_key`
-and `remove_key` change the key frame of the cursor frame (KF-R2).
+and `remove_key` change the key frame of the cursor frame (KF-R2). `set_clip_ends` (the dragged
+grips), `set_range_in` and `set_range_out` (step 1's parameters) and `set_range_from_cursor` (I, O
+and 用当前帧) change the clip range (UI-R24), all through `Session.set_clip_ends`.
 Playback is a `QTimer` of the window (not a page timer) that calls
 `Session.tick` every 1000 / export fps ms and stops with the session's play state, the window or the
 project. Each setting goes to the matching `Session` setter, which validates it; the state is
@@ -169,6 +171,22 @@ class Bridge(QObject):
     @Slot()
     def remove_key(self) -> None:
         QTimer.singleShot(0, self._window, self._window.remove_key)
+
+    @Slot(int, int)
+    def set_clip_ends(self, first: int, last: int) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.set_clip_ends(first, last))
+
+    @Slot(int)
+    def set_range_in(self, value: int) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.set_range_in(value))
+
+    @Slot(int)
+    def set_range_out(self, value: int) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.set_range_out(value))
+
+    @Slot(str)
+    def set_range_from_cursor(self, end: str) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.set_range_from_cursor(end))
 
     @Slot()
     def adopt_suggested_range(self) -> None:
@@ -361,6 +379,22 @@ class MainWindow(QMainWindow):
 
     def remove_key(self) -> None:
         self.session.remove_key()
+        self.refresh()
+
+    def set_clip_ends(self, first: int, last: int) -> None:
+        self.session.set_clip_ends(first, last)
+        self.refresh()
+
+    def set_range_in(self, value: int) -> None:
+        self.session.set_range_in(value)
+        self.refresh()
+
+    def set_range_out(self, value: int) -> None:
+        self.session.set_range_out(value)
+        self.refresh()
+
+    def set_range_from_cursor(self, end: str) -> None:
+        self.session.set_range_from_cursor(end)
         self.refresh()
 
     def adopt_suggested_range(self) -> None:

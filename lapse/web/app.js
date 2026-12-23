@@ -38,6 +38,8 @@
     threshold: 'set_deflicker_threshold',
     radius: 'set_deflicker_radius',
     strength: 'set_deflicker_strength',
+    range_in: 'set_range_in',
+    range_out: 'set_range_out',
   };
 
   // key, the class of the heading (its text is column.<key>)
@@ -70,13 +72,59 @@
   // the source ids (their names are source.name.<id>)
   const SOURCES = ['browse', 'visual', 'deflick'];
 
+  // how close to a trim line a press must be to drag that end of the clip range (UI-R24), in px
+  const TRIM_REACH = 8;
+
   // the key and the id of its word (web.hint.<id>)
   const HINTS = [
     ['1', 'add_key'],
     ['0', 'remove'],
     ['SPACE', 'play'],
     ['← →', 'step'],
+    ['I', 'in'],
+    ['O', 'out'],
   ];
+
+  // The clip range as the page shows it while an end is dragged (UI-R24, UI-R1): the range, the
+  // frame count and the film length, from the state's fps; the same words and rounding as the state.
+  const pad4 = (n) => String(n).padStart(4, '0');
+  function withTrim(state, trim) {
+    const project = state.project;
+    if (trim === null || project === null) {
+      return state;
+    }
+    const frames = trim.last - trim.first + 1;
+    const seconds = Math.floor((frames / state.range.fps) * 10 + 0.5) / 10;
+    const steps = state.steps.map((step) => {
+      const range = step.display.range;
+      if (step.step !== 1 || !range) {
+        return step;
+      }
+      const text = S('range.display', {
+        first: pad4(trim.first),
+        last: pad4(trim.last),
+        frames: tn('range.frames', frames),
+        seconds: seconds.toFixed(1),
+      });
+      const parameters = step.display.parameters.map((p) =>
+        p.key === 'range_in'
+          ? { ...p, value: trim.first, text: pad4(trim.first) }
+          : p.key === 'range_out'
+          ? { ...p, value: trim.last, text: pad4(trim.last) }
+          : p
+      );
+      return { ...step, display: { ...step.display, parameters, range: { ...range, text } } };
+    });
+    const caption =
+      project.caption === ''
+        ? ''
+        : S('caption.clip', {
+            frames: tn('caption.frames', frames),
+            first: pad4(trim.first),
+            last: pad4(trim.last),
+          });
+    return { ...state, steps, project: { ...project, clip_range: [trim.first, trim.last], caption } };
+  }
 
   // The data attributes of a tip: its text (the first line says what the thing is, the second its
   // state), whether the state needs action (amber) and whether the target sits on a display
@@ -261,18 +309,20 @@
   const Row = React.memo(function Row({ table, i, current, top }) {
     const cells = table.cells;
     const hot = table.marks[i];
-    const cell = (key, cls) => {
+    const cell = (key, cls, shown) => {
       const value = cells[key][i];
       return value === null
         ? html`<span class="nil" data-col=${key}>·</span>`
-        : html`<span class=${cls} data-col=${key}>${value}</span>`;
+        : html`<span class=${cls} data-col=${key}>${shown === undefined ? value : shown}</span>`;
     };
+    // a key frame out of the clip range is drawn hollow (KF-R3, UI-R24)
+    const keyShown = cells.key[i] === '◆' && !table.inside[i] ? '◇' : undefined;
     const over = table.over.includes(i);
     return html`<div class="lrow" data-frame=${table.frames[i]} data-current=${current ? 'true' : 'false'}
       data-odd=${i % 2 ? 'true' : 'false'} data-outside=${table.inside[i] ? 'false' : 'true'}
       style=${{ top: top + 'px' }} onClick=${() => call('set_frame', table.frames[i])}>
       ${cell('index')}${cell('file', 'dim')}${cell('time')}${cell('shutter')}${cell('aperture', 'dim')}
-      ${cell('iso')}${cell('key')}${cell('raw', 'r')}${cell('correction', 'r dim')}${cell('rendered', 'r')}
+      ${cell('iso')}${cell('key', '', keyShown)}${cell('raw', 'r')}${cell('correction', 'r dim')}${cell('rendered', 'r')}
       <span class=${over ? 'r over' : cells.score[i] === null ? 'nil r' : 'r dim'} data-col="score"
         data-over=${over ? 'true' : 'false'}>${cells.score[i] === null ? '·' : cells.score[i]}</span>
       <span class="flag" data-col="flags">${hot.join(' ')}</span>
@@ -400,7 +450,7 @@
         ? metered
         : rows === 0
         ? ''
-        : tn('web.log.keyframes', table.cells.key.filter((k) => k === '◆').length);
+        : tn('web.log.keyframes', table.cells.key.filter((k, i) => k === '◆' && table.inside[i]).length);
     const aside = !following && rows > 0
       ? html`<span class="lbl followlbl" data-follow-label=""><b>${S('web.log.paused')}</b></span>
           <button class="key back" data-back="" onClick=${resume}>
@@ -707,6 +757,13 @@
     </button>`;
   }
 
+  // The hover text of step 1's range line: the scan result, and why the range cannot be set when
+  // it cannot (UI-R24 item 7).
+  function rangeTip(display, range) {
+    const reason = range.can_edit || range.reason === null ? '' : '\n' + range.reason;
+    return display.scan + reason;
+  }
+
   function Program({ state, selected, setSelected, param, setParam, touched }) {
     const step = state.steps.find((s) => s.step === selected);
     const display = step.display;
@@ -738,6 +795,12 @@
         call('run_step', step.step);
       }
     };
+    const useCurrent = () => {
+      if (parameters.length > 0) {
+        call('set_range_from_cursor', parameters[index].key === 'range_in' ? 'in' : 'out');
+      }
+    };
+    const ranged = step.step === 1 && display.range && parameters.length > 0;
     const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
     return html`<${Section} id="program" label="PROGRAM" style=${{ gridColumn: 3, gridRow: 4 }}>
       <div class="keys">
@@ -757,9 +820,13 @@
         </button>
       </div>
       <div class="stripline">
-        <div class="scr strip" data-display=${step.step}>
+        <div class="scr strip" data-display=${step.step} data-ranged=${ranged ? 'true' : 'false'}>
           <span class="title">${display.title}</span>
-          <span class="text" data-tone=${display.tone}>${display.text}</span>
+          ${display.range
+            ? html`<span class="text" data-tone="plain" data-range=""
+                ...${tipOf({ text: rangeTip(display, state.range), alert: !state.range.can_edit }, true)}>${display.range.text}</span>`
+            : html`<span class="text" data-tone=${display.tone}>${display.text}</span>`}
+          ${ranged ? html`<span class="brk"></span>` : null}
           ${display.bar === null
             ? html`<span class="grow"></span>`
             : html`<span class="bar" data-bar=""><span
@@ -776,9 +843,14 @@
               aria-disabled=${display.choice.enabled ? 'false' : 'true'}
               ...${tipOf({ text: display.choice.tip, alert: display.choice.tip_alert }, false)}
               onClick=${() => display.choice.enabled && call('keep_all_frames')}>${display.choice.label}</button>`
-          : parameters.length === 0
+          : null}
+        ${parameters.length === 0
           ? null
-          : html`<button class="key adjust" aria-label=${S('web.adjust.minus')} data-adjust="minus"
+          : html`${ranged
+              ? html`<button class="key adjust use" data-use-current="" ...${tipOf({ text: S('web.range.use_current_about'), alert: false }, false)}
+                  onClick=${useCurrent}>${S('web.range.use_current')}</button>`
+              : null}
+            <button class="key adjust" aria-label=${S('web.adjust.minus')} data-adjust="minus"
               ...${tipOf(state.tips.controls.decrease, false)} onClick=${() => adjust(-1)}>−</button>
             <button class="key adjust" aria-label=${S('web.adjust.plus')} data-adjust="plus"
               ...${tipOf(state.tips.controls.increase, false)} onClick=${() => adjust(1)}>+</button>`}
@@ -907,7 +979,7 @@
   // `drag` is the frame under the pointer while the scope is being dragged (front-end transient
   // state, UI-R1); the App sends it with `set_frame` while it is dragged (one request at a time)
   // and once more on release.
-  function Scope({ state, setDrag }) {
+  function Scope({ state, setDrag, trim }) {
     const tips = state.tips.legend;
     const project = state.project;
     const scope = project === null ? null : project.scope;
@@ -923,6 +995,7 @@
     const [hover, setHover] = React.useState(null);
     const dragging = React.useRef(false);
     const lastFrame = React.useRef(null);
+    const seek = React.useRef(null);
     const [lo, hi] = React.useMemo(() => (n === 0 ? [0, 12] : evRange(scope)), [scope]);
     const paths = React.useMemo(
       () => (n === 0 ? {} : Object.fromEntries(CURVES.map(([id]) => [id, curvePath(scope[id], lo, hi)]))),
@@ -939,6 +1012,10 @@
       return 'linear-gradient(90deg, ' + stops.join(', ') + ')';
     }, [scope]);
     const at = (row) => (n <= 1 ? 0 : (row / (n - 1)) * 100);
+    const clip = project === null ? null : project.clip_range;
+    const first = clip === null || n === 0 ? -1 : frames.findIndex((f) => f >= clip[0]);
+    const lastFromEnd = clip === null || n === 0 ? -1 : [...frames].reverse().findIndex((f) => f <= clip[1]);
+    const last = lastFromEnd < 0 ? -1 : n - 1 - lastFromEnd;
     const row = n === 0 ? -1 : frames.indexOf(project.frame);
     const rowAt = (e) => {
       const box = e.currentTarget.getBoundingClientRect();
@@ -950,8 +1027,52 @@
         setHiding({ folder, items: { ...hidden, [id]: !hidden[id] } });
       }
     };
+    // UI-R24 item 1: the trim lines are at the ends of the clip range; a press within TRIM_REACH px
+    // of one (on the screen, whatever the panel scale) drags that end, nearer one first, the in-point
+    // on a tie. The ends of the drag stop at the limits (the range stays 2 frames or more).
+    const canTrim = project !== null && state.range.can_edit && n > 0 && project.clip_range !== null;
+    const endAt = (e) => {
+      if (!canTrim || first < 0 || last < 0) {
+        return null;
+      }
+      const box = e.currentTarget.getBoundingClientRect();
+      const reach = TRIM_REACH * (box.width / e.currentTarget.offsetWidth);
+      const near = (row) => Math.abs(e.clientX - (box.left + (at(row) / 100) * box.width));
+      const [toIn, toOut] = [near(first), near(last)];
+      if (Math.min(toIn, toOut) > reach) {
+        return null;
+      }
+      return toIn <= toOut ? 'in' : 'out';
+    };
+    const begin = (end, e) => {
+      seek.current.setPointerCapture(e.pointerId);
+      dragging.current = 'trim';
+      const [a, b] = project.clip_range;
+      setHover(null);
+      trim.start({ end, first: a, last: b, from: { first: a, last: b, frame: project.frame } });
+    };
+    const trimMove = (e) => {
+      const t = trim.get();
+      if (t === null) {
+        return;
+      }
+      const frame = frames[rowAt(e)];
+      const least = state.range.min_frames - 1;
+      const next =
+        t.end === 'in'
+          ? { ...t, first: Math.max(Math.min(frame, t.last - least), frames[0]) }
+          : { ...t, last: Math.min(Math.max(frame, t.first + least), frames[n - 1]) };
+      if (next.first !== t.first || next.last !== t.last) {
+        trim.move(next);
+      }
+    };
     const press = (e) => {
       if (n === 0 || e.button !== 0) {
+        return;
+      }
+      const end = endAt(e);
+      if (end !== null) {
+        begin(end, e);
         return;
       }
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -962,6 +1083,10 @@
     };
     const move = (e) => {
       if (n === 0) {
+        return;
+      }
+      if (dragging.current === 'trim') {
+        trimMove(e);
         return;
       }
       const next = rowAt(e);
@@ -976,16 +1101,17 @@
       if (!dragging.current) {
         return;
       }
+      const trimming = dragging.current === 'trim';
       dragging.current = false;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      if (trimming) {
+        trim.end();
+        return;
+      }
       setDrag({ frame: lastFrame.current, released: true });
     };
-    const clip = project === null ? null : project.clip_range;
-    const first = clip === null || n === 0 ? -1 : frames.findIndex((f) => f >= clip[0]);
-    const lastFromEnd = clip === null || n === 0 ? -1 : [...frames].reverse().findIndex((f) => f <= clip[1]);
-    const last = lastFromEnd < 0 ? -1 : n - 1 - lastFromEnd;
     const ticks = [];
     if (n > 0) {
       for (let k = 0; k <= 6; k++) {
@@ -1036,12 +1162,35 @@
           ${n > 0 && shown('keys')
             ? project.keyframe_frames.map((frame) => {
                 const at_ = frames.indexOf(frame);
+                const outside = state.range.keyframe_outside.includes(frame);
                 return at_ < 0
                   ? null
-                  : html`<button class="keymark" key=${frame} data-keyframe=${frame} style=${{ left: at(at_) + '%' }}
-                      aria-label=${S('web.scope.keyframe', { frame: String(frame).padStart(4, '0') })}
+                  : html`<button class="keymark" key=${frame} data-keyframe=${frame} data-outside=${outside ? 'true' : 'false'}
+                      style=${{ left: at(at_) + '%' }}
+                      aria-label=${S(outside ? 'web.scope.keyframe_outside' : 'web.scope.keyframe', { frame: String(frame).padStart(4, '0') })}
                       ...${tipOf(state.tips.controls.keyframe, true)}
                       onClick=${() => call('set_frame', frame)}><span></span></button>`;
+              })
+            : null}
+          ${n > 0 && first >= 0 && last >= 0
+            ? ['in', 'out'].map((end) => {
+                const index = end === 'in' ? first : last;
+                return html`<span class="trimline" key=${'line' + end} data-trim=${end}
+                  style=${{ left: at(index) + '%' }}></span>`;
+              })
+            : null}
+          ${canTrim && first >= 0 && last >= 0
+            ? ['in', 'out'].map((end) => {
+                const index = end === 'in' ? first : last;
+                const text = S('web.range.grip.' + end, { frame: pad4(frames[index]) });
+                return html`<div class="grip" key=${'grip' + end} data-grip=${end} style=${{ left: at(index) + '%' }}
+                  ...${tipOf({ text, alert: false }, true)}
+                  onPointerDown=${(e) => {
+                    if (e.button === 0) {
+                      e.preventDefault();
+                      begin(end, e);
+                    }
+                  }}><span></span></div>`;
               })
             : null}
           ${n > 0
@@ -1081,7 +1230,7 @@
         ${ticks.map(
           ([i, text]) => html`<span class=${i === n - 1 ? 'tick end' : 'tick'} key=${i} style=${{ left: 'calc(44px + (100% - 58px) * ' + (n <= 1 ? 0 : i / (n - 1)) + ')' }}>${text}</span>`
         )}
-        <div class="seek" data-seek="" onPointerDown=${press} onPointerMove=${move} onPointerUp=${release}
+        <div class="seek" data-seek="" ref=${seek} onPointerDown=${press} onPointerMove=${move} onPointerUp=${release}
           onPointerCancel=${release} onPointerLeave=${() => setHover(null)}></div>
       </div>
     <//>`;
@@ -1208,6 +1357,11 @@
     // `sent` and `got` the frame last requested and the frame the state after it held (a frame the
     // backend answers with another one, a clamp, is not asked again until the state changes).
     const sending = React.useRef({ drag: null, busy: false, release: false, sent: null, got: null });
+    // The clip range while an end of it is dragged (UI-R24, UI-R1): `{end, first, last, from}`, `from`
+    // the range and frame before the drag; `released` once the drag ended and its one save was sent
+    // (it stays until the state holds that range). Nothing is sent while it is dragged but the frame.
+    const [trim, setTrim] = React.useState(null);
+    const trimRef = React.useRef(null);
     const layout = useLayout();
     const tip = useTips();
     const latest = React.useRef(null);
@@ -1250,6 +1404,52 @@
       }
       pump();
     };
+    const trimEnd = (t) => (t.end === 'in' ? t.first : t.last);
+    const setTrimTo = (t) => {
+      trimRef.current = t;
+      setTrim(t);
+    };
+    const trimTools = {
+      get: () => (trimRef.current !== null && !trimRef.current.released ? trimRef.current : null),
+      start: (t) => {
+        setTrimTo(t);
+        dragTo({ frame: trimEnd(t), released: false });
+      },
+      move: (t) => {
+        setTrimTo(t);
+        dragTo({ frame: trimEnd(t), released: false });
+      },
+      // the pointer went up: the one save, then the page keeps the range until the state holds it
+      end: () => {
+        const t = trimRef.current;
+        if (t === null || t.released) {
+          return;
+        }
+        dragTo({ frame: trimEnd(t), released: true });
+        if (t.first === t.from.first && t.last === t.from.last) {
+          setTrimTo(null);
+          return;
+        }
+        const done = { ...t, released: true };
+        setTrimTo(done);
+        call('set_clip_ends', t.first, t.last);
+        setTimeout(() => {
+          if (trimRef.current === done) {
+            setTrimTo(null);
+          }
+        }, 500);
+      },
+      // Esc: back to the range and frame before the drag, nothing saved
+      cancel: () => {
+        const t = trimRef.current;
+        if (t === null || t.released) {
+          return false;
+        }
+        setTrimTo(null);
+        dragTo({ frame: t.from.frame, released: true });
+        return true;
+      },
+    };
     // Space plays or pauses, ArrowLeft/Right step one frame, 1 and 0 add and remove a key frame; not in a text control, not with
     // Ctrl/Alt/Meta, and Space on a button presses that button. A held Space toggles only once.
     React.useEffect(() => {
@@ -1276,6 +1476,12 @@
           }
           return;
         }
+        if (e.key === 'Escape' && shown !== null && shown.project !== null && trimRef.current !== null) {
+          if (trimTools.cancel()) {
+            e.preventDefault();
+          }
+          return;
+        }
         if (shown === null || shown.project === null || typing !== null || e.ctrlKey || e.altKey || e.metaKey) {
           return;
         }
@@ -1290,6 +1496,12 @@
         } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
           e.preventDefault();
           call('step_frame', e.key === 'ArrowLeft' ? -1 : 1);
+        } else if (e.key === 'i' || e.key === 'I' || e.key === 'o' || e.key === 'O') {
+          // I and O set the in-point and the out-point to the cursor frame, when the state allows it
+          e.preventDefault();
+          if (!e.repeat && trimRef.current === null && shown.range.can_edit) {
+            call('set_range_from_cursor', e.key === 'i' || e.key === 'I' ? 'in' : 'out');
+          }
         } else if (e.key === '1' || e.key === '0') {
           // 1 adds and 0 removes the key frame of the cursor frame, when the state allows it
           e.preventDefault();
@@ -1325,6 +1537,18 @@
           (next.project === null ||
             (s.drag.released &&
               (next.project.frame === s.drag.frame || !next.project.table.frames.includes(s.drag.frame))));
+        const kept = trimRef.current;
+        if (
+          kept !== null &&
+          kept.released &&
+          (next.project === null ||
+            (next.project.clip_range !== null &&
+              next.project.clip_range[0] === kept.first &&
+              next.project.clip_range[1] === kept.last))
+        ) {
+          trimRef.current = null;
+          setTrim(null);
+        }
         if (s.busy) {
           s.got = next.project === null ? null : next.project.frame;
         }
@@ -1391,6 +1615,7 @@
     const noProject = current.project === null;
     const view =
       drag === null || noProject ? current : { ...current, project: { ...current.project, frame: drag.frame } };
+    const shown = withTrim(view, trim);
     if (noProject && selected !== 1) {
       setSelected(1);
     }
@@ -1412,17 +1637,17 @@
             <rect width="100%" height="100%" filter="url(#pn)"></rect>
           </svg>
           <div style=${{ display: 'contents' }} data-workbench="" inert=${dialogOpen ? '' : undefined}>
-            <${TopBar} state=${current} />
+            <${TopBar} state=${shown} />
             <${Folders} state=${current} />
-            <${Log} state=${view} />
+            <${Log} state=${shown} />
             <${Monitor} state=${current} />
             <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>
-            <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param} touched=${touched}
+            <${Program} state=${shown} selected=${selected} setSelected=${setSelected} param=${param} touched=${touched}
               setParam=${setParam} />
-            <${FrameReadout} state=${view} />
+            <${FrameReadout} state=${shown} />
             <${Transport} state=${current} />
             <div class="groove" style=${{ gridRow: 5 }}></div>
-            <${Scope} state=${view} setDrag=${dragTo} />
+            <${Scope} state=${shown} setDrag=${dragTo} trim=${trimTools} />
             <${Footer} state=${current} />
           </div>
           ${dialogOpen ? html`<${ExportDialog} state=${current} />` : null}
