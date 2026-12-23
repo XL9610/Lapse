@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from lapse import guard
-from lapse.lightcraft import EXPECTED_VERSION, check_version, lightcraft_config
+from lapse.lightcraft import EXPECTED_VERSION, check_version, compare_versions, lightcraft_config
 
 CLI = "/opt/lightcraft/lightcraft-cli"
 APP = "/opt/lightcraft/lightcraft"
@@ -71,7 +71,7 @@ def test_recorded_version_is_ok(configured, fixtures_dir, tmp_path):
     recorded = json.loads((fixtures_dir / "lightcraft" / "version.json").read_text("utf-8"))
     runner = Runner(stdout=recorded["stdout"].encode("utf-8"))
     result = check_version(tmp_path, runner=runner)
-    assert (result.state, result.version, result.message) == ("ok", "0.21.1", "")
+    assert (result.state, result.version, result.message) == ("ok", "0.23.0", "")
     assert len(runner.calls) == 1
     args, kwargs = runner.calls[0]
     assert isinstance(args, list)
@@ -80,12 +80,49 @@ def test_recorded_version_is_ok(configured, fixtures_dir, tmp_path):
     assert kwargs == {"cwd": tmp_path}
 
 
-def test_other_version_warns(configured, tmp_path):
-    """LC-AC3: a different version gives a warning naming both versions."""
-    result = check_version(tmp_path, runner=Runner(stdout=b"lightcraft-cli 0.22.0\n"))
-    assert (result.state, result.version) == ("warning", "0.22.0")
-    assert "0.22.0" in result.message
-    assert EXPECTED_VERSION in result.message
+@pytest.mark.parametrize("version", ["0.23.0", "0.23.0-rc.1"])
+def test_the_expected_version_is_ok(configured, tmp_path, version):
+    """LC-AC3 case 1: `0.23.0` is fine; a suffix is not compared."""
+    result = check_version(tmp_path, runner=Runner(stdout=f"lightcraft-cli {version}\n".encode()))
+    assert (result.state, result.version, result.message) == ("ok", version, "")
+
+
+@pytest.mark.parametrize("version", ["0.24.0", "0.23.1", "0.24.0-beta.1", "0.23.10", "1.0"])
+def test_a_newer_version_warns_and_goes_on(configured, tmp_path, version):
+    """LC-AC3 case 2: a newer version gives the LC-R1 warning, and the run may carry on."""
+    result = check_version(tmp_path, runner=Runner(stdout=f"lightcraft-cli {version}\n".encode()))
+    assert (result.state, result.version) == ("warning", version)
+    assert result.message == (
+        f"检测到 LightCraft {version}。Lapse 只在 0.23.0 上验证过，新版本的结果可能不同。"
+    )
+
+
+@pytest.mark.parametrize("version", ["0.21.1", "0.22.9", "0.9.0", "0.23"])
+def test_an_older_version_is_unsupported(configured, tmp_path, version):
+    """LC-AC3 case 3: an older version is "unsupported": the message names it and says upgrade."""
+    result = check_version(tmp_path, runner=Runner(stdout=f"lightcraft-cli {version}\n".encode()))
+    expected = "unsupported" if version != "0.23" else "ok"  # 0.23 is 0.23.0 numerically
+    assert result.state == expected
+    if expected == "unsupported":
+        assert result.version == version
+        assert result.message == (
+            f"检测到 LightCraft {version}。Lapse 需要 0.23.0 或更新的版本，请升级 LightCraft。"
+        )
+
+
+@pytest.mark.parametrize(
+    ("version", "other", "order"),
+    [
+        ("0.23.0", "0.21.1", 1),
+        ("0.23.10", "0.23.9", 1),
+        ("0.9.0", "0.23.0", -1),
+        ("0.23", "0.23.0", 0),
+        ("0.24.0-beta.1", "0.24.0", 0),
+        ("0.23.1-rc", "0.23.0", 1),
+    ],
+)
+def test_versions_compare_as_numbers_segment_by_segment(version, other, order):
+    assert compare_versions(version, other) == order
 
 
 @pytest.mark.parametrize(
