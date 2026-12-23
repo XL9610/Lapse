@@ -164,6 +164,12 @@ def t(id: str, **params: Any) -> str:
         return text
 
 
+def texts(*prefixes: str) -> dict[str, str]:
+    """The raw texts (placeholders not filled) of the current language whose id starts with one of
+    `prefixes`, for the page, which fills them itself."""
+    return {id: text for id, text in _table(language()).items() if id.startswith(prefixes)}
+
+
 def tn(id: str, count: int, **params: Any) -> str:
     """`t` for a count: id `<id>.one` when `count` is 1, else `<id>.other`; `{count}` is filled."""
     return t(f"{id}.{'one' if count == 1 else 'other'}", count=count, **params)

@@ -9,6 +9,16 @@
   let pending = null;
   let shown = null;
 
+  // The words of the page come with the state (I18N-R5): `lang` and `strings`, by id. A string
+  // takes {name} parameters; `tn` picks the .one or .other id by the count.
+  let lang = 'zh';
+  let strings = {};
+  const S = (id, params) => {
+    const text = strings[id];
+    return params === undefined ? text : text.replace(/\{(\w+)\}/g, (_, name) => params[name]);
+  };
+  const tn = (id, count) => S(id + (count === 1 ? '.one' : '.other'), { count });
+
   let bridge = null;
   const call = (name, ...args) => {
     if (bridge !== null) {
@@ -30,42 +40,42 @@
     strength: 'set_deflicker_strength',
   };
 
+  // key, the class of the heading (its text is column.<key>)
   const COLUMNS = [
-    ['index', '序号', ''],
-    ['file', '文件名', ''],
-    ['time', '时间', ''],
-    ['shutter', '快门', ''],
-    ['aperture', '光圈', ''],
-    ['iso', 'ISO', ''],
-    ['key', '◆', ''],
-    ['raw', '亮度', 'r'],
-    ['correction', '修正', 'r'],
-    ['rendered', '渲染后', 'r'],
-    ['score', '去闪', 'r'],
-    ['flags', '标记', 'flag'],
+    ['index', ''],
+    ['file', ''],
+    ['time', ''],
+    ['shutter', ''],
+    ['aperture', ''],
+    ['iso', ''],
+    ['key', ''],
+    ['raw', 'r'],
+    ['correction', 'r'],
+    ['rendered', 'r'],
+    ['score', 'r'],
+    ['flags', 'flag'],
   ];
 
-  // id, text, the swatch class and its colour (the design's curve colours on the light panel)
+  // id (its text is web.legend.<id>), the swatch class and its colour (the design's curve colours
+  // on the light panel)
   const LEGEND = [
-    ['raw', '拍摄亮度', 'line', { borderTopColor: '#7f9d8a', borderTopWidth: '1px' }],
-    ['target', '平滑目标', 'line', { borderTopColor: '#22221f', borderTopWidth: '3px' }],
-    ['rendered', '渲染后', 'line', { borderTopColor: '#2f9e6a' }],
-    ['deflick', '去闪后', 'dots', { borderTopColor: '#4a9bd4' }],
-    ['keys', '关键帧', 'diamond', null],
-    ['suspect', '乱帧', 'bar', null],
+    ['raw', 'line', { borderTopColor: '#7f9d8a', borderTopWidth: '1px' }],
+    ['target', 'line', { borderTopColor: '#22221f', borderTopWidth: '3px' }],
+    ['rendered', 'line', { borderTopColor: '#2f9e6a' }],
+    ['deflick', 'dots', { borderTopColor: '#4a9bd4' }],
+    ['keys', 'diamond', null],
+    ['suspect', 'bar', null],
   ];
 
-  const SOURCES = [
-    ['browse', '浏览图'],
-    ['visual', '视觉预览'],
-    ['deflick', '去闪后'],
-  ];
+  // the source ids (their names are source.name.<id>)
+  const SOURCES = ['browse', 'visual', 'deflick'];
 
+  // the key and the id of its word (web.hint.<id>)
   const HINTS = [
-    ['1', '加关键帧'],
-    ['0', '移除'],
-    ['SPACE', '播放'],
-    ['← →', '逐帧'],
+    ['1', 'add_key'],
+    ['0', 'remove'],
+    ['SPACE', 'play'],
+    ['← →', 'step'],
   ];
 
   // The data attributes of a tip: its text (the first line says what the thing is, the second its
@@ -198,9 +208,13 @@
     return layout;
   }
 
-  function Section({ id, label, name, style, aside, children }) {
+  // The English interface shows only the code of a section (I18N-R7), the Chinese one the code and
+  // the name (web.section.<id>).
+  const labelWith = (label, name) => (lang === 'en' ? label : html`${label} <b>${name}</b>`);
+
+  function Section({ id, label, style, aside, children }) {
     return html`<div class="section" data-section=${id} style=${style}>
-      <span class="lbl">${label} <b>${name}</b></span>
+      <span class="lbl">${labelWith(label, S('web.section.' + id))}</span>
       ${aside}
       ${children}
     </div>`;
@@ -220,7 +234,7 @@
       <span class="brand">LAPSE</span>
       ${project === null
         ? html`<div class="scr namescreen" data-empty="true" data-name="">
-            <span class="name">没有选择文件夹</span>
+            <span class="name">${S('web.top.no_folder')}</span>
           </div>`
         : html`<div class="scr namescreen" data-empty="false" data-name="">
             <span class="parent mono">\u200e${project.parent}\u200e</span>
@@ -378,7 +392,7 @@
     const label = String(frame).padStart(4, '0');
     // while the shooting info is read the state says so; none (older state, no folder): no data
     const lines = project !== null && typeof project.log_note === 'string' ? project.log_note : '';
-    const note = lines !== '' ? lines : '— 没有数据 —';
+    const note = lines !== '' ? lines : S('web.log.no_data');
     // no label with no folder, or in a state that lacks the key (a patch over an older state)
     const metered = project === null || !project.meter_label ? '' : project.meter_label;
     const meta =
@@ -386,21 +400,21 @@
         ? metered
         : rows === 0
         ? ''
-        : table.cells.key.filter((k) => k === '◆').length + ' 个关键帧';
+        : tn('web.log.keyframes', table.cells.key.filter((k) => k === '◆').length);
     const aside = !following && rows > 0
-      ? html`<span class="lbl followlbl" data-follow-label=""><b>跟随已暂停</b></span>
+      ? html`<span class="lbl followlbl" data-follow-label=""><b>${S('web.log.paused')}</b></span>
           <button class="key back" data-back="" onClick=${resume}>
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"
               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10V2.5M2.8 5.5 6 2.3l3.2 3.2"></path></svg>
-            回到当前帧 <span class="mono num">${label}</span>
+            ${S('web.log.back')} <span class="mono num">${label}</span>
           </button>`
       : html`<span class="lbl meta" data-meta="">${meta}</span>`;
-    return html`<${Section} id="log" label="LOG" name="每帧记录" aside=${aside}
+    return html`<${Section} id="log" label="LOG" aside=${aside}
       style=${{ gridColumn: 3, gridRow: 2 }}>
       <div class="scr log">
         <div class="row head">
           ${COLUMNS.map(
-            ([key, text, cls]) => html`<span class=${cls} ...${tipOf(tips[key], true)} key=${key}>${text}</span>`
+            ([key, cls]) => html`<span class=${cls} ...${tipOf(tips[key], true)} key=${key}>${S('column.' + key)}</span>`
           )}
         </div>
         ${[216, 360, 582].map(
@@ -414,10 +428,10 @@
           <div class="spacer" style=${{ height: rows * ROW_HEIGHT + 'px' }}>${shown}</div>
         </div>
         ${above
-          ? html`<button class="pointer up" data-pointer="above" onClick=${resume}>▲ 当前帧 ${label} 在上方</button>`
+          ? html`<button class="pointer up" data-pointer="above" onClick=${resume}>${S('web.log.above', { label })}</button>`
           : null}
         ${below
-          ? html`<button class="pointer down" data-pointer="below" onClick=${resume}>▼ 当前帧 ${label} 在下方</button>`
+          ? html`<button class="pointer down" data-pointer="below" onClick=${resume}>${S('web.log.below', { label })}</button>`
           : null}
       </div>
     <//>`;
@@ -450,7 +464,7 @@
       }
     };
     const chip = missing
-      ? html`<span class="fmiss mono">找不到</span>`
+      ? html`<span class="fmiss mono">${S('web.folders.missing')}</span>`
       : photos
         ? html`<span class="fchip mono">${row.count}</span>`
         : null;
@@ -463,7 +477,7 @@
       style=${{ paddingLeft: 10 + level * 12 + 'px', top: top === undefined ? undefined : top + 'px' }}
       ...${tipOf({ text: row.tip, alert: row.tip_alert }, false)}>
       ${split
-        ? html`${dot ? mark(dot, 'dot') : null}<button class="ftri fmark mono" aria-label="展开或收起"
+        ? html`${dot ? mark(dot, 'dot') : null}<button class="ftri fmark mono" aria-label=${S('web.folders.toggle')}
             aria-expanded=${open ? 'true' : 'false'} onClick=${() => onToggle(row.path)}>${tri}</button>
           <button class="fmain" data-name="" onClick=${act} aria-disabled=${clickable ? 'false' : 'true'}>${name}</button>`
         : html`<button class="fmain" data-name="" onClick=${act} aria-disabled=${clickable ? 'false' : 'true'}>
@@ -565,17 +579,17 @@
               recent=${false} top=${i * FOLDER_ROW} onLoad=${onLoad} onToggle=${onToggle} />`
           : html`<div class="frow wait" key=${'wait:' + item.wait} data-level=${item.level} data-wait=""
               style=${{ paddingLeft: 10 + item.level * 12 + 'px', top: i * FOLDER_ROW + 'px' }}>
-              <span class="fmark mono"></span><span class="fname">读取中…</span></div>`
+              <span class="fmark mono"></span><span class="fname">${S('web.folders.reading')}</span></div>`
       );
     }
-    return html`<${Section} id="folders" label="FOLDERS" name="文件夹"
+    return html`<${Section} id="folders" label="FOLDERS"
       style=${{ gridColumn: 1, gridRow: '2 / 5' }}>
       <div class="scr folders" data-folders="">
         <div class="fscroll" ref=${scroller} data-rows-rendered=${shown.length} data-rows=${list.length}
           onScroll=${(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
           ${recent.length === 0
             ? null
-            : html`<div class="frow fhead mono" data-recent-head="">最近</div>
+            : html`<div class="frow fhead mono" data-recent-head="">${S('web.folders.recent')}</div>
               ${recent.map(
                 (item) => html`<${FolderRow} key=${'recent:' + item.path} row=${item} level=${0} open=${false}
                   recent=${true} />`
@@ -588,20 +602,21 @@
   }
 
   // The three source keys sit at the right of the monitor's label row (UI-R5): the chosen one is
-  // pressed with a green lamp, the small text is the source's state when it is not 正常.
+  // pressed with a green lamp, the small text is the source's state when it is not normal.
   function Sources({ state }) {
     const project = state.project;
-    return html`<div class="sources" role="radiogroup" aria-label="画面来源">
-      ${SOURCES.map(([id, text], i) => {
+    return html`<div class="sources" role="radiogroup" aria-label=${S('web.sources.label')}>
+      ${SOURCES.map((id, i) => {
         const source = project === null ? null : project.sources[i];
         const current = source !== null && source.current;
-        const sub = source === null || source.state === '正常' ? '' : source.state;
+        const sub = source === null || source.state_code === 'normal' ? '' : source.state;
         return html`<button class=${'key source' + (current ? ' on' : '') + (source === null ? ' off' : '')}
           key=${id} data-source=${id} role="radio" aria-checked=${current ? 'true' : 'false'}
           aria-disabled=${source === null ? 'true' : 'false'} data-state=${source === null ? '' : source.state}
+          data-state-code=${source === null ? '' : source.state_code}
           ...${tipOf(state.tips.sources[id], false)} onClick=${() => source !== null && call('set_source', id)}>
-          <${Lamp} color=${current ? 'green' : 'off'} /><span class="sname">${text}</span>
-          <span class="ssub mono" data-amber=${sub === '过期' ? 'true' : 'false'}>${sub}</span>
+          <${Lamp} color=${current ? 'green' : 'off'} /><span class="sname">${S('source.name.' + id)}</span>
+          <span class="ssub mono" data-amber=${source !== null && source.state_code === 'stale' ? 'true' : 'false'}>${sub}</span>
         </button>`;
       })}
     </div>`;
@@ -614,7 +629,7 @@
     const sides = crop !== null && crop.x0 > 0;
     const pct = (v) => v * 100 + '%';
     return html`<div class="photo" data-photo="" style=${{ '--a': monitor.aspect }}>
-        <img src=${monitor.image} alt="当前帧" data-image="" />
+        <img src=${monitor.image} alt=${S('web.monitor.image_alt')} data-image="" />
         ${crop === null
           ? null
           : sides
@@ -627,7 +642,7 @@
       </div>
       <div class="mon tl mono" data-overlay="tl">
         <span class="badge" data-tag="">${monitor.source} · ${monitor.frame}</span>
-        ${monitor.stale ? html`<span class="badge warn" data-stale="">过期 · 需要重跑</span>` : null}
+        ${monitor.stale ? html`<span class="badge warn" data-stale="">${S('web.monitor.stale')}</span>` : null}
         ${typeof monitor.note === 'string' && monitor.note !== '' ? html`<span class="badge warn" data-note="">${monitor.note}</span>` : null}
       </div>
       <div class="mon bl mono badge" data-overlay="bl">${monitor.exposure}</div>`;
@@ -637,7 +652,7 @@
     const project = state.project;
     const standby = project === null;
     const monitor = standby ? null : project.monitor;
-    return html`<${Section} id="monitor" label="MONITOR" name="监视器"
+    return html`<${Section} id="monitor" label="MONITOR"
       style=${{ gridColumn: '5 / -1', gridRow: 2 }}>
       <${Sources} state=${state} />
       <div class="monitor">
@@ -646,8 +661,8 @@
             ? html`<div class="gridlines"></div>
                 <div class="standby">
                   <span class="tag">STANDBY</span>
-                  <span class="title">在左边选一个文件夹</span>
-                  <span class="hint">右边带数字的文件夹里有照片，点一下就载入</span>
+                  <span class="title">${S('web.standby.title')}</span>
+                  <span class="hint">${S('web.standby.hint')}</span>
                 </div>`
             : monitor.image === null
               ? html`<div class="nosignal" data-missing="">
@@ -667,8 +682,8 @@
                       ...${tipOf(state.tips.controls.repair, false)}
                       onClick=${() => call('repair')}>${state.notice.action.label}</button>`
                   : null}
-                <button class="key close" aria-label="关闭" ...${tipOf(state.tips.controls.close_notice, false)}
-                  onClick=${() => call('dismiss_notice')}>关闭</button>
+                <button class="key close" aria-label=${S('web.close')} ...${tipOf(state.tips.controls.close_notice, false)}
+                  onClick=${() => call('dismiss_notice')}>${S('web.close')}</button>
               </div>`}
           <div class="sheen"></div>
         </div>
@@ -678,7 +693,7 @@
 
   function ProcessKey({ step, selected, onSelect }) {
     return html`<button class=${selected ? 'key step on' : 'key step'} data-step=${step.step}
-      data-state=${step.state} data-blocked=${step.blocked === null ? '' : step.blocked}
+      data-state=${step.state} data-state-code=${step.state_code} data-blocked=${step.blocked === null ? '' : step.blocked}
       data-suggested=${step.suggested ? 'true' : 'false'} data-dim=${step.dim ? 'true' : 'false'}
       aria-pressed=${selected} ...${tipOf({ text: step.tip, alert: step.tip_alert }, false)} onClick=${() => onSelect(step.step)}>
       <${Lamp} color=${step.lamp} />
@@ -724,7 +739,7 @@
       }
     };
     const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
-    return html`<${Section} id="program" label="PROGRAM" name="流程" style=${{ gridColumn: 3, gridRow: 4 }}>
+    return html`<${Section} id="program" label="PROGRAM" style=${{ gridColumn: 3, gridRow: 4 }}>
       <div class="keys">
         ${state.steps.map(
           (s) => html`<${ProcessKey} key=${s.step} step=${s} selected=${s.step === selected}
@@ -763,9 +778,9 @@
               onClick=${() => display.choice.enabled && call('keep_all_frames')}>${display.choice.label}</button>`
           : parameters.length === 0
           ? null
-          : html`<button class="key adjust" aria-label="减小" data-adjust="minus"
+          : html`<button class="key adjust" aria-label=${S('web.adjust.minus')} data-adjust="minus"
               ...${tipOf(state.tips.controls.decrease, false)} onClick=${() => adjust(-1)}>−</button>
-            <button class="key adjust" aria-label="增大" data-adjust="plus"
+            <button class="key adjust" aria-label=${S('web.adjust.plus')} data-adjust="plus"
               ...${tipOf(state.tips.controls.increase, false)} onClick=${() => adjust(1)}>+</button>`}
       </div>
     <//>`;
@@ -779,13 +794,13 @@
     const live = shown && readout.clock_dim !== true;
     const shoot = readout !== null && typeof readout.shoot_value === 'string' ? readout.shoot_value : '--';
     const [hh, mm, ss] = clock.split(':');
-    return html`<${Section} id="frame" label="FRAME" name="当前帧" style=${{ gridColumn: 5, gridRow: 4 }}>
+    return html`<${Section} id="frame" label="FRAME" style=${{ gridColumn: 5, gridRow: 4 }}>
       <div class="scr frame">
         <span class="clock" data-clock="" data-live=${live ? 'true' : 'false'}>${hh}<span class="colon">:</span>${mm}<span class="colon">:</span>${ss}</span>
         <div class="readout">
-          <span class="k">帧</span><span class="v" data-readout="frame">${readout === null ? '----' : readout.frame_value}</span>
-          <span class="k">曝光</span><span class="v" data-readout="exposure">${readout === null ? '--' : readout.exposure_value}</span>
-          <span class="k">拍摄</span><span class="v" data-readout="shoot">${shoot}</span>
+          <span class="k">${S('web.readout.frame')}</span><span class="v" data-readout="frame">${readout === null ? '----' : readout.frame_value}</span>
+          <span class="k">${S('web.readout.exposure')}</span><span class="v" data-readout="exposure">${readout === null ? '--' : readout.exposure_value}</span>
+          <span class="k">${S('web.readout.shoot')}</span><span class="v" data-readout="shoot">${shoot}</span>
         </div>
       </div>
     <//>`;
@@ -807,15 +822,15 @@
       stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
       aria-hidden="true"><path d=${path}></path></svg>`;
     const playing = open && play.playing;
-    return html`<${Section} id="transport" label="TRANSPORT" name="播放" style=${{ gridColumn: 7, gridRow: 4 }}>
+    return html`<${Section} id="transport" label="TRANSPORT" style=${{ gridColumn: 7, gridRow: 4 }}>
       <div class="transport">
         ${key('previous', tips.previous, '', arrow('M10 3.5 5.5 8 10 12.5'), open, false, () => call('step_frame', -1))}
         ${key('play', tips.play, 'wide', playing
           ? html`<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect
               x="3.5" y="3" width="3" height="10" rx="0.6"></rect><rect x="9.5" y="3" width="3" height="10"
-              rx="0.6"></rect></svg>暂停`
+              rx="0.6"></rect></svg>${S('web.transport.pause')}`
           : html`<svg width="14" height="14" viewBox="0 0 16 16"
-              fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>播放`,
+              fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>${S('web.transport.play')}`,
           open, playing, () => call('toggle_play'))}
         ${key('next', tips.next, '', arrow('M6 3.5 10.5 8 6 12.5'), open, false, () => call('step_frame', 1))}
         ${[24, 25, 30].map((n) =>
@@ -823,10 +838,10 @@
         )}
         <span class="lbl">fps</span>
         ${key('add_key', tips.add_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
-          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>加关键帧`, keys.add, false, () => call('add_key'))}
+          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>${S('web.transport.add_key')}`, keys.add, false, () => call('add_key'))}
         ${key('remove_key', tips.remove_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
           aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor"
-          stroke-width="1"></path></svg>移除`, keys.remove, false, () => call('remove_key'))}
+          stroke-width="1"></path></svg>${S('web.transport.remove')}`, keys.remove, false, () => call('remove_key'))}
       </div>
     <//>`;
   }
@@ -834,10 +849,10 @@
   // The curves of the scope (UI-R4): colour, stroke width and dash of each, as in the design. The
   // paths are drawn in a 1000 x 100 box, so the data range is mapped to y here and nothing else.
   const CURVES = [
-    ['raw', '拍摄亮度', '#7f9d8a', 1, null],
-    ['target', '平滑目标', '#e6ffee', 1.5, 'target_dashed'],
-    ['rendered', '渲染后', '#35d07f', 2, 'rendered_dashed'],
-    ['deflick', '去闪后', '#6bb9ee', 1.5, null],
+    ['raw', '#7f9d8a', 1, null],
+    ['target', '#e6ffee', 1.5, 'target_dashed'],
+    ['rendered', '#35d07f', 2, 'rendered_dashed'],
+    ['deflick', '#6bb9ee', 1.5, null],
   ];
   const NO_COLOR = '#131915';
 
@@ -987,13 +1002,13 @@
     // the table may have shrunk or gone since the pointer last moved
     const hovered = hover !== null && hover < n ? hover : null;
     const hoverLeft = hovered === null ? 0 : at(hovered);
-    return html`<${Section} id="scope" label="SCOPE" name="亮度曲线" style=${{ gridColumn: '1 / -1', gridRow: 6 }}>
+    return html`<${Section} id="scope" label="SCOPE" style=${{ gridColumn: '1 / -1', gridRow: 6 }}>
       <div class="legend">
         ${LEGEND.map(
-          ([id, text, cls, style]) => html`<button class="lbl" key=${id} data-legend=${id} ...${tipOf(tips[id], true)}
+          ([id, cls, style]) => html`<button class="lbl" key=${id} data-legend=${id} ...${tipOf(tips[id], true)}
             data-hidden=${hidden[id] ? 'true' : 'false'} aria-pressed=${!hidden[id]}
             style=${{ opacity: hidden[id] ? 0.4 : 1 }} onClick=${() => toggle(id)}>
-            <i class=${cls} style=${style}></i><b>${text}</b>
+            <i class=${cls} style=${style}></i><b>${S('web.legend.' + id)}</b>
           </button>`
         )}
       </div>
@@ -1011,9 +1026,9 @@
           ${n === 0
             ? null
             : html`<svg class="curves" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img"
-                aria-label="亮度曲线">
+                aria-label=${S('web.section.scope')}>
                 ${visibleCurves.map(
-                  ([id, , color, width, dashed]) => html`<path key=${id} data-curve=${id} d=${paths[id]} fill="none"
+                  ([id, color, width, dashed]) => html`<path key=${id} data-curve=${id} d=${paths[id]} fill="none"
                     stroke=${color} stroke-width=${width} vector-effect="non-scaling-stroke"
                     stroke-dasharray=${id === 'deflick' ? '1 3' : dashed !== null && scope[dashed] ? '5 4' : null}></path>`
                 )}
@@ -1024,7 +1039,7 @@
                 return at_ < 0
                   ? null
                   : html`<button class="keymark" key=${frame} data-keyframe=${frame} style=${{ left: at(at_) + '%' }}
-                      aria-label=${'关键帧 ' + String(frame).padStart(4, '0')}
+                      aria-label=${S('web.scope.keyframe', { frame: String(frame).padStart(4, '0') })}
                       ...${tipOf(state.tips.controls.keyframe, true)}
                       onClick=${() => call('set_frame', frame)}><span></span></button>`;
               })
@@ -1037,7 +1052,7 @@
             ? null
             : html`<span class="frontline" data-front-line="" style=${{ left: at(front) + '%' }}></span>
                 <span class=${at(front) < 5 ? 'frontlbl after' : 'frontlbl'} data-front-label=""
-                  style=${{ left: at(front) + '%' }}>已测到这里</span>`}
+                  style=${{ left: at(front) + '%' }}>${S('web.scope.metered_to')}</span>`}
           ${hovered !== null
             ? html`<span class="hoverline" data-hover-line="" style=${{ left: hoverLeft + '%' }}></span>
                 <div class=${hoverLeft > 50 ? 'hovertip flip' : 'hovertip'} data-hover="" data-frame=${frames[hovered]}
@@ -1045,8 +1060,8 @@
                   <span class="hf">${String(frames[hovered]).padStart(4, '0')}</span>
                   <span class="ht" data-hover-time="">${scope.time[hovered] === null ? '' : scope.time[hovered].slice(11, 19)}</span>
                   ${visibleCurves.map(
-                    ([id, name, color]) => html`<span class="hv" key=${id} data-hover-curve=${id}>
-                      <i style=${{ background: color }}></i>${name}
+                    ([id, color]) => html`<span class="hv" key=${id} data-hover-curve=${id}>
+                      <i style=${{ background: color }}></i>${S('web.legend.' + id)}
                       <b>${scope[id][hovered] === null ? '·' : scope[id][hovered].toFixed(2)}</b></span>`
                   )}
                 </div>`
@@ -1088,9 +1103,9 @@
       ...${tipOf(tip, false)} onClick=${() => !locked && call(setter, option.value)}>${option.label}</button>`;
     const result = dialog.result === null ? null : dialog.result.kind;
     return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => !locked && call('close_export')}></div>
-      <div class="plate export" role="dialog" aria-label="渲染导出" data-export="" tabindex="-1">
+      <div class="plate export" role="dialog" aria-label=${S('web.section.export')} data-export="" tabindex="-1">
         <div class="head">
-          <span class="lbl">EXPORT <b>渲染导出</b></span><span class="grow"></span>
+          <span class="lbl">${labelWith('EXPORT', S('web.section.export'))}</span><span class="grow"></span>
           <span class="mono caption" data-export-title="">${dialog.title}</span>
         </div>
         <div class="scr condition" data-tone=${dialog.condition.tone} data-condition="">
@@ -1103,42 +1118,42 @@
           <span class=${result === 'done' ? 'wrap text elide' : 'wrap text'} data-condition-text="">${result === 'done' ? '\u200e' + dialog.condition.text + '\u200e' : dialog.condition.text}</span>
         </div>
         <div class="settings">
-          <span class="name">分辨率</span>
+          <span class="name">${S('web.export.size')}</span>
           <div class="opts">
             ${dialog.size.options.map((o) => choice('size', o, tips['size_' + o.value], 'set_export_size', 'mono'))}
             <span class="mono note" data-note="size">${dialog.size.text}</span>
           </div>
-          <span class="name">帧率</span>
+          <span class="name">${S('web.export.fps')}</span>
           <div class="opts">
             ${dialog.fps.options.map((o) => choice('fps', o, tips['fps_' + o.value], 'set_export_fps', 'fps'))}
             <span class="mono note" data-note="fps">${dialog.fps.text}</span>
           </div>
-          <span class="name">质量</span>
+          <span class="name">${S('web.export.quality')}</span>
           <div class="quality" ...${tipOf(tips.crf, false)}>
             <span class="mono end">${crf.low}</span>
             <div class=${locked ? 'groove8 off' : 'groove8'} data-groove="">
               <div class="fill" style=${{ width: fraction * 100 + '%' }}></div>
               <input type="range" min="0" max=${crf.values.length - 1} step="1" value=${crf.index}
-                aria-label="质量" aria-valuetext=${crf.text} data-crf=${crf.value} disabled=${locked}
+                aria-label=${S('web.export.quality')} aria-valuetext=${crf.text} data-crf=${crf.value} disabled=${locked}
                 onChange=${(e) => call('set_export_crf', crf.values[Number(e.target.value)])} />
               <div class="thumb" style=${{ left: fraction * 100 + '%' }}></div>
             </div>
             <span class="mono end">${crf.high}</span>
             <span class="mono figure" data-crf-text="">${crf.text}</span>
           </div>
-          <span class="name">渲染引擎</span>
+          <span class="name">${S('web.export.engine')}</span>
           <div class="opts">
             ${dialog.engine.options.map((o) => choice('engine', o, tips['engine_' + o.value], 'set_export_engine', ''))}
           </div>
-          <span class="name">视觉去闪</span>
+          <span class="name">${S('web.export.deflicker')}</span>
           <div class="opts center">
             <button class=${dialog.deflicker.enabled && !locked ? (dialog.deflicker.on ? 'key on' : 'key') : 'key off'}
               data-deflicker="" aria-pressed=${dialog.deflicker.on}
               aria-disabled=${dialog.deflicker.enabled && !locked ? 'false' : 'true'} ...${tipOf(tips.deflicker, false)}
-              onClick=${() => dialog.deflicker.enabled && !locked && call('set_export_deflicker', !dialog.deflicker.on)}>套用</button>
+              onClick=${() => dialog.deflicker.enabled && !locked && call('set_export_deflicker', !dialog.deflicker.on)}>${S('web.export.apply')}</button>
             ${dialog.deflicker.reason === '' ? null : html`<span class="reason" data-reason="deflicker">${dialog.deflicker.reason}</span>`}
           </div>
-          <span class="name" style=${{ alignSelf: 'start', marginTop: '9px' }}>输出文件</span>
+          <span class="name" style=${{ alignSelf: 'start', marginTop: '9px' }}>${S('web.export.output')}</span>
           <div class="output">
             <div class="opts">
               <div class="scr mono path" data-path="" ...${tipOf(tips.path, true)} data-allowed=${output.allowed ? 'true' : 'false'}>
@@ -1146,7 +1161,7 @@
               </div>
               <button class=${locked ? 'key off' : 'key'} data-choose="" aria-disabled=${locked ? 'true' : 'false'}
                 ...${tipOf(tips.choose, false)}
-                onClick=${() => !locked && call('choose_export_output')}>选择位置…</button>
+                onClick=${() => !locked && call('choose_export_output')}>${S('web.export.choose')}</button>
             </div>
             ${output.reason === null ? null : html`<span class="warn" data-output-reason="">${output.reason}</span>`}
           </div>
@@ -1174,7 +1189,7 @@
     return html`<div class="footer">
       <span class="lbl" data-status=""><b>${state.status_line}</b></span>
       <span class="grow"></span>
-      ${HINTS.map(([key, text]) => html`<span class="lbl" key=${key}>${key} <b>${text}</b></span>`)}
+      ${HINTS.map(([key, id]) => html`<span class="lbl" key=${key}>${key} <b>${S('web.hint.' + id)}</b></span>`)}
     </div>`;
   }
 
@@ -1473,6 +1488,9 @@
         next.project.scope = old.project.scope;
       }
       shown = next;
+      lang = next.lang;
+      strings = next.strings;
+      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
       if (apply === null) {
         pending = next;
       } else {

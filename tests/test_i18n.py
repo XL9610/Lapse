@@ -41,12 +41,8 @@ LANG_DIR = ROOT / "lapse" / "lang"
 ID = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 CJK = re.compile("[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
 
-# Files that still hold Chinese text in code; a later stage deletes each entry once it is moved
-# to the tables. At the end of stage 5 this list is empty.
-NOT_YET_MIGRATED = [
-    "lapse/web/app.js",
-    "lapse/web/index.html",
-]
+# Files that still hold Chinese text in code; empty now that every file is moved to the tables.
+NOT_YET_MIGRATED: list[str] = []
 
 
 def table(code: str) -> dict[str, str]:
@@ -116,6 +112,28 @@ def test_every_literal_id_in_the_code_is_in_the_table():
             assert f"{id_}.one" in zh and f"{id_}.other" in zh, (file, id_)
         else:
             assert id_ in zh, (file, id_)
+
+
+def test_every_id_the_page_asks_for_is_in_the_table_and_the_state_carries_it(english):
+    """The page reads `S('id')`, `tn('id', n)` and the concatenated `'web.legend.' + id` style ids;
+    `build_state` hands it every `web.*`, `column.*` and `source.name.*` text."""
+    script = (ROOT / "lapse" / "web" / "app.js").read_text(encoding="utf-8")
+    zh = table("zh")
+    exact = [i for i in re.findall(r"\bS\('([\w.]+)'", script) if not i.endswith(".")]
+    plural = re.findall(r"\btn\('([\w.]+)'", script)
+    prefixes = re.findall(r"\bS\('([\w.]+\.)' \+", script)
+    assert len(exact) > 20 and plural and prefixes
+    for id_ in exact:
+        assert id_ in zh, id_
+    for id_ in plural:
+        assert f"{id_}.one" in zh and f"{id_}.other" in zh, id_
+    for prefix in prefixes:
+        assert any(key.startswith(prefix) for key in zh), prefix
+    state = build_state(_project(1), CONFIG_OK)
+    assert state["lang"] == "en"
+    assert state["strings"]["web.section.log"] == "Frame log"
+    assert state["strings"]["column.file"] == "File"
+    assert {key for key in zh if key.startswith("web.")} <= set(state["strings"])
 
 
 def test_tables_are_in_the_package():

@@ -51,7 +51,9 @@ truncated label can be read in full) and `tip_alert`, the execute key `execute.t
 `execute.tip_alert`. The top-level `tips` has the groups `columns`, `legend`, `transport`,
 `sources` and `controls`, each key `{"text", "alert"}`. The top-level `tools` has the two lamps of
 the top bar (UI-R13): `{"lightcraft": {"on", "label", "tip", "tip_alert"}, "ffmpeg": {...}}`, and
-`status_line` the one-sentence status line (UI-R23).
+`status_line` the one-sentence status line (UI-R23). `lang` is the interface language and
+`strings` the page's own words, id to text (`web.*`, `column.*`, `source.name.*`; `{name}` is
+filled by the page).
 
 The key frame keys (KF-R2): `project.keys` is `{add, remove, reason}` from `Session.key_state`,
 whether 加关键帧 and 移除 and the shortcuts 1 and 0 can be pressed on the cursor frame; `reason` is
@@ -183,7 +185,7 @@ from lapse.core.visual import flagged
 from lapse.core.workflow import Change, Status, Workflow, export_check
 from lapse.env import load_env_local
 from lapse.export import check_output, default_file_name
-from lapse.i18n import t, tn
+from lapse.i18n import language, t, texts, tn
 from lapse.lightcraft import LightCraftConfig
 from lapse.lock import UNKNOWN_PID
 
@@ -2030,7 +2032,7 @@ def build_state(
         steps.append(
             {
                 "step": step,
-                "name": step_name(step),
+                "name": t(f"step.key.{step}"),
                 "state": state_word(state),
                 "state_code": state,
                 "detail": detail,
@@ -2202,6 +2204,8 @@ def build_state(
         }
     current = None if project is None else _folder_key(project.footage)
     return {
+        "lang": language(),
+        "strings": texts(*WEB_STRINGS),
         "project": info,
         "folders": {
             "root": folder_root,
@@ -2426,6 +2430,7 @@ def state_json(state: dict[str, Any]) -> str:
 
 
 PATCH_ITEMS = 32
+WEB_STRINGS = ("web.", "column.", "source.name.")  # the ids of the page's own words (I18N-R5)
 
 
 def _same(a: Any, b: Any) -> bool:
