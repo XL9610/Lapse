@@ -67,7 +67,7 @@ def line(complete=True):
         "profile_available": False,
         "dro_replaced": False,
     }
-    return LookLine(**values, partial=not complete, refused=False)
+    return LookLine(**values, partial=not complete)
 
 
 def test_the_reference_is_the_probe_nearest_the_middle_with_a_complete_fit():
@@ -137,8 +137,15 @@ def test_a_model_with_a_built_in_profile_is_not_calibrated(rig, tmp_path):
     assert dng["env"]["LIGHTCRAFT_CAMERA_PROFILES"].endswith("empty")
 
 
-def test_a_refused_middle_probe_gives_way_to_the_next_nearest(rig, tmp_path):
+def test_a_probe_with_a_refused_attempt_is_still_the_reference(rig, tmp_path):
     rig.look_programs.refused = {"DSC0019.ARW"}  # the probe nearest the middle of 4 to 33
+    assert go(rig, tmp_path) == 0
+    (profile,) = read_look(tmp_path / "proj").profiles
+    assert profile.reference == "DSC0019.ARW"  # `refused` is one attempt, a complete fit follows
+
+
+def test_a_partial_middle_probe_gives_way_to_the_next_nearest(rig, tmp_path):
+    rig.look_programs.partial = {"DSC0019.ARW"}
     assert go(rig, tmp_path) == 0
     (profile,) = read_look(tmp_path / "proj").profiles
     assert profile.reference == "DSC0016.ARW"
@@ -183,7 +190,8 @@ def test_two_models_get_two_profiles_made_from_their_own_frames(rig, tmp_path):
     ids = {}
     for state in rig.render_libraries.libraries.values():
         for entry in state["profiles"].values():
-            ids[entry["file"]] = entry["id"]
+            # LightCraft renamed the file on import: lapse-<name> in its Profiles folder
+            ids[entry["file"].split("\\")[-1].removeprefix("lapse-")] = entry["id"]
         for photo, settings in state["settings"].items():
             file = state["photos"][photo]
             model = rig.look_programs.model_of(file)
@@ -226,7 +234,9 @@ def test_a_generation_that_cannot_finish_fails_naming_model_item_and_file_and_le
 def test_a_fit_line_of_an_unknown_shape_fails_the_generation_naming_model_file_and_the_switch(
     rig, tmp_path, capsys
 ):
-    rig.look_programs.fit_text = lambda file: "[profile] Arw camera look: a shape not known\n"
+    rig.look_programs.fit_text = lambda file: (
+        "[profile] Arw camera look: CameraTone a shape not known\n"
+    )
     assert go(rig, tmp_path) == 1
     err = capsys.readouterr().err
     assert MODEL in err and "DSC00" in err and "--no-fixed-look" in err
@@ -395,7 +405,7 @@ def test_every_frame_has_the_profile_a_custom_white_balance_and_its_hash_in_the_
     assert go(rig, tmp_path) == 0
     (profile,) = read_look(tmp_path / "proj").profiles
     ids = {
-        e["file"]: e["id"]
+        e["file"].split("\\")[-1].removeprefix("lapse-"): e["id"]
         for s in rig.render_libraries.libraries.values()
         for e in s["profiles"].values()
     }
@@ -601,8 +611,13 @@ def preview_exports(rig):
 
 @pytest.mark.parametrize(
     "stderr",
-    [REFUSED_ONLY, "[profile] Arw camera look: a shape a newer LightCraft prints\n", fit_line(1)],
-    ids=["refused-only", "unknown-shape", "full-line"],
+    [
+        REFUSED_ONLY,
+        "[profile] Arw camera look: a shape a newer LightCraft prints\n",
+        fit_line(1),
+        "[profile] camera look holdout RMS 0.33069 -> 0.03887 (3765 channels)\n",  # no colon
+    ],
+    ids=["refused-only", "unknown-shape", "full-line", "no-colon"],
 )
 def test_any_camera_look_text_voids_the_batch_and_the_next_run_exports_every_frame(
     rig, tmp_path, capsys, stderr

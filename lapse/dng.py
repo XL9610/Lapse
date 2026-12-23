@@ -212,6 +212,12 @@ class Dcp:
         return hashlib.sha256(self.data).hexdigest()
 
 
+def profile_name(model: str, content_hash: str) -> str:
+    """The `ProfileName` of a profile; LightCraft keeps it when it renames the file on import, so
+    it is how a profile is found again."""
+    return f"Lapse {model} {content_hash[:8]}"
+
+
 def build_dcp(
     model: str, reference: Mapping[int, Tag], curve: Sequence[tuple[float, float]]
 ) -> Dcp:
@@ -236,5 +242,5 @@ def build_dcp(
     entries[UNIQUE_CAMERA_MODEL] = ascii_tag(CAMERA_MODEL_NAME)
     entries[PROFILE_TONE_CURVE] = float_tag([v for point in curve for v in point])
     content_hash = hashlib.sha256(assemble(entries)).hexdigest()
-    entries[PROFILE_NAME] = ascii_tag(f"Lapse {model} {content_hash[:8]}")
+    entries[PROFILE_NAME] = ascii_tag(profile_name(model, content_hash))
     return Dcp(assemble(entries), content_hash, f"lapse-{content_hash[:12]}.dcp")

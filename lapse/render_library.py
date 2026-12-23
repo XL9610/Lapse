@@ -564,7 +564,7 @@ class RenderBatch:
         exported is void (LC-R20 item 3)."""
         if self.look is None:
             return
-        if "camera look:" in stderr:
+        if "camera look" in stderr:
             self.discard = True
             raise LookNotApplied(
                 RENDER_LOOK_NOT_APPLIED.format(

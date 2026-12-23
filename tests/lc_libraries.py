@@ -31,19 +31,26 @@ def is_render_library(args) -> bool:
 
 def profile_command(profiles: dict, name: str, params: dict) -> Any:
     """`profile.import` and `profiles.camera` of a library whose profiles are ``profiles`` (file
-    name -> entry): an id is given at the first import and kept at the next (spec 12 §1.3)."""
+    name -> entry): the file is renamed on import (`lapse-<hash>.dcp` becomes
+    `Profiles\\lapse-lapse-<hash>.dcp`, id `dcp:lapse-lapse-<hash>`), the name is the file's
+    `ProfileName`, and the same file again gives the same id with `existing` (spec 12 §1.3, as
+    recorded in tests/fixtures/lightcraft/look)."""
     if name == "profiles.camera":
         return {"profiles": list(profiles.values())}
+    from lapse import dng
+
     imported = []
     for path in params["paths"]:
         file = Path(path).name
         again = file in profiles
         if not again:
+            with open(path, "rb") as stream:
+                name = dng.read_tags(stream)[dng.PROFILE_NAME].data.rstrip(b"\0").decode("ascii")
             profiles[file] = {
-                "id": f"dcp:{Path(file).stem}-w{len(profiles):03d}",
-                "name": f"Lapse {len(profiles):03d}",
+                "id": f"dcp:lapse-{Path(file).stem}",
+                "name": name,
                 "cameraModel": "Lapse",
-                "file": file,
+                "file": f"C:\\x\\library\\Profiles\\lapse-{file}",
             }
         entry = {k: profiles[file][k] for k in ("id", "name", "cameraModel")}
         imported.append({**entry, "existing": True} if again else entry)
@@ -331,16 +338,31 @@ def dng_tags(second: bool = False) -> dict:
     return tags
 
 
-def fit_line(seed: int, available: bool = False) -> str:
-    """One `[profile]` line with a 3x3 matrix and 32 knots of a curve that depends on ``seed``."""
+LOOK_FIXTURES = Path(__file__).parent / "fixtures" / "lightcraft" / "look"
+
+
+def recorded_lines(name: str, start: str) -> list[str]:
+    """The lines of a recorded stderr file (tests/fixtures/lightcraft/look) that start with
+    ``start``: information lines as the real program prints them around the fit line."""
+    text = (LOOK_FIXTURES / name).read_text(encoding="utf-8")
+    return [line + "\n" for line in text.splitlines() if line.startswith(start)]
+
+
+def fit_line(seed: int, available: bool = False, complete: bool = True) -> str:
+    """One `[profile]` fit line with a 3x3 matrix and 32 knots of a curve that depends on ``seed``;
+    an incomplete one has the identity matrix and `hue/sat table false`, as the real one has."""
     knots = ",".join(
         f"[{0.002 * 1.25**i:.5f},{min(0.98, 0.0012 * 1.3**i * (1 + 0.01 * seed)):.5f}]"
         for i in range(32)
     )
+    matrix = "[[3.81,-2.74,-0.07],[-0.5,2.1,-0.6],[0.01,-0.9,1.89]]"
+    if not complete:
+        matrix = "[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]"
     return (
-        "[profile] Arw camera look: [[3.81,-2.74,-0.07],[-0.5,2.1,-0.6],[0.01,-0.9,1.89]], "
+        f"[profile] Arw camera look: {matrix}, "
         f"CameraTone {{ knots: [{knots}], chroma: [0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8] }}, "
-        f"hue/sat table true, camera profile available {str(available).lower()}, "
+        f"hue/sat table {str(complete).lower()}, "
+        f"camera profile available {str(available).lower()}, "
         "DRO tone replaced false\n"
     )
 
@@ -383,13 +405,23 @@ class LookPrograms:
         text = ""
         if file not in self.without_jpeg and env.get("LIGHTCRAFT_PROFILE") == "1":
             seed = int("".join(c for c in file if c.isdigit()) or 0)
-            if file in self.refused:
-                text += "camera look: fitted matrix [[1,2,3]] tinted grey by 3.3x: refused\n"
-            if file in self.partial or file in self.refused:
-                text += "[profile] camera look partial (tone, chroma) \u2026\n"
+            # the information lines of a real render: clipped pixels, the toe, the holdout
+            text += "".join(
+                recorded_lines("dawn-plain-00.stderr.txt", "[profile] camera look:")[:1]
+            )
+            if file in self.refused:  # one refused attempt, then a complete fit (it is no verdict)
+                text += "".join(
+                    recorded_lines("sunset-plain-00.stderr.txt", "[profile] camera look: fitted")[
+                        :1
+                    ]
+                )
+            if file in self.partial:
+                text += "".join(
+                    recorded_lines("moonset-plain-00.stderr.txt", "[profile] camera look partial")
+                )
             applied = Path(env.get("LIGHTCRAFT_CAMERA_PROFILES", "")).glob("*.json")
             available = self.builtin or bool(list(applied))
-            text += fit_line(seed, available)
+            text += fit_line(seed, available, complete=file not in self.partial)
             if self.fit_text is not None:
                 text = self.fit_text(file)
         return subprocess.CompletedProcess(args, 0, b"", text.encode())

@@ -4,9 +4,11 @@ item 3, LC-R20 item 3). Pure.
 One line per photo has the shape (numbers shortened here)
 `[profile] Arw camera look: [[3.81,-2.74,-0.07],[…],[…]], CameraTone { knots: [[0.0019,0.0012],…],
 chroma: [8 numbers] }, hue/sat table true, camera profile available true, DRO tone replaced false`.
-A photo whose fit is only partial has a `camera look partial (tone, chroma) …` line before it, a
-refused matrix a `camera look: fitted matrix … refused` line. A photo with no embedded JPEG, or one
-that already has a profile applied, has no such line at all.
+Only the line with `CameraTone` is the fit; every other line, even one with `camera look:` in it
+(clipped pixels, refitted or refused matrices: attempts, not results), is information and skipped.
+A photo whose fit is only partial has a `camera look partial (tone, chroma) …` line before the fit
+line, and then an identity matrix and `hue/sat table false`. A photo with no embedded JPEG, or one
+that already has a profile applied, has no fit line at all.
 """
 
 import re
@@ -44,11 +46,10 @@ class LookLine:
     profile_available: bool  # a camera profile exists for this model (built in, or the user's)
     dro_replaced: bool
     partial: bool  # a `camera look partial` line came before
-    refused: bool  # the fitted matrix was refused
 
     @property
     def complete(self) -> bool:
-        return not self.partial and not self.refused
+        return not self.partial and self.hue_sat_table
 
 
 def _numbers(text: str, what: str) -> list[float]:
@@ -60,15 +61,12 @@ def parse_profile_stderr(text: str) -> list[LookLine]:
     a profile already applied). Raises `LightCraftFormatError` naming the field for a line that has
     the shape but not the structure (LC-R8), never guesses."""
     lines: list[LookLine] = []
-    partial = refused = False
+    partial = False
     for raw in text.splitlines():
         if "camera look partial" in raw:
             partial = True
             continue
-        if "camera look:" not in raw:
-            continue
-        if "refused" in raw and "CameraTone" not in raw:
-            refused = True
+        if "CameraTone" not in raw:
             continue
         if len(raw) > MAX_LINE:
             raise LightCraftFormatError(LOOK_STDERR_LONG.format(count=len(raw)))
@@ -90,8 +88,7 @@ def parse_profile_stderr(text: str) -> list[LookLine]:
                 found["available"] == "true",
                 found["dro"] == "true",
                 partial,
-                refused,
             )
         )
-        partial = refused = False
+        partial = False
     return lines

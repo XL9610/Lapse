@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from lapse.core.workflow import Status
-from lapse.dng import DngError, Tag, build_dcp, read_tags
+from lapse.dng import DngError, Tag, build_dcp, profile_name, read_tags
 from lapse.guard import PathArg, delete, make_dir, remove_tree, replace, write_bytes, write_text
 from lapse.lightcraft import (
     LightCraftFormatError,
@@ -351,17 +351,21 @@ def ensure_profiles(
     wanted: Mapping[str, Path],
     cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, str]:
-    """The profile id of each model in ``wanted`` (model -> DCP file) in ``library``: a file not
+    """The profile id of each model in ``wanted`` (model -> DCP file) in ``library``: a profile not
     listed by `profiles.camera` is imported with `profile.import` and the list read again; one that
-    is still missing raises `LightCraftFormatError` (LC-R20 item 1). The id is the one LightCraft
-    returned, found by the file's name."""
+    is still missing raises `LightCraftFormatError` (LC-R20 item 1). LightCraft renames the file on
+    import (`Profiles\\lapse-lapse-<hash>.dcp`), so a profile is found by its `name`, the
+    `ProfileName` written into the file (`dng.profile_name`), never by the file name."""
+
+    def named(model: str, path: Path) -> str:
+        return profile_name(model, path.stem.removeprefix("lapse-"))
 
     def listed() -> dict[str, str]:
         found = _profile_list(_call(runner, cli, library, cwd, "profiles.camera"))
-        return {Path(item["file"]).name: item["id"] for item in found}
+        return {item.get("name"): item["id"] for item in found}
 
     ids = listed()
-    missing = sorted({path for path in wanted.values() if path.name not in ids})
+    missing = sorted({path for model, path in wanted.items() if named(model, path) not in ids})
     if missing:
         paths = json.dumps({"paths": [str(path) for path in missing]}, ensure_ascii=False)
         result = _call(runner, cli, library, cwd, "profile.import", paths, outputs=[library])
@@ -370,11 +374,11 @@ def ensure_profiles(
         ids = listed()
     out = {}
     for model, path in wanted.items():
-        if path.name not in ids:
+        if named(model, path) not in ids:
             raise LightCraftFormatError(
                 LOOK_PROFILE_MISSING.format(library=library, file=path.name)
             )
-        out[model] = ids[path.name]
+        out[model] = ids[named(model, path)]
     return out
 
 

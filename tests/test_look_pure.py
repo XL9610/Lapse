@@ -4,6 +4,7 @@ functions of the fixed camera profile (spec 12 LC-R17 items 3, 4 and 6, §1.3)."
 import io
 import math
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -161,23 +162,36 @@ def test_a_fit_line_gives_the_matrix_the_knots_and_availability():
     assert other.profile_available is False
 
 
-def test_a_partial_line_before_and_a_refusal_are_remembered():
-    refused = (
-        "camera look: fitted matrix [[1,2,3],[4,5,6],[7,8,9]] tinted grey by 3.3x and no grey "
-        "anchor fixes it: refused\n"
-    )
-    text = (
-        "[profile] camera look partial (tone, chroma) …\n"
-        + fit_line(1)
-        + refused
-        + "[profile] camera look partial (tone, chroma)\n"
-        + fit_line(2)
-        + fit_line(3)
-    )
-    first, second, third = parse_profile_stderr(text)
-    assert (first.partial, first.refused, first.complete) == (True, False, False)
-    assert (second.partial, second.refused, second.complete) == (True, True, False)
-    assert third.complete
+REAL = Path(__file__).parent / "fixtures" / "lightcraft" / "look"
+
+
+def real(name):
+    return parse_profile_stderr((REAL / name).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("name", "complete"),
+    [
+        ("dawn-plain-00.stderr.txt", True),
+        ("sunset-plain-00.stderr.txt", True),  # a refused attempt, then a complete fit
+        ("sunset-plain-04.stderr.txt", False),
+        ("moonset-plain-00.stderr.txt", False),
+        ("sunset-calibrated-00.stderr.txt", True),
+        ("moonset-calibrated-00.stderr.txt", True),
+    ],
+)
+def test_the_recorded_stderr_has_exactly_one_fit_line_each(name, complete):
+    (line,) = real(name)  # the information lines with `camera look:` are skipped
+    assert line.complete is complete
+    assert line.partial is (not complete) and line.hue_sat_table is complete
+    assert len(line.matrix) == 3 and len(line.knots) >= 2
+
+
+def test_a_partial_line_belongs_to_the_next_fit_line_only():
+    partial = "[profile] camera look partial (tone, chroma) holdout RMS 0.1 -> 0.01 (6 channels)\n"
+    first, second = parse_profile_stderr(partial + fit_line(1, complete=False) + fit_line(2))
+    assert not first.complete and first.partial
+    assert second.complete
 
 
 def test_no_fit_line_gives_an_empty_list():
@@ -192,7 +206,7 @@ def test_no_fit_line_gives_an_empty_list():
         fit_line(1).replace(
             "[[3.81,-2.74,-0.07],[-0.5,2.1,-0.6],[0.01,-0.9,1.89]]", "[[1,2,3],[4,5,6]]"
         ),
-        "[profile] Arw camera look: something else entirely\n",
+        "[profile] Arw camera look: CameraTone something else entirely\n",
     ],
 )
 def test_a_line_with_another_structure_is_an_explicit_error(text):
@@ -213,8 +227,8 @@ def test_a_hostile_line_is_matched_in_linear_time_and_a_huge_one_is_refused():
     assert time.monotonic() - start < 2
     start = time.monotonic()
     with pytest.raises(LightCraftFormatError, match="字符"):
-        parse_profile_stderr("camera look: " + "[" * 200_000 + "\n")
-    spaced = "camera look: [[" + " " * 6000 + "x"
+        parse_profile_stderr("camera look: CameraTone" + "[" * 200_000 + "\n")
+    spaced = "camera look: [[" + " " * 6000 + "CameraTone x"
     with pytest.raises(LightCraftFormatError):
         parse_profile_stderr(spaced + "\n")
     assert time.monotonic() - start < 2
