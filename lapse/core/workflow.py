@@ -13,6 +13,7 @@ when `film_engine` differs from `chosen_engine()` (the engine in the export sett
 """
 
 import copy
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -217,6 +218,15 @@ class Workflow:
     def stale_steps(self) -> set[int]:
         return {s for s in STEPS if self.is_stale(s)}
 
+    def ever_done(self, step: int) -> bool:
+        """Whether the step was completed at least once, also when it is stale or unfinished now."""
+        return self.status(step) is Status.DONE or self.runs.get(step, 0) > 0
+
+    def run_word(self, steps: Iterable[int]) -> str:
+        """UI-R15, WF-R4: `rerun` when every one of ``steps`` was completed before, else `run`,
+        which is also true for a mix. The text ids are spelled with these words."""
+        return "rerun" if all(self.ever_done(step) for step in steps) else "run"
+
 
 @dataclass(frozen=True)
 class ExportCheck:
@@ -244,5 +254,8 @@ def export_check(workflow: Workflow, deflicker_enabled: bool) -> ExportCheck:
         ready=False,
         rerun=rerun,
         offer_rerun_and_export=True,
-        message=text("export_check.rerun." + ("one" if len(rerun) == 1 else "other"), steps=steps),
+        message=text(
+            f"export_check.{workflow.run_word(rerun)}." + ("one" if len(rerun) == 1 else "other"),
+            steps=steps,
+        ),
     )

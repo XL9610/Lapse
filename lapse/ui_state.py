@@ -394,10 +394,6 @@ def _step_state(
     return "available", ""
 
 
-def _ever_done(workflow: Workflow, step: int) -> bool:
-    return workflow.status(step) is Status.DONE or workflow.runs.get(step, 0) > 0
-
-
 def _blocker(
     workflow: Workflow, step: int, step_one_running: bool, has_keys: bool = True
 ) -> int | None:
@@ -407,11 +403,11 @@ def _blocker(
         return None
     if step_one_running:
         return 1
-    found = next((n for n in NEEDS[step] if not _ever_done(workflow, n)), None)
+    found = next((n for n in NEEDS[step] if not workflow.ever_done(n)), None)
     if (
         found is None
         and step in (3, 4)
-        and not (has_keys or _ever_done(workflow, 2) or _ever_done(workflow, step))
+        and not (has_keys or workflow.ever_done(2) or workflow.ever_done(step))
     ):
         return 2
     return found
@@ -425,11 +421,12 @@ def export_rerun(workflow: Workflow, settings: ExportSettings) -> tuple[int, ...
     return export_check(workflow, settings.apply_deflicker).rerun
 
 
-def _rerun_text(rerun: tuple[int, ...]) -> str | None:
-    """WF-R4: the steps to re-run before export by name, or None when nothing is needed."""
+def _rerun_text(workflow: Workflow, rerun: tuple[int, ...]) -> str | None:
+    """WF-R4: the steps to run before export by name, or None when nothing is needed."""
     if not rerun:
         return None
-    return t("state.rerun_text", names=_steps_list(step_name(s) for s in rerun))
+    names = _steps_list(step_name(s) for s in rerun)
+    return t(f"state.{workflow.run_word(rerun)}_text", names=names)
 
 
 def _readback(step: int, state: str, changes: list[GradeChange] | None, *, short: bool) -> str:
@@ -1000,8 +997,10 @@ def _execute(
     metering: tuple[int, int, float | None] | None = None,
     *,
     no_project: bool,
+    other: int | None = None,
 ) -> dict[str, Any]:
-    """The execute key (UI-R15): the one action the selected step can do now."""
+    """The execute key (UI-R15): the one action the selected step can do now; nothing starts while
+    the step ``other`` runs."""
     label, sub, style, action = "—", "", "plain", None
     if no_project and step == 1:
         label = t("execute.waiting")
@@ -1009,7 +1008,11 @@ def _execute(
         label, sub, action = (
             (t("execute.stop_metering"), t("execute.metered_kept"), "cancel")
             if step == 1
-            else (t("execute.cancel"), t("execute.done_kept"), "cancel")
+            else (
+                t("execute.cancel"),
+                t("execute.closes_lightcraft" if step == 3 else "execute.done_kept"),
+                "cancel",
+            )
         )
     elif blocker is not None or step == 2:
         pass
@@ -1031,6 +1034,8 @@ def _execute(
         label = t("execute.rerun" if ever_done else "execute.run", step=step)
         sub = detail if advice is None else tn("execute.over", len(advice["frames"]))
         style, action = "orange", "run"
+    if action == "run" and other is not None:
+        sub, style, action = t("execute.after_step", step=other), "plain", None
     enabled = action is not None
     if state == "running" and step == 1:
         kept = (
@@ -1051,6 +1056,14 @@ def _execute(
         "tip": tip,
         "tip_alert": _needs_action(state, advice, blocker, no_project),
     }
+
+
+def busy_text(kind: str, step: int) -> str:
+    """Why ``kind`` (the start of the text id) is refused while ``step`` runs. Step 3 ends only when
+    the user closes LightCraft, so waiting for it is no advice."""
+    if step == 3:
+        return t(f"{kind}.grading")
+    return t(f"{kind}.running", step=step, name=step_name(step))
 
 
 def _running_reason(running: Collection[int]) -> str:
@@ -1184,7 +1197,7 @@ def _status_line(
             text = (
                 t(f"running.{entry['step']}")
                 if entry["step"] in (1, 3)
-                else t("running.step", name=entry["name"])
+                else t("running.step", name=step_name(entry["step"]))
             )
             if entry["step"] == 1 and metering is not None:
                 return f"{text} · {metering[0]} / {metering[1]}"
@@ -1723,8 +1736,7 @@ def export_blocker(
     if not output["allowed"]:
         return output["reason"]
     if running:
-        step = min(running)
-        return t("export.blocker.running", step=step, name=step_name(step))
+        return busy_text("export.blocker", min(running))
     if project.export.engine == "fallback":
         return t("export.blocker.fallback_deflicker") if project.export.apply_deflicker else None
     if not lightcraft.configured:
@@ -1822,7 +1834,7 @@ def _export_condition(
             names = _steps_list(step_name(s) for s in unfinished)
             parts.append(tn("export.condition.unfinished", len(unfinished), names=names))
         return {
-            "title": tn("export.condition.rerun", len(rerun)),
+            "title": tn(f"export.condition.{workflow.run_word(rerun)}", len(rerun)),
             "text": t("sentence.gap").join(parts),
             "tone": "amber",
         }
@@ -2026,7 +2038,8 @@ def build_export_dialog(
     rerun = export_rerun(workflow, settings)
     why = export_blocker(project, output, ffmpeg=ffmpeg, lightcraft=lightcraft, running=running)
     steps = _steps_list(str(s) for s in rerun)
-    label = tn("export.rerun_label", len(rerun), steps=steps) if rerun else t("export.label")
+    word = workflow.run_word(rerun)
+    label = tn(f"export.{word}_label", len(rerun), steps=steps) if rerun else t("export.label")
     primary = {
         "label": label,
         "enabled": why is None,
@@ -2345,11 +2358,12 @@ def build_state(
                     step,
                     state,
                     detail,
-                    _ever_done(workflow, step),
+                    workflow.ever_done(step),
                     advice,
                     blocker,
                     metering,
                     no_project=no_project,
+                    other=next((n for n in running if n != step), None),
                 ),
                 "tip": _tip(
                     step,
@@ -2364,7 +2378,7 @@ def build_state(
                 "tip_alert": _needs_action(state, advice, blocker, no_project),
             }
             | (
-                {"rerun_text": _rerun_text(export_rerun(workflow, export_settings))}
+                {"rerun_text": _rerun_text(workflow, export_rerun(workflow, export_settings))}
                 if step == 7
                 else {}
             )
@@ -2384,7 +2398,7 @@ def build_state(
         and steps[0]["state_code"] == "done"
         and steps[1]["state_code"] == "available"
         and not project.keyframes
-        and not _ever_done(workflow, 2)
+        and not workflow.ever_done(2)
         and not running
     ):
         steps[1]["lamp"] = "amber"  # UI-R2: step 2 is what steps 3 and 4 wait for
@@ -2395,6 +2409,10 @@ def build_state(
         and not inside_keys
     ):
         _keys_key(steps[1], suggested_keys, running, browse_only, held)
+    if 3 in running:  # UI-R2, UI-R15: steps 3 and 4 both wait for the user to close LightCraft
+        for entry in steps[2:4]:
+            entry["display"]["text"] = t("display.grading")
+            entry["tip"] = f"{about(entry['step'])}\n{t('display.grading')}"
     if project is not None:
         region = dict(
             region_view(False, None, False, project.region, False) if region is None else region

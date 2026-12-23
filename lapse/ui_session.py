@@ -314,6 +314,7 @@ from lapse.ui_state import (
     build_scope,
     build_state,
     build_table,
+    busy_text,
     damaged_reason,
     export_blocker,
     export_phase,
@@ -1294,7 +1295,7 @@ class Session:
         if not self.browse_only:
             self.notice = self._refusal = _notice(
                 t("notice.not_loaded.title"),
-                t("notice.not_loaded.busy", step=self.running, name=step_name(self.running)),
+                busy_text("notice.not_loaded", self.running),
             )
         return True
 
@@ -2387,11 +2388,7 @@ class Session:
         if self.running is not None:
             self.notice = self._refusal = _notice(
                 t("notice.setting_unchanged.title"),
-                t(
-                    "notice.setting_unchanged.running",
-                    step=self.running,
-                    name=step_name(self.running),
-                ),
+                busy_text("notice.setting_unchanged", self.running),
             )
             return self._settle(False)
         if not valid:

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from lapse import i18n
+from lapse import headless, i18n, ui_state
 from lapse.ui_session import StepProgress
 from tests import test_i18n_gui as gui
 from tests.test_step4_progress import CONFIG, EVENTS, _photos_root, _reset_guard, rig4  # noqa: F401
@@ -113,6 +113,17 @@ def test_english_titles_are_the_full_names_and_chinese_ones_are_unchanged():
     assert [s["display"]["title"] for s in state["steps"]] == [
         f"{n} {i18n.t(f'step.name.{n}')}" for n in range(1, 8)
     ]
+
+
+@pytest.mark.parametrize("code", ["zh", "en"])
+def test_window_and_command_line_name_a_step_the_same(code):
+    """#321: one full name per step; only the keys of the page may be shorter."""
+    i18n.set_language(code)
+    for n in range(1, 8):
+        assert headless.step_name(n) == ui_state.step_name(n) == i18n.t(f"step.name.{n}")
+    for n in (4, 5, 6, 7):
+        line = gui.state_of(gui.project(1), {n})["status_line"]
+        assert line == i18n.t("running.step", name=ui_state.step_name(n))
 
 
 def test_the_stage_code_follows_the_displayed_text():

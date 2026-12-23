@@ -166,8 +166,8 @@ _log = logging.getLogger(__name__)
 
 
 def step_name(step: int) -> str:
-    """The display name of headless step 1 to 7 in the current language."""
-    return t(f"run.step_name.{step}")
+    """The full name of step 1 to 7 in the current language, the same as in the window."""
+    return t(f"step.name.{step}")
 
 
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
