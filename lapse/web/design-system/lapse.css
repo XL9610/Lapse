@@ -1171,6 +1171,7 @@ html[lang="en"] .strip .text {
   height: 15px;
   padding: 0 8px;
   line-height: 15px;
+  font-size: 11px;
 }
 
 /* frame, transport, source */
