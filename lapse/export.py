@@ -48,6 +48,7 @@ from lapse.guard import (
     write_text,
 )
 from lapse.guard import _within as _inside
+from lapse.i18n import t
 
 SIZES = ((1920, 1080), (3840, 2160))
 _ACCEPTED = SIZES + tuple((h, w) for w, h in SIZES)
@@ -62,7 +63,6 @@ def default_export_file() -> Path:
 JPEG_Q95_BYTES_PER_PIXEL = 1.0
 GB = 1024**3
 MB = 1024**2
-OUTPUT_IN_PHOTO_FOLDER = "不能导出到照片文件夹里面，请另选一个位置"
 
 
 def output_size(first_frame: PathArg, size: tuple[int, int]) -> tuple[int, int]:
@@ -124,7 +124,7 @@ def check_output(output: PathArg, photo_folder: PathArg) -> str | None:
     """None when `output` may be written, else the reason: its folder is in the photo folder."""
     folder = Path(output).parent.resolve()
     if _inside(folder, Path(photo_folder).resolve()):
-        return OUTPUT_IN_PHOTO_FOLDER
+        return t("export.output_in_photo_folder")
     return None
 
 
@@ -147,11 +147,11 @@ def drive_label(path: PathArg) -> str:
     """`F: 盘` for a path with a Windows drive, else its mount point (or top folder) and ` 盘`."""
     path = Path(path).absolute()
     if path.drive:
-        return f"{path.drive} 盘"
+        return t("export.drive", drive=path.drive)
     top = path
     while not top.is_mount() and top != top.parent:
         top = top.parent
-    return f"{top} 盘"
+    return t("export.drive", drive=top)
 
 
 def _size_text(count: int) -> str:
@@ -174,7 +174,7 @@ def check_render_space(
     drive = drive_label(project_dir)
     missing = needed - free
     raise InsufficientSpaceError(
-        f"{drive}空间不够：中间帧大约需要 {_size_text(needed)}，还差 {_size_text(missing)}",
+        t("export.no_space", drive=drive, needed=_size_text(needed), missing=_size_text(missing)),
         drive,
         needed,
         missing,
@@ -204,16 +204,10 @@ def find_ffmpeg() -> Path:
     if configured:
         if Path(configured).is_file():
             return Path(configured)
-        raise FfmpegNotFoundError(
-            f"找不到 ffmpeg:环境变量 LAPSE_FFMPEG 指向的文件 {configured} 不存在。"
-            "请把 LAPSE_FFMPEG 改为 ffmpeg 的路径,或删掉它并把 ffmpeg 加入 PATH。"
-        )
+        raise FfmpegNotFoundError(t("export.ffmpeg_file_missing", file=configured))
     found = shutil.which("ffmpeg")
     if found is None:
-        raise FfmpegNotFoundError(
-            "找不到 ffmpeg:环境变量 LAPSE_FFMPEG 未设置,PATH 中也没有 ffmpeg。"
-            "请安装 ffmpeg 并加入 PATH,或把 LAPSE_FFMPEG 设为 ffmpeg 的路径。"
-        )
+        raise FfmpegNotFoundError(t("export.ffmpeg_not_found"))
     return Path(found)
 
 
@@ -580,3 +574,10 @@ def encode_comparison(
         for part in parts.values():
             if part.exists():
                 delete(part)
+
+
+def __getattr__(name: str) -> str:
+    """`OUTPUT_IN_PHOTO_FOLDER`: the reason text in the current language, read at access time."""
+    if name == "OUTPUT_IN_PHOTO_FOLDER":
+        return t("export.output_in_photo_folder")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

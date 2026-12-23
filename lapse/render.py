@@ -38,6 +38,7 @@ from lapse.export import (
     estimate_render_bytes,
 )
 from lapse.guard import PathArg, delete, make_dir, replace, run, write_text
+from lapse.i18n import t
 from lapse.lightcraft import (
     _DEVELOP_FIELDS,
     LightCraftFormatError,
@@ -57,7 +58,7 @@ EXPORT_JPEG_QUALITY = 95
 def _check_complete(params: Mapping, where: str) -> None:
     for name in sorted(_DEVELOP_FIELDS):
         if name not in params:
-            raise LightCraftFormatError(f"develop.get: {where} 缺少字段 {name}")
+            raise LightCraftFormatError(t("render.missing_field", where=where, name=name))
 
 
 def _resolved_keyframes(
@@ -112,7 +113,7 @@ def build_frames(
     _check_complete(base, "base.json")
     for k in resolve_keyframes(project.keyframes, names, first, last):
         if k.in_range:
-            _check_complete(project.keyframes[k.name], f"关键帧 {k.name}")
+            _check_complete(project.keyframes[k.name], t("render.keyframe_of", name=k.name))
     keyframes = _resolved_keyframes(project, names, first, last, on_phase)
     if on_phase:
         on_phase("transition", 0, None)
@@ -246,9 +247,11 @@ def render_frames(
         try:
             result = run_one(args, part)
             if result.returncode != 0:
-                raise LightCraftRenderError(f"render {frame.file}: 退出码为 {result.returncode}")
+                raise LightCraftRenderError(
+                    t("render.exit_code", file=frame.file, code=result.returncode)
+                )
             if not part.exists():
-                raise LightCraftRenderError(f"render {frame.file}: 退出码为 0 但没有输出文件")
+                raise LightCraftRenderError(t("render.no_output", file=frame.file))
             replace(part, out)
             write_text(stamp, stamp_text)
             if progress is not None:
@@ -267,7 +270,7 @@ def render_frames(
         drive = drive_label(project_dir)
         free = disk_usage(project_dir).free
         return InsufficientSpaceError(
-            f"{drive}空间写满了，导出中断", drive, needed, max(needed - free, 0)
+            t("export.disk_full", drive=drive), drive, needed, max(needed - free, 0)
         )
 
     def job(frame: FrameResult) -> None:

@@ -35,6 +35,7 @@ from lapse.guard import (
     write_bytes,
     write_text,
 )
+from lapse.i18n import t
 from lapse.lightcraft import (
     BaseRecoveryError,
     LightCraftCommandError,
@@ -189,7 +190,7 @@ def _parse(project_dir: Path, text: str) -> tuple[dict[str, Any], dict[str, Any]
     first entry of each; a top level that is not an object is a `ValueError`."""
     loaded = json.loads(text, object_pairs_hook=_object)
     if not isinstance(loaded, dict):
-        raise ValueError(f"{project_dir / PROJECT_FILE} 的顶层不是对象")
+        raise ValueError(t("project.not_object", file=project_dir / PROJECT_FILE))
     keyframes = loaded.get("keyframes")
     if isinstance(keyframes, _Object) and set(keyframes) == {"$dict"}:
         keyframes = keyframes["$dict"]
@@ -221,7 +222,7 @@ def _footage_of(project_dir: Path, data: dict) -> Path | None:
         return None
     resolved = project_dir.resolve()
     if _fold(Path(resolved.name)) != _fold(Path(DATA_DIR)):
-        raise ValueError(f"项目文件夹 {project_dir} 的 project.json 没有素材文件夹,且它不是 .lapse")
+        raise ValueError(t("project.no_footage", folder=project_dir))
     return resolved.parent
 
 
@@ -316,14 +317,18 @@ def repair_project(project_dir: Path, opener: str = "cli") -> RepairResult:
         changed = []
         for item in inspection.items:
             now = new[item.key]
-            shown = "去掉" if item.key.startswith("keyframes.") and now is None else value_text(now)
+            shown = (
+                t("project.repair_removed")
+                if item.key.startswith("keyframes.") and now is None
+                else value_text(now)
+            )
             changed.append(
                 RepairedItem(
                     item.key,
                     item.name,
                     item.value,
                     now,
-                    f"{item.name}：{item.value_text} → {shown}",
+                    t("project.repair_line", name=item.name, old=item.value_text, new=shown),
                 )
             )
         damaged = project_dir / DAMAGED_FILE
@@ -367,7 +372,7 @@ def _remove_throwaway(throwaway: Path, project_dir: Path) -> None:
         try:
             remove_tree(throwaway, project_dir)
         except OSError as error:
-            raise LightCraftCommandError(f"临时图库没有删掉 ({error})") from error
+            raise LightCraftCommandError(t("project.library_not_removed", error=error)) from error
 
 
 def _recover_defaults(
@@ -390,7 +395,7 @@ def _recover_defaults(
         set_autowrite_off(throwaway, project_dir, runner=runner)
         imported = import_frames(throwaway, [first_frame], project_dir, runner=runner).imported
         if len(imported) != 1:
-            raise LightCraftFormatError(f"首帧 {name} 没有导入临时图库")
+            raise LightCraftFormatError(t("project.first_not_imported", name=name))
         result = _call(
             runner, cli, throwaway, project_dir, "develop.get", json.dumps({"id": imported[0]})
         )
@@ -400,7 +405,7 @@ def _recover_defaults(
         raise
     except LightCraftFormatError as error:
         _discard_throwaway(throwaway, project_dir)
-        raise BaseRecoveryError(f"首帧 {name} 的相机默认参数没有读出来：{error}") from error
+        raise BaseRecoveryError(t("project.defaults_unread", name=name, error=error)) from error
     except BaseException:
         _discard_throwaway(throwaway, project_dir)
         raise
@@ -454,6 +459,6 @@ def ensure_base(
     elif first.duplicates:
         result = _recover_defaults(project_dir, Path(first_frame), config.cli, runner)
     else:
-        raise LightCraftFormatError(f"library.import: 首帧 {Path(first_frame).name} 已在图库中")
+        raise LightCraftFormatError(t("project.first_in_library", name=Path(first_frame).name))
     _store_base(project_dir, result)
     return result

@@ -24,12 +24,12 @@ SHUTDOWN_TIMEOUT = 10.0  # seconds `TaskScheduler.shutdown` waits in all for its
 
 
 class TaskState(Enum):
-    WAITING = "等待中"
-    RUNNING = "运行中"
-    DONE = "已完成"
-    INCOMPLETE = "未完成"
-    DISCARDED = "已丢弃"
-    FAILED = "失败"
+    WAITING = "waiting"
+    RUNNING = "running"
+    DONE = "done"
+    INCOMPLETE = "incomplete"
+    DISCARDED = "discarded"
+    FAILED = "failed"
 
 
 class Dispatcher(Protocol):

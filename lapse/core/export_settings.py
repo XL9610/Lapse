@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any
 
 from lapse.core.project import ExportSettings, Project
+from lapse.core.text import text
 from lapse.core.workflow import Change, Status, Workflow
 
 RESOLUTIONS = ((1920, 1080), (3840, 2160))
@@ -37,21 +38,27 @@ def validate_export_settings(settings: ExportSettings, workflow: Workflow) -> No
     """
     size = settings.size
     if not isinstance(size, tuple) or size not in RESOLUTIONS:
-        raise ExportSettingsError(f"size: {size!r} 不是可选分辨率 {RESOLUTIONS}")
+        raise ExportSettingsError(
+            text("export_settings.size", value=repr(size), choices=str(RESOLUTIONS))
+        )
     if not _is_int(settings.fps) or settings.fps not in FRAME_RATES:
-        raise ExportSettingsError(f"fps: {settings.fps!r} 不在 {FRAME_RATES} 中")
+        raise ExportSettingsError(
+            text("export_settings.fps", value=repr(settings.fps), choices=str(FRAME_RATES))
+        )
     crf = settings.crf
     if not _is_int(crf) or not CRF_HIGH_QUALITY <= crf <= CRF_LOW_QUALITY:
         raise ExportSettingsError(
-            f"crf: {crf!r} 不是 {CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 的整数"
+            text("export_settings.crf", value=repr(crf), low=CRF_HIGH_QUALITY, high=CRF_LOW_QUALITY)
         )
     if not isinstance(settings.engine, str) or settings.engine not in ENGINES:
-        raise ExportSettingsError(f"engine: {settings.engine!r} 不在 {ENGINES} 中")
+        raise ExportSettingsError(
+            text("export_settings.engine", value=repr(settings.engine), choices=str(ENGINES))
+        )
     deflicker = settings.apply_deflicker
     if not isinstance(deflicker, bool):
-        raise ExportSettingsError(f"apply_deflicker: {deflicker!r} 不是布尔值")
+        raise ExportSettingsError(text("export_settings.deflicker_bool", value=repr(deflicker)))
     if settings.output is not None and not isinstance(settings.output, str):
-        raise ExportSettingsError(f"output: {settings.output!r} 不是 None 或字符串")
+        raise ExportSettingsError(text("export_settings.output", value=repr(settings.output)))
 
 
 def update_export_settings(
@@ -82,7 +89,7 @@ def update_export_settings(
         and not project.export.apply_deflicker
         and (project.workflow.status(6) is not Status.DONE or project.workflow.is_stale(6))
     ):
-        raise ExportSettingsError("apply_deflicker: True 需要步骤 6 已完成且未过期")
+        raise ExportSettingsError(text("export_settings.deflicker_needs_6"))
     new = replace(project.export, **passed)
     validate_export_settings(new, project.workflow)
     project.export = new

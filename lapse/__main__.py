@@ -65,13 +65,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from lapse import __version__
+from lapse import __version__, i18n
 from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINES, FRAME_RATES
 from lapse.core.visual import STRENGTH_MAX, STRENGTH_MIN
 from lapse.env import load_env_local
 from lapse.guard import init
 from lapse.headless import (
-    ROOT_FILE_CLI,
     SIZES,
     BadArgs,
     NotReady,
@@ -88,6 +87,7 @@ from lapse.headless import (
     resolve_project,
     run_headless,
 )
+from lapse.i18n import t
 from lapse.lock import ProjectLocked, lock
 from lapse.project import PROJECT_FILE, ProjectDamaged, read_project, repair_project
 
@@ -98,9 +98,9 @@ def _clip_range(text: str) -> tuple[int, int]:
     try:
         first, last = (int(part) for part in text.split(","))
     except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} 不是 FIRST,LAST") from None
+        raise argparse.ArgumentTypeError(t("cli.bad.clip_range", value=repr(text))) from None
     if not 0 <= first <= last:
-        raise argparse.ArgumentTypeError(f"{text!r}: 需要 0 <= FIRST <= LAST")
+        raise argparse.ArgumentTypeError(t("cli.bad.clip_order", value=repr(text)))
     return first, last
 
 
@@ -108,9 +108,9 @@ def _level(text: str) -> int:
     try:
         value = int(text)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} 不是整数") from None
+        raise argparse.ArgumentTypeError(t("cli.bad.integer", value=repr(text))) from None
     if not STRENGTH_MIN <= value <= STRENGTH_MAX:
-        raise argparse.ArgumentTypeError(f"{value} 不在 0 到 100 之间")
+        raise argparse.ArgumentTypeError(t("cli.bad.level", value=value))
     return value
 
 
@@ -120,13 +120,13 @@ def _region(text: str) -> tuple[float, float, float, float] | str:
     try:
         x0, y0, x1, y1 = (float(part) for part in text.split(","))
     except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} 不是 X0,Y0,X1,Y1 或 none") from None
+        raise argparse.ArgumentTypeError(t("cli.bad.region", value=repr(text))) from None
     values = (x0, y0, x1, y1)
     # the 2 x 2 cell minimum depends on the picture orientation: checked once the grid is known
     if not all(math.isfinite(v) and 0.0 <= v <= 1.0 for v in values):
-        raise argparse.ArgumentTypeError(f"参考区域 {values} 超出画面,坐标需要在 0 到 1 之间")
+        raise argparse.ArgumentTypeError(t("meter.region_outside", region=str(values)))
     if x0 >= x1 or y0 >= y1:
-        raise argparse.ArgumentTypeError(f"参考区域 {values} 需要 x0 < x1 且 y0 < y1")
+        raise argparse.ArgumentTypeError(t("meter.region_inverted", region=str(values)))
     return x0, y0, x1, y1
 
 
@@ -134,9 +134,9 @@ def _step(text: str) -> int:
     try:
         value = int(text)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} 不是整数") from None
+        raise argparse.ArgumentTypeError(t("cli.bad.integer", value=repr(text))) from None
     if not 1 <= value <= 7:
-        raise argparse.ArgumentTypeError(f"{value} 不在 1 到 7 之间")
+        raise argparse.ArgumentTypeError(t("cli.bad.step", value=value))
     return value
 
 
@@ -163,13 +163,13 @@ def _parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="lapse")
     parser.add_argument("--version", action="version", version=f"lapse {__version__}")
     commands = parser.add_subparsers(dest="command")
-    run = commands.add_parser("run", help="run all seven steps without a UI")
-    run.add_argument("footage", help="folder of ARW files")
+    run = commands.add_parser("run", help=t("cli.help.run"))
+    run.add_argument("footage", help=t("cli.help.footage"))
     run.add_argument(
         "--project",
-        help="project folder outside FOOTAGE (default: FOOTAGE/.lapse, created if missing)",
+        help=t("cli.help.project_run"),
     )
-    run.add_argument("-o", dest="output", required=True, help="output MP4")
+    run.add_argument("-o", dest="output", required=True, help=t("cli.help.output"))
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
     run.add_argument("--level", type=_level, metavar="0-100")
     run.add_argument("--curve", choices=("linear", "smooth"))
@@ -177,12 +177,12 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--remeter",
         action="store_true",
-        help="decode again frames without a grid or white balance record",
+        help=t("cli.help.remeter"),
     )
     run.add_argument(
         "--wb-compensate",
         action="store_true",
-        help="step 4 compensates camera white balance changes (relative-scale cameras)",
+        help=t("cli.help.wb_compensate"),
     )
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
@@ -196,24 +196,20 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--engine", choices=ENGINES)
     run.add_argument("--from", dest="from_step", type=_step, default=1, metavar="1-7")
     run.add_argument("--to", dest="to_step", type=_step, default=7, metavar="1-7")
-    run.add_argument("--json", action="store_true", help="one JSON object per stdout line")
-    status = commands.add_parser("status", help="show the step states of a project (read-only)")
-    status.add_argument("project", help="project folder, or a photo folder (its .lapse is read)")
-    status.add_argument("--json", action="store_true", help="print one JSON object")
-    repair = commands.add_parser(
-        "repair", help="put safe values in the invalid items of project.json (PRJ-R11)"
-    )
-    repair.add_argument("footage", help="folder of ARW files")
-    repair.add_argument(
-        "--project", help="project folder outside FOOTAGE (default: FOOTAGE/.lapse)"
-    )
-    ui = commands.add_parser("ui", help="open the workbench window")
+    run.add_argument("--json", action="store_true", help=t("cli.help.json_lines"))
+    status = commands.add_parser("status", help=t("cli.help.status"))
+    status.add_argument("project", help=t("cli.help.status_project"))
+    status.add_argument("--json", action="store_true", help=t("cli.help.json_object"))
+    repair = commands.add_parser("repair", help=t("cli.help.repair"))
+    repair.add_argument("footage", help=t("cli.help.footage"))
+    repair.add_argument("--project", help=t("cli.help.project_repair"))
+    ui = commands.add_parser("ui", help=t("cli.help.ui"))
     ui.add_argument(
         "folder",
         nargs="?",
-        help="a photo folder (ARW files) to load at start, as a click in the folder screen does",
+        help=t("cli.help.ui_folder"),
     )
-    commands.add_parser("mcp", help="serve the tools status, run, cancel, scores, frame over stdio")
+    commands.add_parser("mcp", help=t("cli.help.mcp"))
     return parser
 
 
@@ -221,9 +217,12 @@ def _status(args: argparse.Namespace) -> int:
     found = find_project(args.project)
     if found is None:
         if only_root_file(args.project):
-            print(f"{args.project}：{ROOT_FILE_CLI}", file=sys.stderr)
+            print(
+                t("cli.error.root_file", project=args.project, why=t("run.root_file_cli")),
+                file=sys.stderr,
+            )
         else:
-            print(f"没有找到 project.json：{args.project}（也不在它的 .lapse 里）", file=sys.stderr)
+            print(t("cli.error.no_project_json_lapse", project=args.project), file=sys.stderr)
         return 2
     folder = found
     try:
@@ -236,7 +235,7 @@ def _status(args: argparse.Namespace) -> int:
             print(damaged, file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"无法读取项目 {folder}: {error}", file=sys.stderr)
+        print(t("cli.error.unreadable", project=folder, error=error), file=sys.stderr)
         return 2
     status = project_status(project)
     if args.json:
@@ -244,12 +243,13 @@ def _status(args: argparse.Namespace) -> int:
         return 0
     clip_range, keyframes = status["clip_range"], status["keyframes"]
     for step in status["steps"]:
-        print(f"步骤 {step['step']}/7 {step['name']}: {step['state']}")
-    print(f"剪辑范围: {'无' if clip_range is None else f'{clip_range[0]}–{clip_range[1]}'}")
+        print(t("cli.status.step", step=step["step"], name=step["name"], state=step["state"]))
+    shown = t("cli.none") if clip_range is None else f"{clip_range[0]}–{clip_range[1]}"
+    print(t("run.summary_range", range=shown))
     if project.region is not None:
-        print(f"参考区域: {','.join(f'{v:.4g}' for v in project.region)}")
-    print(f"关键帧: {len(keyframes)} 个 ({', '.join(keyframes)})")
-    print(f"最近输出: {project.export.output or '无'}")
+        print(t("run.summary_region", region=",".join(f"{v:.4g}" for v in project.region)))
+    print(t("run.summary_keyframes", count=len(keyframes), names=", ".join(keyframes)))
+    print(t("cli.status.last_output", output=project.export.output or t("cli.none")))
     return 0
 
 
@@ -261,7 +261,7 @@ def _repair(args: argparse.Namespace) -> int:
         print(bad, file=sys.stderr)
         return 2
     if not (project / PROJECT_FILE).is_file():
-        print(f"没有找到 project.json：{project}", file=sys.stderr)
+        print(t("cli.error.no_project_json", project=project), file=sys.stderr)
         return 2
     try:
         result = repair_project(project, "cli")
@@ -269,14 +269,14 @@ def _repair(args: argparse.Namespace) -> int:
         print(locked, file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"无法读取项目 {project}: {error}", file=sys.stderr)
+        print(t("cli.error.unreadable", project=project, error=error), file=sys.stderr)
         return 2
     if not result.changed:
-        print("项目文件没有问题")
+        print(t("cli.repair.fine"))
         return 0
     for item in result.changed:
         print(item.text)
-    print(f"原文件已另存为 {result.damaged_path}")
+    print(t("cli.repair.saved_as", path=result.damaged_path))
     return 0
 
 
@@ -333,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     load_env_local()
+    i18n.language()  # the language is fixed here, before any text is built
     parser = _parser()
     _Parser.json_output = "--json" in (sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
@@ -350,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.folder is not None:
             folder = Path(args.folder)
             if not folder.is_dir():
-                print(f"不是文件夹：{args.folder}", file=sys.stderr)
+                print(t("cli.error.not_folder", folder=args.folder), file=sys.stderr)
                 return 2
         from lapse.app import run_ui
 

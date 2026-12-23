@@ -38,6 +38,7 @@ from lapse.export import (
     estimate_render_bytes,
 )
 from lapse.guard import PathArg, delete, make_dir, replace, save_image, write_text
+from lapse.i18n import t
 from lapse.render import EXPORT_JPEG_QUALITY, _frame_size
 
 FALLBACK_MAX_PARALLEL = 2
@@ -263,7 +264,7 @@ def _render(
             drive = drive_label(project_dir)
             free = disk_usage(project_dir).free
             raise InsufficientSpaceError(
-                f"{drive}空间写满了，导出中断", drive, needed, max(needed - free, 0)
+                t("export.disk_full", drive=drive), drive, needed, max(needed - free, 0)
             ) from error
         except BaseException:
             failed.set()

@@ -39,7 +39,7 @@ from mcp.server.mcpserver import Image as ImageResult
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from lapse import guard
+from lapse import guard, i18n
 from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINES, FRAME_RATES
 from lapse.core.frames import read_tags
 from lapse.core.meter import decode_frame
@@ -49,9 +49,7 @@ from lapse.core.visual import apply_lut
 from lapse.core.workflow import Status
 from lapse.deflicker import load_lut
 from lapse.headless import (
-    ROOT_FILE_MCP,
     SIZES,
-    STEP_NAMES,
     BadArgs,
     NotReady,
     RunCancelledError,
@@ -65,7 +63,9 @@ from lapse.headless import (
     project_status,
     resolve_project,
     run_headless,
+    step_name,
 )
+from lapse.i18n import t
 from lapse.lock import ProjectLocked, acquire, release
 from lapse.preview import score_previews, score_with_stored_luts
 from lapse.project import ProjectDamaged, default_dir, is_photo_folder, read_project
@@ -95,7 +95,7 @@ class _Active:
         step = self.step
         return {
             "step": step,
-            "name": STEP_NAMES[step - 1] if step else None,
+            "name": step_name(step) if step else None,
             "frame": self.frame,
             "total": self.total,
             "elapsed": time.monotonic() - self.started,
@@ -142,12 +142,12 @@ def _read_project(folder: Path, given: str | None = None) -> Project:
         return read_project(folder)
     except FileNotFoundError:
         if given is not None and only_root_file(given):
-            raise _error("not_found", ROOT_FILE_MCP) from None
-        raise _error("not_found", f"项目 {folder} 不存在") from None
+            raise _error("not_found", t("run.root_file_mcp")) from None
+        raise _error("not_found", t("mcp.project_missing", project=folder)) from None
     except ProjectDamaged as damaged:
         raise _error("project_damaged", str(damaged)) from None
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise _error("not_found", f"无法读取项目 {folder}: {error}") from None
+        raise _error("not_found", t("cli.error.unreadable", project=folder, error=error)) from None
 
 
 def _clip_frames(folder: Path, project: Project) -> list[FrameResult]:
@@ -155,11 +155,11 @@ def _clip_frames(folder: Path, project: Project) -> list[FrameResult]:
     try:
         text = (folder / "frames.csv").read_text(encoding="utf-8")
     except FileNotFoundError:
-        raise _error("not_run", "还没有 frames.csv,需要先执行步骤 4 过渡") from None
+        raise _error("not_run", t("mcp.no_frames_csv")) from None
     rows = list(csv.DictReader(text.splitlines()))
     frames = [FrameResult(int(r["position"]), r["file"], 0.0, 0.0, {}, False) for r in rows]
     if not frames or project.clip_range is None:
-        raise _error("not_run", "项目还没有剪辑范围内的帧")
+        raise _error("not_run", t("mcp.no_clip_frames"))
     return frames
 
 
@@ -178,22 +178,22 @@ def _check_values(
     if clip_range is not None and not (
         len(clip_range) == 2 and 0 <= clip_range[0] <= clip_range[1]
     ):
-        problems.append("range 需要 [FIRST, LAST] 且 0 <= FIRST <= LAST")
+        problems.append(t("mcp.bad.range"))
     if level is not None and not 0 <= level <= 100:
-        problems.append(f"level {level} 不在 0 到 100 之间")
+        problems.append(t("mcp.bad.level", value=level))
     if deflicker not in (None, "auto", "on", "off"):
-        problems.append(f"deflicker {deflicker!r} 必须是 auto、on 或 off")
+        problems.append(t("mcp.bad.deflicker", value=repr(deflicker)))
     if resolution is not None and resolution not in SIZES:
-        problems.append(f"resolution {resolution!r} 必须是 {', '.join(SIZES)}")
+        problems.append(t("mcp.bad.resolution", value=repr(resolution), choices=", ".join(SIZES)))
     if fps is not None and fps not in FRAME_RATES:
-        problems.append(f"fps {fps} 必须是 {', '.join(map(str, FRAME_RATES))}")
+        problems.append(t("mcp.bad.fps", value=fps, choices=", ".join(map(str, FRAME_RATES))))
     if crf is not None and not CRF_HIGH_QUALITY <= crf <= CRF_LOW_QUALITY:
-        problems.append(f"crf {crf} 不在 {CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 之间")
+        problems.append(t("mcp.bad.crf", value=crf, low=CRF_HIGH_QUALITY, high=CRF_LOW_QUALITY))
     if engine is not None and engine not in ENGINES:
-        problems.append(f"engine {engine!r} 必须是 {', '.join(ENGINES)}")
+        problems.append(t("mcp.bad.engine", value=repr(engine), choices=", ".join(ENGINES)))
     for name, step in zip(("from_step", "to_step"), steps, strict=True):
         if not 1 <= step <= 7:
-            problems.append(f"{name} {step} 不在 1 到 7 之间")
+            problems.append(t("mcp.bad.step", name=name, value=step))
     if problems:
         raise _error("bad_args", ";".join(problems))
 
@@ -213,9 +213,9 @@ def _read_rgb(path: Path) -> np.ndarray:
         with Image.open(fp=path) as image:
             return np.asarray(image.convert("RGB"), np.uint8)
     except FileNotFoundError:
-        raise _error("not_found", f"文件不存在: {path}") from None
+        raise _error("not_found", t("mcp.file_missing", path=path)) from None
     except (OSError, ValueError) as error:
-        raise _error("not_found", f"无法读取 {path}: {error}") from None
+        raise _error("not_found", t("mcp.file_unreadable", path=path, error=error)) from None
 
 
 def _scores(project_dir: str) -> dict[str, Any]:
@@ -231,7 +231,7 @@ def _scores(project_dir: str) -> dict[str, Any]:
         )
         after = score_with_stored_luts(folder, frames, luts, radius) if applied else before
     except FileNotFoundError as error:
-        raise _error("not_run", f"没有预览: {error}") from None
+        raise _error("not_run", t("mcp.no_preview", error=error)) from None
     assert project.clip_range is not None
     return {
         "clip_range": list(project.clip_range),
@@ -244,14 +244,14 @@ def _scores(project_dir: str) -> dict[str, Any]:
 
 def _frame(project_dir: str, index: int, stage: str) -> ImageResult:
     if stage not in STAGES:
-        raise _error("bad_args", f"stage {stage!r} 必须是 {', '.join(STAGES)}")
+        raise _error("bad_args", t("mcp.bad.stage", value=repr(stage), choices=", ".join(STAGES)))
     folder = _resolve(project_dir)
     project = _read_project(folder, project_dir)
     frames = _clip_frames(folder, project)
     match = [f for f in frames if f.position == index]
     if not match:
         first, last = frames[0].position, frames[-1].position
-        raise _error("bad_args", f"帧 {index} 不在剪辑范围 {first} 到 {last} 之内")
+        raise _error("bad_args", t("mcp.frame_outside", index=index, first=first, last=last))
     stem = Path(match[0].file).stem
     if stage == "final":
         render = folder / "render"
@@ -263,7 +263,7 @@ def _frame(project_dir: str, index: int, stage: str) -> ImageResult:
         try:
             rgb = apply_lut(rgb, load_lut(folder / "deflicker", index))
         except FileNotFoundError:
-            raise _error("not_run", f"帧 {index} 没有去闪 LUT,需要先执行步骤 6") from None
+            raise _error("not_run", t("mcp.no_lut", index=index)) from None
     image = _fit(Image.fromarray(rgb, "RGB"))
     return ImageResult(data=guard.encode_jpeg(image), format="jpeg")
 
@@ -291,7 +291,8 @@ def build_server(
             # The run has not written project.json yet.
             result = {
                 "steps": [
-                    {"step": n, "name": STEP_NAMES[n - 1], "state": "未执行"} for n in range(1, 8)
+                    {"step": n, "name": step_name(n), "state": t("run.state.not_run")}
+                    for n in range(1, 8)
                 ],
                 "clip_range": None,
                 "keyframes": [],
@@ -351,8 +352,12 @@ def build_server(
             if state.active is not None:
                 active = state.active
                 step = active.step
-                where = f"步骤 {step} {STEP_NAMES[step - 1]}" if step else "正在启动"
-                raise _error("busy", f"已有运行在进行: 项目 {active.project},{where}")
+                where = (
+                    t("mcp.where_step", step=step, name=step_name(step))
+                    if step
+                    else t("mcp.starting")
+                )
+                raise _error("busy", t("mcp.busy_where", project=active.project, where=where))
         _check_values(range, level, deflicker, resolution, fps, crf, engine, (from_step, to_step))
         options = RunOptions(
             footage=Path(footage).resolve(),
@@ -378,7 +383,7 @@ def build_server(
         guard.init([options.footage])
         with state.lock:
             if state.active is not None:
-                raise _error("busy", f"已有运行在进行: 项目 {state.active.project}")
+                raise _error("busy", t("mcp.busy", project=state.active.project))
             try:
                 acquire(folder, "mcp")
             except ProjectLocked as locked:
@@ -402,7 +407,7 @@ def build_server(
         with state.lock:
             active = state.active
         if active is None or active.project != folder:
-            return {"cancelled": False, "message": f"项目 {folder} 没有正在进行的运行,无需取消"}
+            return {"cancelled": False, "message": t("mcp.nothing_to_cancel", project=folder)}
         active.cancel.set()
         stopped = await anyio.to_thread.run_sync(active.finished.wait, CANCEL_WAIT_SECONDS)
         with state.lock:
@@ -449,12 +454,21 @@ def _work(
             if event["event"] == "start":
                 active.step, active.frame, active.total = event["step"], None, None
         if event["event"] != "summary":
-            notify(f"步骤 {event['step']}/7 {event['name']}: {event['event']}")
+            notify(
+                t("mcp.notify_event", step=event["step"], name=event["name"], event=event["event"])
+            )
 
     def on_progress(step: int, frames_done: int, total: int | None) -> None:
         with state.lock:
             active.frame, active.total = frames_done, total
-        notify(f"步骤 {step}/7 帧 {frames_done}/{total if total is not None else '?'}")
+        notify(
+            t(
+                "mcp.notify_progress",
+                step=step,
+                done=frames_done,
+                total=total if total is not None else "?",
+            )
+        )
 
     def on_photos_changed(text: str) -> None:
         with state.lock:
@@ -526,6 +540,7 @@ def serve(
 ) -> None:
     """Serve over stdio until the client closes it; then cancel an active run and wait for it."""
     _use_utf8_streams()
+    i18n.language()  # the language is fixed here, before any text is built
     state = _State()
     server = build_server(state, reader, decoder, runner)
 

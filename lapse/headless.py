@@ -107,6 +107,7 @@ from lapse.fallback_render import (
     render_fallback_export_frames,
 )
 from lapse.guard import RunCancelled, delete, make_dir, run, save_image
+from lapse.i18n import t, tn
 from lapse.lightcraft import catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import (
@@ -151,7 +152,12 @@ from lapse.wb_compensate import (
     write_record,
 )
 
-STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
+
+def step_name(step: int) -> str:
+    """The display name of headless step 1 to 7 in the current language."""
+    return t(f"run.step_name.{step}")
+
+
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
 
 
@@ -222,7 +228,7 @@ class StepFailed(Exception):
     """Step ``step`` (1 to 7) called ``name`` raised ``error``."""
 
     def __init__(self, step: int, name: str, error: Exception):
-        super().__init__(f"步骤 {step} 失败: {name}: {error}")
+        super().__init__(t("run.step_failed", step=step, name=name, error=error))
         self.step = step
         self.name = name
         self.error = error
@@ -232,7 +238,7 @@ class RunCancelledError(Exception):
     """The run was cancelled while step ``step`` called ``name`` was running or about to start."""
 
     def __init__(self, step: int, name: str):
-        super().__init__(f"步骤 {step} 已取消: {name}")
+        super().__init__(t("run.step_cancelled", step=step, name=name))
         self.step = step
         self.name = name
 
@@ -268,8 +274,7 @@ def resolve_project(footage: Path, project: Path | str | None) -> Path:
     if is_inside(folder, footage) and not is_default_dir(folder, footage):
         raise BadArgs(
             None,
-            f"项目文件夹 {folder} 在素材文件夹 {footage} 里面;"
-            "里面只能用它的 .lapse,或者把项目放到素材文件夹之外",
+            t("run.project_inside_footage", folder=folder, footage=footage),
         )
     return folder
 
@@ -288,15 +293,6 @@ def find_project(path: Path | str) -> Path | None:
     return None
 
 
-ROOT_FILE_WHY = "这是照片文件夹，项目数据只认它里面的 .lapse，根目录的 project.json 不会被读取。"
-ROOT_FILE_CLI = (
-    ROOT_FILE_WHY + "要用根目录那份旧数据，请把它所属的素材文件夹和 --project 一起给出。"
-)
-ROOT_FILE_MCP = (
-    ROOT_FILE_WHY + "要用根目录那份旧数据，请把它所属的素材文件夹和 project 参数一起给出。"
-)
-
-
 def only_root_file(path: Path | str) -> bool:
     """Whether ``path`` is a photo folder with a root `project.json` and no `.lapse` project."""
     folder = Path(path).resolve()
@@ -305,19 +301,6 @@ def only_root_file(path: Path | str) -> bool:
         and (folder / PROJECT_FILE).is_file()
         and find_project(folder) is None
     )
-
-
-FALLBACK_DEFLICKER_WHY = (
-    "备用渲染（无调色）不套用视觉去闪：查找表是在 LightCraft 的预览图上拟合的，"
-    "请改用 LightCraft 或不套用去闪"
-)
-
-
-FALLBACK_CURVE_WHY = (
-    "--curve 在备用渲染下无效：备用渲染的影调曲线是固定的，请改用 LightCraft 或去掉 --curve"
-)
-
-FALLBACK_SKIPPED = "已跳过（备用渲染不需要）"
 
 
 def _engine(options: RunOptions) -> str:
@@ -351,7 +334,7 @@ def check_project_file(options: RunOptions) -> None:
 def check_options(options: RunOptions) -> None:
     """Refuse options that contradict the step range; raises `BadArgs`. Nothing is written."""
     if options.from_step > options.to_step:
-        raise BadArgs(None, "--from 不能大于 --to")
+        raise BadArgs(None, t("run.from_after_to"))
     belongs = (
         ("--range", options.clip_range, 1),
         ("--level", options.level, 4),
@@ -368,19 +351,30 @@ def check_options(options: RunOptions) -> None:
         if value is not None and not options.from_step <= step <= options.to_step:
             raise BadArgs(
                 step,
-                f"{flag} 属于步骤 {step} {STEP_NAMES[step - 1]},不在 --from {options.from_step} "
-                f"到 --to {options.to_step} 之内",
+                t(
+                    "run.flag_outside_steps",
+                    flag=flag,
+                    step=step,
+                    name=step_name(step),
+                    first=options.from_step,
+                    last=options.to_step,
+                ),
             )
     if _fallback_run(options):
         if options.deflicker == "on":
-            raise BadArgs(7, FALLBACK_DEFLICKER_WHY)
+            raise BadArgs(7, t("run.fallback_deflicker"))
         if options.curve is not None:
-            raise BadArgs(4, FALLBACK_CURVE_WHY)
+            raise BadArgs(4, t("run.fallback_curve"))
     if options.deflicker is not None and options.to_step < 6:
         raise BadArgs(
             6,
-            f"--deflicker 属于步骤 6 {STEP_NAMES[5]} 和步骤 7 {STEP_NAMES[6]},不在 "
-            f"--from {options.from_step} 到 --to {options.to_step} 之内",
+            t(
+                "run.deflicker_outside_steps",
+                name6=step_name(6),
+                name7=step_name(7),
+                first=options.from_step,
+                last=options.to_step,
+            ),
         )
 
 
@@ -395,19 +389,19 @@ def check_region(options: RunOptions) -> None:
 
 
 def step_state(workflow: Workflow, step: int) -> str:
-    """The state text of one step: 不需要, 已过期, 已完成 or 未执行."""
+    """The state text of one step in the current language: not needed, stale, done or not run."""
     if workflow.status(step) is Status.NOT_NEEDED:
-        return "不需要"
+        return t("run.state.not_needed")
     if workflow.is_stale(step):
-        return "已过期"
-    return "已完成" if workflow.status(step) is Status.DONE else "未执行"
+        return t("run.state.stale")
+    return t("run.state.done") if workflow.status(step) is Status.DONE else t("run.state.not_run")
 
 
 def project_status(project: Project) -> dict[str, Any]:
     """The content of `lapse status --json`: step states, clip range, keyframes and output."""
     return {
         "steps": [
-            {"step": n, "name": STEP_NAMES[n - 1], "state": step_state(project.workflow, n)}
+            {"step": n, "name": step_name(n), "state": step_state(project.workflow, n)}
             for n in range(1, 8)
         ],
         "clip_range": list(project.clip_range) if project.clip_range else None,
@@ -430,7 +424,7 @@ def check_ready(options: RunOptions) -> None:
         project = open_project(options.project).project
         workflow = project.workflow
     except FileNotFoundError:
-        raise NotReady(1, "not_run", f"需要先执行步骤 1 {STEP_NAMES[0]}: 项目还不存在") from None
+        raise NotReady(1, "not_run", t("run.need_step1", name=step_name(1))) from None
     engine = "fallback" if _fallback_run(options) else "lightcraft"
     blocked = first_blocking_step(workflow, options.from_step, options.deflicker, engine)
     if blocked is not None:
@@ -451,18 +445,17 @@ def first_blocking_step(
             continue
         if step == 6 and deflicker == "off":
             continue
-        name = STEP_NAMES[step - 1]
+        name = step_name(step)
         if workflow.is_stale(step):
-            return NotReady(step, "stale_step", f"步骤 {step} {name} 已过期,需要先执行步骤 {step}")
+            return NotReady(step, "stale_step", t("run.step_stale", step=step, name=name))
         if step == 6 and deflicker == "on" and workflow.status(6) is not Status.DONE:
             return NotReady(
                 6,
                 "bad_args",
-                f"步骤 6 {name} 没有可用的去闪结果,--deflicker on 无法生效;"
-                "请先执行 --from 6 --deflicker on",
+                t("run.no_deflicker_result", name=name),
             )
         if workflow.status(step) is Status.NOT_DONE:
-            return NotReady(step, "not_run", f"需要先执行步骤 {step} {name}")
+            return NotReady(step, "not_run", t("run.need_step", step=step, name=name))
     return None
 
 
@@ -472,7 +465,7 @@ def _top(scores: np.ndarray, frames: list[FrameResult]) -> Top:
 
 
 def _steps_text(steps: list[int]) -> str:
-    return "、".join(str(step) for step in steps)
+    return t("run.steps_sep").join(str(step) for step in steps)
 
 
 def _range_text(clip_range: tuple[int, int]) -> str:
@@ -505,7 +498,7 @@ def export_sequence(
     """
     fallback = (settings.get("engine") or project.export.engine) == "fallback"
     if fallback and deflicker:
-        raise BadArgs(7, FALLBACK_DEFLICKER_WHY)
+        raise BadArgs(7, t("run.fallback_deflicker"))
     update_export_settings(project, apply_deflicker=deflicker, output=str(output), **settings)
     save(folder, project)
     export = project.export
@@ -558,7 +551,7 @@ def export_sequence(
                 needed = estimate_render_bytes(1, export.size)
                 missing = max(needed - shutil.disk_usage(folder).free, 0)
                 raise InsufficientSpaceError(
-                    f"{drive}空间写满了，导出中断", drive, needed, missing
+                    t("export.disk_full", drive=drive), drive, needed, missing
                 ) from error
             corrected.append(target)
             report("deflicker", n, len(frames))
@@ -628,7 +621,7 @@ class _Run:
         self.project = open_project(self.folder).project
         if self.project.footage.resolve() != self.options.footage:
             raise ValueError(
-                f"项目的素材文件夹是 {self.project.footage},不是 {self.options.footage}"
+                t("run.footage_mismatch", stored=self.project.footage, given=self.options.footage)
             )
 
     def load_sequence(
@@ -644,14 +637,14 @@ class _Run:
 
         def check_found(loaded) -> None:
             if not loaded.frames:
-                raise ValueError(f"文件夹 {o.footage} 里没有 ARW 文件")
+                raise ValueError(t("run.no_arw", folder=o.footage))
             if self.project.workflow.status(1) is Status.DONE:
                 diff = compare_cache(self.folder, [f.path for f in loaded.frames])
                 if diff.baseline and diff.changed:
                     if not reconcile:  # a later step cannot carry on with other photos
                         raise BadArgs(
                             1,
-                            "文件夹里的照片和上次不一样了，请从步骤 1 重新运行",
+                            t("run.photos_changed_rerun"),
                             code="stale_step",
                         )
                     notice = reconcile_project(self.project, loaded.frames, diff)
@@ -692,7 +685,7 @@ class _Run:
         assert suggested is not None
         note = ""
         if not result.complete_data:
-            note = ",缺少拍摄时间或曝光数据,无法检测间隙,建议范围为全部帧"
+            note = t("run.step1_incomplete")
         self.suggested = suggested
         return gaps, stray, note
 
@@ -711,9 +704,13 @@ class _Run:
         )
         self.project.workflow.complete(1)
         self.store()
-        return (
-            f"{count} 帧,间隙 {len(gaps)} 处,杂散帧 {len(stray)} 帧,"
-            f"范围 {_range_text(self.first_last)}{note}"
+        return tn(
+            "run.step1_detail",
+            count,
+            gaps=len(gaps),
+            stray=len(stray),
+            range=_range_text(self.first_last),
+            note=note,
         )
 
     def restore(self) -> None:
@@ -746,7 +743,7 @@ class _Run:
             )
             if not fits:  # LC-R15 item 10: the record is for other photos; step 4 is out of date
                 self.project.workflow.steps[4].upstream = (4,)
-                self.wb_record_note = WB_RECORD_IGNORED
+                self.wb_record_note = t("run.wb_record_ignored")
                 self.wb_record_ignored = True
                 self.store()
         if first >= 6:
@@ -775,16 +772,16 @@ class _Run:
     def choose_keyframes(self) -> str:
         project = self.project
         if project.keyframes:
-            made = "保留已有"
+            made = "run.step2_kept"
         else:
             first, last = self.first_last
             project.keyframes = suggested_keyframes(self.names, self.lum, first, last)
             project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
             self.store()
-            made = "建议"
+            made = "run.step2_suggested"
         project.workflow.complete(2)
         self.store()
-        return f"{made} {len(project.keyframes)} 个"
+        return t(made, count=len(project.keyframes))
 
     def read_grading(self) -> str:
         project = self.project
@@ -834,8 +831,10 @@ class _Run:
         self.store()
         self.grade_changes = changed
         self.check_wb_jumps(in_range)
-        text = f"图库中有 {len(graded)} 个关键帧,读回后有变化 {len(changed)} 个"
-        return f"{text}：{grade_summary(changed)}" if changed else text
+        text = t("run.step3_detail", graded=len(graded), changed=len(changed))
+        return (
+            t("run.step3_summary", text=text, summary=grade_summary(changed)) if changed else text
+        )
 
     def check_wb_jumps(self, in_range: list[str]) -> None:
         """LC-R14: after the read-back, a camera white balance that changes inside the clip range
@@ -890,7 +889,7 @@ class _Run:
         project.workflow.complete(4)
         self.store()
         low, high = self.level_range()
-        return f"{len(self.frames)} 帧,level 修正 {low:.3f} 到 {high:.3f}"
+        return t("run.step4_detail", count=len(self.frames), low=f"{low:.3f}", high=f"{high:.3f}")
 
     def key_positions(self) -> list[int]:
         """The positions of the key frames inside the clip range (LC-R15 item 6)."""
@@ -967,7 +966,7 @@ class _Run:
         self.project.workflow.complete(5)
         self.store()
         top = _top(self.before, self.frames)
-        return f"最高分 {top.score:.4f} (帧 {top.frame})"
+        return t("run.top_score", score=f"{top.score:.4f}", frame=top.frame)
 
     def key_frame_images(self, render: bool) -> Exception | None:
         """Step 4's last stage after it is saved; the failure (not a cancel) is returned.
@@ -1009,12 +1008,12 @@ class _Run:
         settings = project.deflicker
         if o.deflicker == "off":
             self.report_empty()
-            return "未执行 (--deflicker off)"
+            return t("run.step6_off")
         if (o.deflicker or "auto") == "auto" and not flagged(self.before, settings.threshold)[0]:
             self.report_empty()
             project.workflow.mark_not_needed(6)
             self.store()
-            return "不需要 (没有帧的分数超过阈值)"
+            return t("run.step6_not_needed")
         self.after = fit_and_recheck(
             self.folder,
             self.frames,
@@ -1027,9 +1026,10 @@ class _Run:
         project.workflow.set_input(Change.DEFLICKER_PARAMS, (settings.radius, settings.strength))
         project.workflow.complete(6)
         self.store()
-        return (
-            f"最高分 {_top(self.before, self.frames).score:.4f} -> "
-            f"{_top(self.after, self.frames).score:.4f}"
+        return t(
+            "run.step6_detail",
+            before=f"{_top(self.before, self.frames).score:.4f}",
+            after=f"{_top(self.after, self.frames).score:.4f}",
         )
 
     def export(self) -> str:
@@ -1058,56 +1058,66 @@ class _Run:
             progress=self.export_progress,
             fallback_decoder=self.fallback_decoder,
         )
-        return f"{len(files)} 帧 -> {o.output}"
+        return tn("run.step7_detail", len(files), output=o.output)
 
 
 def summary_lines(result: RunResult) -> list[str]:
     """The summary printed after the last step (WF-R7); only the fields that exist."""
-    lines = ["摘要"]
+    lines = [t("run.summary")]
     if result.frame_count is not None:
-        lines.append(f"帧数: {result.frame_count}")
-    lines.append(f"剪辑范围: {_range_text(result.clip_range)}")
+        lines.append(t("run.summary_frames", count=result.frame_count))
+    lines.append(t("run.summary_range", range=_range_text(result.clip_range)))
     if result.region is not None:
-        lines.append(f"参考区域: {','.join(f'{v:.4g}' for v in result.region)}")
+        lines.append(t("run.summary_region", region=",".join(f"{v:.4g}" for v in result.region)))
     if result.keyframes is not None:
-        lines.append(f"关键帧: {len(result.keyframes)} 个 ({', '.join(result.keyframes)})")
+        lines.append(
+            t(
+                "run.summary_keyframes",
+                count=len(result.keyframes),
+                names=", ".join(result.keyframes),
+            )
+        )
     if result.level_min is not None and result.level_max is not None:
-        lines.append(f"level 修正范围: {result.level_min:.3f} 到 {result.level_max:.3f}")
+        lines.append(
+            t(
+                "run.summary_level",
+                low=f"{result.level_min:.3f}",
+                high=f"{result.level_max:.3f}",
+            )
+        )
     before, after = result.top_before, result.top_after
     if before is not None:
-        lines.append(f"去闪前最高分: {before.score:.4f} (帧 {before.frame})")
+        lines.append(t("run.summary_before", score=f"{before.score:.4f}", frame=before.frame))
     if after is not None:
         if result.deflicker_ran:
-            after_text = f"{after.score:.4f} (帧 {after.frame})"
+            after_text = t("run.score_at", score=f"{after.score:.4f}", frame=after.frame)
         else:
-            after_text = f"未执行 {after.score:.4f} (帧 {after.frame})"
-        lines.append(f"去闪后最高分: {after_text}")
+            after_text = t("run.score_at_not_run", score=f"{after.score:.4f}", frame=after.frame)
+        lines.append(t("run.summary_after", text=after_text))
     if result.skipped:
-        lines.append(f"已跳过的步骤: {_steps_text(result.skipped)}（{FALLBACK_SKIPPED}）")
+        lines.append(
+            t(
+                "run.summary_skipped",
+                steps=_steps_text(result.skipped),
+                why=t("run.fallback_skipped"),
+            )
+        )
     if result.output is not None:
-        lines.append(f"输出文件: {result.output}")
-    lines.append(f"用时: {result.elapsed:.1f} 秒")
+        lines.append(t("run.summary_output", output=result.output))
+    lines.append(t("run.summary_elapsed", seconds=f"{result.elapsed:.1f}"))
     return lines
 
 
-WB_UNRECORDED = "这个项目没有相机白平衡记录，无法检查跳色；加 --remeter 重新测光后可以检查。"
 WB_JUMPS_LISTED = 5
-
-
-WB_RECORD_IGNORED = (
-    "步骤 4 的白平衡补偿记录（cache/wb_compensation.json）无效或和当前范围、照片对不上，"
-    "没有施加；步骤 4 已过期，需要重新执行步骤 4"
-)
 
 
 def wb_jumps_line(jumps: list[dict[str, Any]]) -> str:
     """The one text line for `wb_jumps` (LC-R14 item 3): the first 5 and the total."""
-    listed = "、".join(f"第 {j['frame']} 帧 {j['file']}" for j in jumps[:WB_JUMPS_LISTED])
-    more = "等" if len(jumps) > WB_JUMPS_LISTED else ""
-    return (
-        f"相机白平衡在剪辑范围内变了 {len(jumps)} 处（{listed}{more}），成片在这些位置可能跳色。"
-        "LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
+    listed = t("wb.list_sep").join(
+        t("wb.place", frame=j["frame"], file=j["file"]) for j in jumps[:WB_JUMPS_LISTED]
     )
+    more = t("wb.more") if len(jumps) > WB_JUMPS_LISTED else ""
+    return t("run.wb_jumps", count=len(jumps), listed=listed, more=more)
 
 
 def summary_event(result: RunResult) -> dict[str, Any]:
@@ -1251,21 +1261,28 @@ def run_headless(
     restored = options.from_step == 1
     fallback = _fallback_run(options)
     for number in range(options.from_step, options.to_step + 1):
-        name, step = STEP_NAMES[number - 1], steps[number - 1]
+        name, step = step_name(number), steps[number - 1]
         if cancelled():
             raise RunCancelledError(number, name)
         if fallback and 2 <= number <= 6:
             skipped.append(number)
             if emit:
-                emit({"event": "skipped", "step": number, "name": name, "reason": FALLBACK_SKIPPED})
+                emit(
+                    {
+                        "event": "skipped",
+                        "step": number,
+                        "name": name,
+                        "reason": t("run.fallback_skipped"),
+                    }
+                )
             else:
-                out(f"步骤 {number}/7 {name}: {FALLBACK_SKIPPED}")
+                out(t("run.line_skipped", step=number, name=name, why=t("run.fallback_skipped")))
             continue
         current, rendered = number, 0
         if emit:
             emit({"event": "start", "step": number, "name": name})
         else:
-            out(f"步骤 {number}/7 {name}: 开始")
+            out(t("run.line_start", step=number, name=name))
         try:
             if not restored:
                 restored = True
@@ -1284,17 +1301,17 @@ def run_headless(
         if emit:
             emit({"event": "done", "step": number, "name": name, "details": details})
         else:
-            out(f"步骤 {number}/7 {name}: 完成 {details}")
+            out(t("run.line_done", step=number, name=name, details=details))
             if state.wb_record_note:
                 out(state.wb_record_note)
                 state.wb_record_note = None
             if number == 1 and state.photos_changed:
-                out(f"照片有变化：{state.photos_changed}")
+                out(t("run.photos_changed", text=state.photos_changed))
             if number == 4:  # after the step 4 line; a run that stops at step 3 prints none
                 if state.wb_jumps:
                     out(wb_jumps_line(state.wb_jumps))
                 elif state.wb_unrecorded:
-                    out(WB_UNRECORDED)
+                    out(t("run.wb_unrecorded"))
                 if state.wb_compensation_line:
                     out(state.wb_compensation_line)
         if number == 1 and state.photos_changed and on_photos_changed:
@@ -1341,3 +1358,17 @@ def run_headless(
         for line in summary_lines(result):
             out(line)
     return result
+
+
+def __getattr__(name: str) -> Any:
+    """Text constants that tests import, resolved at access time in the current language."""
+    if name == "STEP_NAMES":
+        return tuple(step_name(step) for step in range(1, 8))
+    ids = {
+        "ROOT_FILE_CLI": "run.root_file_cli",
+        "ROOT_FILE_MCP": "run.root_file_mcp",
+        "WB_UNRECORDED": "run.wb_unrecorded",
+    }
+    if name in ids:
+        return t(ids[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
