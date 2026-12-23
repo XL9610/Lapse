@@ -156,6 +156,8 @@ def test_ac1_encode_is_h264_bt709_1080p(project, tmp_path):
     assert stream["pix_fmt"] == "yuv420p"
     assert stream["bits_per_raw_sample"] == "8"
     assert stream["color_space"] == "bt709"
+    film = target.read_bytes()
+    assert film.index(b"moov") < film.index(b"mdat")  # EXP-R5: a browser can start before the end
     assert stream["color_primaries"] == "bt709"
     assert stream["color_transfer"] == "bt709"
     assert stream["nb_read_frames"] == "20"
@@ -548,7 +550,9 @@ def _symlink(src, link, directory=False):
         os.symlink(src, link, target_is_directory=directory)
     except OSError:
         if directory and sys.platform == "win32":
-            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(src)])
+            r = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(src)], capture_output=True
+            )
             if r.returncode == 0:
                 return
         pytest.skip("cannot create symlinks or junctions here")

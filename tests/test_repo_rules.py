@@ -100,6 +100,14 @@ def local_paths(tree):
                     yield f"{node.lineno}: {part}"
 
 
+def test_the_example_settings_name_only_variables_that_are_read():
+    """Spec 92 §1: `.env.example` is the list the owner fills in; a renamed variable goes stale."""
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    code = "\n".join(ast.unparse(tree) for _, tree in sources(*CODE_DIRS))
+    names = re.findall(r"^(\w+)=", example, re.M)
+    assert names and [name for name in names if f"'{name}'" not in code] == []
+
+
 def test_no_local_path_in_the_program():
     """OV-R4: no drive letter or local path in `lapse/` and `tools/` (`.env.local` has them)."""
     hits = [f"{rel(p)}:{hit}" for p, tree in sources("lapse", "tools") for hit in local_paths(tree)]

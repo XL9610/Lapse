@@ -12,14 +12,17 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from lapse import guard, lock, recent, ui_session
+from lapse.core.frames import LoadSummary
 from lapse.core.grading import GradeChange
 from lapse.core.project import Project
 from lapse.core.workflow import Change, Status
 from lapse.headless import RunCancelledError
+from lapse.i18n import t
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
@@ -522,14 +525,20 @@ def test_step_one_runs_headless_step_one_only_and_suggests_nothing(made, tmp_pat
         project = session.project
         project.workflow.complete(1)
         save(session.project_dir, project)
+        return SimpleNamespace(loaded=loaded)
 
     monkeypatch.setattr(ui_session, "run_headless", fake_run)
     job = ui_session.StepJob(1, made[0], session.project_dir, None, ())
-    context = type(
-        "Context", (), {"cancelled": lambda self: False, "publish": lambda self, p: None}
-    )
-    ui_session.run_job(job, context())
+    published = []
+    context = SimpleNamespace(cancelled=lambda: False, publish=published.append)
+    loaded = LoadSummary(3, "capture_time", 0)
+    ui_session.run_job(job, context)
     assert calls == [(1, 1)]  # WF-R6a: the window never stores a suggestion by itself
+    assert published == []
+    loaded = LoadSummary(3, "filename", 2, missing_time=2)  # SEQ-R1: a stopped step 1 carried on
+    ui_session.run_job(job, context)
+    [(kind, notice)] = published
+    assert kind == "notice" and notice["text"].startswith("有 2 张照片没有拍摄时间")
     options = RunOptions(
         footage=made[0],
         project=session.project_dir,
@@ -685,11 +694,19 @@ def test_step_three_opens_the_same_project_twice(made, tmp_path, monkeypatch):
     assert calls[-1] == app
 
 
+@pytest.mark.parametrize("xmp", [False, True])
 @pytest.mark.parametrize("fail", [False, True])
-def test_step_three_notice_when_rating_fails(made, tmp_path, monkeypatch, fail):
+def test_step_three_notices_rating_failed_and_xmp_ignored_once(
+    made, tmp_path, monkeypatch, fail, xmp
+):
+    """LC-AC43: two XMP files beside the photos are told once, after the first step 3."""
     from lapse import ui_session
 
-    footage, _ = made
+    footage, project_dir = made
+    guard.init([footage])
+    if xmp:
+        for name in ("a.xmp", "b.XMP"):
+            (footage / name).write_text("x")
     cli, app = Path("/opt/lc/cli"), Path("/opt/lc/app")
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(cli))
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(app))
@@ -715,15 +732,26 @@ def test_step_three_notice_when_rating_fails(made, tmp_path, monkeypatch, fail):
         (),
         {"cancelled": lambda self: False, "publish": lambda self, p: published.append(p)},
     )()
-    (tmp_path / "proj").mkdir()
-    (tmp_path / "proj" / "base.json").write_text("{}", encoding="utf-8")
-    job = ui_session.StepJob(3, footage, tmp_path / "proj", None, ("a.ARW", "b.ARW"))
+    (project_dir / "base.json").write_text("{}", encoding="utf-8")
+    job = ui_session.StepJob(3, footage, project_dir, None, ("a.ARW", "b.ARW"))
+    rating = {"title": "星级没有标上", "text": t("notice.rating.text")}
+    ignored = {"title": "XMP 已忽略", "text": t("lc.xmp_notice.other", count=2)}
+    both = {**rating, "text": f"{rating['text']}\n{ignored['text']}"}
     ui_session.run_job(job, context)
-    notices = [p[1] for p in published if p[0] == "notice"]
-    if fail:
-        assert len(notices) == 1 and "星" in notices[0]["title"] and "4 星" in notices[0]["text"]
-    else:
-        assert notices == []
+    first = [p[1] for p in published if p[0] == "notice"]
+    assert (
+        first
+        == {
+            (False, False): [],
+            (True, False): [rating],
+            (False, True): [ignored],
+            (True, True): [both],
+        }[fail, xmp]
+    )
+    published.clear()
+    ui_session.run_job(job, context)  # nothing about the XMP files the second time
+    assert [p[1] for p in published if p[0] == "notice"] == ([rating] if fail else [])
+    assert open_project(project_dir).project.xmp_told is xmp
 
 
 def test_cancelled_or_closed_step_three_stays_completed(rig):
@@ -1037,6 +1065,45 @@ def test_scores_are_computed_on_the_preview_lane_and_a_stale_result_is_dropped(m
         scheduler.shutdown()
 
 
+def test_a_result_for_an_input_changed_while_it_ran_is_not_committed(made, tmp_path):
+    """UI-R1b, UI-AC5: the commit compares the inputs the result was made from with the current
+    ones; the old result is dropped whatever the scheduler does."""
+    write_frames(made[1], ["F0.ARW"])
+    started, gate = threading.Event(), threading.Event()
+    seen = []
+
+    def score_fn(project_dir, files, radius):
+        if radius == 7:
+            started.set()
+            gate.wait(5)
+            return [0.5]
+        return [0.01]
+
+    dispatcher = QueueDispatcher()
+    scheduler = TaskScheduler(dispatcher)
+    session = Session(tmp_path / "recent.json", scheduler, score_fn=score_fn)
+    session.on_change = lambda: seen.append(session.scores)
+    try:
+        assert session.open_dir(made[1])
+        session.project.workflow.complete(5)
+        session._refresh_scores()
+        assert started.wait(5)
+        assert session.set_deflicker_radius(9)  # the real setter, while the old radius is scored
+        gate.set()
+        deadline = time.monotonic() + 5
+        while session.scores != [0.01] and time.monotonic() < deadline:
+            dispatcher.drain()
+            time.sleep(0.01)
+        dispatcher.drain()
+        assert session.scores == [0.01]
+        assert [0.5] not in seen
+        assert session.project.deflicker.radius == 9
+    finally:
+        gate.set()
+        session.close()
+        scheduler.shutdown()
+
+
 def test_score_job_returns_none_when_a_preview_is_missing(tmp_path):
     from lapse.ui_session import score_job
 
@@ -1259,6 +1326,7 @@ def test_threshold_change_leaves_an_old_three_value_record_done(made, tmp_path):
 
 
 def test_threshold_saved_and_drives_the_advice(made, tmp_path):
+    """VIS-AC9: raising the threshold clears the advice."""
     write_frames(made[1], [f"F{i}.ARW" for i in range(4)])
     session = Session(tmp_path / "recent.json", score_fn=lambda *_: [0.01, 0.05, 0.02, 0.06])
     assert session.open_dir(made[1])
@@ -2208,6 +2276,7 @@ def test_state_has_the_folder_rows_and_current_flags(tmp_path, _photos_root):
 
 
 def test_recent_keeps_eight_newest_first_and_flags_missing_folders(tmp_path, _photos_root):
+    """PRJ-AC12: eight entries, newest first, a deleted folder stays and is marked."""
     session = Session(tmp_path / "recent.json")
     folders = [_photo_folder(_photos_root, f"f{n}") for n in range(9)]
     for folder in folders:
@@ -2225,6 +2294,7 @@ def test_recent_keeps_eight_newest_first_and_flags_missing_folders(tmp_path, _ph
 
 
 def test_click_recent_on_a_missing_folder_changes_nothing(tmp_path, _photos_root, monkeypatch):
+    """PRJ-AC12: a click on a missing folder."""
     file = tmp_path / "recent.json"
     session = Session(file)
     gone, kept = _photo_folder(_photos_root, "gone"), _photo_folder(_photos_root, "kept")

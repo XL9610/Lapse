@@ -67,6 +67,10 @@ notice. `key_state` is `project.keys`: whether each key can be pressed and the r
 tip. A folder locked by another process is found when the lock is taken and gives its notice; one
 that cannot be written makes the session browse-only (below) and the edit is refused.
 
+Clip range (UI-R24): `set_clip_ends(first, last)` is the one setter; `set_range_in`, `set_range_out`
+and `set_range_from_cursor("in" | "out")` (I, O, 用当前帧) end in it, and `range_edit_state` says
+whether the range can be set and why not.
+
 Settings (UI-R8, UI-R9): `set_level_enabled`, `set_level_strength`, `set_deflicker_threshold`,
 `set_deflicker_radius` and `set_deflicker_strength` return True when the value was accepted. The
 page is not trusted, so each checks type and range (bool and non-numbers refused; strengths 0 to
@@ -170,17 +174,20 @@ whatever the source. `close` and a folder change drop all of it.
 """
 
 import base64
+import contextlib
 import copy
 import csv
 import errno
 import itertools
+import logging
 import math
+import os
 import queue
 import threading
 import time
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -188,18 +195,21 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from lapse import export, guard, lock, recent
+from lapse import diagnostics, export, guard, i18n, lock, recent, settings
 from lapse.core.clip import set_clip_range
+from lapse.core.crop import ASPECTS
 from lapse.core.export_settings import (
     CRF_HIGH_QUALITY,
     CRF_LOW_QUALITY,
     ENGINES,
     FRAME_RATES,
+    is_crop_position,
     update_export_settings,
 )
 from lapse.core.frames import (
     FrameMeta,
     LoadedSequence,
+    LoadSummary,
     camera_exposure,
     list_arw,
     load_folder,
@@ -236,9 +246,10 @@ from lapse.headless import (
     check_options,
     check_ready,
     run_headless,
+    sort_line,
 )
+from lapse.i18n import t, tn
 from lapse.lightcraft import (
-    EXPECTED_VERSION,
     BaseRecoveryError,
     LightCraftCommandError,
     LightCraftConfig,
@@ -260,6 +271,7 @@ from lapse.project import (
 from lapse.quick_preview import read_quick_preview
 from lapse.recent import save as save_recent
 from lapse.reconcile import Notice, _notice, changed_notice, reconcile_project  # noqa: F401
+from lapse.render import film_picture
 from lapse.sequence_cache import (
     BROWSE_DIR,
     CACHE_FILE,
@@ -275,22 +287,22 @@ from lapse.sequence_cache import (
 from lapse.step1 import Step1Result, detect_step1, run_step1
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
-    BROWSE_ONLY_REASON,
-    DAMAGED_REASON,
-    EXPORT_PHASES,
     HEADLESS_STEPS,
+    MIN_CLIP_FRAMES,
     SOURCE_IDS,
-    STEP_NAMES,
     MonitorInput,
     TableBase,
     _ev,
     _folder_key,
     _text,
+    browse_only_reason,
     build_export_output,
     build_scope,
     build_state,
     build_table,
+    damaged_reason,
     export_blocker,
+    export_phase,
     export_rerun,
     folder_row,
     held_reason,
@@ -299,59 +311,68 @@ from lapse.ui_state import (
     play_start,
     play_step,
     step_frame,
+    step_name,
 )
 
+_log = logging.getLogger(__name__)
+
 _REVISIONS = itertools.count(1)
-OPENER_NAMES = {"ui": "界面", "cli": "命令行", "mcp": "MCP 服务"}
-OTHER_OPENER = "其他程序"
 RUNNABLE_STEPS = (1, 3, 4, 5, 6)
 LIGHTCRAFT_STEPS = (3, 4, 5)
 
 
-BROWSE_ONLY_NOTICE: Notice = {
-    "title": "只能浏览",
-    "text": "这个文件夹不能写入，只能浏览。把照片拷到硬盘上再处理",
-}
+def opener_name(opener: str, default: str | None = None) -> str:
+    """The display name of a lock opener code (`ui`, `cli`, `mcp`); ``default`` (else the code
+    itself) for any other."""
+    if opener in lock.OPENERS:
+        return t(f"opener.{opener}")
+    return opener if default is None else default
+
+
+def browse_only_notice() -> Notice:
+    return {"title": t("notice.browse_only.title"), "text": t("notice.browse_only.text")}
 
 
 def held_notice(opener: str, pid: int) -> Notice:
     """PRJ-R7, UI-R11: another live process uses the folder, which is shown read-only."""
-    return {"title": "文件夹被占用", "text": held_reason(opener, pid)}
+    return {"title": t("notice.held.title"), "text": held_reason(opener, pid)}
 
 
-REPAIR_ACTION = {"label": "一键修复", "key": "repair"}
-DAMAGED_PREFIX = "项目文件损坏："  # the notice's title says it, so its lines do not repeat it
+def repair_action() -> dict[str, str]:
+    return {"label": t("notice.repair.label"), "key": "repair"}
 
 
 def damaged_notice(items: Sequence[InvalidItem]) -> Notice:
     """PRJ-R11: the invalid values of `project.json`, one message per line (without the prefix
     the title carries), with the repair key."""
-    text = "\n".join(item.message.removeprefix(DAMAGED_PREFIX) for item in items)
-    return {"title": "项目文件损坏", "text": text, "action": dict(REPAIR_ACTION)}
+    prefix = t("notice.damaged.prefix")  # the title says it, so its lines do not repeat it
+    text = "\n".join(item.message.removeprefix(prefix) for item in items)
+    return {"title": t("notice.damaged.title"), "text": text, "action": repair_action()}
 
 
 def repair_failed_notice(error: Exception) -> Notice:
-    """Why `repair_project` did not repair, in plain Chinese; the repair key stays for a retry."""
+    """Why `repair_project` did not repair; the repair key stays for a retry."""
     if isinstance(error, lock.ProjectLocked):
         if error.pid == lock.UNKNOWN_PID:
-            text = "这个文件夹的锁文件读不出来，可能正被另一个程序使用，请稍后再修复"
+            text = t("notice.repair_failed.locked_unknown")
         else:
-            opener = OPENER_NAMES.get(error.opener, error.opener)
-            text = f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再修复"
+            opener = opener_name(error.opener)
+            text = t("notice.repair_failed.locked", opener=opener, pid=error.pid)
     elif isinstance(error, OSError):
-        text = f"{_why_not_written(error)}，项目文件没有修好。排除原因后再按一键修复"
+        text = t("notice.repair_failed.write", why=_why_not_written(error))
     else:
-        text = "项目文件读不出来，没有修好"
-    return {"title": "没有修复", "text": text, "action": dict(REPAIR_ACTION)}
+        text = t("notice.repair_failed.unreadable")
+    return {"title": t("notice.repair_failed.title"), "text": text, "action": repair_action()}
 
 
 def repaired_notice(result: Any) -> Notice:
     """PRJ-R11: what `repair_project` changed, one line each, and where the original went."""
+    title = t("notice.repaired.title")
     if not result.changed:
-        return _notice("已修复", "项目文件没有问题")
+        return _notice(title, t("cli.repair.fine"))
     lines = [item.text for item in result.changed]
-    lines.append("原来的文件另存为 project.damaged.json")
-    return _notice("已修复", "\n".join(lines))
+    lines.append(t("tip.state.repair"))
+    return _notice(title, "\n".join(lines))
 
 
 def unwritable(error: OSError) -> bool:
@@ -366,37 +387,30 @@ def unwritable(error: OSError) -> bool:
 def _why_not_written(error: OSError) -> str:
     winerror = getattr(error, "winerror", None)
     if error.errno == errno.ENOSPC or winerror == 112:
-        return "磁盘空间不足"
+        return t("write.disk_full")
     if winerror in (32, 33):
-        return "文件正被其他程序占用"
-    return "写入时出错"
+        return t("write.in_use")
+    return t("write.error")
 
 
 def unsaved_notice(error: OSError) -> Notice:
     """The notice for a write that failed for a reason other than the folder being unwritable."""
     why = _why_not_written(error)
-    return _notice("结果没有保存", f"{why}，测光结果没有存到文件夹里。排除原因后重新载入即可")
+    return _notice(t("notice.unsaved.title"), t("notice.unsaved.text", why=why))
 
 
 def project_unsaved_notice(error: OSError) -> Notice:
     """The same for the save of the project data the reconcile changed (the metering goes on)."""
     why = _why_not_written(error)
-    return _notice(
-        "项目数据没有保存",
-        f"{why}，按新照片调整过的剪辑范围和关键帧没有存进 project.json。排除原因后重新载入即可",
-    )
-
-
-STALE_RESTORED_TEXT = "文件夹里的照片刚才有变化，现在和上次测光时一致。请重新运行刚才的操作。"
-STALE_METERING_TEXT = "窗口已重新测光，完成后再运行刚才的操作。"
+    return _notice(t("notice.project_unsaved.title"), t("notice.project_unsaved.text", why=why))
 
 
 def stale_notice(change: Notice | None) -> Notice:
     """The one notice after a `stale_step` refusal: ``change`` is the `changed_notice` the
     re-check's reconcile made (None: the photos are the same as the cache again)."""
     if change is None:
-        return _notice("照片变了", STALE_RESTORED_TEXT)
-    return _notice("照片变了", change["text"] + STALE_METERING_TEXT)
+        return _notice(t("notice.stale.title"), t("notice.stale.restored"))
+    return _notice(t("notice.stale.title"), t("notice.stale.changed", text=change["text"]))
 
 
 def stale_refused(error: BaseException) -> bool:
@@ -441,9 +455,6 @@ class _BrowseOnly(Exception):
     """The folder cannot be written; the load starts again without storing anything."""
 
 
-CHAIN_FAILED_REASON = "运行出错，可以再运行一次"
-NO_KEYS_TEXT = "这个项目还没有关键帧，请先在步骤 2 添加关键帧（在当前帧按 1，或采用建议）"
-CLEAN_FAILED_REASON = "没有清理完，有文件被占用，关掉占用它的程序后再试"
 LISTING_JOIN_TIMEOUT = 2.0  # seconds `Session.close` waits for the folder listing thread
 FILL_BATCH = 16  # metered frames sent to the page at once while a load meters
 FILL_SLICE = 50  # colour files read between two looks at a cancel
@@ -451,7 +462,6 @@ FILL_COLORS = 1000  # cached colours read and sent at once after the info
 FILL_SECONDS = 0.25  # the longest a metered frame waits before it is sent
 FRONT_FROM = 10  # metered frames from which the scope marks how far the metering is
 EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
-LIGHTCRAFT_MISSING = "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
 
 
 def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> str | None:
@@ -468,54 +478,40 @@ def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> st
         and isinstance(cause, OSError)
         and not refused
         and cli is not None
-        and not Path(cli).is_file()
+        and not os.path.isfile(cli)
     ):
-        return LIGHTCRAFT_MISSING
+        return t("notice.lightcraft_missing")
     return None
 
 
-LIGHTCRAFT_NOTICES = (
-    (
-        BaseRecoveryError,
-        "读不到相机默认参数",
-        "这个项目的第一张照片已经在 LightCraft 图库里，Lapse 没能另外读出它的相机默认参数。"
-        "关掉 LightCraft，删除 .lapse 文件夹里的 lightcraft-library 文件夹，"
-        "再从“LightCraft 编辑”重新开始（关键帧的调色会丢失）",
-    ),
-    (
-        LightCraftCommandError,
-        "LightCraft 没有完成操作",
-        "LightCraft 没有完成这个操作，可能还开着或图库正被占用。关掉 LightCraft 后可以再运行一次",
-    ),
-    (
-        LightCraftFormatError,
-        "LightCraft 的内容不对",
-        "图库里的内容或 LightCraft 的回应不是 Lapse 预期的，再运行一次也不会好。"
-        "请确认 LightCraft 是 0.21.1，并先点“LightCraft 编辑”",
-    ),
+LIGHTCRAFT_FAILURES = (
+    (BaseRecoveryError, "recovery"),
+    (LightCraftCommandError, "command"),
+    (LightCraftFormatError, "format"),
 )
 
 
 def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
     """The (title, text) of a failure that LightCraft or its library caused, else None."""
     cause = error.error if isinstance(error, StepFailed) else error
-    for kind, title, text in LIGHTCRAFT_NOTICES:
+    for kind, code in LIGHTCRAFT_FAILURES:
         if isinstance(cause, kind):
-            return title, text
+            return t(f"notice.lightcraft.{code}.title"), t(f"notice.lightcraft.{code}.text")
     return None
 
 
 def failure_notice(error: BaseException, step: int, reason: str | None) -> Notice:
     """The UI-R11 notice of a failed step ``step`` (the UI's step number, no internal numbers,
-    command names or English of ours); "可以再运行一次" only where a re-run can help."""
-    name = STEP_NAMES[step - 1]
+    command names or English of ours); "can run again" only where a re-run can help."""
+    name = step_name(step)
+    title = t("notice.step_failed.title")
     if reason is not None:
-        return _notice("步骤没有完成", f"{name}没有完成：{reason}")
+        return _notice(title, t("notice.step_failed.text", name=name, reason=reason))
     found = lightcraft_failure(error)
     if found is not None:
         return _notice(*found)
     cause = error.error if isinstance(error, StepFailed) else error
-    return _notice("步骤没有完成", f"{name}没有完成：{cause}。可以再运行一次")
+    return _notice(title, t("notice.step_failed.retry", name=name, cause=cause))
 
 
 def key_frames_notice(error: BaseException, cli: Path | None) -> Notice:
@@ -523,25 +519,39 @@ def key_frames_notice(error: BaseException, cli: Path | None) -> Notice:
     reason = known_reason(error, cli, True)
     if reason is None:
         found = lightcraft_failure(error)
-        reason = found[1] if found is not None else "LightCraft 渲染出错"
+        reason = found[1] if found is not None else t("notice.lightcraft_render_failed")
     return _notice(
-        "关键帧图片没有生成",
-        f"读回和过渡已经保存。关键帧的调色图片没有渲染：{reason.rstrip('。')}。运行“视觉预览”会渲染整段画面。",
+        t("notice.key_images.title"),
+        t("notice.key_images.text", reason=reason.rstrip(t("notice.stop"))),
     )
 
 
 def wb_jumps_text(jumps: list[dict[str, Any]]) -> str:
     """The LC-R14 item 3 sentence for the window: the first 5 jumps with 4-digit frames (UI-R14)."""
-    listed = "、".join(f"第 {j['frame']:04d} 帧 {j['file']}" for j in jumps[:WB_JUMPS_LISTED])
-    more = "等" if len(jumps) > WB_JUMPS_LISTED else ""
-    return (
-        f"相机白平衡在剪辑范围内变了 {len(jumps)} 处（{listed}{more}），成片在这些位置可能跳色。"
-        "LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
+    listed = t("state.list_sep").join(
+        t("notice.wb_jumps.item", frame=f"{j['frame']:04d}", file=j["file"])
+        for j in jumps[:WB_JUMPS_LISTED]
     )
+    more = t("notice.wb_jumps.more") if len(jumps) > WB_JUMPS_LISTED else ""
+    return tn("notice.wb_jumps.text", len(jumps), listed=listed, more=more)
 
 
 def wb_jumps_notice(jumps: list[dict[str, Any]]) -> Notice:
-    return _notice("白平衡跳变", wb_jumps_text(jumps))
+    return _notice(t("notice.wb_jumps.title"), wb_jumps_text(jumps))
+
+
+def sort_notice(loaded: LoadSummary) -> Notice | None:
+    """SEQ-R1: the photos are in file name order because some have no shooting time."""
+    line = sort_line(loaded)
+    return _notice(t("notice.sort.title"), line) if line else None
+
+
+def joined_notice(*notices: Notice | None) -> Notice | None:
+    """One notice for several: the first one's title, each text on its own line (UI-R11)."""
+    given = [notice for notice in notices if notice is not None]
+    if not given:
+        return None
+    return _notice(given[0]["title"], "\n".join(notice["text"] for notice in given))
 
 
 def export_job(job: StepJob, context: TaskContext) -> None:
@@ -585,8 +595,8 @@ def export_job(job: StepJob, context: TaskContext) -> None:
         reason = known_reason(error, lightcraft_config().cli, phase in (None, "render"))
         if reason is not None:
             raise RuntimeError(reason) from error
-        what = "导出" if phase is None else EXPORT_PHASES[phase]
-        raise RuntimeError(f"{what}失败，没有生成视频") from error
+        what = t("export.label") if phase is None else export_phase(phase)
+        raise RuntimeError(t("export.failed", what=what)) from error
 
 
 STEP4_STAGES = (
@@ -598,15 +608,39 @@ STEP4_STAGES = (
 STEP5_STAGES = (("restore", 15), ("preview", 60), ("score", 10))
 STEP6_STAGES = (("restore", 25), ("score", 15), ("deflicker", 30))
 PROGRESS_STAGES = {4: STEP4_STAGES, 5: STEP5_STAGES, 6: STEP6_STAGES}
-STAGE_TEXTS = {
-    "readback": "读回关键帧",
-    "transition": "计算过渡",
-    "keyframes": "渲染关键帧",
-    "preview": "渲染预览",
-    "score": "打分",
-    "deflicker": "计算去闪",
-}
-RESTORE_TEXT = "读取项目"
+STAGES = ("readback", "transition", "keyframes", "preview", "score", "deflicker")
+
+
+def stage_text(name: str) -> str:
+    return t(f"stage.{name}")
+
+
+def restore_text() -> str:
+    return t("stage.restore")
+
+
+def chain_failed_reason() -> str:
+    return t("notice.chain_failed")
+
+
+def __getattr__(name: str) -> Any:
+    """The text constants tests import, for the language in use when they are read."""
+    if name == "OPENER_NAMES":
+        return {opener: opener_name(opener) for opener in lock.OPENERS}
+    if name == "BROWSE_ONLY_NOTICE":
+        return browse_only_notice()
+    if name == "BROWSE_ONLY_REASON":
+        return browse_only_reason()
+    if name == "LIGHTCRAFT_MISSING":
+        return t("notice.lightcraft_missing")
+    if name == "STAGE_TEXTS":
+        return {stage: stage_text(stage) for stage in STAGES}
+    if name == "LIGHTCRAFT_NOTICES":
+        return tuple(
+            (kind, t(f"notice.lightcraft.{code}.title"), t(f"notice.lightcraft.{code}.text"))
+            for kind, code in LIGHTCRAFT_FAILURES
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class StepProgress:
@@ -618,7 +652,8 @@ class StepProgress:
     def __init__(self, step: int = 4, key_frames: bool = True) -> None:
         self.stages = PROGRESS_STAGES[step]
         self.percent = 0
-        self.text = RESTORE_TEXT
+        self.text = restore_text()
+        self.stage = "restore"  # the stage the text belongs to
         self._latest = -1
         self._fractions = [0.0] * len(self.stages)
         self._empty: set[int] = set()
@@ -649,14 +684,15 @@ class StepProgress:
         self.percent = max(self.percent, min(99, math.floor(100 * got / sum(weights))))
         text = self._text(name, done, total)
         if text:
-            self.text = text
+            self.text, self.stage = text, name
         return self.percent, self.text
 
     @staticmethod
     def _text(name: str, done: int, total: int | None) -> str:
         if name == "restore":
-            return RESTORE_TEXT if total is None else f"{RESTORE_TEXT} {done} / {total}"
-        label = STAGE_TEXTS[name]
+            restore = restore_text()
+            return restore if total is None else f"{restore} {done} / {total}"
+        label = stage_text(name)
         if total == 0:
             return ""
         if name == "transition" or total is None:
@@ -687,15 +723,19 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         result = edit_in_lightcraft(library, files, job.project_dir, runner=runner)
         if result.state != "ok":
             raise RuntimeError(result.message)
+        rating = xmp = None
         if result.rating_error:
-            context.publish(
-                (
-                    "notice",
-                    _notice(
-                        "星级没有标上", "关键帧已在 LightCraft 打开但没有标 4 星，不影响调色。"
-                    ),
-                )
-            )
+            rating = _notice(t("notice.rating.title"), t("notice.rating.text"))
+        if result.imported.xmp_count:
+            project = open_project(job.project_dir).project
+            if not project.xmp_told:  # LC-R11: once per project
+                xmp = _notice(t("notice.xmp.title"), result.imported.xmp_notice)
+                project.xmp_told = True
+                with contextlib.suppress(OSError):  # not saved: it is said again the next time
+                    save(job.project_dir, project)
+        notice = joined_notice(rating, xmp)
+        if notice is not None:
+            context.publish(("notice", notice))
         return
     first, last = HEADLESS_STEPS[job.step]
     options = RunOptions(
@@ -718,14 +758,14 @@ def run_job(job: StepJob, context: TaskContext) -> None:
 
     phase = None
     if job.step in PROGRESS_STAGES:
-        steps, shown = StepProgress(job.step, job.key_frames), (0, RESTORE_TEXT)
+        steps, shown = StepProgress(job.step, job.key_frames), (0, restore_text())
 
         def phase(name: str, done: int, total: int | None) -> None:
             nonlocal shown
             now = steps.feed(name, done, total)
             if now != shown:
                 shown = now
-                context.publish(("phase", now[1], now[0]))
+                context.publish(("phase", now[1], now[0], steps.stage))
 
     result = run_headless(
         options,
@@ -735,20 +775,20 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         phase=phase,
         render_key_frames=job.key_frames,
     )
+    if job.step == 1 and (notice := sort_notice(result.loaded)):
+        context.publish(("notice", notice))
     if job.step == 4:
-        notice = None
+        failure = jumps = xmp = None
         if result.key_frame_failure is not None:
-            cli = lightcraft_config().cli
-            notice = key_frames_notice(result.key_frame_failure, cli)
+            failure = key_frames_notice(result.key_frame_failure, lightcraft_config().cli)
         if result.wb_jumps:
-            if notice is None:
-                notice = wb_jumps_notice(result.wb_jumps)
-            else:
-                notice = _notice(
-                    notice["title"], f"{notice['text']}\n{wb_jumps_text(result.wb_jumps)}"
-                )
+            jumps = wb_jumps_notice(result.wb_jumps)
+        if result.xmp_ignored:  # step 3 was never run in the window: the read-back came first
+            xmp = _notice(t("notice.xmp.title"), tn("lc.xmp_notice", result.xmp_ignored))
+        notice = joined_notice(failure, jumps, xmp)
         if notice is not None:
-            context.publish(("notice", notice))
+            kind = "notice" if result.key_frame_failure is None else "failure"
+            context.publish((kind, notice))
     if job.step in PROGRESS_STAGES:
         context.publish(100)
     if job.step == 4:
@@ -981,11 +1021,11 @@ def _table_base(
         marks = []
         if detected:
             if i in stray:
-                marks.append("乱帧?")
+                marks.append(t("mark.stray"))
             if i in after_gap:
-                marks.append("断档")
+                marks.append(t("mark.gap"))
             if lum is None or not math.isfinite(lum) or not math.isfinite(exposure[n]):
-                marks.append("补值")
+                marks.append(t("mark.filled"))
         base.frames.append(i)
         base.files.append(names[n])
         base.times.append(meta.capture_time)
@@ -1005,15 +1045,7 @@ EXPORT_SIZES = {"1080p": (1920, 1080), "4K": (3840, 2160)}
 
 def _export_inputs(project: Project) -> tuple:
     """The EXPORT_SETTINGS input of the workflow (EXP-R2): every export setting."""
-    settings = project.export
-    return (
-        settings.size,
-        settings.fps,
-        settings.crf,
-        settings.apply_deflicker,
-        settings.engine,
-        settings.output,
-    )
+    return astuple(project.export)
 
 
 def _ffmpeg_found() -> bool:
@@ -1082,6 +1114,7 @@ class Session:
         # steps 4 to 6: what it is doing (`StepProgress`); memory only. `stopped_phase` is the
         # phase of a cancelled step 4, 5 or 6
         self.phase: str | None = None
+        self.phase_stage: str | None = None  # its stage code
         self.stopped_phase: dict[int, str] = {}
         self.metering: tuple[int, int, float | None] | None = None  # step 1: done, total, seconds
         # a load's metered frames by index (whole-frame brightness), memory only; None otherwise
@@ -1116,6 +1149,10 @@ class Session:
         self.project_dir: Path | None = None
         self._locked = False
         self.notice: Notice | None = None
+        self._failure: Notice | None = None  # the last notice that reports a failure
+        self._logged: Notice | None = None
+        # the diagnostics dialog (DIAG-R5): the files to save, then the place or why not
+        self.package: dict[str, Any] | None = None
         self.frame = 0
         self.source = "browse"
         self.playing = False
@@ -1144,6 +1181,12 @@ class Session:
         self._previews_forgotten = 0.0  # when the preview count was last dropped for a progress
         self._shown: tuple[tuple, MonitorInput] | None = None
         self._read_failed = False  # `_find_image` met a file it could not read
+        # the settings page (UI-R26): whether it is open and what `settings.look` found last; the
+        # look number drops the result of an older look
+        self.settings_open = False
+        self.programs: settings.Programs | None = None
+        self.looking = False
+        self._look_id = 0
         self._preview_failed: set[int] = set()  # frames whose quick preview failed to read
 
     def open_dir(self, project_dir: Path | str) -> bool:
@@ -1156,7 +1199,9 @@ class Session:
             self.notice = None
             return True
         if not project_dir.is_dir():
-            self.notice = _notice("没有载入", f"{project_dir} 不存在，请换一个文件夹")
+            self.notice = _notice(
+                t("notice.not_loaded.title"), t("notice.not_loaded.missing", folder=project_dir)
+            )
             return False
         try:
             footage = read_project(project_dir).footage
@@ -1164,14 +1209,12 @@ class Session:
             footage = project_dir.parent if error.project is None else error.project.footage
         except (OSError, ValueError, KeyError, TypeError):
             self.notice = _notice(
-                "没有载入", f"{project_dir} 里没有找到可用的项目数据，请换一个文件夹"
+                t("notice.not_loaded.title"), t("notice.not_loaded.no_data", folder=project_dir)
             )
             return False
         if not is_default_dir(project_dir, footage):
             self.notice = _notice(
-                "没有载入",
-                f"{project_dir} 是另外存放的项目数据，"
-                "界面只打开照片文件夹里的 .lapse。请直接选照片文件夹",
+                t("notice.not_loaded.title"), t("notice.not_loaded.elsewhere", folder=project_dir)
             )
             return False
         return self._take(project_dir, footage)
@@ -1185,7 +1228,9 @@ class Session:
             project = create(project_dir, Path(footage_dir))
         except (OSError, ValueError) as error:
             self._restore_guard(self.project)
-            self.notice = _notice("没有新建", f"无法新建项目：{error}。请检查文件夹后再试")
+            self.notice = _notice(
+                t("notice.not_created.title"), t("notice.not_created.text", error=error)
+            )
             return False
         if not self._take(project_dir, project.footage):
             return False
@@ -1208,11 +1253,10 @@ class Session:
         ``stoppable`` a running step 1 is not refused (the caller stops it)."""
         if self.running is None or (stoppable and self.running == 1):
             return False
-        name = STEP_NAMES[self.running - 1]
         if not self.browse_only:
             self.notice = self._refusal = _notice(
-                "没有载入",
-                f"步骤 {self.running} {name} 正在运行，先取消或等它结束",
+                t("notice.not_loaded.title"),
+                t("notice.not_loaded.busy", step=self.running, name=step_name(self.running)),
             )
         return True
 
@@ -1225,8 +1269,12 @@ class Session:
             return self._show_damaged(project_dir, footage, error.items)
         except (OSError, ValueError, KeyError, TypeError) as error:
             self._restore_guard(previous)
-            self.notice = _notice(
-                "没有载入", f"{project_dir} 里的项目数据读不了：{error}。请换一个文件夹"
+            self.notice = self._failed(
+                _notice(
+                    t("notice.not_loaded.title"),
+                    t("notice.not_loaded.unreadable", folder=project_dir, error=error),
+                ),
+                error,
             )
             return False
         self.close()
@@ -1247,7 +1295,7 @@ class Session:
         self.project, self.project_dir = Project(footage=footage), project_dir
         self.damaged = list(items)
         self.note_loaded(footage, self._arw_count(footage))
-        self.notice = damaged_notice(items)
+        self.notice = self._failed(damaged_notice(items))
         self.refresh_folders()
         self._restored()
         self._reload_table()
@@ -1266,7 +1314,7 @@ class Session:
         try:
             result = repair_project(project_dir, opener="ui")
         except (lock.ProjectLocked, OSError, ValueError) as error:
-            self.notice = repair_failed_notice(error)
+            self.notice = self._failed(repair_failed_notice(error), error)
             return False
         if not self.load_folder(footage):
             return False
@@ -1282,9 +1330,9 @@ class Session:
         call after a `stale_step` refusal) skips the same-folder shortcut and nothing else."""
         footage = Path(footage)
         count = self._arw_count(footage)
-        if not footage.is_dir() or not count:
+        if not os.path.isdir(footage) or not count:
             self.notice = _notice(
-                "没有载入", f"{footage} 不是装有 ARW 照片的文件夹，请换一个文件夹"
+                t("notice.not_loaded.title"), t("notice.not_loaded.no_arw", folder=footage)
             )
             return False
         if (
@@ -1309,8 +1357,12 @@ class Session:
             except ProjectDamaged as error:
                 return self._show_damaged(project_dir, footage, error.items)
             except (OSError, ValueError, KeyError, TypeError) as error:
-                self.notice = _notice(
-                    "没有载入", f"{project_dir} 里的项目数据读不了：{error}。请换一个文件夹"
+                self.notice = self._failed(
+                    _notice(
+                        t("notice.not_loaded.title"),
+                        t("notice.not_loaded.unreadable", folder=project_dir, error=error),
+                    ),
+                    error,
                 )
                 return False
             project.footage = footage
@@ -1342,18 +1394,33 @@ class Session:
         run_id = self._run_id
         job = LoadJob(footage, project_dir, copy.deepcopy(project), holder, recheck)
         self._task = self.scheduler.submit_heavy(
-            lambda snapshot, context: self._load_body(snapshot, context),
+            lambda snapshot, context: self._log_body(1, self._load_body, snapshot, context),
             job,
             on_partial=lambda partial: self._partial(run_id, partial),
         )
         return True
 
-    def _load_body(self, job: LoadJob, context: TaskContext) -> None:
+    @staticmethod
+    def _log_body(step: int, body: Callable, job: Any, context: TaskContext) -> None:
+        not_done = None
+        try:
+            with diagnostics.log_step(f"window step {step} {step_name(step)}", context.cancelled):
+                not_done = body(job, context)
+                if not_done is not None:
+                    raise not_done
+        except Exception as error:
+            if error is not not_done:  # that one only names the end in the log
+                raise
+
+    def _load_body(self, job: LoadJob, context: TaskContext) -> Exception | None:
         """The task of `load_folder`: step 1 over `run_step1`, the first write after its info.
-        A folder that cannot be written is metered in memory only (`browse_only`)."""
+        A folder that cannot be written is metered in memory only (`browse_only`). Returns why
+        step 1 did not finish when the window knows it already (DIAG-R2 item 2), else None."""
         project = job.project
+        not_done: Exception | None = None
         seen: list[LoadedSequence] = []
         unsaved_change: list[Notice] = []  # the reconcile's notice while its save has failed
+        shown_change: list[Notice] = []  # the same once it is saved and shown
         cache_dir = job.project_dir / "cache"
         # the folders that exist now; a failed attempt removes only the empty ones it made
         before = {d for d in (job.project_dir, cache_dir, cache_dir / "browse") if d.exists()}
@@ -1438,12 +1505,12 @@ class Session:
                 refused = self._lock_notice(holders)
             if holders:
                 context.publish(
-                    ("held", holders[0].pid, OPENER_NAMES.get(holders[0].opener, OTHER_OPENER))
+                    ("held", holders[0].pid, opener_name(holders[0].opener, t("opener.other")))
                 )
-                raise _Held
+                raise _Held(str(holders[0]))
             if refused is not None:
                 context.publish(("refused", refused))
-                raise _BrowseOnly if self.browse_only else _LoadRefused
+                raise _BrowseOnly if self.browse_only else _LoadRefused(refused["text"])
             if (job.project_dir / PROJECT_FILE).is_file():
                 project = open_project(job.project_dir).project
                 context.publish(("project", copy.deepcopy(project)))
@@ -1462,6 +1529,7 @@ class Session:
                             return
                         context.publish(("project", copy.deepcopy(project)))
                         context.publish(("notice", notice))
+                        shown_change[:] = [notice]
 
         def on_progress(progress) -> None:
             context.publish(("metering", progress.done, progress.total, progress.remaining_s))
@@ -1486,7 +1554,6 @@ class Session:
                 with gate:
                     flush()
 
-        unsaved = False  # the metering could not be stored, though the folder may be writable
         try:
             try:
                 try:
@@ -1496,7 +1563,8 @@ class Session:
             except OSError as error:
                 if not hasattr(error, "metered"):  # not a write of the metering
                     raise
-                unsaved = not not_writable(error)
+                if not not_writable(error):  # the folder may be writable, the metering is lost
+                    not_done = error
                 if error.metered is None:
                     result = meter(False)
                 else:  # the frames were decoded: keep them, no second decode
@@ -1510,9 +1578,11 @@ class Session:
                         suggested,
                         complete,
                     )
-            if unsaved:  # step 1 stays 未完成: nothing of it is on disk; the rows are in memory
+            if not_done is not None:  # step 1 stays 未完成: the rows are in memory, not on disk
                 context.publish(("memory", self._memory_of(result)))
-            elif not result.cancelled:
+            elif result.cancelled:
+                not_done = guard.RunCancelled("cancelled while metering")
+            else:
                 count = len(result.loaded.frames)
                 set_clip_range(project, project.clip_range or (0, count - 1), count)
                 stale = [
@@ -1529,22 +1599,26 @@ class Session:
                     try:
                         save(job.project_dir, project)
                     except OSError as error:
-                        not_writable(
-                            error, project_unsaved_notice(error) if unsaved_change else None
-                        )
+                        notice = project_unsaved_notice(error) if unsaved_change else None
+                        if not not_writable(error, notice):
+                            not_done = error
                     else:
-                        if unsaved_change:  # the data is saved now: the notice names the change
-                            context.publish(("notice", unsaved_change[0]))
+                        # the data is saved now: the notice names the change, and the sort order
+                        guessed = sort_notice(result.loaded.summary)
+                        if unsaved_change or guessed:
+                            notice = joined_notice(*unsaved_change, *shown_change, guessed)
+                            context.publish(("notice", notice))
             if self.browse_only and result.loaded.frames:
                 context.publish(("memory", self._memory_of(result)))
                 context.publish(("project", copy.deepcopy(project)))
-        except (_LoadRefused, _Held):
-            pass
+        except (_LoadRefused, _Held) as refusal:
+            not_done = refusal
         except Exception as error:
             context.publish(("failed", str(error), None, failure_notice(error, 1, None)))
             raise
         finally:
             context.publish(("ended", None))
+        return not_done
 
     def _colors(self, project_dir: Path, files: list[str]) -> list:
         """`colors_fn` where a file the holder rewrites may be unreadable: no colour then."""
@@ -1590,7 +1664,7 @@ class Session:
         if self._locked:
             return None
         if self.browse_only:
-            return dict(BROWSE_ONLY_NOTICE)
+            return browse_only_notice()
         assert self.project_dir is not None
         created = not self.project_dir.exists()
         try:
@@ -1598,13 +1672,14 @@ class Session:
         except lock.ProjectLocked as error:
             if holders is not None:
                 holders.append(error)
-            opener = OPENER_NAMES.get(error.opener, error.opener)
+            opener = opener_name(error.opener)
             if error.pid == lock.UNKNOWN_PID:
                 return _notice(
-                    "没有写入", "这个文件夹的锁文件读不出来，可能正被另一个程序使用，请稍后再改"
+                    t("notice.not_written.title"), t("notice.not_written.locked_unknown")
                 )
             return _notice(
-                "没有写入", f"这个文件夹正被 {opener} 使用（进程 {error.pid}），请先关掉它再改"
+                t("notice.not_written.title"),
+                t("notice.not_written.locked", opener=opener, pid=error.pid),
             )
         except OSError as error:
             if created:  # a folder this attempt made and could not fill is not left behind
@@ -1612,8 +1687,8 @@ class Session:
             return self._write_failed(
                 error,
                 _notice(
-                    "没有写入",
-                    f"{self.project_dir} 不能写入。请检查文件夹的权限，或关掉占用它的程序后再试",
+                    t("notice.not_written.title"),
+                    t("notice.not_written.unwritable", folder=self.project_dir),
                 ),
             )
         self._locked = True
@@ -1627,7 +1702,7 @@ class Session:
         if isinstance(error, guard.FootageWriteError | guard.GuardNotInitialisedError):
             raise error
         if not unwritable(error):
-            return otherwise
+            return self._failed(otherwise, error)
         if self._locked and self.project_dir is not None:
             try:
                 lock.release(self.project_dir)
@@ -1636,8 +1711,16 @@ class Session:
         self._locked = False
         self.browse_only = True
         self._shown = None
-        self.notice = dict(BROWSE_ONLY_NOTICE)
-        return dict(BROWSE_ONLY_NOTICE)
+        self.notice = self._failed(browse_only_notice(), error)
+        return self.notice
+
+    def _failed(self, notice: Notice, error: BaseException | None = None) -> Notice:
+        """``notice``, marked as the report of a failure: it offers the diagnostics package
+        (DIAG-R5). ``error`` goes to the log; a failed task logs its own."""
+        if error is not None:
+            _log.error("%s", type(error).__name__, exc_info=error)
+        self._failure = notice
+        return notice
 
     @staticmethod
     def _remove_empty(folder: Path) -> None:
@@ -1690,7 +1773,7 @@ class Session:
         workflow = project.workflow
         if workflow.status(1) is Status.DONE and any(step in (3, 4) for step in steps):
             if not project.keyframes:
-                self._settle(False, _notice("还没有关键帧", NO_KEYS_TEXT))
+                self._settle(False, _notice(t("notice.no_keys.title"), t("notice.no_keys.text")))
                 return False
             if not self._ensure_lock():
                 return False
@@ -1701,7 +1784,8 @@ class Session:
                     save(self.project_dir, copied)
                 except OSError as error:
                     notice = _notice(
-                        "关键帧没有保存", f"无法保存步骤 2：{error}。请检查项目文件夹能否写入"
+                        t("notice.key_not_saved.title"),
+                        t("notice.key_not_saved.step_2", error=error),
                     )
                     return self._settle(False, self._write_failed(error, notice))
                 self.project = copied
@@ -1722,10 +1806,10 @@ class Session:
         """Submit ``job`` as the one heavy task; its step is `running` from here on."""
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
-        self.metering = self.fill = self.phase = None
+        self.metering = self.fill = self.phase = self.phase_stage = None
         self._stale = False
         if job.step in PROGRESS_STAGES:
-            self.percent, self.phase = 0, RESTORE_TEXT
+            self.percent, self.phase, self.phase_stage = 0, restore_text(), "restore"
         self._refine_pending = False
         if job.step == 1:
             self.imported, self._cursor_moved = True, False
@@ -1740,7 +1824,7 @@ class Session:
         self._run_id += 1
         run_id = self._run_id
         self._task = self.scheduler.submit_heavy(
-            lambda snapshot, context: self._body(snapshot, context),
+            lambda snapshot, context: self._log_body(job.step, self._body, snapshot, context),
             job,
             on_partial=lambda partial: self._partial(run_id, partial),
         )
@@ -1817,7 +1901,7 @@ class Session:
                 self._progress_seen = run_id
                 self.refresh_folders()
         elif partial[0] == "phase":
-            _, self.phase, percent = partial
+            _, self.phase, percent, self.phase_stage = partial
             if percent is not None:
                 self.percent = percent
         elif partial[0] == "grades":
@@ -1844,6 +1928,8 @@ class Session:
         elif partial[0] in ("refused", "notice"):
             self.notice = partial[1]
             self._shown = None
+        elif partial[0] == "failure":
+            self.notice = self._failed(partial[1])
         elif partial[0] == "export":
             _, phase, done, total, remaining = partial
             self.export_run = {"phase": phase, "done": done, "total": total, "remaining": remaining}
@@ -1858,10 +1944,10 @@ class Session:
         elif partial[0] == "failed" and self.running == 7:
             self.export_result = {"kind": "failed", "text": partial[1]}
         elif partial[0] == "failed" and self._chain is not None:
-            reason = partial[2] or CHAIN_FAILED_REASON
+            reason = partial[2] or chain_failed_reason()
             self.export_result = {"kind": "failed", "text": reason, "step": self.running}
         elif partial[0] == "failed":
-            self.notice = partial[3]
+            self.notice = self._failed(partial[3])
         else:
             self._end()
             return
@@ -1877,8 +1963,8 @@ class Session:
             else:
                 self.cancelled[self.running] = self.percent
                 if self.running in PROGRESS_STAGES and self.phase is not None:
-                    # the phase name without its count: the display's chips need the room
-                    self.stopped_phase[self.running] = self.phase.split(" ")[0]
+                    # the stage code; the display looks its text up
+                    self.stopped_phase[self.running] = self.phase_stage
         step = self.running
         self._forget_counts()
         if step == 1:
@@ -1980,7 +2066,7 @@ class Session:
             self.export_result = {"kind": "cancelled", "text": "", "step": step}
         rerun = export_rerun(project.workflow, project.export)
         if self.export_result is None and step in rerun:  # ended, yet not done: no loop
-            self.export_result = {"kind": "failed", "text": CHAIN_FAILED_REASON, "step": step}
+            self.export_result = {"kind": "failed", "text": chain_failed_reason(), "step": step}
         if self.export_result is not None:
             return False
         if not rerun:
@@ -2018,7 +2104,7 @@ class Session:
         self.project = Project(footage=self.project.footage)
         self.damaged = list(items)
         self.export_open = False
-        self.notice = damaged_notice(items)
+        self.notice = self._failed(damaged_notice(items))
 
     def close(self) -> None:
         """Cancel a running step, wait for it to end, abandon the preview task (not waited, its
@@ -2040,7 +2126,7 @@ class Session:
         self.colors = self.deflick = None
         self._base = self._table = self._scope = None
         self.browse_only, self._memory = False, None
-        if self.notice == BROWSE_ONLY_NOTICE or self.held is not None or self.damaged is not None:
+        if self.notice == browse_only_notice() or self.held is not None or self.damaged is not None:
             self.notice = None
         self.held, self._held_known, self.damaged = None, {}, None
         self._preview_failed = set()
@@ -2228,24 +2314,45 @@ class Session:
         return ok
 
     def _set(
-        self, setting: str, allowed: str, valid: bool, apply, change, inputs, keep_table=False
+        self,
+        setting: str,
+        allowed: str,
+        valid: bool,
+        apply,
+        change,
+        inputs,
+        keep_table=False,
+        reload=False,
     ) -> bool:
         """Validate, then set one value on a copy, save it and take the copy (UI-R8, UI-R9).
         `keep_table` leaves the table and curves (and `project.rev`) alone, for a setting they do
-        not show."""
+        not show; `reload` reads the table rows again (a clip range moves their flags)."""
         if self.project is None or self.project_dir is None:
-            return self._settle(False, _notice("设置没有改", "没有打开的项目，请先打开一个文件夹"))
+            return self._settle(
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"), t("notice.setting_unchanged.no_project")
+                ),
+            )
         if self.browse_only or self.held is not None or self.damaged is not None:
             return False
         if self.running is not None:
-            name = STEP_NAMES[self.running - 1]
             self.notice = self._refusal = _notice(
-                "设置没有改", f"步骤 {self.running} {name} 正在运行，请等它完成或取消后再改设置"
+                t("notice.setting_unchanged.title"),
+                t(
+                    "notice.setting_unchanged.running",
+                    step=self.running,
+                    name=step_name(self.running),
+                ),
             )
             return self._settle(False)
         if not valid:
             return self._settle(
-                False, _notice("设置没有改", f"{setting}需要是{allowed}，请重新输入")
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"),
+                    t("notice.setting_unchanged.invalid", setting=setting, allowed=allowed),
+                ),
             )
         copied = copy.deepcopy(self.project)
         before = inputs(copied)
@@ -2264,12 +2371,15 @@ class Session:
                 self._write_failed(
                     error,
                     _notice(
-                        "设置没有保存", f"无法保存{setting}：{error}。请检查项目文件夹能否写入"
+                        t("notice.setting_not_saved.title"),
+                        t("notice.setting_not_saved.text", setting=setting, error=error),
                     ),
                 ),
             )
         self.project = copied
-        if not keep_table:
+        if reload:
+            self._reload_table()
+        elif not keep_table:
             self._table = None
         return self._settle(True)
 
@@ -2306,9 +2416,15 @@ class Session:
         """SEQ-R11: settle the clip range on the suggestion (``adopt``) or on all frames; False
         when there is no choice to make, nothing was written or a task is running."""
         suggested, count = self.suggested_range(), self._frame_count()
-        if suggested is None or not count or suggested == (0, count - 1):
+        if not count:
             return False
-        target = suggested if adopt else (0, count - 1)
+        everything = (0, count - 1)
+        if suggested is None:
+            return False
+        if suggested == everything:  # nothing to go back to: 保留全部 once the range was cut
+            if adopt or self._clip() in (None, everything):
+                return False
+        target = suggested if adopt else everything
 
         def apply(copied: Project) -> bool:
             if copied.clip_range == target and copied.range_chosen:
@@ -2319,16 +2435,21 @@ class Session:
 
         try:
             return self._set(
-                "剪辑范围",
-                "采用建议范围或保留全部",
+                t("setting.name.clip_range"),
+                t("setting.allowed.clip_range"),
                 True,
                 apply,
                 Change.CLIP_RANGE,
                 lambda p: p.clip_range,
+                reload=True,
             )
         except ValueError:  # the range does not fit: nothing was changed
             return self._settle(
-                False, _notice("设置没有改", "剪辑范围和文件夹里的照片对不上，请重新载入这个文件夹")
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"),
+                    t("notice.setting_unchanged.range_mismatch"),
+                ),
             )
 
     def adopt_suggested_range(self) -> bool:
@@ -2339,27 +2460,129 @@ class Session:
         """保留全部: the clip range is all frames and counts as chosen."""
         return self._range_choice(False)
 
+    def range_edit_state(self) -> dict[str, Any]:
+        """UI-R24 item 7: whether the clip range can be edited in the window (`can_edit`) and, when
+        it cannot, why (`reason`; None while no folder is open)."""
+        project = self.project
+        if project is None:
+            return {"can_edit": False, "reason": None}
+        reason = None
+        if self.damaged is not None:
+            reason = damaged_reason()
+        elif self.browse_only:
+            reason = browse_only_reason()
+        elif self.held is not None:
+            reason = held_reason(self.held[1], self.held[0])
+        elif self.running is not None:
+            reason = t("state.step_running", step=self.running, name=step_name(self.running))
+        elif project.workflow.status(1) is not Status.DONE:
+            reason = t("range.edit_not_done")
+        return {"can_edit": reason is None, "reason": reason}
+
+    def set_clip_ends(self, first: Any, last: Any) -> bool:
+        """UI-R24: the clip range becomes ``first``..``last`` (frame numbers, inclusive), stored as
+        `lapse run --range` stores it and counted as chosen (SEQ-R11). The single entry point of
+        the grips, I / O and the step 1 parameters. Step 1 not done, values that are not whole
+        numbers, an in-point after the out-point, under 2 frames or outside the sequence are
+        refused with the reason as a notice; nothing is saved then. True when the range is the
+        requested one (also when it already was)."""
+        count = self._frame_count()
+        project = self.project
+        if (
+            project is not None
+            and self.damaged is None
+            and not self.browse_only
+            and self.held is None
+            and self.running is None
+        ):
+            ints = all(isinstance(v, int) and not isinstance(v, bool) for v in (first, last))
+            why = None
+            if project.workflow.status(1) is not Status.DONE:
+                why = t("range.edit_not_done")
+            elif not ints:
+                why = t(
+                    "notice.setting_unchanged.invalid",
+                    setting=t("setting.name.clip_range"),
+                    allowed=t("setting.allowed.clip_ends"),
+                )
+            elif first > last:
+                why = t("notice.setting_unchanged.range_order")
+            elif first < 0 or not count or last >= count:
+                why = t("notice.setting_unchanged.range_outside")
+            elif last - first + 1 < MIN_CLIP_FRAMES:
+                why = t("notice.setting_unchanged.range_short")
+            if why is not None:
+                return self._settle(False, _notice(t("notice.setting_unchanged.title"), why))
+        target = (first, last)
+
+        def apply(copied: Project) -> bool:
+            if copied.clip_range == target and copied.range_chosen:
+                return False
+            set_clip_range(copied, target, count or 0)
+            copied.range_chosen = True
+            return True
+
+        try:
+            return self._set(
+                t("setting.name.clip_range"),
+                t("setting.allowed.clip_ends"),
+                True,
+                apply,
+                Change.CLIP_RANGE,
+                lambda p: p.clip_range,
+                reload=True,
+            )
+        except ValueError:  # the range does not fit: nothing was changed
+            return self._settle(
+                False,
+                _notice(
+                    t("notice.setting_unchanged.title"),
+                    t("notice.setting_unchanged.range_mismatch"),
+                ),
+            )
+
+    def set_range_in(self, value: Any) -> bool:
+        """The step 1 parameter 入点: the in-point becomes ``value``, the out-point stays."""
+        clip = self._clip()
+        return clip is not None and self.set_clip_ends(value, clip[1])
+
+    def set_range_out(self, value: Any) -> bool:
+        """The step 1 parameter 出点: the out-point becomes ``value``, the in-point stays."""
+        clip = self._clip()
+        return clip is not None and self.set_clip_ends(clip[0], value)
+
+    def set_range_from_cursor(self, end: Any) -> bool:
+        """I, O and 用当前帧: the cursor frame becomes the clip's in-point (``end`` "in") or
+        out-point ("out"), the other end stays; the same refusals as `set_clip_ends`."""
+        count = self._frame_count()
+        if end not in ("in", "out") or self.project is None or not count:
+            return False
+        first, last = self._clip() or (0, count - 1)
+        if end == "in":
+            return self.set_clip_ends(self.frame, last)
+        return self.set_clip_ends(first, self.frame)
+
     def key_state(self) -> dict[str, Any]:
         """Whether the keys 加关键帧 and 移除 can be pressed on the cursor frame, and why not."""
         name = self._cursor_file()
         if self.project is None or self.project_dir is None:
             return {"add": False, "remove": False, "reason": None}
         if self.damaged is not None:
-            return {"add": False, "remove": False, "reason": DAMAGED_REASON}
+            return {"add": False, "remove": False, "reason": damaged_reason()}
         if self.browse_only:
-            return {"add": False, "remove": False, "reason": BROWSE_ONLY_REASON}
+            return {"add": False, "remove": False, "reason": browse_only_reason()}
         if self.held is not None:
             reason = held_reason(self.held[1], self.held[0])
             return {"add": False, "remove": False, "reason": reason}
         if self.running is not None:
-            step = f"步骤 {self.running} {STEP_NAMES[self.running - 1]} 正在运行"
+            step = t("state.step_running", step=self.running, name=step_name(self.running))
             return {"add": False, "remove": False, "reason": step}
         if self._base is None:
-            return {"add": False, "remove": False, "reason": "还没有帧数据，先运行步骤 1"}
+            return {"add": False, "remove": False, "reason": t("tip.state.no_data")}
         if name is None:
-            return {"add": False, "remove": False, "reason": "当前帧不在这批照片里"}
+            return {"add": False, "remove": False, "reason": t("key.not_in_batch")}
         is_key = name_key(name) in {name_key(k) for k in self.project.keyframes}
-        reason = "这一帧已经是关键帧" if is_key else "这一帧不是关键帧"
+        reason = t("key.is_key") if is_key else t("key.not_key")
         return {"add": not is_key, "remove": is_key, "reason": reason}
 
     def _cursor_file(self) -> str | None:
@@ -2460,7 +2683,10 @@ class Session:
                 False,
                 self._write_failed(
                     error,
-                    _notice("关键帧没有保存", f"无法保存关键帧：{error}。请检查项目文件夹能否写入"),
+                    _notice(
+                        t("notice.key_not_saved.title"),
+                        t("notice.key_not_saved.keys", error=error),
+                    ),
                 ),
             )
         self.project = copied
@@ -2503,32 +2729,76 @@ class Session:
         return accepted
 
     def set_level_enabled(self, value: Any) -> bool:
-        return self._set_level("自动平滑曝光", "开或关", isinstance(value, bool), "enabled", value)
+        return self._set_level(
+            t("setting.name.smooth"),
+            t("setting.allowed.on_off"),
+            isinstance(value, bool),
+            "enabled",
+            value,
+        )
 
     def set_level_strength(self, value: Any) -> bool:
         valid = _number(value) and 0 <= value <= 100
         return self._set_level(
-            "自动平滑曝光的强度", "0 到 100 之间的数", valid, "strength", _as_float(value, valid)
+            t("setting.name.smooth_strength"),
+            t("setting.allowed.percent"),
+            valid,
+            "strength",
+            _as_float(value, valid),
         )
 
     def set_deflicker_threshold(self, value: Any) -> bool:
         valid = _number(value) and 0.005 <= value <= 0.2
         return self._set_deflicker(
-            "去闪阈值", "0.005 到 0.2 之间的数", valid, "threshold", _as_float(value, valid)
+            t("setting.name.threshold"),
+            t("setting.allowed.threshold"),
+            valid,
+            "threshold",
+            _as_float(value, valid),
         )
 
     def set_deflicker_radius(self, value: Any) -> bool:
         valid = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 15
-        return self._set_deflicker("去闪窗口半径", "1 到 15 之间的整数", valid, "radius", value)
+        return self._set_deflicker(
+            t("setting.name.radius"), t("setting.allowed.radius"), valid, "radius", value
+        )
 
     def set_deflicker_strength(self, value: Any) -> bool:
         valid = _number(value) and 0 <= value <= 100
         return self._set_deflicker(
-            "去闪强度", "0 到 100 之间的数", valid, "strength", _as_float(value, valid)
+            t("setting.name.deflicker_strength"),
+            t("setting.allowed.percent"),
+            valid,
+            "strength",
+            _as_float(value, valid),
         )
 
     def dismiss(self) -> None:
         self.notice = None
+
+    def open_diagnostics(self) -> None:
+        """Make the diagnostics package and open the dialog that lists its files (DIAG-R5), also
+        with no folder loaded. The one entry point: the notice, the export dialog, the settings
+        page (#291)."""
+        self.package = {"files": diagnostics.package(), "saved": None, "error": None}
+
+    def close_diagnostics(self) -> None:
+        self.package = None
+
+    def save_diagnostics(self, target: Path | str) -> bool:
+        """Save the listed files as the zip ``target``; the dialog says where, or why not."""
+        if self.package is None:
+            return False
+        why = saved = None
+        try:
+            saved = diagnostics.save_package(target, self.package["files"])
+        except guard.FootageWriteError:
+            why = t("diagnostics.in_photo_folder")
+        except OSError as error:
+            _log.error("the diagnostics package was not saved", exc_info=error)
+            why = t("diagnostics.no_permission") if unwritable(error) else _why_not_written(error)
+        self.package |= {"saved": saved, "error": why}
+        return saved is not None
 
     def _count(self, folder: Path, files: Callable[[Path], list[Path]]) -> int | None:
         """The files of ``folder``: listed once, then remembered until `_forget_counts`."""
@@ -2856,14 +3126,89 @@ class Session:
         folder that is not found is not loaded and nothing changes; the open folder does nothing.
         True when it was loaded."""
         folder = Path(path)
-        if not folder.is_dir() or (
+        if not os.path.isdir(folder) or (
             self.project is not None and folder.resolve() == self.project.footage.resolve()
         ):
             return False
         return self.load_folder(folder)
 
+    def start_setup(self) -> None:
+        """At program start (UI-R26): look for the programs, and open the page as the first-start
+        guide while no LightCraft has been confirmed."""
+        self.settings_open = not self.lightcraft().configured
+        self.check_programs()
+
+    def open_settings(self) -> None:
+        self.settings_open = True
+        self.check_programs()
+
+    def close_settings(self) -> None:
+        self.settings_open = False
+
+    def check_programs(self, picked: tuple[str, str] | None = None) -> None:
+        """Run `settings.look` (with the file the user chose, ``picked``) on a thread of its own,
+        never behind a step; without a scheduler at once. Only the newest look is kept."""
+        self._look_id += 1
+        look_id = self._look_id
+        self.looking = True
+
+        def commit(found: settings.Programs) -> None:
+            if look_id == self._look_id:
+                self.looking, self.programs = False, found
+                if self.on_change is not None:
+                    self.on_change()
+
+        if self.scheduler is None:
+            commit(settings.look(picked))
+            return
+        dispatcher = self.scheduler._dispatcher
+
+        def work() -> None:
+            found = settings.look(picked)
+            dispatcher.post(lambda: commit(found))
+
+        threading.Thread(target=work, name="lapse-programs", daemon=True).start()
+
+    def _store_setting(self, write: Callable[[], None]) -> bool:
+        """Write a setting; when it can't be written the page says so. True when it was."""
+        found = self.programs or settings.Programs()
+        try:
+            write()
+        except OSError as error:
+            self.programs = replace(found, refused=settings.unsaved(error))
+            return False
+        self.programs = replace(found, refused=None)
+        return True
+
+    def use_lightcraft(self) -> None:
+        """The user confirms the LightCraft the page shows: it is stored and the page closes."""
+        found = self.programs
+        if self.looking or found is None or not found.usable:
+            return
+        if self._store_setting(lambda: settings.use_lightcraft(found.cli, found.app)):
+            self.programs = replace(found, confirmed=True, refused=None)
+            self.settings_open = False
+
+    def set_language(self, code: Any) -> None:
+        """The language of the next start; `settings.SYSTEM` follows the system."""
+        if code in (*i18n.LANGUAGES, settings.SYSTEM):
+            stored = None if code == settings.SYSTEM else code
+            self._store_setting(lambda: i18n.write_language(stored))
+
+    def set_photos_root(self, folder: str | Path) -> None:
+        """The folder the folder screen starts from; it is listed at once."""
+        if os.path.isdir(folder) and self._store_setting(
+            lambda: i18n.write_settings(photos_dir=str(Path(folder)))
+        ):
+            self.root, self.root_row = photos_root(), None
+            self.list_folders(self.root)
+
     def state(self, lightcraft: LightCraftConfig) -> dict:
         self._list_root()
+        if self.notice != self._logged:  # what the user was told
+            self._logged = self.notice
+            if self.notice is not None:
+                _log.info("notice: %s: %s", self.notice["title"], self.notice["text"])
         frame_count = self._frame_count()
         previews = None
         if self.project_dir is not None:
@@ -2873,13 +3218,24 @@ class Session:
             {} if self.running is None or self.percent is None else {self.running: self.percent}
         )
         table = self._table_state()
-        return build_state(
+        # what the configured LightCraft answered; nothing is claimed before it did
+        programs = self.programs
+        if programs is None or not programs.confirmed or not lightcraft.configured:
+            programs = None
+        page = None
+        if self.settings_open:
+            page = settings.settings_state(self.programs, self.looking, self.root)
+        return {"settings": page} | build_state(
             self.project,
             lightcraft,
             running,
             name="" if self.project is None else self.project.footage.name,
             frame_count=frame_count,
             notice=self.notice,
+            diagnostics={
+                "offer": self.notice is not None and self.notice == self._failure,
+                "package": self.package,
+            },
             progress=progress,
             cancelled=self.cancelled,
             metering=self.metering,
@@ -2890,10 +3246,13 @@ class Session:
             frame_numbers=self.frame_numbers,
             frame=self.frame,
             keyframe_frames=self._keyframe_frames(),
+            range_edit=self.range_edit_state(),
             keys=self.key_state(),
             table=table,
             scope=self._scope_state(table),
-            lightcraft_version=EXPECTED_VERSION if lightcraft.configured else None,
+            lightcraft_version=None if programs is None else programs.version,
+            lightcraft_alert="" if programs is None else programs.alert,
+            lightcraft_works=programs is None or programs.version is not None,
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
             browse_only=self.browse_only,
@@ -2901,7 +3260,8 @@ class Session:
             damaged=None if self.damaged is None else [item.message for item in self.damaged],
             rev=self._rev,
             export_dir=self._export_dir(),
-            export_portrait=self._export_portrait(),
+            export_frame=None if (first := self._film_picture()) is None else first[1],
+            export_picture=self._export_picture(),
             grade_changes=self.grade_changes,
             folder_root=str(self.root),
             root_row=self.root_row,
@@ -2937,26 +3297,35 @@ class Session:
             return None
         return default_output_dir(self.project.footage, self.last_export_dir, videos_dir())
 
-    def _export_portrait(self) -> bool:
-        """EXP-R4 as far as it is known before rendering: whether the first clip-range frame's
-        quick preview is taller than wide; landscape when it is not known."""
-        base, project_dir, clip = self._base, self.project_dir, self._clip()
-        if base is None or project_dir is None or clip is None or clip[0] >= len(base.files):
-            return False
+    def _film_picture(self, frame: int = 0) -> tuple[Path, tuple[int, int]] | None:
+        """EXP-R4 as far as it is known before rendering: `film_picture` of the film's frame nearest
+        to ``frame`` (the first one by default), None when there is none."""
+        base, project_dir = self._base, self.project_dir
+        if self.project is None or base is None or project_dir is None:
+            return None
+        first, last = self._clip() or (0, len(base.files) - 1)
+        at = min(max(frame, first), last)
+        if not 0 <= at < len(base.files):
+            return None
+        return film_picture(project_dir, self.project, base.files[at])
+
+    def _export_picture(self) -> MonitorInput | None:
+        """The picture the export dialog shows the crop on, whatever source the monitor shows."""
+        found = self._film_picture(self.frame) if self.export_open else None
+        if found is None:
+            return None
+        source = "visual" if found[0].parent.name == "preview" else "browse"
         try:
-            browse = project_dir / BROWSE_DIR / f"{Path(base.files[clip[0]]).stem}.jpg"
-            with Image.open(fp=browse) as image:
-                width, height = image.size
-        except (OSError, ValueError):
-            return False
-        return width < height
+            return MonitorInput(source, {}, *_file_image(found[0]))
+        except (OSError, ValueError):  # being replaced: the next state looks again
+            return None
 
     def set_export_output(self, path: str) -> bool:
         """EXP-R2: store the chosen output path, even a refused one (the state shows the reason).
         The path's folder becomes the last used one only when the path is allowed."""
         ok = self._set(
-            "导出位置",
-            "一个文件路径",
+            t("setting.name.export_output"),
+            t("setting.allowed.export_output"),
             isinstance(path, str) and bool(path),
             lambda p: (
                 self._export_changed()
@@ -3025,12 +3394,34 @@ class Session:
     def set_export_size(self, size: Any) -> bool:
         valid = isinstance(size, str) and size in EXPORT_SIZES
         return self._set_export(
-            "导出分辨率", "1080p 或 4K", valid, size=EXPORT_SIZES.get(size) if valid else None
+            t("setting.name.export_size"),
+            t("setting.allowed.export_size"),
+            valid,
+            size=EXPORT_SIZES.get(size) if valid else None,
+        )
+
+    def set_export_aspect(self, aspect: Any) -> bool:
+        valid = isinstance(aspect, str) and aspect in ASPECTS
+        return self._set_export(
+            t("setting.name.export_aspect"),
+            t("setting.allowed.export_aspect", choices=", ".join(ASPECTS)),
+            valid,
+            aspect=aspect,
+        )
+
+    def set_export_crop_position(self, position: Any) -> bool:
+        return self._set_export(
+            t("setting.name.export_crop_position"),
+            t("setting.allowed.export_crop_position"),
+            is_crop_position(position),
+            crop_position=position,
         )
 
     def set_export_fps(self, fps: Any) -> bool:
         valid = isinstance(fps, int) and not isinstance(fps, bool) and fps in FRAME_RATES
-        return self._set_export("导出帧率", "24、25 或 30", valid, fps=fps)
+        return self._set_export(
+            t("setting.name.export_fps"), t("setting.allowed.export_fps"), valid, fps=fps
+        )
 
     def set_export_crf(self, crf: Any) -> bool:
         valid = (
@@ -3039,12 +3430,17 @@ class Session:
             and CRF_HIGH_QUALITY <= crf <= CRF_LOW_QUALITY
         )
         return self._set_export(
-            "导出质量", f"{CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 的整数", valid, crf=crf
+            t("setting.name.export_crf"),
+            t("setting.allowed.export_crf", high=CRF_HIGH_QUALITY, low=CRF_LOW_QUALITY),
+            valid,
+            crf=crf,
         )
 
     def set_export_engine(self, engine: Any) -> bool:
         valid = isinstance(engine, str) and engine in ENGINES
-        return self._set_export("渲染引擎", "lightcraft 或 fallback", valid, engine=engine)
+        return self._set_export(
+            t("export.engine"), t("setting.allowed.export_engine"), valid, engine=engine
+        )
 
     def set_export_deflicker(self, on: Any) -> bool:
         """EXP-R2: 套用 turns on only while step 6 is done and fresh; turning off always works."""
@@ -3058,7 +3454,10 @@ class Session:
             not on or fresh or (project is not None and project.export.apply_deflicker)
         )
         return self._set_export(
-            "视觉去闪套用", "开或关，打开前步骤 6 要已完成且没有过期", valid, apply_deflicker=on
+            t("setting.name.export_deflicker"),
+            t("setting.allowed.export_deflicker"),
+            valid,
+            apply_deflicker=on,
         )
 
     def _export_changed(self) -> bool:
@@ -3083,7 +3482,7 @@ class Session:
             or self.damaged is not None
         ):
             return False
-        output = build_export_output(project, self._export_dir(), self._export_portrait())
+        output = build_export_output(project, self._export_dir())
         if export_blocker(
             project, output, ffmpeg=_ffmpeg_found(), lightcraft=self.lightcraft(), running=()
         ):
@@ -3129,7 +3528,7 @@ class Session:
         except (guard.FootageWriteError, guard.GuardNotInitialisedError):
             raise
         except OSError:
-            self.clean_error = CLEAN_FAILED_REASON
+            self.clean_error = t("export.clean_failed")
         if self.on_change is not None:
             self.on_change()
         return True

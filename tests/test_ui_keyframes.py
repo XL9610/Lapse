@@ -78,6 +78,7 @@ def test_the_adopt_key_shows_the_suggestion_and_leads_the_focus(rig, tmp_path):
 
 
 def test_adopting_stores_the_suggestion_and_records_step_two(rig, tmp_path):
+    """UI-AC17: 采用建议关键帧 stores the KF-R1 suggestion; step 2 is done, its key dead."""
     folder, session = loaded(rig, tmp_path)
     first, last = session.project.clip_range
     lum = session._base.lum
@@ -234,6 +235,7 @@ def test_a_lit_key_for_step_three_or_four_never_ends_in_not_ready(keys, recorded
 
 
 def test_state_without_keys_and_with_keys():
+    """UI-AC17: the orange key with the count, dead once there are key frames."""
     project = Project(footage=Path("footage"), clip_range=(0, 9))
     project.workflow.complete(1)
     state = build_state(project, LC, frame_count=10, suggested_keys=4)
@@ -260,6 +262,7 @@ def test_a_pending_range_choice_comes_before_step_two_in_the_focus():
 
 
 def test_browse_only_and_held_folders_show_the_key_dead_and_write_nothing(rig, tmp_path):
+    """UI-AC17: the key is dead in a browse-only or held folder."""
     folder, session = loaded(rig, tmp_path)
     before = snapshot(folder)
     session.browse_only = True

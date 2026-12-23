@@ -8,8 +8,9 @@ Two things are different today and in an installer:
 - **The source repository** contains only the files in section 2 (front-end libraries and fonts).
   The Python packages in section 1 are downloaded by `uv sync`; ffmpeg and LightCraft are programs
   the user installs.
-- **An installer** redistributes everything in sections 1 to 3 in binary form, so the obligations
-  in section 4 apply to it.
+- **The Windows installer** contains everything in sections 1 to 3 in binary form except LightCraft,
+  so the obligations in section 4 apply to it. In the installed folder the licence texts are in
+  `licenses`.
 
 Versions are the ones pinned in `uv.lock` and in the two `VERSIONS.md` files. A test
 (`tests/test_third_party_notices.py`) fails when a runtime package in `uv.lock`, its version, or a
@@ -103,15 +104,17 @@ the repository and anything that copies `lapse/web/` whole meets these licences.
 
 | Program | Used for | Licence | In the repository | In an installer |
 | --- | --- | --- | --- | --- |
-| ffmpeg | Encoding the video | LGPL-2.1-or-later; a build with libx264 or libx265 is GPL-2.0-or-later as a whole | no, found through `LAPSE_FFMPEG` or `PATH` | to be decided by the installer ticket, see section 4 |
+| ffmpeg | Encoding the video | LGPL-2.1-or-later; a build with libx264 or libx265 is GPL-2.0-or-later as a whole | no, found through `LAPSE_FFMPEG` or `PATH` | yes, as the separate program `ffmpeg/ffmpeg.exe`: the unchanged gyan.dev 9.1 essentials build, GPL-3.0-or-later; origin, hashes and source in `licenses/ffmpeg/SOURCE.txt` |
 | LightCraft | Developing and rendering every frame | MIT OR Apache-2.0 (the 0.23.0 release ships `LICENSE-MIT` and `LICENSE-APACHE`) | no, the user installs it | not included |
 | Microsoft Visual C++ OpenMP runtime (`vcomp140.dll`) | Used by LibRaw inside the rawpy Windows wheel | Microsoft Visual C++ Redistributable terms (proprietary, redistribution allowed under those terms) | no | yes, as part of the rawpy wheel |
-| Python | Running Lapse | PSF-2.0 | no | yes, if the installer carries its own Python |
+| Python | Running Lapse | PSF-2.0 | no | yes |
+| PyInstaller | The start-up code in `Lapse.exe` and `lapse-cli.exe` | GPL-2.0-or-later with an exception that allows any licence for the programs it makes | no | yes, its start-up code |
+| Inno Setup | The setup and uninstall programs | Inno Setup License | no | yes, its setup and uninstall code |
 
 ## 4. What the Windows installer has to do
 
-This is a checklist for the installer ticket. It states the licences' conditions as the project
-understands them; it is not legal advice.
+`tools/build_installer.py` puts all of this in place and stops when a text is missing. The list
+states the licences' conditions as the project understands them; it is not legal advice.
 
 1. **Lapse**: include `LICENSE`.
 2. **Every Python package in section 1 that is installed on Windows**: include its licence files.
@@ -121,6 +124,8 @@ understands them; it is not legal advice.
 3. **Qt / PySide6 (LGPL-3.0)**:
    - ship the LGPL-3.0 and GPL-3.0 licence texts and say in the installed notices that Lapse uses
      Qt and PySide6 under LGPL-3.0;
+   - leave out the Qt modules that are offered only under the GPL or a commercial licence, such as
+     Qt Virtual Keyboard, which PySide6 brings along; the build stops when one is packed;
    - keep Qt and PySide6 as separate, replaceable files (the DLLs and `.pyd` files as they come
      in the wheels, not merged into one executable), so a user can swap in their own build;
    - say where the source is: the Qt and PySide6 source for the exact version, at

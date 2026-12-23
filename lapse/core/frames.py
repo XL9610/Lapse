@@ -33,6 +33,7 @@ class LoadSummary:
     frame_count: int
     sort_basis: str
     missing_metadata: int
+    missing_time: int = 0  # any photo without a time sorts them all by file name
 
 
 @dataclass(frozen=True)
@@ -188,5 +189,6 @@ def load_folder(
         frame_count=len(frames),
         sort_basis=basis,
         missing_metadata=sum(f.metadata_missing for f in frames),
+        missing_time=sum(f.capture_time is None for f in frames),
     )
     return LoadedSequence(frames=frames, summary=summary)

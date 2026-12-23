@@ -15,6 +15,7 @@ from tests.test_ui_shell import (
     scope_state,
     scope_x,
     wait,
+    wait_for,
     write_photo,
 )
 
@@ -129,6 +130,8 @@ def test_scrub_a_slow_state_leaves_one_request_in_flight_for_the_newest_frame(tm
         dragged[0] = i
         x, y = scope_x(info, row)
         pointer(app, window, "move", x, y)
+        there = pytest.approx(at(row), abs=0.003)
+        wait_for(app, lambda there=there: playhead(app, window) == there)
     assert most[0] == 1
     assert len(calls) < len(rows) + 1
     assert calls[0] == 40

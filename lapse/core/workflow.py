@@ -17,30 +17,43 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from lapse.core.text import text
+
 STEPS = range(1, 8)
 
 
 class Change(Enum):
-    """The WF-R3 change kinds; each value is the source label of the owning step or setting."""
+    """The WF-R3 change kinds; each value is a stable code, `label` the source label of the owning
+    step or setting in the current language (`change.<code>`)."""
 
-    CLIP_RANGE = "步骤 1 剪辑范围 (SEQ-R6)"
-    KEYFRAMES = "步骤 2 关键帧 (KF-R2)"
-    LC_GRADES = "步骤 3 LightCraft 调色 (LC-R5)"
-    LEVEL = "level 设置 (TR-R4)"
-    CURVE = "过渡方式 (TR-R9)"
-    REGION = "参考区域 (SEQ-R9)"
-    DEFLICKER_PARAMS = "视觉去闪参数 (VIS-R6)"
-    EXPORT_SETTINGS = "导出设置 (EXP-R2)"
+    CLIP_RANGE = "clip_range"
+    KEYFRAMES = "keyframes"
+    LC_GRADES = "lc_grades"
+    LEVEL = "level"
+    CURVE = "curve"
+    REGION = "region"
+    DEFLICKER_PARAMS = "deflicker_params"
+    EXPORT_SETTINGS = "export_settings"
 
     @property
     def label(self) -> str:
-        return self.value
+        return text(f"change.{self._value_}")
 
 
 class Status(Enum):
-    NOT_DONE = "未完成"
-    DONE = "已完成"
-    NOT_NEEDED = "不需要"
+    """The state of a step; `code` is stable, `value` its display text in the current language."""
+
+    NOT_DONE = "not_done"
+    DONE = "done"
+    NOT_NEEDED = "not_needed"
+
+    @property
+    def code(self) -> str:
+        return self._value_
+
+    @property
+    def value(self) -> str:  # type: ignore[override]
+        return text(f"status.{self._value_}")
 
 
 # WF-R3: each change kind and the steps it makes stale. Step dependencies derive from this.
@@ -57,9 +70,7 @@ STALE_TABLE: dict[Change, frozenset[int]] = {
 
 
 FALLBACK_FILM_INPUTS = (Change.CLIP_RANGE, Change.LEVEL, Change.REGION)
-ENGINE_INDEX = (
-    4  # the engine in the EXPORT_SETTINGS tuple (size, fps, crf, apply_deflicker, engine, output)
-)
+ENGINE_INDEX = 4  # the engine in the EXPORT_SETTINGS tuple, `astuple(ExportSettings)`
 
 
 def dependencies(step: int) -> tuple[Change, ...]:
@@ -222,11 +233,16 @@ def export_check(workflow: Workflow, deflicker_enabled: bool) -> ExportCheck:
         s for s in required if workflow.status(s) is not Status.DONE or workflow.is_stale(s)
     )
     if not rerun:
-        return ExportCheck(ready=True, rerun=(), offer_rerun_and_export=False, message="可以导出")
-    steps = "、".join(str(s) for s in rerun)
+        return ExportCheck(
+            ready=True, rerun=(), offer_rerun_and_export=False, message=text("export_check.ready")
+        )
+    steps = [str(s) for s in rerun]
+    if len(steps) > 1:
+        steps = [text("export_check.steps_sep").join(steps[:-1]), steps[-1]]
+    steps = text("export_check.steps_last_sep").join(steps)
     return ExportCheck(
         ready=False,
         rerun=rerun,
         offer_rerun_and_export=True,
-        message=f"需要先重跑步骤 {steps}，可选择“重跑并导出”",
+        message=text("export_check.rerun." + ("one" if len(rerun) == 1 else "other"), steps=steps),
     )

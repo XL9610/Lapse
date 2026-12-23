@@ -119,6 +119,8 @@ CASES = [
     ("crf-str", {"export.crf": "18"}, False, "export.crf", '导出 CRF是 "18"'),
     ("crf-99", {"export.crf": 99}, False, "export.crf", "导出 CRF是 99"),
     ("engine", {"export.engine": "x"}, False, "export.engine", '导出引擎是 "x"'),
+    ("aspect", {"export.aspect": "4:3"}, False, "export.aspect", '导出画幅是 "4:3"'),
+    ("crop", {"export.crop_position": 2}, False, "export.crop_position", "导出裁切位置是 2"),
     ("apply", {"export.apply_deflicker": 1}, False, "export.apply_deflicker", "导出去闪开关是 1"),
     ("strength", {"level.strength": 150}, False, "level.strength", "level 强度是 150"),
     ("enabled", {"level.enabled": "yes"}, False, "level.enabled", 'level 开关是 "yes"'),
@@ -444,7 +446,16 @@ def test_changed_input_shape_matches_the_writers(bench):
     bench.edit(**{"export.fps": 0, "level.strength": 500, "deflicker.radius": -1})
     repair_project(bench.project)
     inputs = read_project(bench.project).workflow.inputs
-    assert inputs[Change.EXPORT_SETTINGS] == ((1920, 1080), 30, 18, False, "lightcraft", None)
+    assert inputs[Change.EXPORT_SETTINGS] == (
+        (1920, 1080),
+        30,
+        18,
+        False,
+        "lightcraft",
+        None,
+        "auto",
+        0.5,
+    )
     assert inputs[Change.LEVEL] == (True, 100.0)
     assert inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
     assert copy.deepcopy(inputs[Change.CLIP_RANGE]) is None

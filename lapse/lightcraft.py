@@ -1,10 +1,11 @@
 """LightCraft paths and version check (spec 12 LC-R1, LC-R2).
 
-The paths come from `LAPSE_LIGHTCRAFT_CLI` and `LAPSE_LIGHTCRAFT_APP` (spec 92 §1); an unset or
-empty variable counts as not configured and is reported as "未配置" with its name (LC-R2), never
-as an error. `check_version` runs `lightcraft-cli --version` through `lapse.guard` and returns ok,
-warning or not configured as data: a different version or a CLI that can't be run gives a
-warning and Lapse carries on (LC-R1).
+The paths come from `LAPSE_LIGHTCRAFT_CLI` and `LAPSE_LIGHTCRAFT_APP` or the user's settings
+(`lapse.env.setting`); one that is not set is reported as "未配置" with its name (LC-R2), never
+as an error. `find_lightcraft` looks where LightCraft's installer puts it; what it finds is only a
+proposal until the user confirms it on the settings page. `check_version` runs
+`lightcraft-cli --version` through `lapse.guard` and returns ok, warning or not configured as data:
+a different version or a CLI that can't be run gives a warning and Lapse carries on (LC-R1).
 
 Read-back (LC-R5, LC-R8): `read_back` finds each keyframe's photo id by `fileName` through
 `catalog.query` (file names meet by `sequence_cache.name_key`, SEQ-R12), then reads its grading
@@ -33,18 +34,24 @@ are its effective values, `wb.scale` kept; nothing is solved or rendered (see `l
 import json
 import os
 import re
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from lapse import guard
+from lapse.env import setting
 from lapse.guard import PathArg
+from lapse.i18n import t, tn
 from lapse.sequence_cache import name_key
 
 CLI_VAR = "LAPSE_LIGHTCRAFT_CLI"
 APP_VAR = "LAPSE_LIGHTCRAFT_APP"
 EXPECTED_VERSION = "0.21.1"
+DOWNLOAD_PAGE = "https://getartcraft.com/apps/lightcraft"  # the one LightCraft's README names
+_SUFFIX = ".exe" if sys.platform == "win32" else ""
+PROGRAM_NAMES = ("lightcraft-cli" + _SUFFIX, "lightcraft" + _SUFFIX)  # command line, window
 
 _VERSION_LINE = re.compile(r"lightcraft-cli\s+(\S+)")
 
@@ -62,8 +69,8 @@ class LightCraftConfig:
     @property
     def status(self) -> str:
         if self.missing:
-            return "未配置：" + "、".join(self.missing)
-        return "已配置"
+            return t("lc.not_configured", missing=t("lc.list_sep").join(self.missing))
+        return t("lc.configured")
 
 
 class LightCraftFormatError(ValueError):
@@ -88,47 +95,110 @@ class VersionCheck:
 
 
 def lightcraft_config() -> LightCraftConfig:
-    """The LightCraft paths from the environment, read on every call. Never raises."""
-    cli = os.environ.get(CLI_VAR, "")
-    app = os.environ.get(APP_VAR, "")
+    """The LightCraft paths (`lapse.env.setting`), read on every call. Never raises."""
+    cli, app = setting(CLI_VAR)[0], setting(APP_VAR)[0]
     missing = tuple(name for name, value in ((CLI_VAR, cli), (APP_VAR, app)) if not value)
     return LightCraftConfig(
         cli=Path(cli) if cli else None, app=Path(app) if app else None, missing=missing
     )
 
 
+def programs_in(folder: PathArg) -> tuple[Path, Path] | None:
+    """The command-line and the window program in `folder`, or None unless both are there."""
+    cli, app = (Path(folder) / name for name in PROGRAM_NAMES)
+    return (cli, app) if os.path.isfile(cli) and os.path.isfile(app) else None
+
+
+def _registry_folders() -> Iterator[Path]:
+    """The folders LightCraft's installer writes to the registry, this user's first. Read only.
+
+    Its entry in the list of installed programs has no `InstallLocation` (0.21.1 and 0.23.0), so
+    that list is not read.
+    """
+    if sys.platform != "win32":
+        return
+    import winreg
+
+    app_paths = rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{PROGRAM_NAMES[1]}"
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for key, name in ((r"Software\LightCraft", "InstallFolder"), (app_paths, "")):
+            try:
+                with winreg.OpenKey(root, key) as handle:
+                    value = str(winreg.QueryValueEx(handle, name)[0]).strip().strip('"')
+            except OSError:
+                continue
+            if value:
+                yield Path(value) if name else Path(value).parent
+
+
+def _install_folders() -> Iterator[Path]:
+    """Where LightCraft may be: the registry, the installer's default folders, PATH. No disk is
+    searched."""
+    yield from _registry_folders()
+    for var, inner in (("LOCALAPPDATA", "Programs/ArtCraft"), ("ProgramFiles", "ArtCraft")):
+        if os.environ.get(var):
+            yield Path(os.environ[var]) / inner / "LightCraft"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry.strip('" '):
+            yield Path(entry.strip('" '))
+
+
+def find_lightcraft(*first: Path) -> tuple[Path, Path] | None:
+    """The two programs in the first folder that has both: `first`, then `_install_folders`."""
+    folders = (*first, *_install_folders())
+    return next((pair for folder in folders if (pair := programs_in(folder))), None)
+
+
+def lens_count(cli: PathArg, cwd: PathArg, *, runner: Callable[..., Any] = guard.run) -> int | None:
+    """How many lenses LightCraft's lens database holds (0: not installed, so no lens correction),
+    or None when it can't be read."""
+    try:
+        result = runner([cli, "run", "--demo", "lens.databaseStatus"], outputs=[], cwd=cwd)
+        lenses = json.loads(result.stdout.decode("utf-8").splitlines()[-1])["result"]["lenses"]
+    except (OSError, guard.RunCancelled, ValueError, LookupError, TypeError):
+        return None
+    return lenses if type(lenses) is int else None
+
+
 def _warning(reason: str, version: str | None) -> VersionCheck:
-    found = f"检测到的版本是 {version}," if version is not None else ""
+    found = t("lc.version_found", version=version) if version is not None else ""
     return VersionCheck(
         "warning",
         version,
-        f"LightCraft 版本检查:{reason}。{found}Lapse 需要 lightcraft-cli {EXPECTED_VERSION}。"
-        "Lapse 仍可继续使用,但 LightCraft 步骤可能出错。",
+        t("lc.version_warning", reason=reason, found=found, expected=EXPECTED_VERSION),
     )
 
 
-def check_version(cwd: PathArg, *, runner: Callable[..., Any] = guard.run) -> VersionCheck:
+def check_version(
+    cwd: PathArg, *, runner: Callable[..., Any] = guard.run, cli: Path | None = None
+) -> VersionCheck:
     """Run `lightcraft-cli --version` in `cwd` and compare it with `EXPECTED_VERSION` (LC-R1).
+
+    The one place that judges a version. `cli` is a program that is not configured yet (the
+    settings page); without it the configured one is checked.
 
     Never raises: a missing CLI path gives "not_configured"; a different version, unreadable
     output, a non-zero exit or a CLI that can't be started gives "warning".
     """
-    config = lightcraft_config()
-    if config.cli is None:
-        return VersionCheck("not_configured", None, config.status)
+    if cli is None:
+        config = lightcraft_config()
+        if config.cli is None:
+            return VersionCheck("not_configured", None, config.status)
+        cli = config.cli
     try:
-        result = runner([config.cli, "--version"], outputs=[], cwd=cwd)
-    except OSError as error:
-        return _warning(f"无法运行 {config.cli}({error})", None)
+        result = runner([cli, "--version"], outputs=[], cwd=cwd)
+    except (OSError, guard.RunCancelled) as error:
+        return _warning(t("lc.cannot_run", cli=cli, error=error), None)
     text = result.stdout.decode("utf-8", errors="replace").strip()
     match = _VERSION_LINE.fullmatch(text)
     version = match.group(1) if match else None
     if result.returncode != 0:
-        return _warning(f"lightcraft-cli --version 退出码为 {result.returncode}", version)
+        return _warning(t("lc.version_exit", code=result.returncode), version)
     if version is None:
-        return _warning(f"无法识别 lightcraft-cli --version 的输出 {text!r}", None)
+        return _warning(t("lc.version_unreadable", output=repr(text)), None)
     if version != EXPECTED_VERSION:
-        return _warning("版本不符", version)
+        text = t("lc.version_other", version=version, expected=EXPECTED_VERSION)
+        return VersionCheck("warning", version, text)
     return VersionCheck("ok", version, "")
 
 
@@ -211,16 +281,18 @@ def _is(value: Any, kind: type | tuple[type, ...]) -> bool:
 
 def _expect(command: str, path: str, value: Any, kind: type | tuple[type, ...]) -> None:
     if not _is(value, kind):
-        raise LightCraftFormatError(f"{command}: {path} 的类型不符 ({type(value).__name__})")
+        raise LightCraftFormatError(
+            t("lc.wrong_type", command=command, path=path, type=type(value).__name__)
+        )
 
 
 def _check_fields(
     command: str, prefix: str, obj: dict[str, Any], known: set[str], optional: set[str]
 ) -> None:
     for name in sorted(known - obj.keys()):
-        raise LightCraftFormatError(f"{command}: {prefix}{name} 缺失")
+        raise LightCraftFormatError(t("lc.missing", command=command, path=f"{prefix}{name}"))
     for name in sorted(obj.keys() - known - optional):
-        raise LightCraftFormatError(f"{command}: {prefix}{name} 是未知字段")
+        raise LightCraftFormatError(t("lc.unknown_field", command=command, path=f"{prefix}{name}"))
 
 
 def _call(
@@ -238,20 +310,22 @@ def _call(
     command = args[0]
     result = runner([cli, "run", "--library", library, *args], outputs=outputs or [], cwd=cwd)
     if result.returncode != 0:
-        raise LightCraftCommandError(f"{command}: 退出码为 {result.returncode}")
+        raise LightCraftCommandError(t("lc.exit_code", command=command, code=result.returncode))
     lines = [
         ln for ln in result.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()
     ]
     try:
         envelope = json.loads(lines[-1])
     except (IndexError, ValueError) as error:
-        raise LightCraftFormatError(f"{command}: 输出不是 JSON") from error
+        raise LightCraftFormatError(t("lc.not_json", command=command)) from error
     if not isinstance(envelope, dict):
-        raise LightCraftFormatError(f"{command}: 输出不是 JSON 对象")
+        raise LightCraftFormatError(t("lc.not_json_object", command=command))
     if envelope.get("ok") is not True:
-        raise LightCraftCommandError(f"{command}: ok 不为 true ({envelope.get('error')!r})")
+        raise LightCraftCommandError(
+            t("lc.ok_not_true", command=command, error=repr(envelope.get("error")))
+        )
     if "result" not in envelope:
-        raise LightCraftFormatError(f"{command}: result 缺失")
+        raise LightCraftFormatError(t("lc.missing", command=command, path="result"))
     return envelope["result"]
 
 
@@ -259,7 +333,7 @@ def _parse_catalog(result: Any) -> list[tuple[int, str]]:
     command = "catalog.query"
     _expect(command, "result", result, dict)
     if "photos" not in result:
-        raise LightCraftFormatError(f"{command}: result.photos 缺失")
+        raise LightCraftFormatError(t("lc.missing", command=command, path="result.photos"))
     photos = result["photos"]
     _expect(command, "result.photos", photos, list)
     parsed = []
@@ -267,7 +341,9 @@ def _parse_catalog(result: Any) -> list[tuple[int, str]]:
         _expect(command, f"photos[{index}]", photo, dict)
         for name, kind in (("id", int), ("fileName", str)):
             if name not in photo:
-                raise LightCraftFormatError(f"{command}: photos[{index}].{name} 缺失")
+                raise LightCraftFormatError(
+                    t("lc.missing", command=command, path=f"photos[{index}].{name}")
+                )
             _expect(command, f"photos[{index}].{name}", photo[name], kind)
         parsed.append((photo["id"], photo["fileName"]))
     return parsed
@@ -336,9 +412,9 @@ def read_back(
         ids.setdefault(name_key(name), []).append(photo_id)
     for name in file_names:
         if len(ids.get(name_key(name), [])) > 1:
-            raise LightCraftFormatError(f"catalog.query: 文件名 {name} 在图库中出现多次")
+            raise LightCraftFormatError(t("lc.name_twice", name=name))
         if name_key(name) not in ids:
-            raise LightCraftFormatError(f"catalog.query: 图库中没有关键帧 {name}")
+            raise LightCraftFormatError(t("lc.keyframe_missing", name=name))
     gradings = {}
     for name in file_names:
         photo_id = ids[name_key(name)][0]
@@ -401,7 +477,7 @@ class ImportResult:
     def xmp_notice(self) -> str | None:
         """The load-summary line about XMP files in the footage folder, or None (LC-R11)."""
         if self.xmp_count > 0 or any(w["code"] == "unmappedXmp" for w in self.warnings):
-            return f"素材文件夹里有 {self.xmp_count} 个 XMP，已忽略"
+            return tn("lc.xmp_notice", self.xmp_count)
         return None
 
 
@@ -428,7 +504,9 @@ def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any
         _expect(command, prefix, item, dict)
         for name, kind in (("existing", int), ("path", str), ("reason", str)):
             if name not in item:
-                raise LightCraftFormatError(f"{command}: {prefix}.{name} 缺失")
+                raise LightCraftFormatError(
+                    t("lc.missing", command=command, path=f"{prefix}.{name}")
+                )
             _expect(command, f"{prefix}.{name}", item[name], kind)
         existing_ids.append(item["existing"])
     warnings = result.get("warnings", [])
@@ -436,7 +514,9 @@ def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any
     for index, warning in enumerate(warnings):
         _expect(command, f"result.warnings[{index}]", warning, dict)
         if "code" not in warning:
-            raise LightCraftFormatError(f"{command}: result.warnings[{index}].code 缺失")
+            raise LightCraftFormatError(
+                t("lc.missing", command=command, path=f"result.warnings[{index}].code")
+            )
         _expect(command, f"result.warnings[{index}].code", warning["code"], str)
     return result["imported"], existing_ids, warnings
 
@@ -476,7 +556,7 @@ def set_autowrite_off(
     _expect(command, "result", result, dict)
     if result.get("autoWrite") is not False:
         raise LightCraftFormatError(
-            f"{command}: 读回的 autoWrite 不是 false ({result.get('autoWrite')!r})，拒绝使用该图库"
+            t("lc.autowrite_on", command=command, value=repr(result.get("autoWrite")))
         )
     return AutowriteResult("ok", "")
 

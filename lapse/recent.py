@@ -10,6 +10,7 @@ rewritten. `listing` adds whether each folder still exists and has a `.lapse` fo
 """
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ def default_file() -> Path:
 
 
 def _same(a: str, b: str) -> bool:
-    return Path(a).resolve() == Path(b).resolve()
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 def push(recent: list[Entry], path: str | Path, count: int, loaded: str) -> list[Entry]:
@@ -67,8 +68,8 @@ def listing(recent: list[Entry]) -> list[Entry]:
     return [
         {
             **item,
-            "found": Path(item["path"]).is_dir(),
-            "lapse": (Path(item["path"]) / ".lapse").is_dir(),
+            "found": os.path.isdir(item["path"]),
+            "lapse": os.path.isdir(os.path.join(item["path"], ".lapse")),
         }
         for item in recent
     ]

@@ -268,6 +268,7 @@ def test_step1_running_shows_stop_and_no_choice(rig, tmp_path):
 
 
 def test_browse_only_shows_dead_keys_and_writes_nothing(rig, tmp_path, monkeypatch):
+    """PRJ-AC11: the clip range cannot be changed."""
     folder = make_folder(tmp_path, "a", COUNT)
     calls = []
     refuse(monkeypatch, calls, all_modules())

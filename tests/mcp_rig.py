@@ -5,7 +5,8 @@ footage folder, `RIG_HOLD` a file that holds every export render (step 7) while 
 stand-in then runs a sleeper program through the guard, which writes its pid into `RIG_PIDS`), and
 `RIG_PORTRAIT` is set for portrait frames. `RIG_WB_JUMP` (a frame number) makes the decoder give
 the frames from there on a camera white balance that differs by 0.1 in log2(R/B), and every frame
-of the folder is in the catalog (so the read-back covers the key frames).
+of the folder is in the catalog (so the read-back covers the key frames). `RIG_NO_TIME` (a frame
+number) is the photo that has no shooting time.
 """
 
 import os
@@ -56,6 +57,16 @@ def main() -> None:
 
         rig.decoder = decoder
         rig.catalog = {f"DSC{i:04d}.ARW": 100 + i for i in range(FOLDER_FRAMES)}
+    if os.environ.get("RIG_NO_TIME"):
+        plain_reader, untimed = rig.reader, int(os.environ["RIG_NO_TIME"])
+
+        def reader(path):
+            tags = plain_reader(path)
+            if int(Path(path).stem[3:]) == untimed:
+                del tags["EXIF DateTimeOriginal"]
+            return tags
+
+        rig.reader = reader
     serve(reader=rig.reader, decoder=rig.decoder, runner=rig)
 
 

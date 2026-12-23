@@ -70,6 +70,10 @@ at most 0.02).
 UI-AC20 builds a temp photo root of empty `.ARW` folders and opens the window on it (the load part
 uses the owner's own footage); first it writes PNGs of the mid-import monitor and of the finished
 import (detection text, status line, range choice) at 1600x1000 and 1440x900 into a temp folder.
+UI-AC28 (Windows, LightCraft installed) writes PNGs of the settings page (everything found, nothing
+found, wrong version, a file that is not LightCraft, the page later) in both languages at 1600x1000
+and 1440x900 into a temp folder, then starts the window as on a computer without `.env.local`: no
+variable set and an empty temp home folder, so the owner's own settings are not used or changed.
 UI-AC11, UI-AC16, UI-AC15, UI-AC2 and UI-R13 open the control panel and write PNGs of it into a
 temp folder; UI-AC11 also writes the export dialog (stale steps, ready, output refused, and
 exporting, done, failed and cancelled at both window sizes, a chain running and stopped at a step,
@@ -1323,6 +1327,88 @@ def ui_ac18() -> Path:
 
 
 RECIPES["UI-AC18"] = ui_ac18
+
+
+def ui_ac28() -> Path:
+    """Save PNGs of the settings page (UI-R26) in its five looks, both languages and both sizes,
+    print the steps, then start the window without any variable and with an empty temp home folder:
+    the first-start guide opens with the LightCraft and ffmpeg of this computer. Everything it
+    stores goes into that temp home."""
+    from types import SimpleNamespace
+
+    from lapse import env, i18n, settings
+    from lapse.app import run_ui
+    from lapse.lightcraft import (
+        APP_VAR,
+        CLI_VAR,
+        EXPECTED_VERSION,
+        PROGRAM_NAMES,
+        LightCraftConfig,
+        check_version,
+    )
+    from lapse.ui_state import build_state, photos_root
+
+    home = Path(tempfile.mkdtemp(prefix="lapse-ui-ac28-home-"))
+    os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
+    env.ENV_LOCAL = home / "no.env.local"
+    for name in (*env.SETTINGS, i18n.ENV_VAR):
+        os.environ.pop(name, None)
+    folder = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "ArtCraft" / "LightCraft"
+    cli, app = (folder / name for name in PROGRAM_NAMES)
+
+    def programs(version: str, **more) -> settings.Programs:
+        answer = SimpleNamespace(stdout=f"lightcraft-cli {version}\n".encode(), returncode=0)
+        check = check_version(home, runner=lambda *args, **kwargs: answer, cli=cli)
+        return settings.Programs(
+            cli=str(cli),
+            app=str(app),
+            check=check,
+            lenses=1568,
+            ffmpeg=str(folder.parent / "ffmpeg.exe"),
+            ffmpeg_version="7.1",
+            **more,
+        )
+
+    jobs = []
+    for code in i18n.LANGUAGES:
+        i18n.set_language(code)
+        wrong = i18n.t("settings.lightcraft.wrong_text", file="notepad.exe")
+        for label, found in {
+            "1-found": programs(EXPECTED_VERSION),
+            "2-nothing": settings.Programs(),
+            "3-wrong-version": programs("0.19.2"),
+            "4-not-lightcraft": settings.Programs(
+                refused=(i18n.t("settings.lightcraft.wrong"), wrong)
+            ),
+            "5-later": programs(EXPECTED_VERSION, confirmed=True),
+        }.items():
+            config = LightCraftConfig(cli, app, () if found.confirmed else (CLI_VAR, APP_VAR))
+            state = build_state(
+                None,
+                config,
+                lightcraft_version=found.version if found.confirmed else None,
+                ffmpeg=bool(found.ffmpeg),
+            )
+            state["settings"] = settings.settings_state(found, False, photos_root())
+            jobs += [
+                (f"{label}-{code}-{w}x{h}", (w, h), state) for w, h in ((1600, 1000), (1440, 900))
+            ]
+    shots = _grab_shell("lapse-ui-ac28-", jobs)
+    i18n.reset()
+    print(f"Settings page PNGs: {shots}")
+    print("Now the window starts as on a computer without .env.local. Check:")
+    print("1. The page 第一次使用 (First start) is open and shows this computer's LightCraft and")
+    print("   ffmpeg with their versions. Press 选择文件夹… and take the folder that holds photos.")
+    print("2. Press 使用这个 LightCraft. The page closes, LIGHTCRAFT lights up in the top bar and")
+    print("   the folder screen lists the chosen folder.")
+    print("3. Load a photo folder, run steps 1 to 3: LightCraft opens with the key frames.")
+    print("4. The photo folder has only .lapse in addition. Close the window.")
+    run_ui()
+    print(f"What it stored: {i18n.settings_file()}")
+    return shots
+
+
+RECIPES["UI-AC28"] = ui_ac28
 
 
 LC_AC10_FRAMES = 5

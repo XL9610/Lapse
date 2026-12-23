@@ -211,6 +211,8 @@ def test_help_and_version(capsys):
         "--level",
         "--deflicker",
         "--resolution",
+        "--aspect",
+        "--crop-position",
         "--fps",
         "--crf",
         "--engine",
@@ -231,6 +233,10 @@ def test_help_and_version(capsys):
         ["--crf", "40"],
         ["--fps", "60"],
         ["--resolution", "8k"],
+        ["--aspect", "4:3"],
+        ["--crop-position", "1.5"],
+        ["--crop-position", "nan"],
+        ["--crop-position", "left"],
         ["--engine", "cloud"],
     ],
 )
@@ -454,6 +460,22 @@ def test_portrait_frames_give_portrait_output(rig, tmp_path, jump):
     assert load_project(tmp_path).export.size == (1920, 1080)
 
 
+def test_aspect_and_crop_position_are_applied_and_kept(rig, tmp_path):
+    out = tmp_path / "out" / "x.mp4"
+    assert go(rig, tmp_path, "--aspect", "9:16", "--crop-position", "0.2") == 0
+    assert probe_size(out) == (1080, 1920)
+    export = load_project(tmp_path).export
+    assert (export.aspect, export.crop_position) == ("9:16", 0.2)
+    # the 3:2 frames of an upright film are rendered larger, so the crop is not enlarged
+    renders = [a for a in rig.calls_of("render") if "render" in Path(a[a.index("-o") + 1]).parts]
+    assert {a[a.index("--size") + 1] for a in renders} == {"2880"}
+    assert go(rig, tmp_path, "--from", "7", "--aspect", "1:1") == 0
+    assert probe_size(out) == (1080, 1080)
+    project = load_project(tmp_path)
+    assert (project.export.aspect, project.export.crop_position) == ("1:1", 0.2)
+    assert project.workflow.stale_steps() == set()
+
+
 def assert_failed(tmp_path, capsys, code, step, name):
     err = capsys.readouterr().err
     assert code == 1
@@ -594,6 +616,7 @@ def stored(tmp_path):
 
 
 def test_rerun_without_options_keeps_stored_settings(rig, tmp_path, capsys):
+    """WF-AC8: a stored range, strength and frame rate survive a run without options."""
     assert go(rig, tmp_path, "--range", "2,13", "--level", "40", "--fps", "24") == 0
     capsys.readouterr()
     assert go(rig, tmp_path) == 0
@@ -603,6 +626,7 @@ def test_rerun_without_options_keeps_stored_settings(rig, tmp_path, capsys):
 
 
 def test_rerun_with_given_options_overrides_and_keeps_the_rest(rig, tmp_path):
+    """WF-AC8: given options win and are stored."""
     assert go(rig, tmp_path, "--range", "2,13", "--level", "40", "--fps", "24") == 0
     assert go(rig, tmp_path, "--range", "5,10", "--level", "70") == 0
     assert stored(tmp_path) == ((5, 10), 70.0, 24)
@@ -616,6 +640,7 @@ def test_given_default_values_override_stored(rig, tmp_path):
 
 
 def test_output_is_utf8_under_a_non_utf8_locale(tmp_path):
+    """WF-AC8: the output bytes are UTF-8 under a non-UTF-8 locale."""
     footage = tmp_path / "empty"
     footage.mkdir()
     env = {
@@ -677,6 +702,7 @@ def refused(rig, tmp_path, capsys, *extra, step, text):
 
 
 def test_stage_refuses_when_step_3_never_ran(rig, tmp_path, capsys):
+    """WF-AC10: `--from 4` before step 3 ran."""
     assert go(rig, tmp_path, "--to", "2") == 0
     capsys.readouterr()
     refused(rig, tmp_path, capsys, "--from", "4", step=3, text="需要先执行")
@@ -689,6 +715,7 @@ def test_stage_refuses_a_missing_project(rig, tmp_path, capsys):
 
 
 def test_stage_refuses_a_stale_step(rig, tmp_path, capsys):
+    """WF-AC10: `--from 5` with step 4 stale."""
     assert go(rig, tmp_path) == 0
     assert go(rig, tmp_path, "--range", "5,10", "--to", "1") == 0
     capsys.readouterr()
@@ -735,6 +762,7 @@ def run_json(rig, tmp_path, capsys, *extra):
 
 
 def test_json_events(rig, tmp_path, capsys):
+    """WF-AC11: start and done in pairs in step order, the summary last."""
     code, events = run_json(rig, tmp_path, capsys)
     assert code == 0
     pairs = events[:-1]
@@ -750,6 +778,7 @@ def test_json_events(rig, tmp_path, capsys):
 
 
 def test_json_step_failure(rig, tmp_path, capsys):
+    """WF-AC11: a failed step gives an error line and exit code 1."""
     rig.fail_render_in = "preview"
     code, events = run_json(rig, tmp_path, capsys)
     assert code == 1
@@ -775,6 +804,7 @@ def test_json_refusals(rig, tmp_path, capsys):
 
 
 def test_lock_live_holder_refuses(rig, tmp_path, capsys):
+    """WF-AC12: a live holder refuses the run and is named by its process id."""
     assert go(rig, tmp_path) == 0
     capsys.readouterr()
     lock_file = tmp_path / "proj" / "lapse.lock"
@@ -809,6 +839,7 @@ def test_lock_unreadable_refuses_with_the_unknown_holder_text(rig, tmp_path, cap
 
 
 def test_lock_dead_holder_is_cleared(rig, tmp_path):
+    """WF-AC12: the lock of a dead process does not stop the run."""
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
     (tmp_path / "proj").mkdir()
@@ -825,6 +856,7 @@ def test_lock_is_released_after_a_failure(rig, tmp_path):
 
 
 def test_cancel_in_the_encode_step(rig, tmp_path, capsys, monkeypatch):
+    """WF-AC13."""
     real = headless.encode_mp4
 
     def interrupted(*args, **kwargs):
@@ -856,6 +888,33 @@ def test_cancel_json_error_line(rig, tmp_path, capsys, monkeypatch):
     assert (events[-1]["step"], events[-1]["code"]) == (7, "cancelled")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows console")
+@pytest.mark.parametrize("key", ["ctrl_c", "close"])
+def test_a_run_stops_at_once_while_photos_render(rig, tmp_path, key):
+    """INS-AC7: a real Ctrl+C, and the console window closed: neither waits for the photos still
+    to do, and no program is left. The console is hidden."""
+    folder, hold = tmp_path / "proj", tmp_path / "hold"
+    (folder / "pids").mkdir(parents=True)
+    hold.touch()
+    script = Path(__file__).with_name("console_rig.py")
+    child = subprocess.Popen(
+        [sys.executable, script, key, rig.footage, folder, hold],
+        env=os.environ | {"PYTHONPATH": str(script.parent.parent)},
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+        startupinfo=subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW),
+    )
+    try:
+        code = child.wait(60)
+        pids = [int(file.stem) for file in (folder / "pids").iterdir()]
+        assert pids and not [pid for pid in pids if lock.process_alive(pid)]
+    finally:
+        child.kill()
+        hold.unlink()  # ends what is left after a failure
+    assert code == 130 or key == "close"  # Windows ends a program whose console is closed
+    assert not (folder / "lapse.lock").exists()
+    assert len(list((folder / "preview").glob("*.jpg"))) == 3
+
+
 def status_text(capsys, project):
     capsys.readouterr()
     assert entry.main(["status", str(project)]) == 0
@@ -863,6 +922,7 @@ def status_text(capsys, project):
 
 
 def test_status_states_are_read_only(rig, tmp_path, capsys):
+    """WF-AC14: with done and stale steps."""
     proj = tmp_path / "proj"
     assert go(rig, tmp_path, "--to", "3") == 0
     before = listing(tmp_path)
@@ -882,6 +942,14 @@ def test_status_states_are_read_only(rig, tmp_path, capsys):
     before = listing(tmp_path)
     status_text(capsys, proj)
     assert listing(tmp_path) == before
+
+
+def test_status_leaves_a_project_with_steps_not_run_alone(rig, tmp_path, capsys):
+    """WF-AC14: with steps that have not run."""
+    assert go(rig, tmp_path, "--to", "3") == 0
+    before = listing(tmp_path / "proj")
+    assert "步骤 4/7 过渡: 未执行" in status_text(capsys, tmp_path / "proj")
+    assert listing(tmp_path / "proj") == before
 
 
 def test_status_json_and_not_needed(rig, tmp_path, capsys):
@@ -960,6 +1028,8 @@ def test_stage_from_7_deflicker_off_ignores_earlier_luts(rig, tmp_path):
         (["--to", "6", "--fps", "24"], "--fps", 7),
         (["--to", "6", "--crf", "20"], "--crf", 7),
         (["--to", "3", "--resolution", "4k"], "--resolution", 7),
+        (["--to", "6", "--aspect", "1:1"], "--aspect", 7),
+        (["--to", "6", "--crop-position", "0"], "--crop-position", 7),
         (["--from", "2", "--to", "3", "--engine", "lightcraft"], "--engine", 7),
     ],
 )
@@ -1243,6 +1313,42 @@ def test_tr_ac13_compares_the_preview_frames_each_run_rendered(
     assert len(rig.calls_of("render")[before:]) == 2 * len(targets)
     assert set(seen["直线"]) == set(seen["平滑"]) == targets
     assert any(seen["直线"][n] != seen["平滑"][n] for n in targets)
+
+
+def test_exp_ac6_recipe_exports_4k_and_prints_the_time_and_the_size(
+    rig, tmp_path, monkeypatch, capsys
+):
+    """FT-AC2: the EXP-AC6 recipe on synthetic frames, with the EXP-AC1 format check."""
+    from test_export import _ffprobe
+
+    review = _review_module()
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(review.tempfile, "tempdir", str(tmp_path / "tmp"))
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    monkeypatch.setenv("LAPSE_FOOTAGE_FUJI_SUNSET", str(rig.footage))
+    real = headless.run_headless
+    monkeypatch.setattr(
+        headless,
+        "run_headless",
+        lambda options, **kw: real(
+            options, reader=rig.reader, decoder=rig.decoder, runner=rig, **kw
+        ),
+    )
+    stream = _ffprobe(review.RECIPES["EXP-AC6"]())
+    assert (stream["codec_name"], stream["pix_fmt"]) == ("h264", "yuv420p")
+    assert stream["bits_per_raw_sample"] == "8"
+    assert {stream[f"color_{k}"] for k in ("space", "primaries", "transfer")} == {"bt709"}
+    assert stream["nb_read_frames"] == "30"
+    assert (stream["width"], stream["height"]) == (3840, 2160)
+    out = capsys.readouterr().out
+    assert re.search(r"render time of step 7: \d+ s", out)
+    assert re.search(r"size of render/: \d+\.\d+ GB", out)
+
+
+@pytest.mark.xfail(strict=True, reason="no FT-AC1 recipe and no plan-only mode in tools/review.py")
+def test_ft_ac1_recipe_is_registered():
+    """FT-AC2: the full films of the three sequences (FT-AC1)."""
+    assert "FT-AC1" in _review_module().RECIPES
 
 
 # SEQ-R9 reference region (SEQ-AC17 CLI, SEQ-AC19 recipe)
@@ -1664,3 +1770,97 @@ def test_run_marks_the_range_chosen_only_when_it_sets_it(rig, tmp_path):
     assert go(rig, tmp_path, "--to", "1", "--range", "5,20") == 0
     given = load_project(tmp_path)
     assert given.clip_range == (5, 20) and given.range_chosen is True
+
+
+def test_seq_ac27_a_photo_without_a_time_is_told_after_step_1(rig, tmp_path, capsys):
+    """SEQ-R1: only the photos without a time are counted, not every one that lacks EXIF data."""
+    assert go(rig, tmp_path, "--to", "2") == 0
+    assert "拍摄时间" not in capsys.readouterr().out
+    code, events = run_json(rig, tmp_path, capsys, "--to", "2")
+    assert code == 0
+    for event in (events[1], events[-1]):  # the end of step 1 and the summary
+        assert (event["sort_basis"], event["missing_metadata"]) == ("capture_time", 0)
+
+    lost, plain = {3: "EXIF DateTimeOriginal", 5: "EXIF FNumber"}, rig.reader
+
+    def reader(path):
+        missing = lost.get(int(path.stem[3:]))
+        return {key: value for key, value in plain(path).items() if key != missing}
+
+    rig.reader = reader
+    capsys.readouterr()
+    assert go(rig, tmp_path, "--to", "2") == 0
+    lines = capsys.readouterr().out.splitlines()
+    told = lines.index("有 1 张照片没有拍摄时间，因此全部按文件名排序，请检查顺序。")
+    assert lines[told - 1].startswith("步骤 1/7") and lines[told + 1].startswith("步骤 2/7")
+    code, events = run_json(rig, tmp_path, capsys, "--to", "2")
+    assert code == 0
+    for event in (events[1], events[-1]):
+        assert (event["sort_basis"], event["missing_metadata"]) == ("filename", 2)
+
+
+def test_lc_ac43_the_ignored_xmp_are_told_once_after_step_3(rig, tmp_path, capsys):
+    line = "素材文件夹里有 2 个 XMP，已忽略。"
+    assert go(rig, tmp_path, "--to", "3") == 0
+    assert "XMP" not in capsys.readouterr().out
+    beside = [rig.footage / "DSC0001.xmp", rig.footage / "DSC0002.XMP"]
+    for file in beside:
+        file.write_text("x")
+    rig.fail_render_in = "preview"  # a later failure does not make it said again
+    assert go(rig, tmp_path) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert sum(text.startswith(line) for text in lines) == 1
+    told = next(i for i, text in enumerate(lines) if text.startswith(line))
+    assert lines[told - 1].startswith("步骤 3/7") and lines[told + 1].startswith("步骤 4/7")
+    assert load_project(tmp_path).xmp_told  # what the window's step 3 reads (and writes)
+    code, events = run_json(rig, tmp_path, capsys, "--to", "3")
+    assert code == 0 and events[-1]["xmp_ignored"] == 0
+    code, events = run_json(rig, tmp_path, capsys, "--to", "3", "--project", str(tmp_path / "new"))
+    assert code == 0 and events[-1]["xmp_ignored"] == 2
+    for file in beside:
+        file.unlink()
+
+
+@pytest.mark.parametrize("first", ["1", "2"])
+def test_prj_ac16_moved_photos_are_relocated_only_when_they_are_the_same(
+    rig, tmp_path, capsys, first
+):
+    steps = ("--from", first, "--to", "2")
+    assert go(rig, tmp_path, "--to", "2", "--range", "5,20") == 0
+    project, kept = load_project(tmp_path), listing(tmp_path / "proj")
+    old, moved, other = rig.footage, tmp_path / "moved", tmp_path / "other"
+    old.rename(moved)
+    capsys.readouterr()
+    assert go(rig, tmp_path, *steps) == 1  # the recorded folder is gone
+    error = capsys.readouterr().err
+    assert str(old) in error and "--relocate" in error
+    rig.footage = moved
+    assert go(rig, tmp_path, *steps) == 1  # another folder than the recorded one
+    error = capsys.readouterr().err
+    assert str(old) in error and str(moved) in error and "--relocate" in error
+
+    shutil.copytree(moved, other)
+    for file in sorted(other.iterdir())[-2:]:
+        file.unlink()
+    (other / "DSC0003.ARW").write_bytes(b"another photo")
+    rig.footage = other
+    assert go(rig, tmp_path, *steps, "--relocate") == 1
+    assert "少了 2 张，换了 1 张" in capsys.readouterr().err
+    assert listing(tmp_path / "proj") == kept
+
+    decoded, plain = [], rig.decoder
+    rig.decoder = lambda path: decoded.append(path) or plain(path)
+    rig.footage = moved
+    assert go(rig, tmp_path, *steps, "--relocate") == 0
+    after = load_project(tmp_path)
+    assert after.footage == moved.resolve() and decoded == []
+    assert after.keyframes == project.keyframes and after.clip_range == (5, 20)
+    assert listing(tmp_path / "proj")["cache/frames.csv"] == kept["cache/frames.csv"]
+    assert go(rig, tmp_path, *steps) == 0  # it is needed once
+    moved.rename(old)
+
+
+def test_relocate_without_a_project_makes_none(rig, tmp_path, capsys):
+    """A mistyped --project must not start a new project."""
+    assert go(rig, tmp_path, "--relocate") == 2
+    assert "project.json" in capsys.readouterr().err and not (tmp_path / "proj").exists()

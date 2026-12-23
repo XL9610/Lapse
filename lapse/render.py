@@ -9,7 +9,8 @@ up to date when its image exists, its settings file is byte-identical to the new
 `render/<stem>.stamp` records the same size and quality. `write_frames_csv` writes `frames.csv`.
 `render_preview` is the VIS-R1 preview: the same render at long edge 960, quality 90, into
 `preview/`.
-`render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3). Before it
+`render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3), larger for a film
+that stands across the photos (`export_long_edge`). Before it
 makes any folder it checks that the drive holding `render/` has room for the frames that are not up
 to date (`lapse.export.check_render_space`, `InsufficientSpaceError`); a disk that fills while
 rendering raises the same error naming the drive.
@@ -26,7 +27,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from lapse import guard
+from lapse.core.crop import render_long_edge
 from lapse.core.export_settings import validate_export_settings
 from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project
@@ -38,6 +42,7 @@ from lapse.export import (
     estimate_render_bytes,
 )
 from lapse.guard import PathArg, delete, make_dir, replace, run, write_text
+from lapse.i18n import t
 from lapse.lightcraft import (
     _DEVELOP_FIELDS,
     LightCraftFormatError,
@@ -46,6 +51,7 @@ from lapse.lightcraft import (
     lightcraft_config,
 )
 from lapse.project import read_base
+from lapse.sequence_cache import BROWSE_DIR
 
 FRAMES_FILE = "frames.csv"
 MAX_PARALLEL = 4
@@ -57,7 +63,7 @@ EXPORT_JPEG_QUALITY = 95
 def _check_complete(params: Mapping, where: str) -> None:
     for name in sorted(_DEVELOP_FIELDS):
         if name not in params:
-            raise LightCraftFormatError(f"develop.get: {where} 缺少字段 {name}")
+            raise LightCraftFormatError(t("render.missing_field", where=where, name=name))
 
 
 def _resolved_keyframes(
@@ -112,7 +118,7 @@ def build_frames(
     _check_complete(base, "base.json")
     for k in resolve_keyframes(project.keyframes, names, first, last):
         if k.in_range:
-            _check_complete(project.keyframes[k.name], f"关键帧 {k.name}")
+            _check_complete(project.keyframes[k.name], t("render.keyframe_of", name=k.name))
     keyframes = _resolved_keyframes(project, names, first, last, on_phase)
     if on_phase:
         on_phase("transition", 0, None)
@@ -246,9 +252,11 @@ def render_frames(
         try:
             result = run_one(args, part)
             if result.returncode != 0:
-                raise LightCraftRenderError(f"render {frame.file}: 退出码为 {result.returncode}")
+                raise LightCraftRenderError(
+                    t("render.exit_code", file=frame.file, code=result.returncode)
+                )
             if not part.exists():
-                raise LightCraftRenderError(f"render {frame.file}: 退出码为 0 但没有输出文件")
+                raise LightCraftRenderError(t("render.no_output", file=frame.file))
             replace(part, out)
             write_text(stamp, stamp_text)
             if progress is not None:
@@ -267,7 +275,7 @@ def render_frames(
         drive = drive_label(project_dir)
         free = disk_usage(project_dir).free
         return InsufficientSpaceError(
-            f"{drive}空间写满了，导出中断", drive, needed, max(needed - free, 0)
+            t("export.disk_full", drive=drive), drive, needed, max(needed - free, 0)
         )
 
     def job(frame: FrameResult) -> None:
@@ -363,6 +371,31 @@ def render_key_frames(
     )
 
 
+def film_picture(
+    project_dir: PathArg, project: Project, file: str
+) -> tuple[Path, tuple[int, int]] | None:
+    """The picture that shows ``file`` as the export will render it, as far as it is known before
+    that, and its (width, height): its LightCraft preview, else (always for the fallback engine) its
+    browse image, which does not show a crop made in LightCraft."""
+    folders = (BROWSE_DIR,) if project.export.engine == "fallback" else ("preview", BROWSE_DIR)
+    for folder in folders:
+        path = Path(project_dir) / folder / f"{Path(file).stem}.jpg"
+        try:
+            with Image.open(fp=path) as image:
+                return path, image.size
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def export_long_edge(project_dir: PathArg, project: Project, frames: Sequence[FrameResult]) -> int:
+    """The long edge the export renders at (`crop.render_long_edge`), the preset's when the
+    pictures' shape is not known."""
+    size, aspect = project.export.size, project.export.aspect
+    picture = film_picture(project_dir, project, frames[0].file) if frames else None
+    return size[0] if picture is None else render_long_edge(picture[1], size, aspect)
+
+
 def render_export_frames(
     project_dir: PathArg,
     project: Project,
@@ -376,22 +409,22 @@ def render_export_frames(
 ) -> None:
     """Render the frames at the export size, JPEG quality 95 (EXP-R3).
 
-    The stored size is a landscape preset and its width is the LightCraft `--size`, which is the
-    long edge whether the frames come out landscape or portrait.
+    The LightCraft `--size` is `export_long_edge`, the long edge whether the frames come out
+    landscape or portrait.
 
     Raises `ExportSettingsError` before any write or program run when the export settings are
     invalid, and `InsufficientSpaceError` in the same way when the drive holding `render/` cannot
-    take the frames that are not up to date (the estimate uses the landscape preset's pixel count,
-    which portrait shares). ``extra_bytes`` are other frames the same export writes, added to that
-    one check.
+    take the frames that are not up to date (the estimate uses the pixel count of a 16:9 frame of
+    that long edge, which portrait shares). ``extra_bytes`` are other frames the same export writes,
+    added to that one check.
     """
     validate_export_settings(project.export, project.workflow)
     project_dir = Path(project_dir).absolute()
-    size = project.export.size[0]
+    size = export_long_edge(project_dir, project, frames)
     pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render")
     check_render_space(
         project_dir,
-        estimate_render_bytes(len(pending), project.export.size) + extra_bytes,
+        estimate_render_bytes(len(pending), _frame_size(size)) + extra_bytes,
         disk_usage=disk_usage,
     )
     render_frames(

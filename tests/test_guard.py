@@ -5,6 +5,7 @@ import ast
 import builtins
 import errno
 import io
+import json
 import os
 import pathlib
 import shutil
@@ -24,6 +25,7 @@ from lapse.guard import (
     FootageWriteError,
     GuardNotInitialisedError,
     RunCancelled,
+    append_text,
     check_write,
     delete,
     make_dir,
@@ -220,6 +222,7 @@ def _every_operation(project):
         lambda: check_write(project / "x.bin"),
         lambda: write_bytes(project / "x.bin", b"x"),
         lambda: write_text(project / "x.txt", "x"),
+        lambda: append_text(project / "x.txt", "x"),
         lambda: delete(project / "a.bin"),
         lambda: remove_dir(project / "sub"),
         lambda: remove_link(project / "a.bin"),
@@ -240,6 +243,48 @@ def test_uninitialised_refuses_every_operation(dirs, tmp_path):
         with pytest.raises(GuardNotInitialisedError):
             operation()
     assert _snapshot(tmp_path) == before
+
+
+def test_uninitialised_allows_the_user_folder_only(tmp_path):
+    """PRJ-R5: settings and logs in `~/.lapse` can be written before a folder is loaded."""
+    folder = Path.home() / ".lapse"
+    make_dir(folder / "logs", parents=True)
+    write_text(folder / "settings.json.tmp", "{}")
+    replace(folder / "settings.json.tmp", folder / "settings.json")
+    move(folder / "settings.json", folder / "logs" / "old.json")
+    assert run([sys.executable, "-c", "print(1)"], outputs=[], cwd=folder).stdout.strip() == b"1"
+    delete(folder / "logs" / "old.json")
+    before = _snapshot(tmp_path), _snapshot(Path.home())
+    for target in (
+        Path.home() / "a.txt",
+        Path.home() / ".lapse2" / "a.txt",
+        folder / ".." / "a.txt",
+        tmp_path / ".lapse" / "a.txt",
+    ):
+        with pytest.raises(GuardNotInitialisedError):
+            write_text(target, "x")
+        with pytest.raises(GuardNotInitialisedError):
+            move(folder / "logs", target)
+    assert (_snapshot(tmp_path), _snapshot(Path.home())) == before
+
+
+def test_uninitialised_refuses_a_linked_user_folder(tmp_path):
+    (tmp_path / "photos").mkdir()
+    link = Path.home() / ".lapse"
+    try:
+        link.symlink_to(tmp_path / "photos", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks need a privilege on Windows")
+    with pytest.raises(GuardNotInitialisedError):
+        write_text(link / "settings.json", "{}")
+    assert not any((tmp_path / "photos").iterdir())
+
+
+def test_user_folder_inside_loaded_footage_is_checked_as_footage(tmp_path):
+    """Once a folder is loaded the ordinary rule decides, for `~/.lapse` as well."""
+    guard.init([Path.home() / ".lapse" / "logs"])
+    with pytest.raises(FootageWriteError):
+        write_text(Path.home() / ".lapse" / "logs" / "a.txt", "x")
 
 
 def test_init_with_empty_list_raises(dirs):
@@ -303,6 +348,7 @@ def _refused_operations(footage, project):
         "write_bytes_new": lambda: write_bytes(footage / "new.bin", b"x"),
         "write_text": lambda: write_text(footage / "DSC0001.ARW", "x"),
         "write_text_new": lambda: write_text(footage / "new.txt", "x"),
+        "append_text": lambda: append_text(footage / "DSC0001.ARW", "x"),
         "delete": lambda: delete(footage / "DSC0001.ARW"),
         "remove_dir": lambda: remove_dir(footage / "empty"),
         "remove_dir_footage": lambda: remove_dir(footage),
@@ -578,6 +624,50 @@ def test_run_starts_read_only_program(ready, stand_in):
     result = run([sys.executable, script, marker, project / "out.txt"], outputs=[], cwd=project)
     assert marker.exists()
     assert result.returncode == EXIT_CODE
+
+
+@pytest.mark.parametrize("cancelled", [None, lambda: False], ids=["plain", "cancellable"])
+def test_run_gives_no_console_window_and_an_empty_standard_input(ready, monkeypatch, cancelled):
+    """INS-AC1: the window program of the installed copy has no console and no standard input."""
+    _, project = ready
+    flags = []
+    real_popen = guard.subprocess.Popen
+
+    class Popen(real_popen):
+        def __init__(self, *args, **kwargs):
+            flags.append(kwargs.get("creationflags", 0))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", Popen)
+    code = "import sys; print(len(sys.stdin.read()))"
+    result = run([sys.executable, "-c", code], outputs=[], cwd=project, cancelled=cancelled)
+    assert result.stdout.split() == [b"0"]
+    assert flags == [getattr(guard.subprocess, "CREATE_NO_WINDOW", 0)]
+
+
+@pytest.mark.parametrize("cancelled", [None, lambda: False], ids=["plain", "cancellable"])
+def test_run_keeps_the_installed_copys_folders_from_the_program(
+    ready, tmp_path, monkeypatch, cancelled
+):
+    """INS-AC1: what the start-up of the installed copy and PySide6 add to the environment."""
+    _, project = ready
+    own, other = tmp_path / "Lapse" / "_internal", tmp_path / "Lapse" / "ffmpeg"
+    monkeypatch.setattr(sys, "_MEIPASS", str(own), raising=False)
+    path = os.pathsep.join([str(own / "PySide6"), str(own), str(other), os.environ["PATH"]])
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("QT_PLUGIN_PATH", str(own / "PySide6" / "plugins"))
+    monkeypatch.setenv("LAPSE_TEST", "a;;b")
+    # only names and these values: a failing assert must never print the machine's own secrets
+    code = """import json, os, sys
+names = ("PATH", "QT_PLUGIN_PATH", "LAPSE_TEST")
+own = [name for name, value in os.environ.items() if sys.argv[1] in value]
+print(json.dumps([own, *map(os.environ.get, names)]))"""
+    program = [sys.executable, "-c", code, str(own)]
+    result = run(program, outputs=[], cwd=project, cancelled=cancelled)
+    own_names, path_seen, plugins, kept = json.loads(result.stdout)
+    assert own_names == [] and plugins is None and kept == "a;;b"
+    assert str(other) in path_seen.split(os.pathsep)
+    assert os.environ["PATH"] == path  # Lapse itself still needs them
 
 
 # PRJ-AC9: cancellable run
@@ -948,6 +1038,26 @@ def test_no_writes_outside_guard():
             source = path.read_text(encoding="utf-8")
             hits += scan_source(source, path.relative_to(ROOT).as_posix())
     assert hits == []
+
+
+# Made-up photo folders and pictures in a temp folder, and screenshots: no footage near them.
+REVIEW_WRITES = {
+    "image.save(str(path), quality=92)",
+    "folder.mkdir(parents=True, exist_ok=True)",
+    '(folder / f"DSC{i:05d}.ARW").write_bytes(b"")',
+    '(folder / ".lapse").mkdir()',
+    'window.grab().save(str(out / f"{label}.png"))',
+    'window.grab().save(str(out / f"{label}-frame-{session.frame:04d}.png"))',
+}
+
+
+def test_the_owner_recipes_write_through_the_guard():
+    """PRJ-R5: `tools/review.py` runs on the owner's photos, so a new direct write is refused."""
+    source = (ROOT / "tools" / "review.py").read_text(encoding="utf-8")
+    lines = [source.splitlines()[int(hit.split(":")[1]) - 1] for hit in scan_source(source)]
+    lines = {line.strip() for line in lines}
+    checked = ("guard.", "project.save(", "project_store.save(", "with Image.open(")
+    assert {line for line in lines if not line.startswith(checked)} == REVIEW_WRITES
 
 
 FLAGGED_SNIPPETS = [

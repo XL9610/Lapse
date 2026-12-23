@@ -284,7 +284,7 @@ class KeyRig:
             (footage / f"F{n}.ARW").write_bytes(b"")
         write_cache(self.project_dir, count=6)
         self.write, self.failure, self.options = write, failure, []
-        self.wb_jumps = None
+        self.wb_jumps, self.xmp_ignored = None, 0
         self.dispatcher = QueueDispatcher()
         self.scheduler = TaskScheduler(self.dispatcher)
         self.session = Session(
@@ -311,7 +311,10 @@ class KeyRig:
         for name in self.write:
             write_preview(self.project_dir, name)
         return SimpleNamespace(
-            grade_changes=[], key_frame_failure=self.failure, wb_jumps=self.wb_jumps
+            grade_changes=[],
+            key_frame_failure=self.failure,
+            wb_jumps=self.wb_jumps,
+            xmp_ignored=self.xmp_ignored,
         )
 
     def run(self, step=4):
@@ -583,3 +586,16 @@ def test_a_key_frame_failure_and_jumps_give_one_notice(key_rig):
         notice["text"]
         == only_failure + "\n相机白平衡在剪辑范围内变了 1 处（第 0261 帧 DSC06090.ARW）" + WB_TAIL
     )
+
+
+def test_a_read_back_that_is_the_first_step_3_says_the_xmp_are_ignored(key_rig):
+    """LC-R11: step 4 of the window runs the headless step 3; a user may skip the window's."""
+    key_rig.wb_jumps, key_rig.xmp_ignored = [jump(261)], 2
+    key_rig.run()
+    notice = key_rig.session.notice
+    lines = notice["text"].splitlines()
+    assert notice["title"] == "白平衡跳变" and len(lines) == 2
+    assert lines[1].startswith("素材文件夹里有 2 个 XMP，已忽略。")
+    key_rig.wb_jumps = None
+    key_rig.run()
+    assert key_rig.session.notice == {"title": "XMP 已忽略", "text": lines[1]}

@@ -489,6 +489,7 @@ def test_default_candidate_makes_a_third_column(review, renderer):
 
 
 def test_ac8_registered_needs_footage_and_takes_no_crop(review, monkeypatch, tmp_path, capsys):
+    """VIS-AC12: the VIS-AC8 recipe is registered."""
     assert "VIS-AC8" in review.RECIPES
     assert review.main(["NOPE"]) == 1
     assert "VIS-AC8" in capsys.readouterr().out
@@ -502,6 +503,7 @@ def test_ac8_registered_needs_footage_and_takes_no_crop(review, monkeypatch, tmp
 
 
 def test_ac8_full_clip_video(review, renderer, tmp_path, monkeypatch, capsys):
+    """VIS-AC12: its video, side by side."""
     import lapse.export
 
     seen = []

@@ -16,7 +16,7 @@ import copy
 import csv
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ from lapse.guard import (
     write_bytes,
     write_text,
 )
+from lapse.i18n import t
 from lapse.lightcraft import (
     BaseRecoveryError,
     LightCraftCommandError,
@@ -47,7 +48,7 @@ from lapse.lightcraft import (
     set_autowrite_off,
 )
 from lapse.lock import lock
-from lapse.sequence_cache import CACHE_FILE, cache_names
+from lapse.sequence_cache import CACHE_FILE, cache_names, compare_cache
 
 PROJECT_FILE = "project.json"
 DAMAGED_FILE = "project.damaged.json"
@@ -189,7 +190,7 @@ def _parse(project_dir: Path, text: str) -> tuple[dict[str, Any], dict[str, Any]
     first entry of each; a top level that is not an object is a `ValueError`."""
     loaded = json.loads(text, object_pairs_hook=_object)
     if not isinstance(loaded, dict):
-        raise ValueError(f"{project_dir / PROJECT_FILE} 的顶层不是对象")
+        raise ValueError(t("project.not_object", file=project_dir / PROJECT_FILE))
     keyframes = loaded.get("keyframes")
     if isinstance(keyframes, _Object) and set(keyframes) == {"$dict"}:
         keyframes = keyframes["$dict"]
@@ -221,7 +222,7 @@ def _footage_of(project_dir: Path, data: dict) -> Path | None:
         return None
     resolved = project_dir.resolve()
     if _fold(Path(resolved.name)) != _fold(Path(DATA_DIR)):
-        raise ValueError(f"项目文件夹 {project_dir} 的 project.json 没有素材文件夹,且它不是 .lapse")
+        raise ValueError(t("project.no_footage", folder=project_dir))
     return resolved.parent
 
 
@@ -270,17 +271,7 @@ class RepairResult:
 def _group_inputs(project: Project) -> dict[str, tuple[Change, Any]]:
     export, level, deflicker = project.export, project.level, project.deflicker
     return {
-        "export": (
-            Change.EXPORT_SETTINGS,
-            (
-                export.size,
-                export.fps,
-                export.crf,
-                export.apply_deflicker,
-                export.engine,
-                export.output,
-            ),
-        ),
+        "export": (Change.EXPORT_SETTINGS, astuple(export)),
         "level": (Change.LEVEL, (level.enabled, level.strength)),
         "deflicker": (Change.DEFLICKER_PARAMS, (deflicker.radius, deflicker.strength)),
         "clip_range": (Change.CLIP_RANGE, project.clip_range),
@@ -316,14 +307,18 @@ def repair_project(project_dir: Path, opener: str = "cli") -> RepairResult:
         changed = []
         for item in inspection.items:
             now = new[item.key]
-            shown = "去掉" if item.key.startswith("keyframes.") and now is None else value_text(now)
+            shown = (
+                t("project.repair_removed")
+                if item.key.startswith("keyframes.") and now is None
+                else value_text(now)
+            )
             changed.append(
                 RepairedItem(
                     item.key,
                     item.name,
                     item.value,
                     now,
-                    f"{item.name}：{item.value_text} → {shown}",
+                    t("project.repair_line", name=item.name, old=item.value_text, new=shown),
                 )
             )
         damaged = project_dir / DAMAGED_FILE
@@ -340,10 +335,24 @@ def open_project(project_dir: Path) -> OpenedProject:
 
 
 def relocate_footage(project_dir: Path, project: Project, new_footage: Path) -> Project:
-    """Point ``project`` at ``new_footage``, save it and return the updated copy (PRJ-R4)."""
+    """Point ``project`` at ``new_footage``, save it and return the updated copy (PRJ-R4).
+
+    Every photo the project has metered must be there with its name, size and time (SEQ-R12 item
+    5), else `ValueError` and nothing is written. More photos are left to step 1's reconcile."""
     new_footage = Path(new_footage)
     if not new_footage.is_dir():
-        raise FileNotFoundError(f"footage folder {new_footage} does not exist")
+        raise FileNotFoundError(t("cli.error.not_folder", folder=new_footage))
+    cache_names(project_dir)  # raises for a cache that cannot be read: nothing to check with
+    diff = compare_cache(project_dir, list_arw(new_footage))
+    if diff.removed or diff.replaced:
+        raise ValueError(
+            t(
+                "project.other_photos",
+                folder=new_footage,
+                removed=len(diff.removed),
+                replaced=len(diff.replaced),
+            )
+        )
     init([new_footage])
     relocated = copy.deepcopy(project)
     relocated.footage = new_footage.resolve()
@@ -367,7 +376,7 @@ def _remove_throwaway(throwaway: Path, project_dir: Path) -> None:
         try:
             remove_tree(throwaway, project_dir)
         except OSError as error:
-            raise LightCraftCommandError(f"临时图库没有删掉 ({error})") from error
+            raise LightCraftCommandError(t("project.library_not_removed", error=error)) from error
 
 
 def _recover_defaults(
@@ -390,7 +399,7 @@ def _recover_defaults(
         set_autowrite_off(throwaway, project_dir, runner=runner)
         imported = import_frames(throwaway, [first_frame], project_dir, runner=runner).imported
         if len(imported) != 1:
-            raise LightCraftFormatError(f"首帧 {name} 没有导入临时图库")
+            raise LightCraftFormatError(t("project.first_not_imported", name=name))
         result = _call(
             runner, cli, throwaway, project_dir, "develop.get", json.dumps({"id": imported[0]})
         )
@@ -400,7 +409,7 @@ def _recover_defaults(
         raise
     except LightCraftFormatError as error:
         _discard_throwaway(throwaway, project_dir)
-        raise BaseRecoveryError(f"首帧 {name} 的相机默认参数没有读出来：{error}") from error
+        raise BaseRecoveryError(t("project.defaults_unread", name=name, error=error)) from error
     except BaseException:
         _discard_throwaway(throwaway, project_dir)
         raise
@@ -454,6 +463,6 @@ def ensure_base(
     elif first.duplicates:
         result = _recover_defaults(project_dir, Path(first_frame), config.cli, runner)
     else:
-        raise LightCraftFormatError(f"library.import: 首帧 {Path(first_frame).name} 已在图库中")
+        raise LightCraftFormatError(t("project.first_in_library", name=Path(first_frame).name))
     _store_base(project_dir, result)
     return result

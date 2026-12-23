@@ -152,7 +152,7 @@ def test_a_known_reason_is_kept(make):
     chain.run()
     text = chain.dialog()["condition"]["text"]
     assert text.startswith(
-        "停在步骤 4 读回并过渡：找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI。"
+        "停在步骤 4 读回并过渡：找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置。"
     )
 
 

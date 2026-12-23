@@ -1,5 +1,6 @@
 """Browse images (SEQ-R4): one decode shared with metering, default look, 1600 px JPEG."""
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,8 @@ from PIL import Image
 from lapse import guard
 from lapse.core.look import apply_look, linear_to_srgb8, wb_lock_gains
 from lapse.core.meter import _resize_linear, decode_frame, meter_lum_grid
+
+_log = logging.getLogger(__name__)
 
 BROWSE_MAX_SIDE = 1600
 BROWSE_QUALITY = 88
@@ -29,7 +32,8 @@ def make_browse_grid(
         if write_image:
             small = _resize_linear(lin, BROWSE_MAX_SIDE)
             rgb8 = linear_to_srgb8(apply_look(small, wb_lock_gains(locked_wb, frame_wb)))
-    except Exception:
+    except Exception as error:
+        _log.warning("cannot decode %s: %s: %s", path, type(error).__name__, error)
         return float("nan"), None, None
     if write_image:
         target = Path(target)

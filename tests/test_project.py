@@ -18,7 +18,7 @@ from lapse.core.project import (
     from_dict,
     to_dict,
 )
-from lapse.core.workflow import Change, Status, Workflow
+from lapse.core.workflow import STALE_TABLE, STEPS, Change, Status, Workflow
 from lapse.project import FOLDERS, PROJECT_FILE, create, open_project, relocate_footage, save
 
 
@@ -298,3 +298,45 @@ def test_codec_typeerror_in_basis():
     p.workflow.set_input(Change.CLIP_RANGE, None)
     with pytest.raises(TypeError):
         to_dict(p)
+
+
+@pytest.mark.parametrize("change", [c for c in Change if STALE_TABLE[c]], ids=lambda c: c.name)
+def test_a_project_saved_before_a_setting_existed_goes_stale_when_it_changes(change):
+    """WF-R3 for every kind of change, so that a new setting cannot forget the older projects."""
+    before = Project(footage=Path("footage"))
+    for kind in Change:
+        before.workflow.set_input(kind, "old")
+    for step in STEPS:
+        before.workflow.complete(step)
+    data = to_dict(before)
+    del data["workflow"]["inputs"][change.name]
+    for record in data["workflow"]["steps"].values():
+        record["basis"].pop(change.name, None)
+
+    workflow = from_dict(data).workflow
+    workflow.adopt_unrecorded(change, "old")
+    assert [step for step in STEPS if workflow.stale_causes(step)] == []
+    workflow.set_input(change, "new")
+    assert {step for step in STEPS if workflow.stale_causes(step)} == STALE_TABLE[change]
+
+
+def test_relocate_takes_more_photos_and_refuses_without_a_readable_cache(tmp_path, project_dir):
+    """PRJ-R4: photos added since are step 1's business; a cache that cannot be read proves
+    nothing, so the project stays as it is."""
+    old, new = tmp_path / "sunset", tmp_path / "dawn"
+    for folder in (old, new):
+        folder.mkdir()
+        (folder / "DSC0001.ARW").write_bytes(b"raw")
+    (new / "DSC0002.ARW").write_bytes(b"raw")
+    project = create(project_dir, old)
+    cache = project_dir / "cache" / "frames.csv"
+    cache.parent.mkdir()
+    stamp = (old / "DSC0001.ARW").stat()
+    row = f"0,DSC0001.ARW,{stamp.st_size},{stamp.st_mtime_ns}"
+    cache.write_bytes(f"index,file,size,mtime_ns\n{row}\n".encode() + b"\xff")
+    before = (project_dir / PROJECT_FILE).read_bytes()
+    with pytest.raises(ValueError):
+        relocate_footage(project_dir, project, new)
+    assert (project_dir / PROJECT_FILE).read_bytes() == before
+    cache.write_text(f"index,file,size,mtime_ns\n{row}\n", encoding="utf-8")
+    assert relocate_footage(project_dir, project, new).footage == new.resolve()

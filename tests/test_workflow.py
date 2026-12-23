@@ -53,7 +53,7 @@ def all_done() -> Workflow:
     ids=lambda v: v.name if isinstance(v, Change) else None,
 )
 def test_wf_ac1_stale_table(change, expected):
-    """WF-AC1."""
+    """WF-AC1, WF-AC10: steps 1 to 3 are never stale."""
     wf = all_done()
     assert wf.stale_steps() == set()
     wf.set_input(change, CHANGED[change])

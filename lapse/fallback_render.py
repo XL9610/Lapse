@@ -38,7 +38,8 @@ from lapse.export import (
     estimate_render_bytes,
 )
 from lapse.guard import PathArg, delete, make_dir, replace, save_image, write_text
-from lapse.render import EXPORT_JPEG_QUALITY, _frame_size
+from lapse.i18n import t
+from lapse.render import EXPORT_JPEG_QUALITY, _frame_size, export_long_edge
 
 FALLBACK_MAX_PARALLEL = 2
 
@@ -263,7 +264,7 @@ def _render(
             drive = drive_label(project_dir)
             free = disk_usage(project_dir).free
             raise InsufficientSpaceError(
-                f"{drive}空间写满了，导出中断", drive, needed, max(needed - free, 0)
+                t("export.disk_full", drive=drive), drive, needed, max(needed - free, 0)
             ) from error
         except BaseException:
             failed.set()
@@ -292,19 +293,19 @@ def render_fallback_export_frames(
 ) -> None:
     """Render the frames at the export size, JPEG quality 95 (EXP-R3, EXP-R8).
 
-    The stored size is a landscape preset and its width is the long edge, landscape or portrait.
+    The long edge is `export_long_edge`, as for the LightCraft frames.
     Raises `ExportSettingsError` before any write when the export settings are invalid, and
     `InsufficientSpaceError` in the same way (before any folder or decode) when the drive holding
     `render/` cannot take the frames that are not up to date plus ``extra_bytes``.
     """
     validate_export_settings(project.export, project.workflow)
     project_dir = Path(project_dir).absolute()
-    size = project.export.size[0]
+    size = export_long_edge(project_dir, project, frames)
     locked_wb = _locked_wb(frames, project, decoder)
     pending = _pending(project_dir, project, frames, size, EXPORT_JPEG_QUALITY, locked_wb)
     check_render_space(
         project_dir,
-        estimate_render_bytes(len(pending), project.export.size) + extra_bytes,
+        estimate_render_bytes(len(pending), _frame_size(size)) + extra_bytes,
         disk_usage=disk_usage,
     )
     _render(

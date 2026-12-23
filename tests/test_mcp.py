@@ -211,6 +211,8 @@ def test_ac16_run_returns_at_once_progress_never_goes_back_mp4_equals_cli(
 
 
 def test_ac17_second_run_refused_reads_work_first_completes(bench):
+    """WF-AC17."""
+
     async def scenario():
         async with Client(bench.params(hold=True)) as client:
             await call(client, "run", **bench.args())
@@ -242,6 +244,8 @@ def gone(pids):
 
 
 def test_ac18_cancel_leaves_no_mp4_lock_or_process(bench):
+    """WF-AC18: ended by `cancel`."""
+
     async def scenario():
         async with Client(bench.params(hold=True)) as client:
             assert (await call(client, "cancel", project=str(bench.project))).structured_content[
@@ -262,6 +266,8 @@ def test_ac18_cancel_leaves_no_mp4_lock_or_process(bench):
 
 
 def test_ac18_closing_the_client_cancels_the_run(bench):
+    """WF-AC18: ended by closing the client."""
+
     async def scenario():
         async with Client(bench.params(hold=True)) as client:
             await call(client, "run", **bench.args())
@@ -327,6 +333,8 @@ def decode(result):
 
 
 def test_ac19_frame_stages_and_scores_with_deflicker(bench):
+    """WF-AC19."""
+
     async def scenario():
         async with Client(bench.params()) as client:
             await complete_run(client, bench, deflicker="on")
@@ -373,6 +381,8 @@ def test_ac19_frame_stages_and_scores_with_deflicker(bench):
 
 
 def test_ac19_scores_without_deflicker_and_without_previews(bench):
+    """WF-AC19: the two curves without a deflicker run."""
+
     async def scenario():
         async with Client(bench.params()) as client:
             assert await refusal(client, "scores", project=str(bench.project))
@@ -540,3 +550,26 @@ def test_stored_luts_give_the_scores_fit_and_recheck_returns(tmp_path):
     luts = tmp_path / "deflicker"
     after = fit_and_recheck(tmp_path, frames, luts)
     assert np.array_equal(score_with_stored_luts(tmp_path, frames, luts), after)
+
+
+@pytest.mark.parametrize("untimed", [None, "7"])
+def test_seq_ac27_status_says_how_the_photos_are_sorted(bench, untimed):
+    """SEQ-R1: `sort_basis` and `missing_metadata` while the run goes on and after it."""
+    expected = ("capture_time", 0) if untimed is None else ("filename", 1)
+
+    def sorting(status):
+        return status["sort_basis"], status["missing_metadata"]
+
+    async def scenario():
+        params = bench.params(hold=True)
+        params.env["RIG_NO_TIME"] = untimed or ""
+        async with Client(params) as client:
+            await call(client, "run", **bench.args())
+            await held(client, bench)
+            during = (await call(client, "status", project=str(bench.project))).structured_content
+            assert during["running"] and sorting(during) == expected
+            bench.hold.unlink()
+            status = await finished(client, bench.project)
+            assert sorting(status) == sorting(status["outcome"]["summary"]) == expected
+
+    drive(scenario())

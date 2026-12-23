@@ -8,6 +8,7 @@ from lapse.core.clip import set_clip_range
 from lapse.core.frames import FrameMeta
 from lapse.core.project import Project
 from lapse.core.workflow import Change
+from lapse.i18n import t, tn
 from lapse.sequence_cache import CacheDiff, name_key
 from lapse.step1 import detect_step1
 
@@ -29,21 +30,26 @@ def changed_notice(
 ) -> Notice:
     """The SEQ-R12 item 5 notice: the counts, the replaced range (``new_range``, else None) and
     the dropped key frames (file names, already in the old frame order, then by name)."""
-    counts = f"多了 {len(diff.added)} 张，少了 {len(diff.removed)} 张"
+    counts = t("reconcile.counts", added=len(diff.added), removed=len(diff.removed))
     if diff.replaced:
-        counts += f"，换了 {len(diff.replaced)} 张"
-    sentences = [f"这个文件夹里的照片和上次不一样了：{counts}"]
+        counts += t("reconcile.replaced", count=len(diff.replaced))
+    sentences = [t("reconcile.differs", counts=counts)]
     if new_range is not None:
-        sentences.append(
-            f"原来的剪辑范围有一端的照片不在了，已改为建议范围 {new_range[0]}–{new_range[1]}"
-        )
+        sentences.append(t("reconcile.range_replaced", first=new_range[0], last=new_range[1]))
     if dropped:
+        sep = t("reconcile.name_sep")
         if len(dropped) > KEY_NAMES_SHOWN:
-            names = f"{'、'.join(dropped[:KEY_NAMES_SHOWN])} 等共 {len(dropped)} 个"
-            sentences.append(f"关键帧 {names}的照片不在了，已移除")
+            names = t(
+                "reconcile.names_many",
+                names=sep.join(dropped[:KEY_NAMES_SHOWN]),
+                count=len(dropped),
+            )
+            sentences.append(t("reconcile.dropped_many", names=names))
         else:
-            sentences.append(f"关键帧 {'、'.join(dropped)} 的照片不在了，已移除")
-    return _notice("照片有变化", "。".join(sentences) + "。")
+            sentences.append(tn("reconcile.dropped", len(dropped), names=sep.join(dropped)))
+    return _notice(
+        t("reconcile.title"), t("reconcile.sentence_sep").join(sentences) + t("reconcile.end")
+    )
 
 
 def reconcile_project(project: Project, frames: Sequence[FrameMeta], diff: CacheDiff) -> Notice:

@@ -674,7 +674,9 @@ def test_a_missing_lightcraft_program_has_its_own_reason(world):
     assert world.session.start_export()
     world.settle()
     shown = world.dialog()
-    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+    assert (
+        shown["condition"]["text"] == "找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置"
+    )
     assert world.residue() == [] and not world.output.exists()
 
 
@@ -782,7 +784,9 @@ def test_a_missing_program_is_found_by_its_file_not_the_error(world, how):
     world.settle()
     shown = world.dialog()
     assert shown["result"] == {"kind": "failed"}
-    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+    assert (
+        shown["condition"]["text"] == "找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置"
+    )
 
 
 def test_with_the_program_present_a_failure_is_the_usual_one(world):
@@ -817,4 +821,6 @@ def test_a_program_that_is_not_there_is_reported_through_the_real_guard_run(worl
     world.settle()
     shown = world.dialog()
     assert shown["result"] == {"kind": "failed"}
-    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+    assert (
+        shown["condition"]["text"] == "找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置"
+    )

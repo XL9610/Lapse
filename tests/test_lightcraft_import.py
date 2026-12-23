@@ -160,7 +160,8 @@ def test_xmp_files_counted_and_footage_untouched(cli, tmp_path):
     runner = Runner({"library.import": _import([1], [])})
     got = import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
     assert got.xmp_count == 2
-    assert got.xmp_notice == "素材文件夹里有 2 个 XMP，已忽略"
+    assert got.xmp_notice.startswith("素材文件夹里有 2 个 XMP，已忽略。")
+    assert "请在 LightCraft 里调色" in got.xmp_notice
     assert snapshot() == before
 
 

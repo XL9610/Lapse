@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from lapse.guard import create_text, delete, make_project_dir
+from lapse.i18n import t
 
 LOCK_FILE = "lapse.lock"
 OPENERS = ("ui", "cli", "mcp")
@@ -57,8 +58,8 @@ class ProjectLocked(Exception):
 def refusal_message(pid: int, opener: str) -> str:
     """The UI-R11 text for a project that is in use."""
     if pid == UNKNOWN_PID:
-        return "该项目的锁文件读不出来，可能正被另一个程序使用"
-    return f"该项目正被 {opener} 使用（进程 {pid}）"
+        return t("lock.unreadable")
+    return t("lock.held", opener=opener, pid=pid)
 
 
 def _alive_windows(pid: int) -> bool:

@@ -86,7 +86,7 @@ Lapse 自己不提供调色滑杆。自研 RAW 解码只用于测光和浏览图
 ## 6. 编号与流程规则
 
 1. 需求编号写成 `前缀-R数字`，验收编号写成 `前缀-AC数字`。编号一旦发出就不修改、不复用；需求作废时标记"作废"并保留编号。
-2. 前缀和文件的对应：OV 总览，WF 工作流，SEQ 序列，KF 关键帧，LC LightCraft，TR 过渡，VIS 视觉，EXP 导出，PRJ 项目，UI 界面，NP 不移植，KI 已知问题，FT 素材。
+2. 前缀和文件的对应：OV 总览，WF 工作流，SEQ 序列，KF 关键帧，LC LightCraft，TR 过渡，VIS 视觉，EXP 导出，PRJ 项目，UI 界面，DIAG 日志和诊断包，NP 不移植，KI 已知问题，FT 素材，INS 安装包。
 3. 验收项标 [自动] 或 [人工]。spec 只写要看到什么。factory 在 WSL 里读不到素材，也调用不了 LightCraft，没法自己产出 [人工] 验收的产物；所以 builder 在该 issue 的 `build.md` 里写出在 Windows 上生成产物的确切步骤：先 `gh pr checkout <PR 号>`，再运行哪条命令（统一为 `uv run python tools/review.py <验收编号>`），产物输出到哪里。所有者在 Windows 上执行并查看。
 4. GitHub issue 只写：`Spec: spec/x.md；范围 SEQ-R1–R3、SEQ-AC1–AC4；Blocked by #n`，不抄 spec 内容。
 5. 需求变动先改 spec。只有当某个 issue 负责的编号发生变化时才改那个 issue。factory 正在实现的 issue，不在中途修改它引用的 spec 条目。

@@ -41,7 +41,8 @@ class DeflickerSettings:
 
 @dataclass
 class ExportSettings:
-    """EXP-R2. ``size`` is (width, height); ``engine`` is "lightcraft" or "fallback"."""
+    """EXP-R2. ``size`` is (width, height); ``engine`` is "lightcraft" or "fallback"; ``aspect``
+    is one of `crop.ASPECTS` and ``crop_position`` 0 to 1 along what is cut (#290)."""
 
     size: tuple[int, int] = (1920, 1080)
     fps: int = 30
@@ -49,12 +50,15 @@ class ExportSettings:
     apply_deflicker: bool = False
     engine: str = "lightcraft"
     output: str | None = None
+    aspect: str = "auto"
+    crop_position: float = 0.5
 
 
 @dataclass
 class Project:
     footage: Path
     clip_range: tuple[int, int] | None = None
+    xmp_told: bool = False  # LC-R11: the user was told the XMP files are ignored
     keyframes: dict[str, dict] = field(default_factory=dict)
     level: LevelSettings = field(default_factory=LevelSettings)
     deflicker: DeflickerSettings = field(default_factory=DeflickerSettings)
@@ -106,15 +110,11 @@ def _decode_changes(data: dict[str, Any]) -> dict[Change, Any]:
 
 
 def _unrecorded(step: int, status: Status, basis: dict[Change, Any]) -> dict[Change, Any]:
-    """A finished step of an older project has no TR-R9 curve or SEQ-R9 region in its basis:
-    record each as `None` (never recorded), which `Workflow.adopt_unrecorded` fills in on the
-    first change."""
+    """A finished step of a project saved before a setting existed has no basis for it: record it
+    as `None` (never recorded), which `Workflow.adopt_unrecorded` fills in on the first change."""
     if status is not Status.DONE:
         return basis
-    missing = {
-        c: None for c in (Change.CURVE, Change.REGION) if c in dependencies(step) and c not in basis
-    }
-    return basis | missing
+    return dict.fromkeys(dependencies(step)) | basis
 
 
 def _region(value: Any) -> tuple[float, float, float, float] | None:
@@ -133,6 +133,7 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
         "schema_version": SCHEMA_VERSION,
         "footage": str(project.footage),
         "clip_range": _encode(project.clip_range),
+        "xmp_told": project.xmp_told,
         "keyframes": _encode(project.keyframes),
         "level": _encode(asdict(project.level)),
         "curve": project.curve,
@@ -182,6 +183,7 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
     return Project(
         footage=Path(data["footage"]) if "footage" in data else Path(footage),
         clip_range=_decode(data["clip_range"]),
+        xmp_told=data.get("xmp_told", False),
         keyframes=_decode(data["keyframes"]),
         level=LevelSettings(**_decode(data["level"])),
         curve=data.get("curve", "linear"),

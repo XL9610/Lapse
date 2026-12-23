@@ -257,7 +257,7 @@ def test_build_state_export_output(tmp_path):
         "allowed": True,
     }
     portrait = build_state(
-        opened_project(photo, fps=25), CONFIG, export_dir=out, export_portrait=True
+        opened_project(photo, fps=25), CONFIG, export_dir=out, export_frame=(2000, 3000)
     )
     assert portrait["project"]["export_output"]["path"] == str(out / "2024-0312_1080p25.mp4")
     inside = str(photo / "x.mp4")

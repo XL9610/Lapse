@@ -99,6 +99,7 @@ class Calls:
 
 
 def test_shooting_info_and_quick_preview_write_nothing(footage, monkeypatch):
+    """PRJ-AC11: reading makes no `.lapse`."""
     before = files(footage)
     writes = []
 
@@ -120,6 +121,7 @@ def test_shooting_info_and_quick_preview_write_nothing(footage, monkeypatch):
 
 
 def test_first_cache_write_creates_lapse_and_a_save_has_no_footage_path(footage, tmp_path):
+    """PRJ-AC11: `.lapse` comes with the first write; no absolute path in `project.json`."""
     guard.init([footage])
     data = default_dir(footage)
     assert not data.exists()
@@ -142,6 +144,7 @@ def test_first_cache_write_creates_lapse_and_a_save_has_no_footage_path(footage,
 
 
 def test_rename_the_photo_folder_keeps_the_data_and_decodes_nothing(footage, tmp_path):
+    """PRJ-AC11: a renamed photo folder."""
     guard.init([footage])
     data = default_dir(footage)
     project = create(data, footage)
@@ -249,6 +252,7 @@ def run_args(rig, tmp_path, *extra):
 
 
 def test_run_without_project_writes_the_data_in_dot_lapse(rig, tmp_path):
+    """PRJ-AC11: `lapse run` without `--project`."""
     rig.project_in_lapse = True
     before = set(os.listdir(rig.footage))
     assert entry.main(run_args(rig, tmp_path)) == 0
@@ -263,6 +267,7 @@ def test_run_without_project_writes_the_data_in_dot_lapse(rig, tmp_path):
 
 
 def test_run_with_an_external_project_leaves_the_footage_alone(rig, tmp_path):
+    """PRJ-AC11: `--project` outside the footage (the rig compares the footage)."""
     project = tmp_path / "outside"
     assert entry.main(run_args(rig, tmp_path, "--project", str(project), "--to", "1")) == 0
     parsed = json.loads((project / "project.json").read_text(encoding="utf-8"))
@@ -300,6 +305,7 @@ def refused_projects(footage, tmp_path):
 
 
 def test_run_refuses_a_project_inside_the_footage(rig, tmp_path, capsys):
+    """PRJ-AC11: `--project` elsewhere inside the footage."""
     for project in refused_projects(rig.footage, tmp_path):
         before = listing(rig.footage)
         assert entry.main(run_args(rig, tmp_path, "--project", str(project))) == 2
