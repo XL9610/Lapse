@@ -20,7 +20,7 @@ dependencies = [
 lapse = "lapse.__main__:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "quickjs>=1.19", "ruff>=0.8"]
+dev = ["pytest>=8", "ruff>=0.8"]
 
 [build-system]
 requires = ["hatchling"]

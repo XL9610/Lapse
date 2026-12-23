@@ -117,6 +117,8 @@
   "execute.not_needed": "不需要运行",
   "execute.open_export": "打开导出…",
   "execute.open_lightcraft": "在 LightCraft 中打开",
+  "execute.over.one": "{count} 帧超过阈值",
+  "execute.over.other": "{count} 帧超过阈值",
   "execute.rerun": "重跑步骤 {step}",
   "execute.resume_from_here": "{kept}，再次运行从这里继续",
   "execute.run": "运行步骤 {step}",

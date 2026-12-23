@@ -1050,16 +1050,11 @@ img {
   white-space: nowrap;
 }
 
-/* English only (the page sets lang="en"): a sentence wraps to two lines, never cut off, and the
-   spacer beside it takes no width */
+/* English only (the page sets lang="en"): a sentence wraps to two lines, never cut off */
 html[lang="en"] .strip .text {
   white-space: normal;
   line-height: 16px;
   max-height: 32px;
-}
-
-html[lang="en"] .strip .grow {
-  flex: 0 0 0;
 }
 
 .strip .text[data-tone="muted"] {

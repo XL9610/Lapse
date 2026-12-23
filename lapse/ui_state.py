@@ -885,11 +885,7 @@ def _execute(
         label, sub, action = t("execute.rerun", step=step), t("execute.up_to_date"), "run"
     else:
         label = t("execute.rerun" if ever_done else "execute.run", step=step)
-        sub = (
-            detail
-            if advice is None
-            else advice["text"].removeprefix(f"{state_word('suggested')} · ")
-        )
+        sub = detail if advice is None else tn("execute.over", len(advice["frames"]))
         style, action = "orange", "run"
     enabled = action is not None
     if state == "running" and step == 1:

@@ -46,8 +46,12 @@ CUT = """const cut = (e) => {
   const range = document.createRange();
   range.selectNodeContents(e);
   const style = getComputedStyle(e);
-  const room = e.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-  return e.clientWidth > 0 && range.getBoundingClientRect().width > room + 0.05;
+  const box = e.getBoundingClientRect().width;  // not clientWidth: that is a whole number, unscaled
+  const scale = box / e.offsetWidth;
+  const room = box - scale * (parseFloat(style.paddingLeft) + parseFloat(style.paddingRight));
+  // only a clipping box shows an ellipsis for a fraction of a pixel; elsewhere nothing is lost
+  const slack = style.overflowX === 'visible' ? 1.5 : 0.05;
+  return e.clientWidth > 0 && range.getBoundingClientRect().width > room + slack;
 };
 """
 
@@ -280,7 +284,7 @@ STRIP = """(() => {
   const lines = new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
   if (lines > 2 || mine.height > 32.5) out.push('more than two lines: ' + full);
   if (text.scrollHeight > text.clientHeight + 0.05) out.push('status cut off: ' + full);
-  if (mine.width > text.clientWidth + 0.05) out.push('status wider than its box: ' + full);
+  if (mine.width > box(text).width + 0.05) out.push('status wider than its box: ' + full);
   if (mine.left < box(strip).left - 0.5 || mine.right > box(strip).right + 0.5
       || mine.top < box(strip).top - 0.5 || mine.bottom > box(strip).bottom + 0.5) {
     out.push('status outside the display: ' + full);
@@ -292,9 +296,13 @@ STRIP = """(() => {
       out.push('status meets ' + e.className + ' ' + e.textContent + ': ' + full);
     }
   });
-  Array.from(strip.querySelectorAll('.fld')).forEach((f) => {
-    if (box(f).right > box(strip).right + 0.5) out.push('parameter outside the display');
-  });
+  const fields = Array.from(strip.querySelectorAll('.fld'));
+  if (fields.length > 0) {
+    const scale = box(strip).width / strip.offsetWidth;
+    const end = box(strip).right - scale * parseFloat(getComputedStyle(strip).paddingRight);
+    const off = box(fields[fields.length - 1]).right - end;
+    if (Math.abs(off) > 1) out.push('parameters not at the right end (' + off + '): ' + full);
+  }
   return out;
 })()"""
 

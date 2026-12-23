@@ -25,7 +25,7 @@ STAGE_ZH = {
     "deflicker": "计算去闪",
 }
 STAGE_EN = {
-    "restore": "Reading project",
+    "restore": "Loading",
     "readback": "Read Back",
     "transition": "Transition",
     "keyframes": "Keyframes",
