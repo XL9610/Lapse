@@ -29,6 +29,7 @@ from lapse.lightcraft import (
     _call,
     _parse_catalog,
     _parse_develop,
+    check_library_busy,
     import_frames,
     lightcraft_config,
     read_back,
@@ -192,6 +193,7 @@ def _run_script(
     finally:
         if script.exists():
             delete(script)
+    check_library_busy(done, library)
     if done.returncode != 0:
         raise LibraryMigrationError(LC_MIGRATION_SCRIPT_FAILED.format(backup=backup))
     try:

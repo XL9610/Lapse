@@ -78,6 +78,7 @@ leaves no MP4. The summary has only the fields the executed steps produced. The 
 import copy
 import errno
 import inspect
+import json
 import math
 import shutil
 import threading
@@ -1401,15 +1402,32 @@ def run_headless(
     count_lock = threading.Lock()
 
     def cancellable_runner(args, **kwargs):
-        nonlocal rendered
         kwargs.setdefault("cancelled", cancelled)
+        if progress and kwargs.get("on_line") is not None:
+            streamed = kwargs["on_line"]
+
+            def counting(text: str) -> None:  # one more frame when its `app.export` succeeded
+                streamed(text)
+                try:
+                    line = json.loads(text)
+                except ValueError:
+                    return
+                if isinstance(line, dict) and line.get("command") == "app.export":
+                    if line.get("ok") is True:
+                        count_frame()
+
+            kwargs["on_line"] = counting
         result = runner(args, **kwargs)
         if progress and len(args) > 1 and args[1] == "render":
-            with count_lock:
-                rendered += 1
-                frames = getattr(state, "frames", None)
-                progress(current, rendered, len(frames) if frames else None)
+            count_frame()
         return result
+
+    def count_frame() -> None:
+        nonlocal rendered
+        with count_lock:
+            rendered += 1
+            frames = getattr(state, "frames", None)
+            progress(current, rendered, len(frames) if frames else None)
 
     state = _Run(
         options,

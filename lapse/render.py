@@ -3,10 +3,11 @@
 `build_frames` computes the complete `develop.get` parameters of every clip-range frame. Before
 that, each in-range "asShot" keyframe becomes a custom white balance with the temp and tint of its
 own read-back (LC-R6); nothing is rendered or cached for it.
-`render_frames` writes `settings/<stem>.json` and runs `lightcraft-cli render` for each frame,
-at most 4 at a time, into `render/<stem>.jpg` through a `<stem>.part.jpg` sibling. A frame is
-up to date when its image exists, its settings file is byte-identical to the new parameters and
-`render/<stem>.stamp` records the same size and quality. `write_frames_csv` writes `frames.csv`.
+`render_frames` writes `settings/<stem>.json` and renders the frames from the render libraries
+(`lapse.render_library`, two processes, LC-R19), not with `lightcraft-cli render` (only the trial
+renders of LC-R15 still use it). A frame is up to date when its image exists, its settings file is
+byte-identical to the new parameters and `render/<stem>.stamp` records the same size, quality and
+LightCraft version. `write_frames_csv` writes `frames.csv`.
 `render_preview` is the VIS-R1 preview: the same render at long edge 960, quality 90, into
 `preview/`.
 `render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3). Before it
@@ -17,16 +18,12 @@ The fallback engine's frames (EXP-R8) are written by `lapse.fallback_render` wit
 Every write goes through `lapse.guard`.
 """
 
-import errno
 import json
 import shutil
-import threading
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from lapse import guard
 from lapse.core.export_settings import validate_export_settings
 from lapse.core.keyframes import resolve_keyframes
 from lapse.core.project import Project
@@ -37,15 +34,15 @@ from lapse.export import (
     drive_label,
     estimate_render_bytes,
 )
-from lapse.guard import PathArg, delete, make_dir, replace, run, write_text
+from lapse.guard import PathArg, delete, make_dir, run, write_text
 from lapse.lightcraft import (
     _DEVELOP_FIELDS,
     LightCraftFormatError,
     LightCraftNotConfigured,
-    LightCraftRenderError,
     lightcraft_config,
 )
 from lapse.project import read_base
+from lapse.render_library import Job, RenderBatch
 
 RENDER_MIXED_VERSIONS = (
     "中间帧不是同一个 LightCraft 版本渲染的：{count} 帧（{files}）不是 {version} 渲染的，"
@@ -57,7 +54,6 @@ RENDER_MIXED_VERSIONS_MORE = (
 )
 
 FRAMES_FILE = "frames.csv"
-MAX_PARALLEL = 4
 PREVIEW_SIZE = 960
 PREVIEW_QUALITY = 90
 EXPORT_JPEG_QUALITY = 95
@@ -232,94 +228,52 @@ def render_frames(
     progress: Callable[[int, int], None] | None = None,
     version: str | None = None,
 ) -> None:
-    """Write each frame's settings and render the frames that are not up to date (LC-R7).
+    """Write each frame's settings and render the frames that are not up to date (LC-R7, LC-R19).
 
-    `version` is the LightCraft version that renders; the stamp records it, so images made by
-    another version are rendered again (LC-R16 item 3). None keeps the stamp without a version.
+    The frames are rendered from the render libraries of `lapse.render_library`, two passes (write
+    and check, then export), not by `render`. `version` is what the stamp records: images made by
+    another LightCraft version (or lens count) are rendered again (LC-R16 item 3); None keeps the
+    stamp without a version. A frame is up to date when its image exists, its settings file is
+    byte-identical to the new parameters and `<folder>/<stem>.stamp` records the same size, quality
+    and version.
 
     `progress(done, total)` is called with 0 before the first render and after each rendered
     frame, `total` being the frames that are not up to date (from any worker thread, never two
     at once).
 
     Raises `LightCraftNotConfigured` before writing anything, `LightCraftRenderError` naming the
-    frame and exit code for a failed render (frames not yet started are then not started), and
-    `guard.RunCancelled` once `cancelled` is true, after every worker has stopped, and
-    `InsufficientSpaceError` when the disk is full (ENOSPC, or a failed render with less free space
-    than one frame needs). The images,
-    `.part.jpg` files and stamps go into the project sub-folder `folder`; `settings/` is shared.
+    frame for a failed export (`ReadBackMismatch` when a frame's settings read back differently:
+    nothing is exported then), `LibraryBusyError` when a library is open in another process, and
+    `guard.RunCancelled` once `cancelled` is true, after every process has stopped, and
+    `InsufficientSpaceError` when the disk is full (ENOSPC, or a failed export with less free space
+    than one frame needs). The images and stamps go into the project sub-folder `folder`;
+    `settings/` is shared. A frame without a success result has no image and no stamp afterwards.
     """
     config = lightcraft_config()
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
-    cli = config.cli
     for frame in frames:
         _check_complete(frame.params, frame.file)
     project_dir = Path(project_dir).absolute()
     settings_dir, render_dir = project_dir / "settings", project_dir / folder
     make_dir(settings_dir, parents=True, exist_ok=True)
     make_dir(render_dir, parents=True, exist_ok=True)
+    make_dir(project_dir / "cache", parents=True, exist_ok=True)
     stamp_text = stamp_text_of(size, quality, version)
-    failed = threading.Event()
-    counted = threading.Lock()
-    done = 0
-    total = (
-        0
-        if progress is None
-        else len(_pending(project_dir, frames, size, quality, folder, version))
-    )
+    pending = _pending(project_dir, frames, size, quality, folder, version)
     if progress is not None:
-        progress(0, total)
-
-    def render_one(frame: FrameResult) -> None:
-        nonlocal done
-        if cancelled():
-            raise guard.RunCancelled("cancelled before starting a render")
-        if failed.is_set():
-            return
+        progress(0, len(pending))
+    if not pending or project.clip_range is None:
+        return
+    jobs = []
+    for frame in pending:
         stem = Path(frame.file).stem
-        settings = settings_dir / f"{stem}.json"
-        out = render_dir / f"{stem}.jpg"
-        part = render_dir / f"{stem}.part.jpg"
-        stamp = render_dir / f"{stem}.stamp"
-        text = settings_text(frame.params)
-        if _up_to_date(out, settings, stamp, text, stamp_text):
-            return
-        for old in (out, stamp, part):
+        out, stamp = render_dir / f"{stem}.jpg", render_dir / f"{stem}.stamp"
+        for old in (out, stamp):
             if old.exists():
                 delete(old)
-        write_text(settings, text)
-        args: list[PathArg] = [
-            cli,
-            "render",
-            project.footage / frame.file,
-            "-o",
-            part,
-            "--settings",
-            settings,
-            "--size",
-            str(size),
-            "--quality",
-            str(quality),
-        ]
-        try:
-            result = run_one(args, part)
-            if result.returncode != 0:
-                raise LightCraftRenderError(f"render {frame.file}: 退出码为 {result.returncode}")
-            if not part.exists():
-                raise LightCraftRenderError(f"render {frame.file}: 退出码为 0 但没有输出文件")
-            replace(part, out)
-            write_text(stamp, stamp_text)
-            if progress is not None:
-                with counted:
-                    done += 1
-                    progress(done, total)
-        except BaseException:
-            if part.exists():
-                delete(part)
-            raise
-
-    def run_one(args: list[PathArg], part: Path):
-        return runner(args, outputs=[part], cwd=project_dir, cancelled=cancelled)
+        write_text(settings_dir / f"{stem}.json", settings_text(frame.params))
+        jobs.append(Job(frame, out, stamp, stamp_text))
 
     def full(needed: int) -> InsufficientSpaceError:
         drive = drive_label(project_dir)
@@ -328,29 +282,19 @@ def render_frames(
             f"{drive}空间写满了，导出中断", drive, needed, max(needed - free, 0)
         )
 
-    def job(frame: FrameResult) -> None:
-        try:
-            render_one(frame)
-        except OSError as error:
-            if error.errno != errno.ENOSPC:
-                raise
-            failed.set()
-            raise full(estimate_render_bytes(1, _frame_size(size))) from error
-        except LightCraftRenderError:
-            failed.set()
-            one = estimate_render_bytes(1, _frame_size(size))
-            if disk_usage(project_dir).free < one:
-                raise full(one) from None
-            raise
-
-    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
-        futures = [pool.submit(job, frame) for frame in frames]
-    errors = [e for e in (f.exception() for f in futures) if e is not None]
-    for error in errors:
-        if not isinstance(error, guard.RunCancelled):
-            raise error
-    if errors:
-        raise errors[0]
+    RenderBatch(
+        project_dir,
+        Path(project.footage),
+        project.clip_range[0],
+        jobs,
+        size=size,
+        quality=quality,
+        cancelled=cancelled,
+        runner=runner,
+        disk_usage=disk_usage,
+        progress=progress,
+        full=full,
+    ).run()
 
 
 def render_preview(

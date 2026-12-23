@@ -56,6 +56,13 @@ LC_VERSION_TOO_OLD = (
     "检测到 LightCraft {version}。Lapse 需要 {expected} 或更新的版本，请升级 LightCraft。"
 )
 
+LC_LIBRARY_BUSY = "资料库 {library} 已经被 {holder} 打开，没有继续。"
+LC_LIBRARY_BUSY_KEYFRAMES = (
+    "关键帧资料库 {library} 已经被 {holder} 打开，没有继续。请先关掉 LightCraft。"
+)
+KEYFRAME_LIBRARY = "lightcraft-library"  # the folder name of the key frame library (LC-R18)
+
+_ALREADY_OPEN = re.compile(r"already open in (.+?)\.? Close it there first", re.S)
 _VERSION_LINE = re.compile(r"lightcraft-cli\s+(\S+)")
 VERSION_CHARS = re.compile(r"[0-9A-Za-z.+-]+")  # a version may only have these (it names a folder)
 _NUMERIC_VERSION = re.compile(r"\d+(?:\.\d+)*")
@@ -85,6 +92,10 @@ class LightCraftFormatError(ValueError):
 class LightCraftCommandError(LightCraftFormatError):
     """A LightCraft command exited non-zero or answered `ok` false, or the temporary library of
     `ensure_base`'s recovery could not be removed: a re-run may work (the program may be open)."""
+
+
+class LibraryBusyError(LightCraftCommandError):
+    """The library is open in another process (LC-R18 item 5); never retried, never bypassed."""
 
 
 class BaseRecoveryError(LightCraftFormatError):
@@ -297,8 +308,23 @@ def _check_fields(
         raise LightCraftFormatError(f"{command}: {prefix}{name} 是未知字段")
 
 
-def _result_of(command: str, result: Any) -> Any:
+def check_library_busy(result: Any, library: PathArg) -> None:
+    """Raise `LibraryBusyError` when the failed `run` process says the library is already open:
+    the program and process number are those of the original message (LC-R18 item 5)."""
+    if result.returncode == 0:
+        return
+    found = _ALREADY_OPEN.search(result.stderr.decode("utf-8", errors="replace"))
+    if found:
+        template = LC_LIBRARY_BUSY
+        if Path(library).name == KEYFRAME_LIBRARY:
+            template = LC_LIBRARY_BUSY_KEYFRAMES
+        raise LibraryBusyError(template.format(library=library, holder=found.group(1)))
+
+
+def _result_of(command: str, result: Any, library: PathArg | None = None) -> Any:
     """The `result` of the last JSON line of a finished `run` process (LC-R8)."""
+    if library is not None:
+        check_library_busy(result, library)
     if result.returncode != 0:
         raise LightCraftCommandError(f"{command}: 退出码为 {result.returncode}")
     lines = [
@@ -331,7 +357,7 @@ def _call(
     """
     command = args[0]
     result = runner([cli, "run", "--library", library, *args], outputs=outputs or [], cwd=cwd)
-    return _result_of(command, result)
+    return _result_of(command, result, library)
 
 
 def _parse_catalog(result: Any) -> list[tuple[int, str]]:
