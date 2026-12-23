@@ -2874,11 +2874,7 @@ class Session:
         if self.running is not None:
             self.notice = self._refusal = _notice(
                 t("notice.setting_unchanged.title"),
-                t(
-                    "notice.setting_unchanged.running",
-                    step=self.running,
-                    name=step_name(self.running),
-                ),
+                busy_text("notice.setting_unchanged", self.running),
             )
             self._settle(False)
             return True

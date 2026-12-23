@@ -370,7 +370,7 @@ LAYOUT = (
 )
 
 
-@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
+@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000), (1536, 780)])
 @pytest.mark.parametrize("scenario", ["idle", "active", "disabled", "remeter"])
 def test_the_new_keys_and_texts_lie_inside_their_boxes(tmp_path, language, size, scenario):
     photo = write_photo(tmp_path / "a.jpg", (1920, 1080))
