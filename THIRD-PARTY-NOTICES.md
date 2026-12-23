@@ -51,7 +51,7 @@ from the installed packages on 2026-12-23.
 | pyside6-pdf | 6.12.0.140 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | https://pyside.org |
 | pyside6-webengine | 6.12.0.140 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | https://pyside.org |
 | python-multipart | 0.0.34 | Apache-2.0 | https://github.com/Kludex/python-multipart |
-| pywin32 | 312 | PSF-2.0 (not checked on Windows, see note) | https://github.com/mhammond/pywin32 |
+| pywin32 | 312 | PSF, with bundled parts under their own licences (see note) | https://github.com/mhammond/pywin32 |
 | rawpy | 0.28.0 | MIT; bundles LibRaw (LGPL-2.1 OR CDDL-1.0) | https://github.com/letmaik/rawpy |
 | referencing | 0.37.0 | MIT | https://github.com/python-jsonschema/referencing |
 | rpds-py | 2026.9.1 | MIT | https://github.com/crate-py/rpds |
@@ -69,14 +69,17 @@ Notes:
 - **httpx2-jsfetch** is installed only when `sys_platform == 'emscripten'` (a browser build of
   Python). It is never installed on Windows and does not go into the installer; its licence was
   not checked.
-- **pywin32** is installed only on Windows. The list was written on Linux, where it is not
-  installed, so its licence is stated from the project's own description and has to be confirmed
-  from the Windows wheel when the installer is built.
+- **pywin32** is installed only on Windows. Its metadata says `License: PSF`. The Windows wheel
+  (checked on 2026-12-23) also carries separate licence files for the parts it bundles, in
+  `dist-info/licenses`: adodbapi, com, isapi, pythonwin (which includes Scintilla and IDLE code)
+  and win32. They go into the installer with the package.
 - **PySide6 / Qt** (`pyside6*`, `shiboken6`): Lapse uses them under LGPL-3.0. The wheels contain
   the Qt libraries, and Qt WebEngine contains Chromium and its own long list of third-party code.
-- **rawpy** wheels contain LibRaw and the libraries it is built with. The Linux wheel inspected
-  here bundles LibRaw, libjpeg, Little CMS 2, JasPer and libgomp; the Windows wheel has to be
-  inspected when the installer is built, its set may differ. Lapse uses LibRaw under LGPL-2.1.
+- **rawpy** wheels contain LibRaw. The Windows wheel of 0.28.0 (checked on 2026-12-23) holds two
+  DLLs: `raw_r.dll` (LibRaw) and `vcomp140.dll` (the Microsoft Visual C++ OpenMP runtime, see
+  section 3), and its `dist-info/licenses` holds `LICENSE` and `LICENSE.LibRaw`. The Linux wheel
+  bundles a different set (LibRaw, libjpeg, Little CMS 2, JasPer, libgomp); only the Windows
+  wheel matters for the installer. Lapse uses LibRaw under LGPL-2.1.
 - **numpy, scipy, pillow** wheels bundle further libraries (for example OpenBLAS, libjpeg, zlib,
   libpng, FreeType); their licence texts are inside each wheel's `*.dist-info/licenses` folder.
 
@@ -101,7 +104,8 @@ the repository and anything that copies `lapse/web/` whole meets these licences.
 | Program | Used for | Licence | In the repository | In an installer |
 | --- | --- | --- | --- | --- |
 | ffmpeg | Encoding the video | LGPL-2.1-or-later; a build with libx264 or libx265 is GPL-2.0-or-later as a whole | no, found through `LAPSE_FFMPEG` or `PATH` | to be decided by the installer ticket, see section 4 |
-| LightCraft | Developing and rendering every frame | Apache-2.0 | no, the user installs it | not included |
+| LightCraft | Developing and rendering every frame | MIT OR Apache-2.0 (the 0.23.0 release ships `LICENSE-MIT` and `LICENSE-APACHE`) | no, the user installs it | not included |
+| Microsoft Visual C++ OpenMP runtime (`vcomp140.dll`) | Used by LibRaw inside the rawpy Windows wheel | Microsoft Visual C++ Redistributable terms (proprietary, redistribution allowed under those terms) | no | yes, as part of the rawpy wheel |
 | Python | Running Lapse | PSF-2.0 | no | yes, if the installer carries its own Python |
 
 ## 4. What the Windows installer has to do
@@ -128,7 +132,8 @@ understands them; it is not legal advice.
    (`LICENSE.LibRaw` in rawpy's `dist-info`), keep the library as the separate file the wheel
    provides, and say where the source is (https://www.libraw.org and
    https://github.com/letmaik/rawpy, the versions the wheel was built from). Also ship the
-   licence texts of the other libraries inside the Windows rawpy wheel.
+   `vcomp140.dll` in the same wheel is a Microsoft Visual C++ Redistributable file: ship it
+   unchanged, as the wheel provides it, under Microsoft's redistribution terms.
 5. **ffmpeg**: choose one of two ways.
    - *Do not ship it.* The installer or first-run screen tells the user to install ffmpeg and
      where to point Lapse at it. No obligation for Lapse.
