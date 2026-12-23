@@ -243,13 +243,23 @@ def test_a_disabled_key_and_parameter_do_not_act_and_are_never_orange(tmp_path):
     state = region_state(photo, can_edit=False, reason="步骤 5 视觉预览 正在运行")
     app, window = open_window(state, (1600, 1000))
     calls: list = []
-    window.enter_region = lambda: calls.append("enter")
-    window.set_curve = lambda value: calls.append(value)
+    for name in ("enter_region", "leave_region", "clear_region", "remeter"):
+        setattr(window, name, lambda name=name: calls.append(name))
+    window.set_region = lambda *box: calls.append("set_region")
+    window.set_curve = lambda value: calls.append("set_curve")
+    window.set_level_enabled = lambda value: calls.append("level_enabled")
+    window.set_level_strength = lambda value: calls.append("level_strength")
     press_key(app, window, "[data-region-key]")
     click_step(app, window, 4)
     press_key(app, window, '[data-param="curve"]')
-    press_key(app, window, '[data-adjust="plus"]')
-    assert calls == []
+    pressed = js_json(
+        app,
+        window,
+        "Array.from(document.querySelectorAll('.fld')).map(e => e.getAttribute('aria-pressed'))",
+    )
+    assert pressed == ["true", "false", "false"]  # the disabled one is not highlighted
+    press_key(app, window, '[data-adjust="plus"]')  # acts on the highlighted first parameter only
+    assert calls == ["level_enabled"]
     look = js_json(
         app,
         window,

@@ -672,7 +672,8 @@
         return undefined;
       }
       const onKey = (e) => {
-        if (e.key !== 'Escape' || document.querySelector('[data-export]') !== null) {
+        const typing = e.target.closest ? e.target.closest('input, textarea, select, [contenteditable]') : null;
+        if (e.key !== 'Escape' || typing !== null || document.querySelector('[data-export]') !== null) {
           return;
         }
         e.preventDefault();
@@ -685,6 +686,7 @@
       window.addEventListener('keydown', onKey, true);
       return () => window.removeEventListener('keydown', onKey, true);
     }, [active]);
+    React.useEffect(() => () => clearTimeout(timer.current), []);
     const clamp = (v) => Math.min(Math.max(v, 0), 1);
     const at = (e) => {
       const box = e.currentTarget.getBoundingClientRect();
@@ -888,9 +890,7 @@
         ...${typeof p.tip === 'string' ? tipOf({ text: p.tip, alert: p.tip_alert }, true) : {}}
         onClick=${() => p.enabled !== false && setParam(i)}>${p.label} ${p.text}</button>`
     );
-    // the one orange key is the notice's 重新测光 while it is up (UI-R19)
-    const asked = state.region !== null && state.region.needs_remeter;
-    const executeClass = execute.style === 'orange' && !asked ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
+    const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
     return html`<${Section} id="program" label="PROGRAM" style=${{ gridColumn: 3, gridRow: 4 }}>
       <div class="keys">
         ${state.steps.map(

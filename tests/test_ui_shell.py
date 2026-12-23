@@ -449,7 +449,7 @@ def test_step_4_read_back_line_keeps_the_chip_and_keys_inside_the_display_row():
         " keys: Array.from(document.querySelectorAll('.adjust')).map(box)}; })()",
     )
     assert info["text_value"] == "已完成 · 读回 3 个关键帧有改动"
-    assert len(info["chips"]) == 2 and len(info["keys"]) == 2
+    assert len(info["chips"]) == 3 and len(info["keys"]) == 2
     row = info["row"]
     for box in info["chips"] + info["keys"]:
         assert row["l"] <= box["l"] + EDGE and box["r"] <= row["r"] + EDGE

@@ -174,7 +174,8 @@ REFUSED_BOXES = [
     ((-0.1, 0.0, 1.0, 1.0), "参考区域需要是四个 0 到 1 之间的数"),
     ((0.0, 0.0, 1.5, 1.0), "参考区域需要是四个 0 到 1 之间的数"),
     ((0.6, 0.0, 0.4, 1.0), "参考区域需要是四个 0 到 1 之间的数"),
-    ((0.0, 0.5, 1.0, 0.5), "参考区域需要是四个 0 到 1 之间的数"),
+    ((0.0, 0.5, 1.0, 0.5), TOO_SMALL),  # flat drags: too small, not an invalid value
+    ((0.4, 0.0, 0.4, 1.0), TOO_SMALL),
 ]
 
 
@@ -456,6 +457,35 @@ def test_selection_mode_ends_when_the_state_stops_allowing_it(tone, tmp_path):
     assert region_state(session)["active"] is True
     session.close()
     assert session._region_active is False
+
+
+def test_selection_mode_ends_with_a_task_or_a_source_change(tone, tmp_path):
+    folder, session = opened(tone, tmp_path)
+    assert session.enter_region()
+    session.source = "visual"  # as `_show_key_frames` sets it after step 4
+    assert region_state(session)["active"] is False
+    session.source = "browse"
+    assert region_state(session)["active"] is True
+    session._launch(session._step_job(4))  # a task start ends the mode, whatever the source
+    assert session._region_active is False
+    session.source = "browse"
+    assert region_state(session)["active"] is False
+    tone.release.set()
+    tone.settle()
+
+
+def test_the_remeter_notice_makes_every_execute_key_plain():
+    from lapse.ui_session import remeter_notice
+    from lapse.ui_state import region_view
+    from tests.test_ui_state import CONFIGURED
+    from tests.test_ui_state import opened as project_state
+
+    project = project_state(1)
+    quiet = build_state(project, CONFIGURED)
+    assert any(s["execute"]["style"] == "orange" for s in quiet["steps"])
+    view = region_view(True, None, False, None, True)
+    state = build_state(project, CONFIGURED, notice=remeter_notice(), region=view)
+    assert [s["execute"]["style"] for s in state["steps"]].count("orange") == 0
 
 
 # ---- the state

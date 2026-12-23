@@ -1061,11 +1061,12 @@ def remeter_notice() -> Notice:
 
 def _region_box(value: Any) -> tuple[float, float, float, float] | None:
     """The four numbers x0, y0, x1, y1 of a region the page sent (0 to 1, the corner before the
-    opposite one), None when it is anything else."""
+    opposite one; a flat box is left to the grid check: too small), None when it is
+    anything else."""
     if not isinstance(value, list | tuple) or len(value) != 4 or not all(map(_number, value)):
         return None
     x0, y0, x1, y1 = (float(v) for v in value)
-    if not all(0.0 <= v <= 1.0 for v in (x0, y0, x1, y1)) or x0 >= x1 or y0 >= y1:
+    if not all(0.0 <= v <= 1.0 for v in (x0, y0, x1, y1)) or x0 > x1 or y0 > y1:
         return None
     return x0, y0, x1, y1
 
@@ -1778,6 +1779,7 @@ class Session:
         """Submit ``job`` as the one heavy task; its step is `running` from here on."""
         assert self.scheduler is not None
         self.running, self.percent, self.notice = job.step, None, None
+        self._region_active = False  # UI-R25: a task ends the selection mode
         self.metering = self.fill = self.phase = self.phase_stage = None
         self._stale = False
         if job.step in PROGRESS_STAGES:
@@ -2013,6 +2015,7 @@ class Session:
         if not shown:
             return
         self.source = "visual"
+        self._region_active = False  # UI-R25: the selection mode is 浏览图 only
         if self.frame not in {frame for frame, _ in keys}:
             self._place(shown[0])
 
@@ -2658,7 +2661,7 @@ class Session:
         return region_view(
             edit["can_edit"],
             edit["reason"],
-            self._region_active and edit["can_edit"],
+            self._region_active and self.source == "browse" and edit["can_edit"],
             project.region,
             action is not None and action["key"] == "remeter",
         )

@@ -2180,6 +2180,9 @@ def build_state(
         )
         if steps[3]["display"]["parameters"]:
             steps[3]["display"]["parameters"].append(_curve_parameter(project.curve, region))
+        if region["needs_remeter"]:  # UI-AC12: the notice's 重新测光 is the one orange key
+            for entry in steps:
+                entry["execute"]["style"] = "plain"
     if (
         held is not None or damaged is not None
     ) and not browse_only:  # step 1's key (a run, or the range choice) is dead too
