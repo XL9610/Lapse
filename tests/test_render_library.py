@@ -504,3 +504,59 @@ def test_export_results_are_matched_by_the_file_they_name_not_by_position(env): 
     with pytest.raises(LightCraftRenderError, match="不属于任何一帧"):
         render_frames(proj, project, frames, size=960, quality=90, runner=runner)
     assert not list((proj / "render").glob("*.stamp"))  # no frame was counted done by position
+
+
+def _look_for(proj, frames):
+    """A fixed look of one model for every frame (the default setting)."""
+    from lapse import dng
+    from lapse.fixed_look import RenderLook
+    from tests.lc_libraries import dng_tags
+
+    dcp = dng.build_dcp("M", dng_tags(), [(0.0, 0.0), (0.5, 0.5), (1.0, 0.99)])
+    (proj / "look").mkdir(exist_ok=True)
+    path = proj / "look" / dcp.name
+    path.write_bytes(dcp.data)
+    return RenderLook({f.file: "M" for f in frames}, {"M": path}, {"M": dcp.sha256})
+
+
+def _cancelled_with_look(env, stderr):  # noqa: F811
+    _, proj = env
+    project, frames = build(env, n=N)
+    look = _look_for(proj, frames)
+    flag, count, lock = threading.Event(), [0], threading.Lock()
+
+    def hook(args, cancelled):
+        with lock:
+            count[0] += 1
+            nth = count[0]
+        if nth == 4:  # cut off by the user's cancel, with what the program had printed so far
+            flag.set()
+            cancel = guard.RunCancelled("cancelled")
+            cancel.stderr = stderr.encode()
+            raise cancel
+
+    runner = LibraryRunner(hook=hook)
+    with pytest.raises(guard.RunCancelled):
+        render_frames(
+            proj, project, frames, size=960, quality=90, cancelled=flag.is_set, runner=runner,
+            look=look,
+        )  # fmt: skip
+    return proj, project, frames, look
+
+
+def test_a_user_cancel_with_the_fixed_look_keeps_the_frames_of_clean_libraries(env):  # noqa: F811
+    proj, project, frames, look = _cancelled_with_look(env, "")
+    done = sorted(p.name for p in (proj / "render").glob("*.jpg"))
+    assert 0 < len(done) < N
+    assert sorted(p.stem + ".jpg" for p in (proj / "render").glob("*.stamp")) == done
+    rest = LibraryRunner()
+    render_frames(proj, project, frames, size=960, quality=90, runner=rest, look=look)
+    assert len(rest.calls) == N - len(done)  # the finished frames are not rendered again
+
+
+def test_a_cancel_with_camera_look_in_the_stderr_voids_every_frame_of_the_batch(env):  # noqa: F811
+    proj, project, frames, look = _cancelled_with_look(env, "[profile] camera look: x\n")
+    assert not list((proj / "render").glob("*.jpg")) and not list((proj / "render").glob("*.stamp"))
+    rest = LibraryRunner()
+    render_frames(proj, project, frames, size=960, quality=90, runner=rest, look=look)
+    assert len(rest.calls) == N  # nothing was skipped

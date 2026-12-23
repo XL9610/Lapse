@@ -481,7 +481,7 @@ def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> st
 NOTICE_UNSUPPORTED_TITLE = "调色软件版本太旧"
 NOTICE_UNSUPPORTED_TEXT = "{error}"
 NOTICE_BUSY_TITLE = "图库被占用"
-NOTICE_BUSY_TEXT = "{error}关掉占用它的程序后可以再运行一次"
+NOTICE_BUSY_TEXT = "{error}。关掉占用它的程序后可以再运行一次"
 NOTICE_MIGRATION_TITLE = "关键帧资料库没有迁移好"
 NOTICE_MIGRATION_TEXT = "{error}"
 NOTICE_LOOK_TITLE = "固定相机配置没有做好"
@@ -519,6 +519,8 @@ def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
     for kind, title, text in LIGHTCRAFT_NOTICES:
         if isinstance(cause, kind):
             shown = cause.without_hint if isinstance(cause, LookError) else str(cause)
+            if isinstance(cause, LibraryBusyError):
+                shown = shown.rstrip("。.")  # the notice puts its own full stop after the error
             return title, text.format(error=shown, version=EXPECTED_VERSION)
     return None
 

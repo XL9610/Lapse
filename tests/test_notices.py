@@ -97,3 +97,12 @@ def test_the_render_version_token_has_one_public_function():
     assert render_version("0.23.0", 1568) == "0.23.0 lenses=1568"
     assert render_version("0.23.0", None) == "0.23.0"
     assert render_version(None, 5) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["图库 x 已被另一个程序打开。", "图库 x 已被另一个程序打开", "busy."]
+)
+def test_the_busy_notice_does_not_depend_on_how_the_error_text_ends(text):
+    title, shown = lightcraft_failure(LibraryBusyError(text))
+    assert shown.count("。") == 1 and shown.endswith("关掉占用它的程序后可以再运行一次")
+    assert "。。" not in shown and "。关掉" in shown

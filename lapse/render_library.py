@@ -530,7 +530,9 @@ class RenderBatch:
                         on_line=on_line,
                     )
                 except guard.RunCancelled as cancel:
-                    if "camera look" not in cancel.stderr.decode("utf-8", errors="replace"):
+                    if "camera look" in cancel.stderr.decode("utf-8", errors="replace"):
+                        self.discard = True  # LC-R20 item 3: the whole batch is void
+                    else:
                         for job in jobs:  # exported before the cancel, and no line to fear
                             job.checked = job.done
                     raise
