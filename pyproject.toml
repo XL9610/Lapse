@@ -3,6 +3,8 @@ name = "lapse"
 version = "0.1.0"
 description = "Timelapse workbench for LightCraft (spec/00-overview.md)"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=2.1",
