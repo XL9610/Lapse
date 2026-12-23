@@ -120,6 +120,22 @@ from lapse.fallback_render import (
     fallback_frames,
     render_fallback_export_frames,
 )
+from lapse.fixed_look import (
+    LOOK_OLD_PROJECT_LINE,
+    LOOK_OVERRIDDEN_LINE,
+    LOOK_WB_RELATIVE,
+    LookError,
+    LookRecord,
+    RenderLook,
+    dcp_paths,
+    ensure_profiles,
+    frames_by_model,
+    generate_look,
+    look_check,
+    look_staleness,
+    look_value,
+    overridden,
+)
 from lapse.guard import RunCancelled, delete, make_dir, move, run, save_image
 from lapse.lc_migrate import migrate_keyframe_library
 from lapse.lc_version import lightcraft_staleness
@@ -188,6 +204,8 @@ RUN_LINE_LENS_CHANGED = (
 RUN_LINE_LENS_DOWNLOADING = "LightCraft 正在下载镜头数据库，这次没有检查它有没有变化。"
 RUN_LINE_LIBRARY_BACKUP = "关键帧资料库已迁移到新版本，迁移前的备份在 {backup}。"
 
+STALE_STEP_4 = "步骤 4 {name} 已过期,需要先执行步骤 4"
+
 STEP_NAMES = ("打开文件夹", "关键帧", "读回", "过渡", "视觉预览", "视觉去闪", "导出")
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
 
@@ -220,6 +238,8 @@ class RunOptions:
     region: tuple[float, float, float, float] | str | None = None
     remeter: bool = False
     wb_compensate: bool = False
+    fixed_look: bool = True
+    rebuild_look: bool = False
 
 
 @dataclass(frozen=True)
@@ -256,6 +276,8 @@ class RunResult:
     lightcraft_version_changed: bool = False
     lens_database_changed: bool = False
     library_migrated: list[str] = field(default_factory=list)
+    look: dict[str, Any] | None = None
+    look_overridden: list[str] = field(default_factory=list)
 
 
 class StepFailed(Exception):
@@ -532,6 +554,7 @@ def export_sequence(
     progress: Callable[[str, int, int | None], None] | None = None,
     fallback_decoder: FallbackDecoder = RAW_DECODER,
     version: str | None = None,
+    look: RenderLook | None = None,
 ) -> list[Path]:
     """Step 7 (EXP-R3 to R5), the one export sequence of `lapse run`, MCP and the UI: save the
     export settings (``settings`` are the ones to change; 套用 is ``deflicker``) and the
@@ -573,6 +596,7 @@ def export_sequence(
             progress=lambda done, total: report("render", done, total),
             extra_bytes=lut_bytes,
             version=version,
+            look=look,
         )
     render_dir = folder / "render"
     stems = [Path(f.file).stem for f in frames]
@@ -660,6 +684,12 @@ class _Run:
     lc_lens_changed: bool = False
     library_migrated: list[str] = field(default_factory=list)
     library_backup: Path | None = None
+    look: RenderLook | None = None  # the fixed camera profile of the run, None when off (LC-R17)
+    look_record: LookRecord | None = None
+    look_ready: bool = False
+    look_changed: bool = False
+    look_overridden: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # lines for the text output after a step
 
     @property
     def folder(self) -> Path:
@@ -811,6 +841,123 @@ class _Run:
             f"范围 {_range_text(self.first_last)}{note}"
         )
 
+    def check_look(self) -> None:
+        """LC-R21 at the start of a run: the profile option, or a project made before the profile,
+        makes step 4 stale (`look_staleness`, which only reads project files). A profile whose
+        files changed is found when it is made (`ensure_look`)."""
+        o = self.options
+        if _fallback_run(o) or o.to_step < 3 or lightcraft_config().cli is None:
+            return
+        stale = look_staleness(self.folder, o.fixed_look)
+        if not stale.stale or stale.reason not in ("switch", "no_record"):
+            return
+        project = open_project(self.folder).project
+        project.workflow.mark_stale_from(4)
+        save(self.folder, project)
+        if stale.reason == "no_record":
+            self.look_changed = True
+            self.lc_lines.append(LOOK_OLD_PROJECT_LINE)
+        if o.from_step > 4:
+            raise BadArgs(4, STALE_STEP_4.format(name=STEP_NAMES[3]), "stale_step")
+
+    def ensure_look(self) -> None:
+        """The fixed camera profile of this run (LC-R17 items 2 and 5): the one in `look/` when it
+        can be used, else made now (the `look` phase). Needs the clip range and the metadata, so
+        it runs in step 3 or while a later start restores. Marks step 4 stale when the profile
+        differs from the one step 4 was built with (and refuses a run starting after step 4)."""
+        o = self.options
+        if self.look_ready:
+            return
+        self.look_ready = True
+        if _fallback_run(o) or lightcraft_config().cli is None or self.lc_unsupported:
+            return
+        project = self.project
+        done = project.workflow.status(4) is Status.DONE
+        if not o.fixed_look:
+            if done and project.look_basis is not None:
+                self.mark_look_stale()
+            return
+        first, last = self.first_last
+        by_model = frames_by_model(self.names, [m.camera_model for m in self.metas], first, last)
+        check = look_check(self.folder, self.lc_version, list(by_model), o.rebuild_look)
+        record = check.record
+        if not check.usable:
+            phase = self.phase
+            result = generate_look(
+                self.folder,
+                project.footage,
+                by_model,
+                first,
+                last,
+                version=self.lc_version or EXPECTED_VERSION,
+                runner=self.trial_runner,
+                cancelled=self.cancelled,
+                progress=phase and (lambda n, total: phase("look", n, total)),
+            )
+            record = result.record
+            self.notes += result.lines
+        assert record is not None
+        self.look_record = record
+        self.look = RenderLook(
+            {self.names[p]: model for model, items in by_model.items() for p, _ in items},
+            dcp_paths(self.folder, record),
+            {p.model: p.sha256 for p in record.profiles},
+        )
+        if done and look_value(record) != project.look_basis:
+            self.mark_look_stale()
+
+    def check_overridden(
+        self, library: Path, graded: list[str], gradings: Mapping[str, Any]
+    ) -> None:
+        """LC-R18 item 3: a key frame whose `profile.id` read back is not the profile of its camera
+        model (the user clicked Reset or chose another) is listed in `look_overridden`; the
+        render uses the fixed profile all the same, and the next step 3 puts it back."""
+        look = self.look
+        cli = lightcraft_config().cli
+        if look is None or cli is None:
+            return
+        models = {name_key(file): model for file, model in look.models.items()}
+        wanted = {models[name_key(name)]: look.files[models[name_key(name)]] for name in graded}
+        ids = ensure_profiles(self.runner, cli, library, self.folder, wanted, self.cancelled)
+        expected = {name: ids[models[name_key(name)]] for name in graded}
+        got = {name: gradings[name].result["profile"].get("id") for name in graded}
+        self.look_overridden = overridden(got, expected)
+        if self.look_overridden:
+            files = "、".join(self.look_overridden)
+            self.notes.append(LOOK_OVERRIDDEN_LINE.format(files=files))
+
+    def look_summary(self) -> dict[str, Any] | None:
+        """`look` of the result (LC-R21 item 3): None when the profile is off or was not looked at,
+        else whether it changed step 4 and the profile of each model."""
+        if self.look is None or self.look_record is None:
+            return None
+        return {
+            "changed": self.look_changed,
+            "profiles": [
+                {"model": p.model, "source": p.source, "file": p.file}
+                for p in self.look_record.profiles
+            ],
+        }
+
+    def mark_look_stale(self) -> None:
+        self.look_changed = True
+        self.project.workflow.mark_stale_from(4)
+        self.store()
+        if self.options.from_step > 4:
+            raise BadArgs(4, STALE_STEP_4.format(name=STEP_NAMES[3]), "stale_step")
+
+    def fix_white_balance(self) -> None:
+        """LC-R17 item 7: with the profile on, every frame's white balance is written out in full:
+        custom, with its temperature and tint, on the kelvin scale. A relative scale cannot be
+        used with a profile (it would still follow each photo's camera white balance)."""
+        if self.look is None:
+            return
+        for frame in self.frames:
+            wb = frame.params["wb"]
+            if wb.get("scale") != "kelvin":
+                raise LookError(LOOK_WB_RELATIVE.format(file=frame.file))
+            wb["mode"] = "custom"
+
     def restore(self) -> None:
         """Rebuild what the steps before `from_step` left in memory, from the project folder.
 
@@ -825,6 +972,8 @@ class _Run:
         self.load_sequence(phase and (lambda meter: phase("restore", meter.done, meter.total)))
         if _fallback_run(self.options):
             return
+        if first >= 4:
+            self.ensure_look()
         if first >= 5:
             self.frames = build_frames(
                 self.folder,
@@ -836,6 +985,7 @@ class _Run:
                 on_phase=phase
                 and (lambda *event: phase(*event) if event[0] == "whitebalance" else None),
             )
+            self.fix_white_balance()
             self.frames, fits = apply_record(
                 self.folder, self.frames, self.names, self.first_last, self.key_positions()
             )
@@ -917,6 +1067,7 @@ class _Run:
         phase = self.phase
         if phase:
             phase("readback", 0, None)
+        self.ensure_look()
         self.base = self.rebuilt_base() if self.lc_stale() else self.ensure_base()
         filled = [name for name, params in project.keyframes.items() if not params]
         for name in filled:
@@ -968,6 +1119,7 @@ class _Run:
                 project.workflow.set_input(
                     Change.LC_GRADES, {name: project.keyframes[name] for name in graded}
                 )
+            self.check_overridden(library, graded, gradings)
         if self.lc_version is not None:
             old = project.lightcraft
             lenses = None if old is None else old.lenses
@@ -1032,9 +1184,13 @@ class _Run:
             runner=self.runner,
             on_phase=self.phase,
         )
+        self.ensure_look()
+        self.fix_white_balance()
         record = self.compensate_white_balance() if o.wb_compensate else []
         write_record(self.folder, self.first_last, record)
         write_frames_csv(self.folder, self.frames)
+        project.look_basis = look_value(self.look_record) if self.look is not None else None
+        project.look_recorded = True
         project.workflow.complete(4)
         self.store()
         low, high = self.level_range()
@@ -1113,6 +1269,7 @@ class _Run:
             PREVIEW_QUALITY,
             "preview",
             self.render_version(),
+            self.look,
         )
         render_preview(
             self.folder,
@@ -1122,6 +1279,7 @@ class _Run:
             runner=self.runner,
             progress=self.report("preview"),
             version=self.render_version(),
+            look=self.look,
         )
         self.before = score_previews(
             self.folder,
@@ -1151,6 +1309,7 @@ class _Run:
                         PREVIEW_QUALITY,
                         "preview",
                         self.render_version(),
+                        self.look,
                     )
                 except OSError:  # a locked file: step 4 is saved, the run still ends normally
                     pass
@@ -1164,6 +1323,7 @@ class _Run:
                 runner=self.runner,
                 progress=self.report("keyframes"),
                 version=self.render_version(),
+                look=self.look,
             )
         except (RunCancelled, ExportCancelled):
             return None
@@ -1232,6 +1392,7 @@ class _Run:
             progress=self.export_progress,
             fallback_decoder=self.fallback_decoder,
             version=self.render_version(),
+            look=self.look,
         )
         return f"{len(files)} 帧 -> {o.output}"
 
@@ -1314,6 +1475,8 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     event["lightcraft_version_changed"] = result.lightcraft_version_changed
     event["lens_database_changed"] = result.lens_database_changed
     event["library_migrated"] = result.library_migrated
+    event["look"] = result.look
+    event["look_overridden"] = result.look_overridden
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -1460,6 +1623,7 @@ def run_headless(
     try:
         restore_base(options.project)
         state.check_lightcraft()
+        state.check_look()
     except (RunCancelled, ExportCancelled) as cancel:
         raise RunCancelledError(options.from_step, STEP_NAMES[options.from_step - 1]) from cancel
     except BadArgs:
@@ -1514,6 +1678,9 @@ def run_headless(
                 out(f"照片有变化：{state.photos_changed}")
             if number == 3 and state.library_backup is not None:
                 out(RUN_LINE_LIBRARY_BACKUP.format(backup=state.library_backup))
+            for note in state.notes:
+                out(note)
+            state.notes.clear()
             if number == 4:  # after the step 4 line; a run that stops at step 3 prints none
                 if state.wb_jumps:
                     out(wb_jumps_line(state.wb_jumps))
@@ -1558,6 +1725,8 @@ def run_headless(
         wb_jumps=state.wb_jumps,
         wb_compensation=state.wb_compensation,
         wb_record_ignored=state.wb_record_ignored,
+        look=state.look_summary(),
+        look_overridden=state.look_overridden,
         lightcraft_version_changed=state.lc_version_changed,
         lens_database_changed=state.lc_lens_changed,
         library_migrated=state.library_migrated,

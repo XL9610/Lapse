@@ -29,6 +29,27 @@ def is_render_library(args) -> bool:
     )
 
 
+def profile_command(profiles: dict, name: str, params: dict) -> Any:
+    """`profile.import` and `profiles.camera` of a library whose profiles are ``profiles`` (file
+    name -> entry): an id is given at the first import and kept at the next (spec 12 §1.3)."""
+    if name == "profiles.camera":
+        return {"profiles": list(profiles.values())}
+    imported = []
+    for path in params["paths"]:
+        file = Path(path).name
+        again = file in profiles
+        if not again:
+            profiles[file] = {
+                "id": f"dcp:{Path(file).stem}-w{len(profiles):03d}",
+                "name": f"Lapse {len(profiles):03d}",
+                "cameraModel": "Lapse",
+                "file": file,
+            }
+        entry = {k: profiles[file][k] for k in ("id", "name", "cameraModel")}
+        imported.append({**entry, "existing": True} if again else entry)
+    return {"failed": [], "imported": imported}
+
+
 class Libraries:
     def __init__(
         self,
@@ -100,6 +121,8 @@ class Libraries:
                 "scanned": len(imported),
                 "sidecars": 0,
             }
+        if name in ("profile.import", "profiles.camera"):
+            return profile_command(state.setdefault("profiles", {}), name, params)
         if name == "develop.reset":
             return {"reset": len(params.get("ids", []))}
         if name == "library.select":
@@ -225,3 +248,119 @@ class LibraryRunner:
         if answered is None:
             raise AssertionError(f"unexpected program call: {args}")
         return answered
+
+
+# --- the other programs of the fixed profile: `render` for the fit and the DNG, `calibrate` ----
+
+
+def dng_tags(second: bool = False) -> dict:
+    """The tags a reference DNG has (spec 12 §1.3), with small made-up values."""
+    import struct
+
+    from lapse import dng
+
+    def srational(values):
+        flat = []
+        for value in values:
+            flat += [round(value * 10000), 10000]
+        return dng.Tag(dng.SRATIONAL, len(values), struct.pack(f"<{len(flat)}i", *flat))
+
+    def short(value):
+        return dng.Tag(dng.SHORT, 1, struct.pack("<H", value))
+
+    tags = {
+        dng.COLOR_MATRIX_1: srational([0.1 * i for i in range(9)]),
+        dng.CALIBRATION_ILLUMINANT_1: short(21),
+        dng.FORWARD_MATRIX_1: srational([0.2 * i for i in range(9)]),
+        dng.PROFILE_HUE_SAT_MAP_DIMS: dng.Tag(dng.LONG, 3, struct.pack("<3I", 72, 5, 5)),
+        dng.PROFILE_HUE_SAT_MAP_DATA_1: dng.float_tag([0.5, 1.0, 1.0] * 4),
+        dng.PROFILE_HUE_SAT_MAP_ENCODING: dng.Tag(dng.LONG, 1, struct.pack("<I", 1)),
+        dng.BASELINE_EXPOSURE: srational([0.25]),
+    }
+    if second:
+        tags[dng.COLOR_MATRIX_2] = srational([0.3 * i for i in range(9)])
+        tags[dng.CALIBRATION_ILLUMINANT_2] = short(17)
+        tags[dng.FORWARD_MATRIX_2] = srational([0.4 * i for i in range(9)])
+    return tags
+
+
+def fit_line(seed: int, available: bool = False) -> str:
+    """One `[profile]` line with a 3x3 matrix and 32 knots of a curve that depends on ``seed``."""
+    knots = ",".join(
+        f"[{0.002 * 1.25**i:.5f},{min(0.98, 0.0012 * 1.3**i * (1 + 0.01 * seed)):.5f}]"
+        for i in range(32)
+    )
+    return (
+        "[profile] Arw camera look: [[3.81,-2.74,-0.07],[-0.5,2.1,-0.6],[0.01,-0.9,1.89]], "
+        f"CameraTone {{ knots: [{knots}], chroma: [0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8] }}, "
+        f"hue/sat table true, camera profile available {str(available).lower()}, "
+        "DRO tone replaced false\n"
+    )
+
+
+class LookPrograms:
+    """`render` without settings (the fit of the probe renders, the DNG) and `calibrate` as the
+    real program answers them (spec 12 §1.3). Knobs: ``builtin`` (a profile of the camera is
+    built in), ``refused``/``partial``/``without_jpeg`` (sets of file names), ``usable`` (photos
+    `calibrate` needs, per model), ``models`` (file name -> camera model, default ILCE)."""
+
+    def __init__(self, make_image: Callable[[Path, str, int, int], None]):
+        self.make_image = make_image
+        self.builtin = False
+        self.refused: set[str] = set()
+        self.partial: set[str] = set()
+        self.without_jpeg: set[str] = set()
+        self.dng_fails = False
+        self.dng_tags = dng_tags()
+        self.calibrated_models: set[str] | None = None  # None: every model with >= 5 photos
+        self.renders: list[dict[str, Any]] = []  # file, out, env of each probe or DNG render
+        self.calibrations: list[list[str]] = []  # the photo names each `calibrate` got
+        self.lock = threading.Lock()
+        self.model_of: Callable[[str], str] = lambda file: "ILCE"
+
+    def render(self, args, env) -> subprocess.CompletedProcess:
+        out = Path(args[args.index("-o") + 1])
+        file = Path(args[2]).name
+        env = dict(env or {})
+        with self.lock:
+            self.renders.append({"file": file, "out": out, "env": env})
+        if out.suffix == ".dng":
+            if self.dng_fails:
+                return subprocess.CompletedProcess(args, 1, b"", b"boom")
+            from lapse import dng
+
+            out.write_bytes(dng.assemble(self.dng_tags, b"II*\x00"))
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        self.make_image(out, file, 960, 90)
+        text = ""
+        if file not in self.without_jpeg and env.get("LIGHTCRAFT_PROFILE") == "1":
+            seed = int("".join(c for c in file if c.isdigit()) or 0)
+            if file in self.refused:
+                text += "camera look: fitted matrix [[1,2,3]] tinted grey by 3.3x: refused\n"
+            if file in self.partial or file in self.refused:
+                text += "[profile] camera look partial (tone, chroma) \u2026\n"
+            applied = Path(env.get("LIGHTCRAFT_CAMERA_PROFILES", "")).glob("*.json")
+            available = self.builtin or bool(list(applied))
+            text += fit_line(seed, available)
+        return subprocess.CompletedProcess(args, 0, b"", text.encode())
+
+    def calibrate(self, args) -> subprocess.CompletedProcess:
+        out = Path(args[args.index("--out") + 1])
+        files = [Path(a) for a in args[args.index("--out") + 2 :]]
+        with self.lock:
+            self.calibrations.append([f.name for f in files])
+        models = self.models_of(files)
+        written = 0
+        for model, count in models.items():
+            if count >= 5 and (self.calibrated_models is None or model in self.calibrated_models):
+                (out / f"{model}.json").write_text("{}", encoding="utf-8")
+                written += 1
+        code = 0 if written else 1
+        return subprocess.CompletedProcess(args, code, b"", b"")
+
+    def models_of(self, files) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for file in files:
+            model = self.model_of(file.name)
+            counts[model] = counts.get(model, 0) + 1
+        return counts

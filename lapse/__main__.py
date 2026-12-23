@@ -31,6 +31,9 @@ After the read-back of step 3 the text mode prints one line when the camera whit
 inside the clip range on a camera with relative white balance (LC-R14), or one line saying the
 project has no `cache/camera_wb.npy` record; the summary (and MCP `status`) has `wb_jumps` (a list
 of `{frame, file, delta}`, null when nothing was checked).
+`--no-fixed-look` (LC-R17) turns the fixed camera profile off, `--rebuild-look` makes it again; the
+summary (and MCP `status`) has `look` (null when off, else `{changed, profiles: [{model, source,
+file}]}`) and `look_overridden` (key frame file names, LC-R18 item 3).
 `--wb-compensate` (LC-R15, off by default, not remembered) lets step 4 compensate those changes
 (above 0.01) with small trial renders on cameras with relative white balance: the text mode prints
 one line after the LC-R14 one, and the summary (and MCP `status`) has `wb_compensation` (a list of
@@ -183,6 +186,15 @@ def _parser() -> argparse.ArgumentParser:
         "--wb-compensate",
         action="store_true",
         help="step 4 compensates camera white balance changes (relative-scale cameras)",
+    )
+    run.add_argument(
+        "--no-fixed-look",
+        action="store_true",
+        help="do not use one fixed camera profile; every frame is fitted by itself again "
+        "(画面可能闪动或跳色)",
+    )
+    run.add_argument(
+        "--rebuild-look", action="store_true", help="make the fixed camera profile again"
     )
     run.add_argument("--deflicker", choices=("auto", "on", "off"), default=None)
     run.add_argument("--resolution", choices=tuple(SIZES))
@@ -373,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
         region=args.region,
         remeter=args.remeter,
         wb_compensate=args.wb_compensate,
+        fixed_look=not args.no_fixed_look,
+        rebuild_look=args.rebuild_look,
         deflicker=args.deflicker,
         resolution=args.resolution,
         fps=args.fps,

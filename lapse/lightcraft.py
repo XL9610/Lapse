@@ -669,6 +669,7 @@ def edit_in_lightcraft(
     cwd: PathArg,
     *,
     runner: Callable[..., Any] = guard.run,
+    after_import: Callable[[ImportResult], None] | None = None,
 ) -> EditResult:
     """Import `files` and open them in LightCraft (LC-R4). Blocks until LightCraft is closed.
 
@@ -678,7 +679,9 @@ def edit_in_lightcraft(
     further is imported or launched. `guard.run` waits for the program, so the caller runs this
     on a background thread (`lapse.tasks`, not the heavy lane). When it returns, LightCraft has
     closed and "读回并过渡" can be offered. A non-zero exit code is reported, not raised.
-    Raises `LightCraftFormatError`; a program that can't be started raises `OSError`.
+    ``after_import(import result)`` runs after the rating and before LightCraft opens: the fixed
+    profile is applied there (`fixed_look.keyframe_applier`). Raises `LightCraftFormatError`; a
+    program that can't be started raises `OSError`.
     Without both `LAPSE_LIGHTCRAFT_CLI` and `LAPSE_LIGHTCRAFT_APP` it returns "not_configured"
     and calls no program.
     """
@@ -694,6 +697,8 @@ def edit_in_lightcraft(
         rate_keyframes(library, [*imported.imported, *imported.duplicates], cwd, runner=runner)
     except LightCraftFormatError as error:
         rating_error = str(error)
+    if after_import is not None:  # the fixed profile goes on the newly imported key frames (LC-R18)
+        after_import(imported)
     result = runner([config.app, "--library", library, *files], outputs=[library], cwd=cwd)
     return EditResult("ok", "", imported, result.returncode, rating_error)
 

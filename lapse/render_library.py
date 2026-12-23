@@ -17,12 +17,19 @@ libraries in parallel (one process each):
    its stamp is written. A cancel ends the processes and deletes the output of every frame without
    a success line.
 
+Between the passes (the read-back is right, nothing has been exported yet) the old stamp and image
+of every frame to render are removed and its settings file is written, so a cancel or a failure
+of the export never leaves an old image next to valid ones. A cancel before that leaves the files
+as they were. When one library's process fails the other is stopped at once; the error is the first
+one in time. Every long list (the import of a clip's frames) goes through a script file, never on
+the command line; `check_export_stderr` is where LC-R20 item 3 (no `camera look:` line with a fixed
+profile) lives.
+
 The script files are written inside the project folder through `lapse.guard` and removed after
-each pass. `check_export_stderr` is where LC-R20 item 3 (no `camera look:` line with a fixed
-profile) belongs, and `expected_differences` where item 2's profile id and white balance checks
-join the equality check.
+each pass, and every file a script makes LightCraft write is declared as an output of its run.
 """
 
+import copy
 import errno
 import json
 import threading
@@ -34,17 +41,19 @@ from typing import Any
 
 from lapse import guard
 from lapse.export import InsufficientSpaceError, estimate_render_bytes
+from lapse.fixed_look import ensure_profiles
 from lapse.guard import PathArg, delete, make_dir, write_text
 from lapse.lightcraft import (
     LightCraftNotConfigured,
     LightCraftRenderError,
     _call,
     _parse_catalog,
+    _parse_import,
     check_library_busy,
-    import_frames,
     lightcraft_config,
     set_autowrite_off,
 )
+from lapse.look_stderr import parse_profile_stderr
 from lapse.sequence_cache import name_key
 
 RENDER_LIBRARIES = 2  # one process each (spec 12 §1.3: 4 are not faster than 2)
@@ -59,6 +68,13 @@ RENDER_READBACK_DIFFERS = (
     "第 {frame} 帧 {file}：写进渲染资料库的设置和读回的不一样（{item}），这一批没有出图"
 )
 RENDER_EXPORT_NO_FILE = "第 {frame} 帧 {file}：app.export 成功了但没有输出文件"
+RENDER_LINE_UNEXPECTED = "渲染资料库 {library}：输出里有一行不属于任何一帧（命令 {command}）"
+RENDER_LOOK_NOT_APPLIED = (
+    "渲染资料库 {library}：出图时 LightCraft 还在逐张拟合颜色（有 camera look 一行，"
+    "这个库的第一帧是第 {frame} 帧 {file}），固定相机配置没有套上，这一批的图都作废了"
+)
+IMPORT_CHUNK = 100  # paths in one `library.import` line of a script
+RESET_CHUNK = 500  # ids in one `develop.reset` line of a script
 
 
 class ReadBackMismatch(LightCraftRenderError):
@@ -73,6 +89,10 @@ class Job:
     out: Path
     stamp: Path
     stamp_text: str
+    settings: Path | None = None  # `settings/<stem>.json` and its text, written between the passes
+    settings_text: str = ""
+    model: str | None = None  # the camera model, for the profile of the fixed look
+    params: Any = None  # what is merged: the frame's parameters with the library's profile id
     photo_id: int | None = None
     done: bool = False
     suspect: bool = False  # its export failed or was running when the process ended
@@ -107,10 +127,6 @@ def expected_differences(params: Mapping[str, Any], got: Any) -> list[str]:
     return found
 
 
-def check_export_stderr(stderr: str, jobs: Sequence[Job]) -> None:
-    """The check of the second pass's stderr (LC-R20 item 3 comes here with the fixed profile)."""
-
-
 def _commands_text(commands: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join(json.dumps(c, ensure_ascii=False) for c in commands) + "\n"
 
@@ -128,8 +144,16 @@ def _result_lines(stdout: bytes) -> list[dict[str, Any]]:
     return lines
 
 
+class LookNotApplied(LightCraftRenderError):
+    """An export printed a `camera look:` line although the fixed profile is on (LC-R20 item 3)."""
+
+
 class RenderBatch:
-    """The frames of one `render_frames` call that are not up to date, rendered in two passes."""
+    """The frames of one `render_frames` call that are not up to date, rendered in two passes.
+
+    ``look`` maps a camera model to its profile file (the fixed look, LC-R17); None renders with
+    the parameters as they are. Each job's `model` says which one it uses.
+    """
 
     def __init__(
         self,
@@ -145,6 +169,7 @@ class RenderBatch:
         disk_usage: Callable[[PathArg], Any],
         progress: Callable[[int, int], None] | None,
         full: Callable[[int], InsufficientSpaceError],
+        look: Mapping[str, Path] | None = None,
     ):
         config = lightcraft_config()
         if config.cli is None:
@@ -152,39 +177,68 @@ class RenderBatch:
         self.cli = config.cli
         self.project_dir, self.footage = project_dir, footage
         self.size, self.quality = size, quality
-        self.cancelled, self.runner, self.disk_usage = cancelled, runner, disk_usage
-        self.progress, self.full = progress, full
+        self.user_cancelled, self.runner, self.disk_usage = cancelled, runner, disk_usage
+        self.progress, self.full, self.look = progress, full, look
         self.groups: dict[int, list[Job]] = {}
         for job in jobs:
             self.groups.setdefault(library_index(job.frame.position, first), []).append(job)
         self.total = len(jobs)
         self.done = 0
         self.lock = threading.Lock()
+        self.stop = threading.Event()  # set by the first error: the other library stops too
+        self.first_error: BaseException | None = None
+        self.exporting = False  # the old images are gone, the exports have started
+        self.discard = False  # an export showed the profile was not applied: nothing stays
+
+    def cancelled(self) -> bool:
+        """What the processes poll: the user's cancel, or the other library having failed."""
+        return self.user_cancelled() or self.stop.is_set()
 
     def run(self) -> None:
-        """Both passes; raises the first error that is not a cancel, else `RunCancelled`."""
+        """Both passes; raises the first error (in time), a cancel only when nothing else failed."""
         if not self.groups:
             return
         try:
             self.each(self.prepare)
             self.each(self.write_and_check)
+            self.commit()
             self.each(self.export)
         finally:
             self.clean()
 
     def each(self, step: Callable[[int, list[Job]], None]) -> None:
-        """``step`` for each library in parallel; after all have ended, the first error is raised
-        (a cancel only when nothing else failed)."""
-        if self.cancelled():
+        """``step`` for each library in parallel; after all have ended the first error in time is
+        raised."""
+        if self.user_cancelled():
             raise guard.RunCancelled("cancelled before a render pass")
+
+        def guarded(number: int, jobs: list[Job]) -> None:
+            try:
+                step(number, jobs)
+            except BaseException as error:
+                with self.lock:
+                    if self.first_error is None:
+                        self.first_error = error
+                self.stop.set()
+                raise
+
         with ThreadPoolExecutor(max_workers=RENDER_LIBRARIES) as pool:
-            futures = [pool.submit(step, n, jobs) for n, jobs in sorted(self.groups.items())]
-        errors = [e for e in (f.exception() for f in futures) if e is not None]
-        for error in errors:
-            if not isinstance(error, guard.RunCancelled):
-                raise error
-        if errors:
-            raise errors[0]
+            for n, jobs in sorted(self.groups.items()):
+                pool.submit(guarded, n, jobs)
+        if self.first_error is not None:
+            raise self.first_error
+
+    def commit(self) -> None:
+        """Between the passes: the old stamp and image of each frame go, its settings file is
+        written. From here a cancel leaves no old image without its stamp."""
+        for jobs in self.groups.values():
+            for job in jobs:
+                for old in (job.stamp, job.out):
+                    if old.exists():
+                        delete(old)
+                if job.settings is not None:
+                    write_text(job.settings, job.settings_text)
+        self.exporting = True
 
     def prepare(self, number: int, jobs: list[Job]) -> None:
         """The library exists, writes no XMP, and holds every frame of ``jobs`` (LC-R18 item 4)."""
@@ -194,12 +248,7 @@ class RenderBatch:
         ids = self.catalog(library)
         missing = [j for j in jobs if name_key(j.frame.file) not in ids]
         if missing:
-            import_frames(
-                library,
-                [self.footage / j.frame.file for j in missing],
-                self.project_dir,
-                runner=self.runner,
-            )
+            self.import_frames(number, missing)
             ids = self.catalog(library)
         for job in jobs:
             if name_key(job.frame.file) not in ids:
@@ -212,6 +261,38 @@ class RenderBatch:
                     )
                 )
             job.photo_id = ids[name_key(job.frame.file)]
+        profile_ids: Mapping[str, str] = {}
+        if self.look is not None:
+            wanted = {job.model: self.look[job.model] for job in jobs if job.model is not None}
+            profile_ids = ensure_profiles(
+                self.runner, self.cli, library, self.project_dir, wanted, self.cancelled
+            )
+        for job in jobs:
+            job.params = copy.deepcopy(job.frame.params)
+            if self.look is not None:
+                job.params["profile"] = {"id": profile_ids[job.model], "amount": 100.0}
+
+    def import_frames(self, number: int, jobs: list[Job]) -> None:
+        """`library.import` (add mode) of the frames, then `develop.reset` of what was imported
+        (LC-R11), both through script files: a clip's frames do not fit on a command line."""
+        paths = [str(self.footage / job.frame.file) for job in jobs]
+        commands = [
+            {
+                "command": "library.import",
+                "params": {"paths": paths[i : i + IMPORT_CHUNK], "mode": "add"},
+            }
+            for i in range(0, len(paths), IMPORT_CHUNK)
+        ]
+        lines = self.script_lines(number, commands)
+        imported: list[int] = []
+        for line in lines:
+            imported += _parse_import(line.get("result"))[0]
+        resets = [
+            {"command": "develop.reset", "params": {"ids": imported[i : i + RESET_CHUNK]}}
+            for i in range(0, len(imported), RESET_CHUNK)
+        ]
+        if resets:
+            self.script_lines(number, resets)
 
     def catalog(self, library: Path) -> dict[str, int]:
         result = _call(self.runner, self.cli, library, self.project_dir, "catalog.query")
@@ -242,6 +323,38 @@ class RenderBatch:
         check_library_busy(result, library)
         return result
 
+    def script_lines(self, number: int, commands: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The result lines of a script that must all succeed, one per command and in order."""
+        library = library_path(self.project_dir, number)
+        result = self.script_run(number, commands)
+        if result.returncode != 0:
+            raise LightCraftRenderError(
+                RENDER_LIBRARY_EXIT.format(
+                    library=library, command="--script", code=result.returncode
+                )
+            )
+        lines = _result_lines(result.stdout)
+        for index, command in enumerate(commands):
+            if index >= len(lines) or lines[index].get("command") != command["command"]:
+                raise LightCraftRenderError(
+                    RENDER_RESULT_MISSING.format(
+                        library=library, command=command["command"], frame="-", file="-"
+                    )
+                )
+            if lines[index].get("ok") is not True:
+                raise LightCraftRenderError(
+                    RENDER_COMMAND_FAILED.format(
+                        library=library, command=command["command"], frame="-", file="-"
+                    )
+                )
+        if len(lines) > len(commands):
+            raise LightCraftRenderError(
+                RENDER_LINE_UNEXPECTED.format(
+                    library=library, command=lines[len(commands)].get("command")
+                )
+            )
+        return lines
+
     def write_and_check(self, number: int, jobs: list[Job]) -> None:
         """Pass 1: write each frame's settings and check the read-back (LC-R19, LC-R20)."""
         library = library_path(self.project_dir, number)
@@ -249,7 +362,7 @@ class RenderBatch:
         for job in jobs:
             commands += [
                 {"command": "library.select", "params": {"ids": [job.photo_id]}},
-                {"command": "develop.merge", "params": {"settings": job.frame.params}},
+                {"command": "develop.merge", "params": {"settings": job.params}},
                 {"command": "develop.get", "params": {"id": job.photo_id}},
             ]
         result = self.script_run(number, commands)
@@ -268,12 +381,18 @@ class RenderBatch:
                 "frame": job.frame.position,
                 "file": job.frame.file,
             }
-            if index >= len(lines):
+            if index >= len(lines) or lines[index].get("command") != command["command"]:
                 raise LightCraftRenderError(RENDER_RESULT_MISSING.format(**where))
             if lines[index].get("ok") is not True:
                 raise LightCraftRenderError(RENDER_COMMAND_FAILED.format(**where))
+        if len(lines) > len(commands):
+            raise LightCraftRenderError(
+                RENDER_LINE_UNEXPECTED.format(
+                    library=library, command=lines[len(commands)].get("command")
+                )
+            )
         for position, job in enumerate(jobs):
-            wrong = expected_differences(job.frame.params, lines[3 * position + 2].get("result"))
+            wrong = expected_differences(job.params, lines[3 * position + 2].get("result"))
             if wrong:
                 raise ReadBackMismatch(
                     RENDER_READBACK_DIFFERS.format(
@@ -301,15 +420,26 @@ class RenderBatch:
 
         def on_line(text: str) -> None:
             nonlocal seen
-            if not text.strip().startswith("{") or seen >= len(jobs):
+            if not text.strip().startswith("{"):
                 return
             try:
                 line = json.loads(text)
             except ValueError:
                 return
+            if not isinstance(line, dict):
+                return
+            if seen >= len(jobs) or line.get("command") != "app.export":
+                failed.append(
+                    LightCraftRenderError(
+                        RENDER_LINE_UNEXPECTED.format(library=library, command=line.get("command"))
+                    )
+                )
+                return
             job, seen = jobs[seen], seen + 1
             where = {"frame": job.frame.position, "file": job.frame.file}
-            if not isinstance(line, dict) or line.get("ok") is not True:
+            result = line.get("result")
+            named = result.get("path") if isinstance(result, dict) else None
+            if line.get("ok") is not True or (named is not None and Path(named) != job.out):
                 job.suspect = True
                 failed.append(
                     LightCraftRenderError(
@@ -355,18 +485,44 @@ class RenderBatch:
                     library=library, command="--script", code=result.returncode
                 )
             )
-        check_export_stderr(result.stderr.decode("utf-8", errors="replace"), jobs)
+        undone = [job for job in jobs if not job.done]
+        if undone:  # a clean exit with frames that never got a result line
+            undone[0].suspect = True
+            raise LightCraftRenderError(
+                RENDER_RESULT_MISSING.format(
+                    library=library,
+                    command="app.export",
+                    frame=undone[0].frame.position,
+                    file=undone[0].frame.file,
+                )
+            )
+        self.check_export_stderr(library, jobs, result.stderr.decode("utf-8", errors="replace"))
+
+    def check_export_stderr(self, library: Path, jobs: Sequence[Job], stderr: str) -> None:
+        """With the fixed look on no photo may be fitted by LightCraft: a `camera look:` line means
+        the profile was not applied and everything this batch exported is void (LC-R20 item 3)."""
+        if self.look is None:
+            return
+        if parse_profile_stderr(stderr):
+            self.discard = True
+            raise LookNotApplied(
+                RENDER_LOOK_NOT_APPLIED.format(
+                    library=library, frame=jobs[0].frame.position, file=jobs[0].frame.file
+                )
+            )
 
     def one_frame(self) -> int:
         return estimate_render_bytes(1, (self.size, self.size * 9 // 16))
 
     def clean(self) -> None:
-        """No success line, no output: the file of a frame whose export failed or was running when
-        the process ended is deleted. Frames the process never reached keep their earlier image;
-        its stamp no longer matches, so it is rendered again."""
+        """No success line, no output. Once the exports have started the image and stamp of every
+        frame without a success line go (an `app.export` may have half written its file), and all
+        of them when the profile was not applied. Before that nothing was touched."""
+        if not self.exporting:
+            return
         for jobs in self.groups.values():
             for job in jobs:
-                if job.suspect and not job.done:
+                if self.discard or not job.done:
                     for path in (job.out, job.stamp):
                         if path.exists():
                             delete(path)

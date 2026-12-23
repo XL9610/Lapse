@@ -9,15 +9,24 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import test_run
 from mcp import Client
 from PIL import Image
 from test_mcp import bench, call, complete_run, drive, finished, held  # noqa: F401
-from test_run import BASE, go, listing, rig  # noqa: F401
-from test_wb_jumps_run import prepare, summary_of
+from test_run import listing
+from test_run import rig as _rig  # noqa: F401
+from test_wb_jumps_run import BASE, prepare, rig, summary_of  # noqa: F401
 
 from lapse import wb_compensate
 from lapse.core import wb_compensation as wbc
 from lapse.project import open_project
+
+
+# The subject is the relative white balance scale (LC-R15), see test_wb_jumps_run: the runs switch
+# the fixed camera profile off.
+def go(stand_in, tmp_path, *extra, **kwargs):
+    return test_run.go(stand_in, tmp_path, "--no-fixed-look", *extra, **kwargs)
+
 
 LINE = "相机白平衡在剪辑范围内变了"
 FIRST, SECOND = 12, 22  # the frames after which the camera multipliers differ
@@ -364,10 +373,12 @@ def test_mcp_run_and_status(bench):  # noqa: F811
         params = bench.params()
         params.env["RIG_WB_JUMP"] = "20"
         async with Client(params) as client:
-            plain = await complete_run(client, bench, range=[4, 30])
+            plain = await complete_run(client, bench, range=[4, 30], fixed_look=False)
             assert plain["wb_compensation"] is None
             assert plain["outcome"]["summary"]["wb_compensation"] is None
-            status = await complete_run(client, bench, range=[4, 30], wb_compensate=True)
+            status = await complete_run(
+                client, bench, range=[4, 30], wb_compensate=True, fixed_look=False
+            )
             places = status["wb_compensation"]
             assert [(p["frame"], p["file"], p["applied"]) for p in places] == [
                 (20, "DSC0020.ARW", True)
@@ -1035,7 +1046,7 @@ def test_wb_record_ignored_is_false_unless_a_present_record_is_not_applied(rig, 
 
 
 async def step_5(client, harness, to_step=5):
-    args = harness.args(from_step=5, to_step=to_step)
+    args = harness.args(from_step=5, to_step=to_step, fixed_look=False)
     del args["range"]
     await call(client, "run", **args)
     status = await finished(client, harness.project)
@@ -1048,9 +1059,11 @@ def test_mcp_status_has_wb_record_ignored(bench):  # noqa: F811
         params = bench.params()
         params.env["RIG_WB_JUMP"] = "20"
         async with Client(params) as client:
-            plain = await complete_run(client, bench, range=[4, 30])
+            plain = await complete_run(client, bench, range=[4, 30], fixed_look=False)
             assert plain["wb_record_ignored"] is False
-            status = await complete_run(client, bench, range=[4, 30], wb_compensate=True)
+            status = await complete_run(
+                client, bench, range=[4, 30], wb_compensate=True, fixed_look=False
+            )
             assert status["wb_record_ignored"] is False
             record = bench.project / "cache" / "wb_compensation.json"
             place = {"frame": 20, "file": "DSC0020.ARW", "ratio": [1.01, 1.0, 0.99]}
@@ -1071,11 +1084,11 @@ def test_mcp_status_has_wb_record_ignored(bench):  # noqa: F811
 def test_mcp_status_shows_wb_record_ignored_while_the_run_is_active(bench):  # noqa: F811
     async def scenario():
         async with Client(bench.params(hold=True)) as client:
-            await complete_run(client, bench, range=[4, 30], to_step=6)
+            await complete_run(client, bench, range=[4, 30], to_step=6, fixed_look=False)
             record = bench.project / "cache" / "wb_compensation.json"
             place = {"frame": 20, "file": "DSC0099.ARW", "ratio": [1.01, 1.0, 0.99]}
             record.write_text(json.dumps({"clip_range": [4, 30], "places": [place]}), "utf-8")
-            args = bench.args(from_step=5, to_step=7)
+            args = bench.args(from_step=5, to_step=7, fixed_look=False)
             del args["range"]
             await call(client, "run", **args)
             await held(client, bench)  # step 7 is rendering: the run is still active

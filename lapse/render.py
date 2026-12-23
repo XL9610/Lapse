@@ -34,6 +34,7 @@ from lapse.export import (
     drive_label,
     estimate_render_bytes,
 )
+from lapse.fixed_look import RenderLook
 from lapse.guard import PathArg, delete, make_dir, run, write_text
 from lapse.lightcraft import (
     _DEVELOP_FIELDS,
@@ -170,11 +171,13 @@ def _up_to_date(out: Path, settings: Path, stamp: Path, text: str, stamp_text: s
     )
 
 
-def stamp_text_of(size: int, quality: int, version: str | None) -> str:
+def stamp_text_of(size: int, quality: int, version: str | None, profile: str | None = None) -> str:
     """What `render/<stem>.stamp` records; a render made by LightCraft ``version`` names it, so
-    an image made by another version is never reused (LC-R16 item 3)."""
+    an image made by another version is never reused (LC-R16 item 3). ``profile`` is the SHA-256
+    of the fixed profile's file the frame was rendered with (LC-R19 item 5)."""
     text = f"size={size} quality={quality}"
-    return text if version is None else f"{text} version={version}"
+    text = text if version is None else f"{text} version={version}"
+    return text if profile is None else f"{text} profile={profile}"
 
 
 def stamp_version(text: str) -> str | None:
@@ -192,9 +195,9 @@ def _pending(
     quality: int,
     folder: str,
     version: str | None = None,
+    look: RenderLook | None = None,
 ) -> list[FrameResult]:
     """The frames that `render_frames` would render: those that are not up to date."""
-    stamp_text = stamp_text_of(size, quality, version)
     pending = []
     for frame in frames:
         stem = Path(frame.file).stem
@@ -203,7 +206,7 @@ def _pending(
             project_dir / "settings" / f"{stem}.json",
             project_dir / folder / f"{stem}.stamp",
             settings_text(frame.params),
-            stamp_text,
+            stamp_text_of(size, quality, version, look.sha_of(frame.file) if look else None),
         ):
             pending.append(frame)
     return pending
@@ -227,6 +230,7 @@ def render_frames(
     disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
     progress: Callable[[int, int], None] | None = None,
     version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Write each frame's settings and render the frames that are not up to date (LC-R7, LC-R19).
 
@@ -236,6 +240,10 @@ def render_frames(
     stamp without a version. A frame is up to date when its image exists, its settings file is
     byte-identical to the new parameters and `<folder>/<stem>.stamp` records the same size, quality
     and version.
+
+    ``look`` is the fixed camera profile (LC-R17): each frame is rendered with its camera model's
+    profile and the stamp records the profile file's SHA-256, so another profile renders it again.
+    None renders with the parameters as they are.
 
     `progress(done, total)` is called with 0 before the first render and after each rendered
     frame, `total` being the frames that are not up to date (from any worker thread, never two
@@ -259,20 +267,27 @@ def render_frames(
     make_dir(settings_dir, parents=True, exist_ok=True)
     make_dir(render_dir, parents=True, exist_ok=True)
     make_dir(project_dir / "cache", parents=True, exist_ok=True)
-    stamp_text = stamp_text_of(size, quality, version)
-    pending = _pending(project_dir, frames, size, quality, folder, version)
+    if project.clip_range is None:
+        raise ValueError("the project has no clip range")
+    pending = _pending(project_dir, frames, size, quality, folder, version, look)
     if progress is not None:
         progress(0, len(pending))
-    if not pending or project.clip_range is None:
+    if not pending:
         return
     jobs = []
     for frame in pending:
         stem = Path(frame.file).stem
-        out, stamp = render_dir / f"{stem}.jpg", render_dir / f"{stem}.stamp"
-        if stamp.exists():  # the settings file changes below: the old stamp no longer vouches
-            delete(stamp)
-        write_text(settings_dir / f"{stem}.json", settings_text(frame.params))
-        jobs.append(Job(frame, out, stamp, stamp_text))
+        jobs.append(
+            Job(
+                frame,
+                render_dir / f"{stem}.jpg",
+                render_dir / f"{stem}.stamp",
+                stamp_text_of(size, quality, version, look.sha_of(frame.file) if look else None),
+                settings_dir / f"{stem}.json",
+                settings_text(frame.params),
+                look.model_of(frame.file) if look else None,
+            )
+        )
 
     def full(needed: int) -> InsufficientSpaceError:
         drive = drive_label(project_dir)
@@ -293,6 +308,7 @@ def render_frames(
         disk_usage=disk_usage,
         progress=progress,
         full=full,
+        look=look.files if look else None,
     ).run()
 
 
@@ -305,6 +321,7 @@ def render_preview(
     runner: Callable[..., Any] = run,
     progress: Callable[[int, int], None] | None = None,
     version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Render every frame at long edge 960, quality 90, into `preview/` (VIS-R1).
 
@@ -320,6 +337,7 @@ def render_preview(
         runner=runner,
         progress=progress,
         version=version,
+        look=look,
     )
 
 
@@ -330,6 +348,7 @@ def delete_old_key_images(
     quality: int,
     folder: str,
     version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Delete the image, stamp and `.part.jpg` of each key frame that is not up to date.
 
@@ -338,7 +357,7 @@ def delete_old_key_images(
     """
     project_dir = Path(project_dir).absolute()
     keys = [f for f in frames if f.is_keyframe]
-    for frame in _pending(project_dir, keys, size, quality, folder, version):
+    for frame in _pending(project_dir, keys, size, quality, folder, version, look):
         stem = Path(frame.file).stem
         for suffix in (".jpg", ".stamp", ".part.jpg"):
             old = project_dir / folder / f"{stem}{suffix}"
@@ -355,13 +374,16 @@ def render_key_frames(
     runner: Callable[..., Any] = run,
     progress: Callable[[int, int], None] | None = None,
     version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Render only the key frames of `frames` like `render_preview` (step 4 task's last stage).
 
     The key frame images that are not up to date are deleted first, so no old picture stays if
     the render stops early.
     """
-    delete_old_key_images(project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview", version)
+    delete_old_key_images(
+        project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview", version, look
+    )
     render_preview(
         project_dir,
         project,
@@ -370,6 +392,7 @@ def render_key_frames(
         runner=runner,
         progress=progress,
         version=version,
+        look=look,
     )
 
 
@@ -384,6 +407,7 @@ def render_export_frames(
     progress: Callable[[int, int], None] | None = None,
     extra_bytes: int = 0,
     version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Render the frames at the export size, JPEG quality 95 (EXP-R3).
 
@@ -399,7 +423,7 @@ def render_export_frames(
     validate_export_settings(project.export, project.workflow)
     project_dir = Path(project_dir).absolute()
     size = project.export.size[0]
-    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render", version)
+    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render", version, look)
     check_render_space(
         project_dir,
         estimate_render_bytes(len(pending), project.export.size) + extra_bytes,
@@ -416,6 +440,7 @@ def render_export_frames(
         disk_usage=disk_usage,
         progress=progress,
         version=version,
+        look=look,
     )
 
 

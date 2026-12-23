@@ -25,7 +25,7 @@ from lapse.core.visual import apply_lut
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
 from tests.lc_info import info_reply
-from tests.lc_libraries import Libraries, is_render_library
+from tests.lc_libraries import Libraries, LookPrograms, is_render_library, profile_command
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
 RECORDED = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]  # 0.23.0: `scale: kelvin`
@@ -42,7 +42,7 @@ def relative(structure, as_shot=False):
     return result
 
 
-BASE = relative(RECORDED)  # what the stand-in CLI gives as the camera default and read-back
+BASE = RECORDED  # what the stand-in CLI gives as the camera default and read-back (kelvin scale)
 START = datetime(2026, 1, 1, 5, 0, 0)
 # Frames 0-3 and 34-35 are stray runs around the long run 4-33 (30 frames).
 GAPS_AFTER = {3, 33}
@@ -67,6 +67,9 @@ class Rig:
             footage, self.write_image, lambda args, cwd: self.calls.append((args, cwd))
         )
         self.render_libraries.fail_export = lambda out: self.fail_render_in == out.parent.name
+        self.default_grading = BASE  # the camera default and the read-back of an ungraded photo
+        self.look_programs = LookPrograms(self.write_image)
+        self.profiles: dict[str, dict] = {}  # profiles of the other libraries, by library
         self.version = "0.23.0"
         self.lenses = 0
         self.lens_state = "idle"
@@ -83,7 +86,7 @@ class Rig:
             "EXIF FNumber": "8",
             "EXIF ISOSpeedRatings": "100",
             "EXIF ExposureProgram": "Manual",
-            "Image Model": "ILCE",
+            "Image Model": self.look_programs.model_of(Path(path).name),
         }
 
     def decoder(self, path):
@@ -99,20 +102,27 @@ class Rig:
         if info is not None:
             return info
         if args[1] == "render":
-            return self.render(args)
+            if "--settings" in args:  # a trial render of LC-R15
+                return self.render(args)
+            return self.look_programs.render(args, env)
+        if args[1] == "calibrate":
+            return self.look_programs.calibrate(args)
         libraries = self.render_libraries.answer(args, on_line, env, cancelled)
         if libraries is not None:
             return libraries
         command = args[4]
         result = {}
-        if command == "library.xmpPreferences":
+        if command in ("profile.import", "profiles.camera"):
+            params = json.loads(args[5]) if len(args) > 5 else {}
+            result = profile_command(self.profiles.setdefault(str(args[3]), {}), command, params)
+        elif command == "library.xmpPreferences":
             result = {"autoWrite": False, "naming": "stem"}
         elif command == "library.import":
             result = {"imported": [7], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
         elif command == "catalog.query":
             result = {"photos": [{"id": i, "fileName": n} for n, i in self.catalog.items()]}
         elif command == "develop.get":
-            result = self.gradings.get(json.loads(args[5])["id"], BASE)
+            result = self.gradings.get(json.loads(args[5])["id"], self.default_grading)
         stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
         return subprocess.CompletedProcess(args, 0, stdout, b"")
 
@@ -135,8 +145,12 @@ class Rig:
     def calls_of(self, command):
         """The calls of one command. "render" is every frame rendered, as an old `render` call:
         the trial renders of LC-R15 and each frame an `app.export` made (`args[0]` is "export")."""
+        if command == "look_render":  # the probe renders and the DNG of the fixed profile
+            return [a for a, _ in self.calls if a[1] == "render" and "--settings" not in a]
+        if command == "calibrate":
+            return [a for a, _ in self.calls if a[1] == "calibrate"]
         if command == "render":
-            return [a for a, _ in self.calls if a[1] == "render"]
+            return [a for a, _ in self.calls if a[1] == "render" and "--settings" in a]
         # the throwaway library of the migration check is not the project's
         return [
             a

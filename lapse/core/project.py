@@ -78,6 +78,10 @@ class Project:
     region: tuple[float, float, float, float] | None = None  # SEQ-R9, grid-aligned, 0..1
     range_chosen: bool = False  # SEQ-R11: the user has settled the clip range; state only
     lightcraft: LightCraftRecord | None = None  # LC-R16; None: made before it was recorded
+    # the fixed camera profile step 4 was built with (LC-R21): [{"model", "sha256"}] by model, None
+    # when it was built without; `look_recorded` False: made before the profile existed
+    look_basis: list[dict[str, str]] | None = None
+    look_recorded: bool = False
 
 
 def _encode(value: Any) -> Any:
@@ -169,6 +173,8 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
     }
     if project.lightcraft is not None:
         data["lightcraft"] = asdict(project.lightcraft)
+    if project.look_recorded:
+        data["look_basis"] = project.look_basis
     if not with_footage:
         del data["footage"]
     return data
@@ -206,6 +212,8 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
         region=_region(data.get("region")),
         range_chosen=data.get("range_chosen", data["clip_range"] is not None),
         lightcraft=None if record is None else LightCraftRecord(**record),
+        look_basis=data.get("look_basis"),
+        look_recorded="look_basis" in data,
         deflicker=DeflickerSettings(**_decode(data["deflicker"])),
         export=ExportSettings(**_decode(data["export"])),
         workflow=Workflow(

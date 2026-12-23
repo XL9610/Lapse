@@ -5,11 +5,29 @@ import copy
 import json
 
 import pytest
+import test_run
 from mcp import Client
 from test_mcp import bench, call, complete_run, drive  # noqa: F401
-from test_run import RECORDED, go, rig  # noqa: F401
+from test_run import RECORDED, relative
+from test_run import rig as _rig  # noqa: F401
 
 from lapse.headless import WB_UNRECORDED
+
+# The subject here is the relative white balance scale (LC-R14), where the fixed camera profile
+# cannot be used (LC-R17 item 7): the stand-in reads back a relative scale and the runs switch the
+# profile off.
+BASE = relative(RECORDED)
+
+
+@pytest.fixture
+def rig(_rig):  # noqa: F811
+    _rig.default_grading = BASE
+    return _rig
+
+
+def go(stand_in, tmp_path, *extra, **kwargs):
+    return test_run.go(stand_in, tmp_path, "--no-fixed-look", *extra, **kwargs)
+
 
 CLIP = "4,30"
 JUMP_AT = 20
@@ -146,7 +164,7 @@ def test_mcp_status_carries_the_same_list(bench):  # noqa: F811
         params = bench.params()
         params.env["RIG_WB_JUMP"] = str(JUMP_AT)
         async with Client(params) as client:
-            status = await complete_run(client, bench, range=[4, 30])
+            status = await complete_run(client, bench, range=[4, 30], fixed_look=False)
             jumps = status["wb_jumps"]
             assert [(j["frame"], j["file"]) for j in jumps] == [(JUMP_AT, f"DSC{JUMP_AT:04d}.ARW")]
             assert jumps[0]["delta"] == pytest.approx(0.1)
