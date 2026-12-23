@@ -13,6 +13,7 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
+from test_fallback_run import _reset_guard, bench, cli  # noqa: F401  (the `bench` fixture)
 from test_mcp import Bench, call, drive, refusal
 from test_run import go, rig  # noqa: F401  (the `rig` fixture)
 
@@ -73,11 +74,15 @@ def test_both_tables_have_the_same_ids_and_placeholders():
         assert names(zh[id_]) == names(en[id_]), id_
 
 
+# the one separator that is nothing in Chinese (the sentence mark ends the sentence there)
+EMPTY_IN_ZH = {"sentence.gap"}
+
+
 def test_no_empty_value_no_cjk_in_english_and_ids_are_well_formed():
     zh, en = table("zh"), table("en")
     for id_ in zh:
         assert ID.match(id_), id_
-        assert zh[id_] and en[id_], id_
+        assert en[id_] and (zh[id_] or id_ in EMPTY_IN_ZH), id_
         assert not CJK.search(en[id_]), id_
 
 
@@ -293,10 +298,22 @@ def test_invalid_settings_are_skipped(settings, content):
     assert i18n.resolve({}, settings, "en_US") == "en"
 
 
-@pytest.mark.parametrize("value", ["fr", "", "ZH"])
+@pytest.mark.parametrize("value", ["fr", "", "z h", "zhx"])
 def test_invalid_environment_values_are_skipped(settings, value):
     settings.write_text('{"language": "en"}', encoding="utf-8")
     assert i18n.resolve({"LAPSE_LANG": value}, settings, "zh_CN") == "en"
+
+
+@pytest.mark.parametrize("value", ["zh ", " zh", "ZH", "Zh\t"])
+def test_environment_value_is_stripped_and_lower_cased(settings, value):
+    settings.write_text('{"language": "en"}', encoding="utf-8")
+    assert i18n.resolve({"LAPSE_LANG": value}, settings, "en_US") == "zh"
+
+
+@pytest.mark.parametrize("value", ["EN ", " En"])
+def test_settings_value_is_stripped_and_lower_cased(settings, value):
+    settings.write_text(json.dumps({"language": value}), encoding="utf-8")
+    assert i18n.resolve({}, settings, "zh_CN") == "en"
 
 
 def test_unreadable_settings_file_counts_as_no_key(tmp_path):
@@ -304,7 +321,20 @@ def test_unreadable_settings_file_counts_as_no_key(tmp_path):
     assert i18n.resolve({}, tmp_path / "missing.json", "ja_JP") == "en"
 
 
-@pytest.mark.parametrize("system", ["zh_CN", "zh_TW", "zh-Hans", "zh", "zh_CN.UTF-8", "zh_Hant_HK"])
+@pytest.mark.parametrize(
+    "system",
+    [
+        "zh_CN",
+        "zh_TW",
+        "zh-Hans",
+        "zh",
+        "zh_CN.UTF-8",
+        "zh_Hant_HK",
+        "Chinese (Simplified)_China",
+        "Chinese (Traditional)_Taiwan",
+        "Chinese_China",
+    ],
+)
 def test_chinese_system_languages_give_zh(system):
     assert i18n.resolve({}, None, system) == "zh"
 
@@ -543,23 +573,23 @@ def test_english_mcp_replies(tmp_path):
     from mcp import Client
     from test_mcp import complete_run
 
-    bench = Bench(tmp_path)
-    params = bench.params()
+    mcp_bench = Bench(tmp_path)
+    params = mcp_bench.params()
     params.env["LAPSE_LANG"] = "en"
     missing = str(tmp_path / "nothing")
 
     async def scenario():
         async with Client(params) as client:
             replies = [
-                await refusal(client, "run", **bench.args(from_step=5, to_step=2)),
-                await refusal(client, "run", **bench.args(fps=60, level=500)),
+                await refusal(client, "run", **mcp_bench.args(from_step=5, to_step=2)),
+                await refusal(client, "run", **mcp_bench.args(fps=60, level=500)),
                 await refusal(client, "status", project=missing),
                 await refusal(client, "scores", project=missing),
                 await refusal(client, "frame", project=missing, index=1, stage="preview"),
-                await refusal(client, "run", **bench.args(from_step=5, range=None)),
+                await refusal(client, "run", **mcp_bench.args(from_step=5, range=None)),
             ]
-            done = await complete_run(client, bench, deflicker="on")
-            project = str(bench.project)
+            done = await complete_run(client, mcp_bench, deflicker="on")
+            project = str(mcp_bench.project)
             replies.append(json.dumps(done, ensure_ascii=False))
             for name in ("status", "scores"):
                 result = await call(client, name, project=project)
@@ -945,9 +975,162 @@ def test_mcp_status_carries_the_same_codes_in_both_languages(tmp_path):
     assert got["zh"]["photos_changed_code"] is None
 
 
-def test_summary_and_skipped_events_carry_codes():
-    from lapse.headless import summary_event
+def test_summary_and_skipped_events_carry_codes(english, bench, capsys):  # noqa: F811
+    code, _, captured = cli(bench, capsys, "--json")
+    assert code == 0, captured.err
+    events = [json.loads(line) for line in captured.out.splitlines()]
+    skipped = [e for e in events if e["event"] == "skipped"]
+    assert [e["step"] for e in skipped] == [2, 3, 4, 5, 6]
+    assert {e["reason_code"] for e in skipped} == {"fallback_skipped"}
+    assert not has_cjk(skipped) and all(e["reason"] for e in skipped)
+    summary = events[-1]
+    assert summary["event"] == "summary" and summary["skipped"] == [2, 3, 4, 5, 6]
+    assert summary["photos_changed"] is None and summary["photos_changed_code"] is None
 
-    source = (ROOT / "lapse" / "headless.py").read_text(encoding="utf-8")
-    assert '"reason_code": "fallback_skipped"' in source
-    assert "photos_changed_code" in source and callable(summary_event)
+
+@pytest.mark.parametrize("code", ["zh", "en"])
+def test_photos_changed_code_follows_the_text(code):
+    from lapse.headless import RunResult, summary_event
+
+    i18n.set_language(code)
+    result = RunResult(clip_range=(0, 9), suggested_range=(0, 9), elapsed=1.0)
+    assert summary_event(result)["photos_changed_code"] is None
+    result.photos_changed = "x"
+    event = summary_event(result)
+    assert event["photos_changed"] == "x" and event["photos_changed_code"] == "photos_changed"
+
+
+# ---- round 2: sentences, plurals, lists of steps, shared ids
+
+GLUED = re.compile(r"[a-z)][.;][A-Z][a-z]|[a-z)][.;]\d")  # "yet.Step 5", "yet.2 frames"
+
+
+def _export_conditions():
+    from lapse.ui_state import _export_condition
+
+    stale = _project(1, 3, 4, 5, 6, 7, stale=(Change.LC_GRADES,))
+    unfinished = _project(1, 3, 4)
+    both = _project(1, 3, 4, stale=(Change.LC_GRADES,))
+    for project, rerun in (
+        (stale, (4, 5, 6)),
+        (unfinished, (4, 5, 6)),
+        (unfinished, (5,)),
+        (both, (4, 5)),
+    ):
+        yield _export_condition(project.workflow, rerun, ffmpeg=True)
+
+
+def test_english_sentences_are_not_glued_together(english):
+    from lapse import wb_compensate
+
+    texts = []
+    for state in _scenarios():
+        texts += [text for _, text in _human_strings(state)]
+    texts += [c["text"] for c in _export_conditions()]
+    items = [
+        {"frame": n, "file": "a.ARW", "delta": 900, "applied": n == 1, "residual": [0.5, 0.5]}
+        for n in range(1, 4)
+    ]
+    texts.append(wb_compensate.compensation_line(items, {}))
+    texts.append(wb_compensate.compensation_line(items[:1], {1: "no pixels"}))
+    assert any("Step" in t and ". " in t for t in texts)
+    assert [t for t in texts if GLUED.search(t)] == []
+
+
+def test_the_glued_sentence_check_catches_the_old_text():
+    assert GLUED.search("The Visual Preview is not made yet.Step 5 has not run yet.")
+    assert GLUED.search("not made yet.2 frames are over")
+    assert not GLUED.search("Top score 0.0900 in a.ARW and IMG_1.ARW; Step 2")
+
+
+def test_chinese_sentences_join_without_a_space():
+    i18n.set_language("zh")
+    assert i18n.t("sentence.gap") == ""
+    for condition in _export_conditions():
+        assert " " not in condition["text"].replace("  ", "")
+
+
+def test_export_condition_names_stale_and_unfinished_steps_in_english(english):
+    conditions = list(_export_conditions())
+    assert conditions[1]["text"].endswith("have not finished.")
+    assert conditions[2]["text"].endswith("has not finished.")
+    assert "are stale:" in conditions[0]["text"]
+    assert conditions[3]["text"].endswith("settings. Visual Preview has not finished.")
+
+
+@pytest.mark.parametrize(
+    "steps, label, check",
+    [
+        ((4,), "Rerun Step 4, then export", "Rerun Step 4 first, or choose Rerun and Export"),
+        ((4, 5), "Rerun Steps 4 and 5, then export", "Rerun Steps 4 and 5 first, or choose Rerun"),
+        ((4, 5, 6), "Rerun Steps 4, 5 and 6, then export", "Rerun Steps 4, 5 and 6 first, or"),
+    ],
+)
+def test_rerun_steps_read_as_a_list_in_english(english, steps, label, check):
+    from lapse.core.workflow import export_check
+    from lapse.ui_state import _steps_list
+
+    workflow = _project(1, 3).workflow
+    assert export_check(workflow, True).rerun == (4, 5, 6)
+    assert i18n.tn("export.rerun_label", len(steps), steps=_steps_list(map(str, steps))) == label
+    message = export_check(workflow, True).message
+    assert message.startswith("Rerun Steps 4, 5 and 6 first")
+    one = i18n.tn("export_check.rerun", len(steps), steps=_steps_list(map(str, steps)))
+    assert one.startswith(check)
+
+
+def test_rerun_steps_in_chinese_are_unchanged():
+    from lapse.core.workflow import export_check
+
+    i18n.set_language("zh")
+    message = export_check(_project(1, 3).workflow, True).message
+    assert message == "需要先重跑步骤 4、5、6，可选择“重跑并导出”"
+    assert i18n.tn("export.rerun_label", 2, steps="4、5") == "重跑步骤 4、5，然后导出"
+
+
+@pytest.mark.parametrize(
+    "id, params, one, other",
+    [
+        ("range.becomes", {"span": "0-9"}, "1 frame)", "2 frames)"),
+        ("range.keeps", {"span": "0-9"}, "1 frame)", "2 frames)"),
+        ("grade.frames_changed", {}, "1 keyframe ", "2 keyframes "),
+        (
+            "wb.compensated",
+            {"listed": "x", "more": "", "note": ""},
+            "1 camera white balance change ",
+            "2 camera white balance changes ",
+        ),
+    ],
+)
+def test_counts_of_one_use_the_singular_in_english(english, id, params, one, other):
+    assert one in i18n.tn(id, 1, **params) and other in i18n.tn(id, 2, **params)
+    i18n.set_language("zh")
+    assert i18n.tn(id, 1, **params) == i18n.tn(id, 2, **params).replace("2", "1")
+
+
+def test_each_zh_sentence_has_one_id():
+    seen = {}
+    for id, value in table("zh").items():
+        if len(value) >= 40 and "{" in value and not id.endswith((".one", ".other")):
+            assert value not in seen, (id, seen.get(value))
+            seen[value] = id
+
+
+def test_the_damaged_prefix_is_the_start_of_the_check_message():
+    for code in ("zh", "en"):
+        assert table(code)["check.message"].startswith(table(code)["notice.damaged.prefix"])
+
+
+def test_english_damaged_project_error(english, rig, tmp_path, capsys):  # noqa: F811
+    assert go(rig, tmp_path, "--to", "1") == 0
+    capsys.readouterr()
+    file = tmp_path / "proj" / "project.json"
+    data = json.loads(file.read_text(encoding="utf-8"))
+    data["level"] = {**data.get("level", {}), "enabled": "x"}
+    file.write_text(json.dumps(data), encoding="utf-8")
+    assert entry.main(["status", str(tmp_path / "proj")]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("Project file damaged: ") and not CJK.search(err), err
+    assert go(rig, tmp_path, "--from", "2") == 2
+    err = capsys.readouterr().err
+    assert "Project file damaged" in err and not CJK.search(err), err

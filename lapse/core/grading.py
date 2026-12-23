@@ -108,5 +108,10 @@ def grade_summary(changes: list[GradeChange], *, frames: int = 2, labels: int = 
             line += text("grade.more", count=len(names) - labels)
         parts.append(line)
     if len(changes) > frames:
-        parts.append(text("grade.frames_changed", count=len(changes)))
+        parts.append(
+            text(
+                "grade.frames_changed." + ("one" if len(changes) == 1 else "other"),
+                count=len(changes),
+            )
+        )
     return text("grade.part_sep").join(parts)

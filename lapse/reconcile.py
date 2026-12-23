@@ -8,7 +8,7 @@ from lapse.core.clip import set_clip_range
 from lapse.core.frames import FrameMeta
 from lapse.core.project import Project
 from lapse.core.workflow import Change
-from lapse.i18n import t
+from lapse.i18n import t, tn
 from lapse.sequence_cache import CacheDiff, name_key
 from lapse.step1 import detect_step1
 
@@ -46,7 +46,7 @@ def changed_notice(
             )
             sentences.append(t("reconcile.dropped_many", names=names))
         else:
-            sentences.append(t("reconcile.dropped", names=sep.join(dropped)))
+            sentences.append(tn("reconcile.dropped", len(dropped), names=sep.join(dropped)))
     return _notice(
         t("reconcile.title"), t("reconcile.sentence_sep").join(sentences) + t("reconcile.end")
     )

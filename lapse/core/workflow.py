@@ -238,10 +238,13 @@ def export_check(workflow: Workflow, deflicker_enabled: bool) -> ExportCheck:
         return ExportCheck(
             ready=True, rerun=(), offer_rerun_and_export=False, message=text("export_check.ready")
         )
-    steps = text("export_check.steps_sep").join(str(s) for s in rerun)
+    steps = [str(s) for s in rerun]
+    if len(steps) > 1:
+        steps = [text("export_check.steps_sep").join(steps[:-1]), steps[-1]]
+    steps = text("export_check.steps_last_sep").join(steps)
     return ExportCheck(
         ready=False,
         rerun=rerun,
         offer_rerun_and_export=True,
-        message=text("export_check.rerun", steps=steps),
+        message=text("export_check.rerun." + ("one" if len(rerun) == 1 else "other"), steps=steps),
     )

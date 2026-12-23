@@ -342,6 +342,12 @@ img {
   margin-left: -8px;
 }
 
+/* English only (the page sets lang="en"): the longer caption leaves less room, so the parent path
+   gives way first and the folder name survives; Chinese keeps the shared shrink above */
+html[lang="en"] .namescreen .parent {
+  flex-shrink: 100;
+}
+
 .namescreen .meta {
   flex-shrink: 0;
   font-size: 11px;

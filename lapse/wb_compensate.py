@@ -41,7 +41,7 @@ from lapse.core.project import Project
 from lapse.core.transition_frames import FrameResult
 from lapse.core.wb_jumps import WB_JUMP_THRESHOLD, WbJump
 from lapse.guard import PathArg, delete, make_dir, remove_tree, run, write_text
-from lapse.i18n import t
+from lapse.i18n import t, tn
 from lapse.lightcraft import LightCraftNotConfigured, LightCraftRenderError, lightcraft_config
 from lapse.render import settings_text
 
@@ -287,8 +287,8 @@ def compensation_line(items: list[dict[str, Any]], reasons: dict[int, str]) -> s
     )
     more = t("wb.more") if len(items) > LISTED else ""
     small = sum(1 for i in items if abs(i["delta"]) <= WB_JUMP_THRESHOLD)
-    note = t("wb.small_note", count=small) if small else ""
-    line = t("wb.compensated", count=len(items), listed=listed, more=more, note=note)
+    note = tn("wb.small_note", small) if small else ""
+    line = tn("wb.compensated", len(items), listed=listed, more=more, note=note)
     short = [i for i in items if not i["applied"] or i["frame"] in reasons or _over(i["residual"])]
     if short:
         parts = []
@@ -303,7 +303,9 @@ def compensation_line(items: list[dict[str, Any]], reasons: dict[int, str]) -> s
                     t("wb.place_residual", frame=item["frame"], rg=f"{rg:+.3f}", bg=f"{bg:+.3f}")
                 )
         etc = t("wb.more") if len(short) > LISTED else ""
-        line += t("wb.not_full", count=len(short), parts=t("wb.part_sep").join(parts), more=etc)
+        line += t("sentence.gap") + tn(
+            "wb.not_full", len(short), parts=t("wb.part_sep").join(parts), more=etc
+        )
     return line
 
 

@@ -32,14 +32,18 @@ def settings_file() -> Path:
 
 
 def _valid(value: Any) -> str | None:
-    return value if isinstance(value, str) and value in LANGUAGES else None
+    """The language code in `value` (spaces around it and upper case are allowed), or None."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if value in LANGUAGES else None
 
 
 def _from_locale(system_locale: str | None) -> str:
     if not isinstance(system_locale, str):
         return "en"
     code = system_locale.strip().replace("-", "_").split(".")[0].split("_")[0].lower()
-    return "zh" if code == "zh" else "en"
+    return "zh" if code == "zh" or code.startswith("chinese") else "en"
 
 
 def _read_settings(file: Path) -> dict[str, Any]:
@@ -59,9 +63,24 @@ def resolve(env: Mapping[str, str], settings_file: Path | None, system_locale: s
     return chosen or _from_locale(system_locale)
 
 
+def _windows_ui_locale() -> str | None:
+    try:
+        import ctypes
+
+        lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()  # type: ignore[attr-defined]
+        return locale.windows_locale.get(lang_id)
+    except (AttributeError, OSError):
+        return None
+
+
 def system_locale() -> str | None:
-    """The system language name: `locale.getlocale()`, then `LC_ALL`/`LANG`, then on Windows the
-    UI language; None when none can be read."""
+    """The system language name: on Windows the UI language (`locale.getlocale()` there gives a
+    name such as `Chinese (Simplified)_China`), then `locale.getlocale()`, then `LC_ALL`/`LANG`;
+    None when none can be read."""
+    if sys.platform == "win32":
+        name = _windows_ui_locale()
+        if name:
+            return name
     try:
         name = locale.getlocale()[0]
     except (ValueError, TypeError):
@@ -72,14 +91,6 @@ def system_locale() -> str | None:
         value = os.environ.get(var)
         if value and value not in _NO_LANGUAGE and not value.startswith("C."):
             return value
-    if sys.platform == "win32":
-        try:
-            import ctypes
-
-            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()  # type: ignore[attr-defined]
-            return locale.windows_locale.get(lang_id)
-        except (AttributeError, OSError):
-            return None
     return None
 
 
@@ -154,8 +165,13 @@ def t(id: str, **params: Any) -> str:
         text = _table(FALLBACK).get(id)
         if text is None:
             return id
-    if strict() and _names(text) != set(params):
-        raise KeyError(f"id {id!r} takes {sorted(_names(text))}, got {sorted(params)}")
+    if strict():
+        names, given = _names(text), set(params)
+        if id.endswith((".one", ".other")):
+            given.discard("count")  # `tn` always passes it; a plural text need not show it
+            names.discard("count")
+        if names != given:
+            raise KeyError(f"id {id!r} takes {sorted(names)}, got {sorted(params)}")
     try:
         return text.format(**params)
     except (KeyError, IndexError, ValueError):

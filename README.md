@@ -81,7 +81,7 @@ is fixed at start-up: the environment variable `LAPSE_LANG` (`zh` or `en`), else
 of `~/.lapse/settings.json`, else the system language (any Chinese locale gives `zh`, everything
 else `en`). All text is in the tables `lapse/lang/zh.json` and `lapse/lang/en.json`, one id per
 text, read through `lapse.i18n.t(id, **params)`; tests run in `zh`. To try the English window on
-Windows: `set LAPSE_LANG=en`, then `uv run lapse ui` in the same console.
+Windows: `set "LAPSE_LANG=en"`, then `uv run lapse ui` in the same console.
 
 ## Development
 

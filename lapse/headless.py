@@ -1129,7 +1129,7 @@ def wb_jumps_line(jumps: list[dict[str, Any]]) -> str:
         t("wb.place", frame=j["frame"], file=j["file"]) for j in jumps[:WB_JUMPS_LISTED]
     )
     more = t("wb.more") if len(jumps) > WB_JUMPS_LISTED else ""
-    return t("run.wb_jumps", count=len(jumps), listed=listed, more=more)
+    return t("notice.wb_jumps.text", count=len(jumps), listed=listed, more=more)
 
 
 def summary_event(result: RunResult) -> dict[str, Any]:

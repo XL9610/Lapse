@@ -204,6 +204,14 @@ def _list(items: Iterable[str]) -> str:
     return t("state.list_sep").join(items)
 
 
+def _steps_list(items: Iterable[str]) -> str:
+    """Step numbers for a sentence: `4`, `4 and 5`, `4, 5 and 6` (zh: `4、5、6`)."""
+    items = list(items)
+    if len(items) < 2:
+        return "".join(items)
+    return t("state.list_sep").join(items[:-1]) + t("state.list_last_sep") + items[-1]
+
+
 # The headless steps a UI step runs (UI-R15): step 4 is headless steps 3 and 4.
 HEADLESS_STEPS = {1: (1, 1), 4: (3, 4), 5: (5, 5), 6: (6, 6)}
 LIGHTCRAFT_STEPS = frozenset({3, 4, 5})
@@ -789,7 +797,7 @@ def _display(
     *,
     no_project: bool,
 ) -> dict[str, Any]:
-    title = f"{step} {step_name(step)}"
+    title = f"{step} " + t(f"step.key.{step}")  # the short name: the strip has little room
     bar = None
     tone = "plain"
     if no_project and step == 1:
@@ -951,10 +959,10 @@ def _range_keys(
             state = reason
         else:
             frames = target[1] - target[0] + 1
-            state = f"{label} · " + t(
+            state = f"{label} · " + tn(
                 "range.keeps" if current == target else "range.becomes",
+                frames,
                 span=span(target),
-                count=frames,
             )
         return f"{about}\n{state}"
 
@@ -1337,17 +1345,17 @@ def _missing_reason(
         return t("missing.browse")
     if importing:
         what = t("missing.visual" if source == "visual" else "missing.deflick")
-        return what + t("missing.step_1_running")
+        return what + t("sentence.gap") + t("missing.step_1_running")
     if source == "visual":
         if key_only:
             return t("missing.no_key_preview")
         if workflow.status(5) is not Status.DONE:
-            return t("missing.visual") + t("missing.step_5_not_run")
+            return t("missing.visual") + t("sentence.gap") + t("missing.step_5_not_run")
         return t("missing.visual_file")
     if workflow.status(6) is not Status.DONE:
         reason = t("missing.deflick")
         if advice is not None:
-            reason += tn("missing.advice", len(advice["frames"]))
+            reason += t("sentence.gap") + tn("missing.advice", len(advice["frames"]))
         return reason
     return t("missing.deflick_params")
 
@@ -1613,14 +1621,14 @@ def _export_condition(
         if stale:
             reasons = _list(dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s)))
             names = _list(step_name(s) for s in stale)
-            parts.append(t("export.condition.stale", names=names, reasons=reasons))
+            parts.append(tn("export.condition.stale", len(stale), names=names, reasons=reasons))
         unfinished = [s for s in rerun if s not in stale]
         if unfinished:
             names = _list(step_name(s) for s in unfinished)
-            parts.append(t("export.condition.unfinished", names=names))
+            parts.append(tn("export.condition.unfinished", len(unfinished), names=names))
         return {
             "title": tn("export.condition.rerun", len(rerun)),
-            "text": "".join(parts),
+            "text": t("sentence.gap").join(parts),
             "tone": "amber",
         }
     if refused is not None:
@@ -1784,8 +1792,8 @@ def build_export_dialog(
     tips["path"] = _tip_of(t("export.path_about"), output["path"])
     rerun = export_rerun(workflow, settings)
     why = export_blocker(project, output, ffmpeg=ffmpeg, lightcraft=lightcraft, running=running)
-    steps = _list(str(s) for s in rerun)
-    label = t("export.rerun_label", steps=steps) if rerun else t("export.label")
+    steps = _steps_list(str(s) for s in rerun)
+    label = tn("export.rerun_label", len(rerun), steps=steps) if rerun else t("export.label")
     primary = {
         "label": label,
         "enabled": why is None,
