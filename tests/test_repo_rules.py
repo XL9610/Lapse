@@ -71,6 +71,15 @@ def test_nothing_imports_the_prototype_or_the_design_canvas():
     assert hits == []
 
 
+def test_only_updates_py_uses_the_network():
+    """UI-R27: one module can open a connection, and only it can be asked to."""
+    network = {"urllib", "http", "socket", "ssl", "ftplib", "smtplib", "requests", "httpx"}
+    hits = [rel(p) for p, tree in sources("lapse") if imported(tree) & network]
+    assert hits == ["lapse/updates.py"]
+    window = (ROOT / "lapse" / "app.py").read_text(encoding="utf-8")
+    assert "QtNetwork" not in window
+
+
 def test_only_env_py_names_the_env_local_file():
     """`lapse/env.py` `load_env_local` is the only loader of `.env.local` in `lapse/`."""
     hits = [

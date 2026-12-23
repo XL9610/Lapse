@@ -919,6 +919,21 @@ img {
   z-index: 2;
 }
 
+/* a newer Lapse (UI-R27) is no trouble: the colours of a screen, no amber */
+.notice[data-quiet="true"] {
+  background: #121814;
+  box-shadow: inset 0 0 0 1px var(--data-dim);
+}
+
+.notice[data-quiet="true"] .title {
+  color: var(--data-bright);
+}
+
+.notice[data-quiet="true"] .text {
+  flex-basis: auto; /* short: all of it stays on one line */
+  color: var(--data);
+}
+
 .notice .title {
   flex-shrink: 0;
   font-size: 13px;
@@ -947,6 +962,7 @@ img {
 }
 
 .notice .repair,
+.notice .releases,
 .notice .diagnostics,
 .notice .close,
 .export .condition .diagnostics {
@@ -1087,6 +1103,10 @@ html[lang="en"] .strip .text {
   white-space: normal;
   line-height: 16px;
   max-height: 32px;
+  /* more than two lines: the second ends with an ellipsis (the whole text is in the tip) */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .strip .text[data-tone="muted"] {
@@ -1190,6 +1210,9 @@ html[lang="en"] .strip .text {
   white-space: normal;
   line-height: 16px;
   max-height: 32px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .strip[data-ranged="stack"] .grow {
@@ -2252,7 +2275,7 @@ html[lang="en"] .strip .params .fld:nth-child(3) {
   row-gap: 16px;
 }
 
-.setup .settings > .name:not(:nth-last-child(2)) {
+.setup .settings > .name:has(+ .setting) {
   align-self: start;
   margin-top: 9px;
 }

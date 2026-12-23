@@ -867,6 +867,7 @@
     const region = standby ? null : state.region;
     const dialog = dialogOf(state) !== null;
     const selecting = useRegionDrag(region, dialog);
+    const quiet = state.notice !== null && state.notice.quiet === true;
     return html`<${Section} id="monitor" label="MONITOR"
       style=${{ gridColumn: '5 / -1', gridRow: 2 }}>
       <div class="monrow"><${RegionKeys} region=${region} dialog=${dialog} /><${Sources} state=${state} /></div>
@@ -888,18 +889,18 @@
               : html`<${Photo} monitor=${monitor} region=${region} selecting=${selecting} />`}
           ${state.notice === null
             ? null
-            : html`<div class="notice" role="alert" data-notice="">
-                <${Lamp} color="amber" />
+            : html`<div class="notice" role=${quiet ? 'status' : 'alert'} data-notice="" data-quiet=${quiet ? 'true' : 'false'}>
+                <${Lamp} color=${quiet ? 'green' : 'amber'} />
                 <span class="title" data-notice-title="">${state.notice.title}</span>
                 <span class="text" data-notice-text="">${state.notice.text}</span>
                 <span class="acts">
                   ${state.diagnostics.offer ? html`<${DiagnosticsKey} state=${state} />` : null}
                   ${typeof state.notice.action === 'object' && state.notice.action !== null
-                    ? html`<button class="key go repair" data-notice-action=${state.notice.action.key}
+                    ? html`<button class=${quiet ? 'key releases' : 'key go repair'} data-notice-action=${state.notice.action.key}
                         ...${state.notice.action.key === 'remeter' && region !== null
                           ? tipOf({ text: region.remeter_tip, alert: false }, false)
-                          : tipOf(state.tips.controls.repair, false)}
-                        onClick=${() => call(state.notice.action.key === 'remeter' ? 'remeter' : 'repair')}>${state.notice.action.label}</button>`
+                          : tipOf(state.tips.controls[state.notice.action.key], false)}
+                        onClick=${() => call(state.notice.action.key)}>${state.notice.action.label}</button>`
                     : null}
                   <button class="key close" aria-label=${S('web.close')} ...${tipOf(state.tips.controls.close_notice, false)}
                     onClick=${() => call('dismiss_notice')}>${S('web.close')}</button>
@@ -1635,7 +1636,6 @@
   // only from state.settings. Every text and state comes from there.
   function Settings({ state }) {
     const page = state.settings;
-    const language = page.language;
     return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => call('close_settings')}></div>
       <div class="plate export setup" role="dialog" aria-label=${page.title} data-settings="" tabindex="-1">
         <div class="head"><span class="lbl">${labelWith(page.label, page.title)}</span></div>
@@ -1666,14 +1666,16 @@
               </div>
             </div>
           <//>`)}
-          <span class="name">${language.name}</span>
-          <div class="opts center">
-            ${language.options.map((o) => html`<button key=${o.value} data-language=${o.value}
-              class=${(language.enabled ? 'key' : 'key off') + (o.selected ? ' on' : '')}
-              aria-pressed=${o.selected} aria-disabled=${language.enabled ? 'false' : 'true'}
-              onClick=${() => language.enabled && call('set_language', o.value)}>${o.label}</button>`)}
-            <span class="wrap reason">${language.note}</span>
-          </div>
+          ${[['language', 'set_language'], ['updates', 'set_update_check']].map(([id, slot]) => html`<${React.Fragment} key=${id}>
+            <span class="name">${page[id].name}</span>
+            <div class="opts center">
+              ${page[id].options.map((o) => html`<button key=${o.value} ...${{ ['data-' + id]: o.value }}
+                class=${(page[id].enabled ? 'key' : 'key off') + (o.selected ? ' on' : '')}
+                aria-pressed=${o.selected} aria-disabled=${page[id].enabled ? 'false' : 'true'}
+                onClick=${() => page[id].enabled && call(slot, o.value)}>${o.label}</button>`)}
+              <span class="wrap reason">${page[id].note}</span>
+            </div>
+          <//>`)}
         </div>
         <div class="foot">
           <button class=${page.search.enabled ? 'key' : 'key off'} data-search=""

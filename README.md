@@ -161,6 +161,10 @@ Lapse has no grading tools of its own. You grade in LightCraft, and LightCraft r
 
 No. Lapse writes only into the hidden `.lapse` folder. The ARW and XMP files stay as they are, and nothing is uploaded. If you delete `.lapse`, Lapse starts again from nothing and the grades of your keyframes are lost.
 
+### Does Lapse use the internet?
+
+Once, when the window starts: it asks GitHub for the number of the newest version and tells you if yours is older. It sends nothing about you or your photos; GitHub sees your IP address, as with any web page. It downloads nothing. You can switch this off under **Settings**, **Updates**. Everything else works without a connection.
+
 ### How much disk space does it take?
 
 For the export, count for each frame about 2 MB at 1080p and 8 MB at 4K: a film of 1,000 frames needs about 2 GB or 8 GB free on the drive with the photos. Count double if deflicker is applied. A 9:16 film from landscape photos needs about 5 MB or 19 MB a frame. Lapse checks this first and does not start if there is too little. The files are usually smaller than this.

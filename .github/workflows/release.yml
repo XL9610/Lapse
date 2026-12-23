@@ -1,0 +1,54 @@
+# A version tag makes a draft release with the installer (spec/20-installer.md INS-R12). Nobody but
+# the owner sees it until they publish it: docs/releasing.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    runs-on: windows-latest
+    env:
+      UV_PYTHON_PREFERENCE: only-managed # this Python goes into the installer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0  # no floating major tag upstream
+      # ends at once when the tag is not the version in lapse/__init__.py
+      - run: uv run --locked --no-dev --group build python tools/build_installer.py "$GITHUB_REF_NAME"
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NOTES: |
+        **下载 / Download:** `Lapse-…-setup.exe`
+
+        `Lapse-…-ffmpeg-source.zip` 是随包 ffmpeg 的源码，用 Lapse 不需要下载它；`SHA256SUMS.txt` 是文件校验值。
+        The `ffmpeg-source` zip is the source code of the bundled ffmpeg; Lapse does not need it. `SHA256SUMS.txt` has the checksums.
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+      - run: sha256sum Lapse-* > SHA256SUMS.txt
+      # --generate-notes adds the list of changes since the last release under NOTES
+      - run: >-
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag
+          --title "Lapse ${GITHUB_REF_NAME#v}" --notes "$NOTES" --generate-notes
+          Lapse-* SHA256SUMS.txt

@@ -2000,7 +2000,8 @@ def tip_after(app, window, selector: str):
     """Hover ``selector`` with the real mouse: nothing before 500 ms, the tip's facts after."""
     move_to(app, window, selector)  # two moves of 150 ms: the pointer entered 300 ms ago
     assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
-    wait(app, 0.4)
+    wait_for(app, lambda: evaluate(app, window, "document.querySelectorAll('.tip').length") == 1)
+    wait(app, 0.2)  # the fade-in
     return js_json(app, window, TIP_INFO)
 
 
@@ -2066,7 +2067,8 @@ def test_a_source_key_tip_is_a_free_floating_box_and_leaves_with_the_pointer(tmp
 
 def test_the_tip_stays_inside_the_window_and_flips_above_with_the_pointer_on_the_bottom_edge():
     app, window = open_window(state_of(project(1)), (1600, 1000))
-    window.resize(1600, 560)
+    window.setMinimumSize(1, 1)  # lower than a user can make it: puts the key on the edge
+    window.resize(1600, 420)
     wait(app, 0.6)
     evaluate(
         app,

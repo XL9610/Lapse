@@ -7,7 +7,8 @@ checks the result and compiles `tools/installer/lapse.iss` with Inno Setup. Noth
 installed first: ffmpeg, its sources and the Inno Setup compiler are downloaded and checked against
 the SHA-256 sums below. Work files go to `build/installer/`, the results to `dist/` (neither is in
 git). Publish the two files in `dist/` together: the second holds the ffmpeg sources the GPL asks
-for.
+for. The release workflow gives the version tag as the argument: another version than the one in
+`lapse/__init__.py` ends the build at once (INS-R12).
 """
 
 import ast
@@ -18,7 +19,6 @@ import os
 import re
 import sys
 import time
-import tomllib
 import urllib.request
 import zipfile
 from importlib import metadata
@@ -317,11 +317,10 @@ def compile_setup(program: Path, inno: Path) -> Path:
     return DIST / f"Lapse-{__version__}-setup.exe"
 
 
-def main() -> int:
+def main(tag: str = f"v{__version__}") -> int:
+    if tag != f"v{__version__}":
+        sys.exit(f"the tag is {tag}, but lapse/__init__.py says {__version__}")
     started = time.monotonic()
-    pinned = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    if pinned["version"] != __version__:
-        sys.exit(f"pyproject.toml says {pinned['version']}, lapse says {__version__}")
     guard.init([ROOT / "lapse"])  # the sources that go in are read, never written
     for folder in (WORK, DIST):
         guard.make_dir(folder, parents=True, exist_ok=True)
@@ -349,4 +348,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(*sys.argv[1:]))

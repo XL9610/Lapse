@@ -1,12 +1,17 @@
-"""The checks of the installer build (spec 20): INS-AC3, and that the repo has what it packs."""
+"""The checks of the installer build and of the release (spec 20): INS-AC3, INS-AC8, INS-AC9,
+and that the repo has what it packs."""
 
 import ctypes
 import importlib.util
+import re
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
 from PIL import Image
+
+from lapse import __version__, updates
 
 ROOT = Path(__file__).resolve().parent.parent
 NOTICES = (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
@@ -98,6 +103,42 @@ def test_the_texts_the_wheels_do_not_carry_are_in_the_repo():
 def test_the_icon_has_the_sizes_windows_uses():
     with Image.open(ROOT / "lapse" / "lapse.ico") as icon:
         assert {(16, 16), (32, 32), (48, 48), (256, 256)} <= icon.info["sizes"]
+
+
+def test_the_version_is_written_in_one_place():
+    """INS-AC8: the wheel, the window, `--version` and the installer all take `__version__`."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "version" not in project["project"] and project["project"]["dynamic"] == ["version"]
+    assert project["tool"]["hatch"]["version"] == {"path": "lapse/__init__.py"}
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    assert [p for p in lock["package"] if p["name"] == "lapse" and "version" in p] == []
+    # three numbers: the file version of Windows and the update check need them
+    assert updates.TAG.fullmatch(f"v{__version__}")
+
+
+@pytest.mark.parametrize("tag", ["v99.0.0", __version__, f"v{__version__}-beta", ""])
+def test_a_tag_that_is_not_the_version_ends_the_build_at_once(build, monkeypatch, tag):
+    """INS-AC9."""
+    monkeypatch.setattr(build.guard, "init", lambda folders: pytest.fail("the build went on"))
+    with pytest.raises(SystemExit) as ended:
+        build.main(tag)
+    assert "lapse/__init__.py" in ended.value.code
+
+
+def test_only_a_version_tag_makes_a_release_and_only_a_draft():
+    """INS-AC9: read as text, there is no YAML parser among the dependencies."""
+    folder = ROOT / ".github" / "workflows"
+    release = (folder / "release.yml").read_text(encoding="utf-8")
+    assert '\non:\n  push:\n    tags: ["v*"]\n\npermissions:\n  contents: read\n' in release
+    assert 'python tools/build_installer.py "$GITHUB_REF_NAME"\n' in release
+    before, draft = release.split("\n  draft:\n")
+    assert "contents: write" not in before and draft.count("contents: write") == 1
+    assert "needs: [test, build]" in draft and "actions/checkout" not in draft
+    assert release.count("gh release") == 1 and "--draft --verify-tag" in draft
+    ci = (folder / "ci.yml").read_text(encoding="utf-8")
+    assert "  workflow_call:" in ci and "uses: ./.github/workflows/ci.yml" in before
+    used = r"uses: (actions/checkout|astral-sh/setup-uv)@(\S+)"
+    assert set(re.findall(used, release)) == set(re.findall(used, ci))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the installed programs are Windows only")

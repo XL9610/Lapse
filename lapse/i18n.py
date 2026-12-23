@@ -144,7 +144,7 @@ def read_settings() -> dict[str, Any]:
     return _read_settings(settings_file())
 
 
-def write_settings(**changes: str | None) -> None:
+def write_settings(**changes: str | bool | None) -> None:
     """Store `changes` in the settings file, keeping its other keys; None removes a key and a
     broken file is rewritten."""
     from lapse.guard import make_dir, write_text

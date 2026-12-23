@@ -212,6 +212,7 @@ The window, the command line and the MCP server find their programs in the same 
 | `LAPSE_FFMPEG` | `ffmpeg` | Path of `ffmpeg.exe`. The installed version brings its own |
 | `LAPSE_PHOTOS_DIR` | `photos_dir` | The folder at the top of the folder list in the window |
 | `LAPSE_LANG` | `language` | `zh` or `en` |
+| | `check_updates` | `false`: the window does not ask GitHub for a newer version at its start. No command uses the network |
 
 ### Language
 

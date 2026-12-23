@@ -14,7 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from lapse import i18n
+from lapse import __version__, i18n, updates
 from lapse.env import setting
 from lapse.export import FfmpegNotFoundError, ffmpeg_version, find_ffmpeg
 from lapse.guard import make_dir, run
@@ -224,6 +224,19 @@ def settings_state(found: Programs | None, busy: bool, photos_root: Path) -> dic
             "note": t("settings.from_env", names=i18n.ENV_VAR)
             if in_env
             else t("settings.language.note"),
+        },
+        "updates": {
+            "name": t("settings.updates.name"),
+            "options": [
+                {
+                    "value": value,
+                    "label": t(f"param.{value}"),
+                    "selected": (value == "on") == updates.enabled(),
+                }
+                for value in ("on", "off")
+            ],
+            "enabled": True,
+            "note": t("settings.updates.note", version=__version__),
         },
         "search": {"label": t("settings.search"), "enabled": not busy},
         "close": t("settings.later" if first else "settings.close"),

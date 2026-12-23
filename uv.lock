@@ -237,7 +237,6 @@ wheels = [
 
 [[package]]
 name = "lapse"
-version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "exifread" },

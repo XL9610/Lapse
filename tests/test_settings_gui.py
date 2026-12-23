@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from lapse import env, i18n, settings
+from lapse import env, i18n, settings, updates
 from lapse.lightcraft import EXPECTED_VERSION, VersionCheck
+from lapse.ui_session import update_notice
 from tests.test_i18n_gui import CUT
 from tests.test_ui_shell import (
     ORANGE,
@@ -18,6 +19,7 @@ from tests.test_ui_shell import (
     state_of,
     viewport_or_skip,
     wait,
+    wait_for,
 )
 
 pytestmark = pytest.mark.gui
@@ -122,6 +124,7 @@ def test_the_keys_call_their_slots_and_the_page_owns_the_keyboard():
         setattr(window, name, lambda name=name: calls.append(name))
     window.choose_setting = lambda kind: calls.append(("choose", kind))
     window.set_language = lambda code: calls.append(("language", code))
+    window.set_update_check = lambda value: calls.append(("updates", value))
 
     def press(selector: str) -> None:
         evaluate(app, window, f"document.querySelector('{selector}').click()")
@@ -136,6 +139,7 @@ def test_the_keys_call_their_slots_and_the_page_owns_the_keyboard():
         '[data-choose="ffmpeg"]',
         '[data-choose="photos"]',
         '[data-language="en"]',
+        '[data-updates="off"]',
         "[data-search]",
         "[data-use]",
         "[data-close]",
@@ -153,11 +157,46 @@ def test_the_keys_call_their_slots_and_the_page_owns_the_keyboard():
         ("choose", "ffmpeg"),
         ("choose", "photos"),
         ("language", "en"),
+        ("updates", "off"),
         "find_programs",
         "use_lightcraft",
         "close_settings",
         "close_settings",
     ]
+
+
+NOTICE = """(() => {
+  /*CUT*/
+  const notice = document.querySelector('.notice');
+  const box = notice.getBoundingClientRect();
+  const parts = Array.from(notice.querySelectorAll('.title, .text, button'));
+  return {
+    keys: Array.from(notice.querySelectorAll('button')).map((e) => e.textContent),
+    lamp: notice.querySelector('[data-lamp]').dataset.lamp,
+    border: getComputedStyle(notice).boxShadow,
+    bad: parts.filter((e) => { const r = e.getBoundingClientRect();
+      return r.right > box.right || r.bottom > box.bottom || (e.tagName === 'BUTTON' && cut(e)); })
+      .map((e) => e.textContent),
+  };
+})()""".replace("/*CUT*/", CUT)
+
+
+@pytest.mark.parametrize("code", ["zh", "en"])
+def test_the_notice_of_a_newer_lapse_is_quiet_and_opens_the_page(code, monkeypatch):
+    """UI-R27, UI-AC29: no amber, no orange key, and the key opens the one fixed page."""
+    from PySide6.QtGui import QDesktopServices
+
+    i18n.set_language(code)
+    opened: list[str] = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    app, window = open_window(state_of(None, notice=update_notice("10.20.30")), (1440, 900))
+    info = js_json(app, window, NOTICE)
+    assert info["keys"] == {"zh": ["打开下载页", "关闭"], "en": ["Download page", "Close"]}[code]
+    assert info["lamp"] == "green" and "rgb(93, 123, 103)" in info["border"] and info["bad"] == []
+    assert js_json(app, window, ORANGE) == 0
+    evaluate(app, window, "document.querySelector('.notice .releases').click()")
+    wait_for(app, lambda: opened)
+    assert opened == [updates.RELEASES]
 
 
 def test_the_window_stores_what_its_dialogs_return(tmp_path, monkeypatch):

@@ -21,8 +21,8 @@ SHARED_IDS = {"LC-AC10"}
 # register or to name
 CI_ITEMS = {"OV-AC1", "OV-AC2", "OV-AC3", "INS-AC4"}
 OPERATED_BY_HAND = {
-    *("WF-AC3", "WF-AC4", "LC-AC22", "UI-AC3", "UI-AC4", "FT-AC1"),
-    *("INS-AC5", "INS-AC6"),
+    *("WF-AC3", "WF-AC4", "LC-AC22", "UI-AC3", "UI-AC4", "UI-AC30", "FT-AC1"),
+    *("INS-AC5", "INS-AC6", "INS-AC10"),
 }
 # Agent text is loaded on every job. An ablation on 2026-12-24 (two real tasks, three runs each)
 # decided what stays; a rule that a script can check belongs in a script.

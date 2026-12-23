@@ -21,8 +21,10 @@ stale, else e.g. "重跑读回并过渡、视觉预览，然后导出": step nam
 the action "open_export" (the export dialog, `project.export`, see `build_export_dialog`).
 
 Notice (UI-R11): `notice` is `{"title", "text"}`, a short title and one sentence, or None; it may
-also carry `action` = `{"label", "key"}` (only the damaged-project notices do, `key` is `repair`),
-which the page draws as one orange key beside 关闭. `build_state` emits `action` only when present.
+also carry `action` = `{"label", "key"}` (`key` is the slot it calls: `repair` for a damaged
+project, `open_releases` with `quiet`: true for a newer Lapse, UI-R27), which the page draws as one
+key beside 关闭. `quiet` takes the orange of the key and the amber of the notice away.
+`build_state` emits `action` and `quiet` only when present.
 
 Browse-only (PRJ-R9, UI-R20 item 9): `project.browse_only` is true when the session found the
 photo folder cannot be written (`Session.browse_only`), else false. Then steps 2 to 7 read 还不能做
@@ -278,7 +280,15 @@ TIP_KEYS = {
     "legend": ("raw", "target", "rendered", "deflick", "keys", "suspect", "range"),
     "transport": ("previous", "play", "next", "speed", "add_key", "remove_key"),
     "sources": ("browse", "visual", "deflick"),
-    "controls": ("close_notice", "repair", "diagnostics", "decrease", "increase", "keyframe"),
+    "controls": (
+        "close_notice",
+        "repair",
+        "open_releases",
+        "diagnostics",
+        "decrease",
+        "increase",
+        "keyframe",
+    ),
 }
 COLUMNS = (
     "index",
@@ -638,6 +648,7 @@ def _fixed_tips(
     controls = {
         "close_notice": (t("tip.state.close_notice"), False),
         "repair": (t("tip.state.repair"), False),
+        "open_releases": (t("tip.state.open_releases"), False),
         "diagnostics": (t("tip.state.diagnostics"), False),
         "decrease": (t("tip.state.parameters"), False),
         "increase": (t("tip.state.parameters"), False),
@@ -2585,7 +2596,8 @@ def build_state(
         "notice": None
         if notice is None
         else {"title": notice["title"], "text": notice["text"]}
-        | ({"action": dict(notice["action"])} if "action" in notice else {}),
+        | ({"action": dict(notice["action"])} if "action" in notice else {})
+        | ({"quiet": True} if notice.get("quiet") else {}),
         "diagnostics": build_diagnostics(**(diagnostics or {"offer": False, "package": None})),
         "tips": _fixed_tips(steps, info, speed_reason, len(outside)),
         "tools": {

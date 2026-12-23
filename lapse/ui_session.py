@@ -207,7 +207,17 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from lapse import diagnostics, export, guard, i18n, lock, recent, settings
+from lapse import (
+    __version__,
+    diagnostics,
+    export,
+    guard,
+    i18n,
+    lock,
+    recent,
+    settings,
+    updates,
+)
 from lapse.core.clip import set_clip_range
 from lapse.core.crop import ASPECTS
 from lapse.core.export_settings import (
@@ -356,6 +366,15 @@ def held_notice(opener: str, pid: int) -> Notice:
 
 def repair_action() -> dict[str, str]:
     return {"label": t("notice.repair.label"), "key": "repair"}
+
+
+def update_notice(version: str) -> Notice:
+    """The one notice that is no trouble: `quiet` takes its amber away (UI-R27)."""
+    notice = _notice(
+        t("notice.update.title", version=version), t("notice.update.text", current=__version__)
+    )
+    action = {"label": t("settings.download"), "key": "open_releases"}
+    return notice | {"action": action, "quiet": True}
 
 
 def damaged_notice(items: Sequence[InvalidItem]) -> Notice:
@@ -1225,6 +1244,7 @@ class Session:
         self.programs: settings.Programs | None = None
         self.looking = False
         self._look_id = 0
+        self.update: str | None = None  # a newer Lapse, until its notice is closed (UI-R27)
         self._preview_failed: set[int] = set()  # frames whose quick preview failed to read
         self._region_active = False  # UI-R25: the monitor is in selection mode (memory only)
 
@@ -2999,6 +3019,9 @@ class Session:
         return self.load_folder(self.project.footage, remeter=True)
 
     def dismiss(self) -> None:
+        """Close the notice that shows: the one of a newer Lapse shows only without another."""
+        if self.notice is None:
+            self.update = None
         self.notice = None
 
     def open_diagnostics(self) -> None:
@@ -3385,16 +3408,43 @@ class Session:
                 if self.on_change is not None:
                     self.on_change()
 
+        self._aside("lapse-programs", lambda: settings.look(picked), commit)
+
+    def _aside(self, name: str, work: Callable[[], Any], commit: Callable[[Any], None]) -> None:
+        """``commit`` the result of ``work``, which runs on a thread of its own, never behind a
+        step and never waited for; without a scheduler at once."""
         if self.scheduler is None:
-            commit(settings.look(picked))
+            commit(work())
             return
         dispatcher = self.scheduler._dispatcher
 
-        def work() -> None:
-            found = settings.look(picked)
-            dispatcher.post(lambda: commit(found))
+        def run() -> None:
+            result = work()
+            dispatcher.post(lambda: commit(result))
 
-        threading.Thread(target=work, name="lapse-programs", daemon=True).start()
+        threading.Thread(target=run, name=name, daemon=True).start()
+
+    def check_update(self) -> None:
+        """At program start (UI-R27): ask once whether there is a newer Lapse, unless the user
+        switched that off (also while the answer is on its way)."""
+
+        def commit(version: str | None) -> None:
+            if version is not None and updates.enabled():
+                self.update = version
+                if self.on_change is not None:
+                    self.on_change()
+
+        if updates.enabled():
+            self._aside("lapse-update", updates.newer_version, commit)
+
+    def set_update_check(self, value: Any) -> None:
+        """Switch it "on" (nothing is stored) or "off" from the next start on; off also closes the
+        notice."""
+        if value not in ("on", "off"):
+            return
+        stored = None if value == "on" else False
+        if self._store_setting(lambda: i18n.write_settings(check_updates=stored)):
+            self.update = self.update if value == "on" else None
 
     def _store_setting(self, write: Callable[[], None]) -> bool:
         """Write a setting; when it can't be written the page says so. True when it was."""
@@ -3432,10 +3482,13 @@ class Session:
 
     def state(self, lightcraft: LightCraftConfig) -> dict:
         self._list_root()
-        if self.notice != self._logged:  # what the user was told
-            self._logged = self.notice
-            if self.notice is not None:
-                _log.info("notice: %s: %s", self.notice["title"], self.notice["text"])
+        notice = self.notice
+        if notice is None and self.update is not None:
+            notice = update_notice(self.update)
+        if notice != self._logged:  # what the user was told
+            self._logged = notice
+            if notice is not None:
+                _log.info("notice: %s: %s", notice["title"], notice["text"])
         frame_count = self._frame_count()
         previews = None
         if self.project_dir is not None:
@@ -3458,7 +3511,7 @@ class Session:
             running,
             name="" if self.project is None else self.project.footage.name,
             frame_count=frame_count,
-            notice=self.notice,
+            notice=notice,
             diagnostics={
                 "offer": self.notice is not None and self.notice == self._failure,
                 "package": self.package,

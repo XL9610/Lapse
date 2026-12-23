@@ -38,8 +38,10 @@ refused. `run_ui(folder)` loads a photo folder from the command line through
 `Session.load_folder`, as a click does; without one the window starts in standby.
 The settings page (UI-R26) is `Session.settings_open`: `run_ui` calls `Session.start_setup`, the
 page's keys call `open_settings`, `close_settings`, `find_programs`, `use_lightcraft`,
-`choose_setting` (a native file or folder dialog of this window), `set_language` and
-`open_download_page` (LightCraft's own page, in the browser).
+`choose_setting` (a native file or folder dialog of this window), `set_language`,
+`set_update_check` and `open_download_page` (LightCraft's own page, in the browser).
+A newer Lapse (UI-R27): `run_ui` calls `Session.check_update`, the one use of the network, and the
+notice's key calls `open_releases` (Lapse's own page, in the browser).
 After every action the whole state is built again; the page keeps no state of its own.
 """
 
@@ -78,6 +80,7 @@ from lapse.lightcraft import DOWNLOAD_PAGE, lightcraft_config
 from lapse.tasks import TaskScheduler
 from lapse.ui_session import Session
 from lapse.ui_state import state_payload
+from lapse.updates import RELEASES
 
 _log = logging.getLogger(__name__)
 
@@ -394,6 +397,15 @@ class Bridge(QObject):
     def open_download_page(self) -> None:
         QTimer.singleShot(0, self._window, lambda: QDesktopServices.openUrl(QUrl(DOWNLOAD_PAGE)))
 
+    # a newer Lapse (UI-R27)
+    @Slot(str)
+    def set_update_check(self, value: str) -> None:
+        QTimer.singleShot(0, self._window, lambda: self._window.set_update_check(value))
+
+    @Slot()
+    def open_releases(self) -> None:
+        QTimer.singleShot(0, self._window, lambda: QDesktopServices.openUrl(QUrl(RELEASES)))
+
 
 class MainWindow(QMainWindow):
     state_changed = Signal(dict)
@@ -670,6 +682,10 @@ class MainWindow(QMainWindow):
         self.session.set_language(code)
         self.refresh()
 
+    def set_update_check(self, value: str) -> None:
+        self.session.set_update_check(value)
+        self.refresh()
+
     def closeEvent(self, event) -> None:
         """Stop the ticker, close the session, then shut down the scheduler this window made (an
         injected session keeps its own); later results are dropped and the session no longer calls
@@ -702,6 +718,7 @@ def run_ui(folder: Path | None = None) -> int:
     if folder is not None:
         window.session.load_folder(folder)
     window.session.start_setup()
+    window.session.check_update()
     window.refresh()
     room = window.screen().availableSize()
     if room.width() <= WINDOW_SIZE[0] or room.height() <= WINDOW_SIZE[1]:
