@@ -169,6 +169,7 @@ from lapse.render import (
     delete_old_key_images,
     render_export_frames,
     render_preview,
+    render_version,
     write_frames_csv,
 )
 from lapse.render import (
@@ -1219,9 +1220,7 @@ class _Run:
         if self.lc_version is None:
             return None
         record = self.project.lightcraft
-        if record is None or record.lenses is None:
-            return self.lc_version
-        return f"{self.lc_version} lenses={record.lenses}"
+        return render_version(self.lc_version, None if record is None else record.lenses)
 
     def report(self, name: str) -> Callable[[int, int], None] | None:
         """`progress(done, total)` for `phase(name, ...)`; None when there is no `phase`."""

@@ -226,6 +226,7 @@ from lapse.export import (
     save_last_dir,
     videos_dir,
 )
+from lapse.fixed_look import LookError
 from lapse.guard import init
 from lapse.headless import (
     WB_JUMPS_LISTED,
@@ -237,12 +238,15 @@ from lapse.headless import (
     check_ready,
     run_headless,
 )
+from lapse.lc_migrate import LibraryMigrationError
 from lapse.lightcraft import (
     EXPECTED_VERSION,
     BaseRecoveryError,
+    LibraryBusyError,
     LightCraftCommandError,
     LightCraftConfig,
     LightCraftFormatError,
+    LightCraftUnsupported,
     edit_in_lightcraft,
     lightcraft_config,
 )
@@ -474,7 +478,20 @@ def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> st
     return None
 
 
+NOTICE_UNSUPPORTED_TITLE = "调色软件版本太旧"
+NOTICE_UNSUPPORTED_TEXT = "{error}"
+NOTICE_BUSY_TITLE = "图库被占用"
+NOTICE_BUSY_TEXT = "{error}关掉占用它的程序后可以再运行一次"
+NOTICE_MIGRATION_TITLE = "关键帧资料库没有迁移好"
+NOTICE_MIGRATION_TEXT = "{error}"
+NOTICE_LOOK_TITLE = "固定相机配置没有做好"
+NOTICE_LOOK_TEXT = "{error}"
+
 LIGHTCRAFT_NOTICES = (
+    (LightCraftUnsupported, NOTICE_UNSUPPORTED_TITLE, NOTICE_UNSUPPORTED_TEXT),
+    (LibraryBusyError, NOTICE_BUSY_TITLE, NOTICE_BUSY_TEXT),
+    (LibraryMigrationError, NOTICE_MIGRATION_TITLE, NOTICE_MIGRATION_TEXT),
+    (LookError, NOTICE_LOOK_TITLE, NOTICE_LOOK_TEXT),
     (
         BaseRecoveryError,
         "读不到相机默认参数",
@@ -491,7 +508,7 @@ LIGHTCRAFT_NOTICES = (
         LightCraftFormatError,
         "LightCraft 的内容不对",
         "图库里的内容或 LightCraft 的回应不是 Lapse 预期的，再运行一次也不会好。"
-        "请确认 LightCraft 是 0.21.1，并先点“LightCraft 编辑”",
+        "请确认 LightCraft 是 {version}，并先点“LightCraft 编辑”",
     ),
 )
 
@@ -501,7 +518,8 @@ def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
     cause = error.error if isinstance(error, StepFailed) else error
     for kind, title, text in LIGHTCRAFT_NOTICES:
         if isinstance(cause, kind):
-            return title, text
+            shown = cause.without_hint if isinstance(cause, LookError) else str(cause)
+            return title, text.format(error=shown, version=EXPECTED_VERSION)
     return None
 
 

@@ -48,6 +48,7 @@ PROFILE_ENVIRONMENT = "LIGHTCRAFT_PROFILE"
 BUILTIN, CALIBRATED, SINGLE = "builtin", "calibrated", "single"
 PROFILE_AMOUNT = 100.0
 
+LOOK_HINT = "可以加 --no-fixed-look 按逐张拟合继续，画面可能闪动或跳色。"
 LOOK_NO_MODEL = (
     "固定相机配置：照片 {file} 读不出机型，没有生成配置。"
     "可以加 --no-fixed-look 按逐张拟合继续，画面可能闪动或跳色。"
@@ -95,6 +96,11 @@ LOOK_WB_RELATIVE = (
 
 class LookError(LightCraftFormatError):
     """The profile cannot be made or a frame cannot use it; the text says what, and the switch."""
+
+    @property
+    def without_hint(self) -> str:
+        """The text without the sentence about `--no-fixed-look` (a window cannot act on it)."""
+        return str(self).replace(LOOK_HINT, "").rstrip()
 
 
 @dataclass(frozen=True)

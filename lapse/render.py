@@ -180,6 +180,15 @@ def stamp_text_of(size: int, quality: int, version: str | None, profile: str | N
     return text if profile is None else f"{text} profile={profile}"
 
 
+def render_version(version: str | None, lenses: int | None) -> str | None:
+    """The `version=` that render calls are given so the stamps record the LightCraft version and
+    the lens database's lens count (LC-R16 item 3): `"<version> lenses=<n>"`, only the version when
+    the count is not known, None without a version. The window passes this, never its own string."""
+    if version is None:
+        return None
+    return version if lenses is None else f"{version} lenses={lenses}"
+
+
 def stamp_version(text: str) -> str | None:
     """The LightCraft version a stamp records, None for a stamp without one."""
     for part in text.split():
