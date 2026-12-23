@@ -63,6 +63,7 @@ from lapse.headless import (
     project_status,
     resolve_project,
     run_headless,
+    step_entry,
     step_name,
 )
 from lapse.i18n import t
@@ -290,10 +291,7 @@ def build_server(
                 raise
             # The run has not written project.json yet.
             result = {
-                "steps": [
-                    {"step": n, "name": step_name(n), "state": t("run.state.not_run")}
-                    for n in range(1, 8)
-                ],
+                "steps": [step_entry(n, "not_run") for n in range(1, 8)],
                 "clip_range": None,
                 "keyframes": [],
                 "output": None,
@@ -314,6 +312,9 @@ def build_server(
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")
+            result["photos_changed_code"] = (
+                None if result["photos_changed"] is None else "photos_changed"
+            )
             if result["wb_jumps"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["wb_jumps"] = summary.get("wb_jumps")

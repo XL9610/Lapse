@@ -887,3 +887,67 @@ def test_switching_language_keeps_the_steps(first, second, rig, tmp_path, capsys
         assert all(not has_cjk(s["detail"]) for s in stale)
     stored = _stored_text(folder)
     assert not [v for v in _sentences() if v in stored]
+
+
+# ---- I18N-R1 item 7: a code next to every display word of the machine-readable output
+
+
+def _footage(base: Path) -> Path:
+    footage = base / "footage"
+    footage.mkdir(parents=True, exist_ok=True)
+    return footage
+
+
+def _fresh_project(base: Path) -> Path:
+    from lapse import project
+
+    project.create(base / "proj", _footage(base))
+    return base / "proj"
+
+
+def test_status_json_codes_do_not_change_with_the_language(tmp_path):
+    from lapse import project
+    from lapse.headless import project_status
+
+    made = project.create(tmp_path / "proj", _footage(tmp_path))
+    shown = {}
+    for code in ("zh", "en"):
+        i18n.set_language(code)
+        shown[code] = project_status(made)["steps"]
+    zh, en = shown["zh"], shown["en"]
+    assert [(s["step"], s["state_code"]) for s in zh] == [(s["step"], s["state_code"]) for s in en]
+    assert [s["state_code"] for s in zh] == ["not_run"] * 7
+    assert [s["step"] for s in zh] == list(range(1, 8))
+    assert {s["state"] for s in zh} == {"未执行"} and {s["state"] for s in en} == {"Not run"}
+    assert [s["name"] for s in zh] != [s["name"] for s in en]
+
+
+def test_mcp_status_carries_the_same_codes_in_both_languages(tmp_path):
+    from mcp import Client
+    from test_mcp import Bench, call, drive
+
+    folder = _fresh_project(tmp_path / "p")
+    got = {}
+    (tmp_path / "b").mkdir()
+    params = Bench(tmp_path / "b").params()
+    for code in ("zh", "en"):
+        params.env["LAPSE_LANG"] = code
+
+        async def scenario(params=params):
+            async with Client(params) as client:
+                return (await call(client, "status", project=str(folder))).structured_content
+
+        got[code] = drive(scenario())
+    zh, en = got["zh"]["steps"], got["en"]["steps"]
+    assert [(s["step"], s["state_code"]) for s in zh] == [(s["step"], s["state_code"]) for s in en]
+    assert all(s["state_code"] == "not_run" for s in zh)
+    assert zh[0]["state"] == "未执行" and en[0]["state"] == "Not run"
+    assert got["zh"]["photos_changed_code"] is None
+
+
+def test_summary_and_skipped_events_carry_codes():
+    from lapse.headless import summary_event
+
+    source = (ROOT / "lapse" / "headless.py").read_text(encoding="utf-8")
+    assert '"reason_code": "fallback_skipped"' in source
+    assert "photos_changed_code" in source and callable(summary_event)

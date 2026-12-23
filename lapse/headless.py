@@ -388,22 +388,34 @@ def check_region(options: RunOptions) -> None:
         raise BadArgs(4, str(error)) from error
 
 
-def step_state(workflow: Workflow, step: int) -> str:
-    """The state text of one step in the current language: not needed, stale, done or not run."""
+def step_state_code(workflow: Workflow, step: int) -> str:
+    """The language-independent state of one step: not_needed, stale, done or not_run."""
     if workflow.status(step) is Status.NOT_NEEDED:
-        return t("run.state.not_needed")
+        return "not_needed"
     if workflow.is_stale(step):
-        return t("run.state.stale")
-    return t("run.state.done") if workflow.status(step) is Status.DONE else t("run.state.not_run")
+        return "stale"
+    return "done" if workflow.status(step) is Status.DONE else "not_run"
+
+
+def step_state(workflow: Workflow, step: int) -> str:
+    """The state text of one step in the current language (`step_state_code`)."""
+    return t(f"run.state.{step_state_code(workflow, step)}")
+
+
+def step_entry(step: int, code: str) -> dict[str, Any]:
+    """One step of `status`: the number and `state_code` do not change with the language."""
+    return {
+        "step": step,
+        "name": step_name(step),
+        "state": t(f"run.state.{code}"),
+        "state_code": code,
+    }
 
 
 def project_status(project: Project) -> dict[str, Any]:
     """The content of `lapse status --json`: step states, clip range, keyframes and output."""
     return {
-        "steps": [
-            {"step": n, "name": step_name(n), "state": step_state(project.workflow, n)}
-            for n in range(1, 8)
-        ],
+        "steps": [step_entry(n, step_state_code(project.workflow, n)) for n in range(1, 8)],
         "clip_range": list(project.clip_range) if project.clip_range else None,
         "keyframes": sorted(project.keyframes),
         "output": project.export.output,
@@ -1131,6 +1143,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
         event[key] = None if top is None else {"score": top.score, "frame": top.frame}
     event["skipped"] = result.skipped
     event["photos_changed"] = result.photos_changed
+    event["photos_changed_code"] = None if result.photos_changed is None else "photos_changed"
     event["wb_jumps"] = result.wb_jumps
     event["wb_compensation"] = result.wb_compensation
     event["wb_record_ignored"] = result.wb_record_ignored
@@ -1273,6 +1286,7 @@ def run_headless(
                         "step": number,
                         "name": name,
                         "reason": t("run.fallback_skipped"),
+                        "reason_code": "fallback_skipped",
                     }
                 )
             else:
