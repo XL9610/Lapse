@@ -19,6 +19,7 @@
 |---|---|
 | `project.json` | 剪辑范围、关键帧、level 设置、去闪参数、导出设置、各步骤的输入记录（用于判断是否过期），以及 `schema_version` |
 | `lightcraft-library/` | 本项目专用的 LightCraft 资料库（LC-R3），只放关键帧，用户在 LightCraft 里编辑的就是它（LC-R18） |
+| `lightcraft-library.before-<版本号>/` | 换 LightCraft 版本、迁移关键帧资料库之前的整份备份（LC-R16 第 4 点），只在迁移过的项目里有；确认新版本下一切正常后可以手动删掉 |
 | `base.json` | 基础参数（相机默认），建项目时写一次，之后只读（TR-R3） |
 | `lightcraft-base-tmp/` | 临时资料库，只在第一帧已经在项目资料库里而 `base.json` 还没有时出现：把第一帧导进它读出相机默认值，读完就删，不动项目资料库里那张照片的调色。正常情况下看不到它；上次没删干净的会在下次用之前先删掉 |
 | `look/` | 固定相机配置：每个机型一个 DCP 和 `look.json` 记录（LC-R17） |
