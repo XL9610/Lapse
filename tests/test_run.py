@@ -63,10 +63,10 @@ class Rig:
         self.fail_render_in = None
         self.portrait = False
         self.result = None
-        self.libraries = Libraries(
+        self.render_libraries = Libraries(
             footage, self.write_image, lambda args, cwd: self.calls.append((args, cwd))
         )
-        self.libraries.fail_export = lambda out: self.fail_render_in == out.parent.name
+        self.render_libraries.fail_export = lambda out: self.fail_render_in == out.parent.name
         self.version = "0.23.0"
         self.lenses = 0
         self.lens_state = "idle"
@@ -100,7 +100,7 @@ class Rig:
             return info
         if args[1] == "render":
             return self.render(args)
-        libraries = self.libraries.answer(args, on_line, env, cancelled)
+        libraries = self.render_libraries.answer(args, on_line, env, cancelled)
         if libraries is not None:
             return libraries
         command = args[4]
@@ -1243,7 +1243,7 @@ def test_tr_ac13_failure_in_the_second_run_marks_steps_stale(rig, tmp_path, monk
 
 def _graded_render(rig):
     """A render stand-in whose brightness follows the frame's white balance setting."""
-    real = rig.libraries.make_image
+    real = rig.render_libraries.make_image
 
     def make_image(out, file_name, long_edge, quality):
         real(out, file_name, long_edge, quality)
@@ -1251,7 +1251,7 @@ def _graded_render(rig):
         temp = json.loads(settings.read_text("utf-8"))["wb"]["temp"]
         Image.fromarray(np.full((64, 96, 3), int(temp / 30), np.uint8), "RGB").save(out)
 
-    rig.libraries.make_image = make_image
+    rig.render_libraries.make_image = make_image
 
 
 @pytest.mark.parametrize("exported", [True, False])

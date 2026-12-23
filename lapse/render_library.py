@@ -75,6 +75,7 @@ class Job:
     stamp_text: str
     photo_id: int | None = None
     done: bool = False
+    suspect: bool = False  # its export failed or was running when the process ended
 
 
 def library_index(position: int, first: int) -> int:
@@ -308,12 +309,14 @@ class RenderBatch:
             job, seen = jobs[seen], seen + 1
             where = {"frame": job.frame.position, "file": job.frame.file}
             if not isinstance(line, dict) or line.get("ok") is not True:
+                job.suspect = True
                 failed.append(
                     LightCraftRenderError(
                         RENDER_COMMAND_FAILED.format(library=library, command="app.export", **where)
                     )
                 )
             elif not job.out.exists():
+                job.suspect = True
                 failed.append(LightCraftRenderError(RENDER_EXPORT_NO_FILE.format(**where)))
             else:
                 write_text(job.stamp, job.stamp_text)
@@ -324,7 +327,11 @@ class RenderBatch:
                         self.progress(self.done, self.total)
 
         try:
-            result = self.script_run(number, commands, env=EXPORT_ENVIRONMENT, on_line=on_line)
+            try:
+                result = self.script_run(number, commands, env=EXPORT_ENVIRONMENT, on_line=on_line)
+            finally:
+                if seen < len(jobs):  # the export the process was in when it ended
+                    jobs[seen].suspect = True
         except OSError as error:
             if error.errno != errno.ENOSPC:
                 raise
@@ -347,10 +354,12 @@ class RenderBatch:
         return estimate_render_bytes(1, (self.size, self.size * 9 // 16))
 
     def clean(self) -> None:
-        """No success line, no output: a file of a frame that did not finish is deleted."""
+        """No success line, no output: the file of a frame whose export failed or was running when
+        the process ended is deleted. Frames the process never reached keep their earlier image;
+        its stamp no longer matches, so it is rendered again."""
         for jobs in self.groups.values():
             for job in jobs:
-                if not job.done:
+                if job.suspect and not job.done:
                     for path in (job.out, job.stamp):
                         if path.exists():
                             delete(path)

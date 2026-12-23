@@ -18,6 +18,7 @@ from lapse.project import open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import Session
 from tests.lc_info import info_reply
+from tests.lc_libraries import is_render_library
 
 FIRST = "DSC0000.ARW"
 GRADED = "graded"
@@ -42,9 +43,11 @@ class LibraryRig(Rig):
         (library / "library.sqlite").write_bytes(b"db")
         self.libraries["project"] = {FIRST: (1, GRADED)}
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __call__(self, args, *, outputs, cwd, cancelled=None, **extra):
         if info_reply(args) is not None:
             return info_reply(args)
+        if is_render_library(args):  # the render libraries are the base `Rig`'s
+            return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
         if args[1] == "run":
             kind = self.kind(args[3])
             command = args[4]

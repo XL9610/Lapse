@@ -269,9 +269,8 @@ def render_frames(
     for frame in pending:
         stem = Path(frame.file).stem
         out, stamp = render_dir / f"{stem}.jpg", render_dir / f"{stem}.stamp"
-        for old in (out, stamp):
-            if old.exists():
-                delete(old)
+        if stamp.exists():  # the settings file changes below: the old stamp no longer vouches
+            delete(stamp)
         write_text(settings_dir / f"{stem}.json", settings_text(frame.params))
         jobs.append(Job(frame, out, stamp, stamp_text))
 

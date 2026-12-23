@@ -59,6 +59,9 @@ the region only, so it is not stale for steps 2 to 6; it is stale when the engin
 differs. `--level` is allowed with `--from 7` when the run is a fallback run, because step 7
 applies it then.
 
+Steps 5 to 7 render the frames from the render libraries (`lapse.render_library`, two passes, two
+processes, LC-R19); only the trial renders of LC-R15 still call `render`.
+
 LightCraft version (LC-R1, LC-R16): a run that uses LightCraft first asks `--version` and
 `lens.databaseStatus` (`_Run.check_lightcraft`) and decides with `lapse.lc_version`
 `lightcraft_staleness` whether step 4 (and the steps after it) are stale because the version or

@@ -30,7 +30,7 @@ SLEEPER = (
 class HeldRig(Rig):
     def __init__(self, footage):
         super().__init__(footage)
-        self.libraries.hold = self.held
+        self.render_libraries.hold = self.held
 
     def held(self, args, cancelled, out):
         """Before each export of step 7: a sleeper program stands for the running export."""
