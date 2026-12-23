@@ -250,7 +250,6 @@ from lapse.preview import preview_curve, score_previews
 from lapse.project import (
     PROJECT_FILE,
     create,
-    ensure_base,
     is_default_dir,
     open_project,
     read_project,
@@ -273,6 +272,7 @@ from lapse.sequence_cache import (
     read_metas,
 )
 from lapse.step1 import Step1Result, detect_step1, run_step1
+from lapse.step3 import prepare_step3
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
     BROWSE_ONLY_REASON,
@@ -670,7 +670,8 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         export_job(job, context)
         return
     if job.step == 3:
-        names = [m.path.name for m in load_folder(job.footage, read_tags).frames]
+        frames = load_folder(job.footage, read_tags).frames
+        names = [m.path.name for m in frames]
         first, last = job.clip_range or (0, len(names) - 1)
         files = [
             job.footage / k.name
@@ -679,12 +680,27 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         ]
 
         def runner(args, **kwargs):
-            return guard.run(args, cancelled=context.cancelled, **kwargs)
+            kwargs.setdefault("cancelled", context.cancelled)
+            return guard.run(args, **kwargs)
 
+        prepared = None
         if lightcraft_config().configured:
-            ensure_base(job.project_dir, job.footage / names[0], runner=runner)
+            prepared = prepare_step3(
+                job.project_dir,
+                job.footage,
+                names=names,
+                models=[m.camera_model for m in frames],
+                first=first,
+                last=last,
+                keyframes=[f.name for f in files],
+                cancelled=context.cancelled,
+                runner=runner,
+            )
         library = job.project_dir / "lightcraft-library"
-        result = edit_in_lightcraft(library, files, job.project_dir, runner=runner)
+        after = prepared.after_import if prepared else None
+        result = edit_in_lightcraft(
+            library, files, job.project_dir, runner=runner, after_import=after
+        )
         if result.state != "ok":
             raise RuntimeError(result.message)
         if result.rating_error:

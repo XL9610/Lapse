@@ -417,7 +417,7 @@ def keyframe_applier(
         catalog = _call(runner, cli, library, cwd, "catalog.query")
         photos = {photo_id: name for photo_id, name in _parse_catalog(catalog)}
         again = {name_key(name) for name in reapply}
-        ids = [i for i in imported.imported] + [
+        ids = [i for i in imported.imported if i in photos] + [
             i
             for i, name in photos.items()
             if name_key(name) in again and i not in imported.imported

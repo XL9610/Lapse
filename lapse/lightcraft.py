@@ -108,6 +108,9 @@ class VersionCheck:
     state: str  # "ok", "warning", "unsupported" (older than expected) or "not_configured"
     version: str | None
     message: str
+    kind: str = (
+        ""  # "ok", "newer", "unreadable", "unsupported" or "not_configured" (a code, no text)
+    )
 
 
 def lightcraft_config() -> LightCraftConfig:
@@ -127,6 +130,7 @@ def _warning(reason: str, version: str | None) -> VersionCheck:
         version,
         f"LightCraft 版本检查:{reason}。{found}Lapse 需要 lightcraft-cli {EXPECTED_VERSION}。"
         "Lapse 仍可继续使用,但 LightCraft 步骤可能出错。",
+        "unreadable",
     )
 
 
@@ -158,7 +162,7 @@ def check_version(cwd: PathArg, *, runner: Callable[..., Any] = guard.run) -> Ve
     """
     config = lightcraft_config()
     if config.cli is None:
-        return VersionCheck("not_configured", None, config.status)
+        return VersionCheck("not_configured", None, config.status, "not_configured")
     try:
         result = runner([config.cli, "--version"], outputs=[], cwd=cwd)
     except OSError as error:
@@ -175,10 +179,12 @@ def check_version(cwd: PathArg, *, runner: Callable[..., Any] = guard.run) -> Ve
     order = compare_versions(version, EXPECTED_VERSION)
     texts = {"version": version, "expected": EXPECTED_VERSION}
     if order < 0:
-        return VersionCheck("unsupported", version, LC_VERSION_TOO_OLD.format(**texts))
+        return VersionCheck(
+            "unsupported", version, LC_VERSION_TOO_OLD.format(**texts), "unsupported"
+        )
     if order > 0:
-        return VersionCheck("warning", version, LC_VERSION_NEWER.format(**texts))
-    return VersionCheck("ok", version, "")
+        return VersionCheck("warning", version, LC_VERSION_NEWER.format(**texts), "newer")
+    return VersionCheck("ok", version, "", "ok")
 
 
 @dataclass(frozen=True)

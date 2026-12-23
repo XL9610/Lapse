@@ -134,33 +134,26 @@ from lapse.fixed_look import (
     LOOK_WB_RELATIVE,
     LookError,
     LookRecord,
+    PreparedLook,
     RenderLook,
-    ensure_profiles,
     look_staleness,
     look_value,
-    overridden,
     prepare_look,
 )
-from lapse.guard import RunCancelled, delete, make_dir, move, run, save_image
-from lapse.lc_migrate import migrate_keyframe_library
+from lapse.guard import RunCancelled, delete, make_dir, run, save_image
 from lapse.lc_version import lightcraft_staleness
 from lapse.lightcraft import (
     EXPECTED_VERSION,
     UNKNOWN_VERSION,
     LightCraftUnsupported,
-    catalog_names,
-    check_version,
-    lens_database_status,
     lightcraft_config,
 )
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import (
-    BASE_FILE,
     PROJECT_FILE,
     check_project,
     create,
     default_dir,
-    ensure_base,
     is_default_dir,
     is_inside,
     is_photo_folder,
@@ -186,11 +179,11 @@ from lapse.sequence_cache import (
     camera_wb_rows,
     compare_cache,
     effective_lum,
-    name_key,
     set_region,
 )
 from lapse.sequence_cache import check_region as check_cached_region
 from lapse.step1 import run_step1
+from lapse.step3 import LightCraftInfo, prepare_step3, read_info, restore_base
 from lapse.wb_compensate import (
     apply_record,
     compensate,
@@ -281,6 +274,8 @@ class RunResult:
     lightcraft_version_changed: bool = False
     lens_database_changed: bool = False
     library_migrated: list[str] = field(default_factory=list)
+    lightcraft_version_state: str | None = None
+    lightcraft_version: str | None = None
     look: dict[str, Any] | None = None
     look_overridden: list[str] = field(default_factory=list)
 
@@ -689,6 +684,9 @@ class _Run:
     lc_lens_changed: bool = False
     library_migrated: list[str] = field(default_factory=list)
     library_backup: Path | None = None
+    lc_info: LightCraftInfo | None = None  # what `read_info` said at the start of the run
+    lc_state: str | None = None  # "ok", "newer", "unreadable", "unsupported", "not_configured"
+    lc_detected: str | None = None  # the version the CLI printed
     look: RenderLook | None = None  # the fixed camera profile of the run, None when off (LC-R17)
     look_record: LookRecord | None = None
     look_ready: bool = False
@@ -716,22 +714,25 @@ class _Run:
         Raises `BadArgs` when the run starts after step 3, which would build on the old read-back.
         """
         o = self.options
-        if _fallback_run(o) or o.to_step < 3 or lightcraft_config().cli is None:
+        if _fallback_run(o) or o.to_step < 3:
             return
-        check = check_version(self.folder, runner=self.runner)
-        if check.state == "unsupported":
-            self.lc_unsupported = check.message
+        info = read_info(self.folder, self.runner)
+        if info is None:
+            self.lc_state = "not_configured"
             return
-        self.lc_version = check.version or UNKNOWN_VERSION
-        lens = None
-        if check.version is not None:  # a CLI that does not run can't be asked about its lenses
-            lens = lens_database_status(self.folder, runner=self.runner)
-        if lens is not None and lens.downloading:
+        self.lc_info, self.lc_state, self.lc_detected = info, info.code, info.version
+        if info.code == "unsupported":
+            self.lc_unsupported = info.message
+            return
+        self.lc_version = info.version or UNKNOWN_VERSION
+        if info.code in ("newer", "unreadable"):  # a warning, the run goes on (LC-R1 cases 2, 4)
+            self.lc_lines.append(info.message)
+        if info.downloading:
             self.lc_lines.append(RUN_LINE_LENS_DOWNLOADING)
-        elif lens is not None:
-            self.lc_lenses = lens.lenses
+        else:
+            self.lc_lenses = info.lenses
         # an unreadable version is recorded as unknown but never compared: nothing can run anyway
-        stale = lightcraft_staleness(self.folder, check.version, self.lc_lenses)
+        stale = lightcraft_staleness(self.folder, info.version, self.lc_lenses)
         if not stale.stale:
             return
         self.lc_version_changed = stale.version_changed
@@ -865,64 +866,48 @@ class _Run:
         if o.from_step > 4:
             raise BadArgs(4, STALE_STEP_4.format(name=STEP_NAMES[3]), "stale_step")
 
+    def adopt_look(self, prepared: PreparedLook | None) -> None:
+        """Take the fixed profile of the run (None: switched off) and mark step 4 stale when it
+        differs from the one step 4 was built with, or the option changed (LC-R21)."""
+        self.look_ready = True
+        done = self.project.workflow.status(4) is Status.DONE
+        if prepared is None:
+            if done and self.project.look_basis is not None:
+                self.mark_look_stale()
+            return
+        self.notes += prepared.lines
+        self.look_record = prepared.record
+        self.look = prepared.look
+        if done and look_value(prepared.record) != self.project.look_basis:
+            self.mark_look_stale()
+
     def ensure_look(self) -> None:
-        """The fixed camera profile of this run (LC-R17 items 2 and 5): the one in `look/` when it
-        can be used, else made now (the `look` phase). Needs the clip range and the metadata, so
-        it runs in step 3 or while a later start restores. Marks step 4 stale when the profile
-        differs from the one step 4 was built with (and refuses a run starting after step 4)."""
+        """The fixed camera profile when a run starts after step 3 (LC-R17 items 2 and 5): the one
+        in `look/` when it can be used, else made now (the `look` phase)."""
         o = self.options
         if self.look_ready:
             return
         self.look_ready = True
         if _fallback_run(o) or lightcraft_config().cli is None or self.lc_unsupported:
             return
-        project = self.project
-        done = project.workflow.status(4) is Status.DONE
-        if not o.fixed_look:
-            if done and project.look_basis is not None:
-                self.mark_look_stale()
-            return
-        first, last = self.first_last
-        phase = self.phase
-        prepared = prepare_look(
-            self.folder,
-            project.footage,
-            self.names,
-            [m.camera_model for m in self.metas],
-            first,
-            last,
-            version=self.lc_version or EXPECTED_VERSION,
-            runner=self.trial_runner,
-            cancelled=self.cancelled,
-            progress=phase and (lambda n, total: phase("look", n, total)),
-            rebuild=o.rebuild_look,
-        )
-        record = prepared.record
-        self.notes += prepared.lines
-        self.look_record = record
-        self.look = prepared.look
-        if done and look_value(record) != project.look_basis:
-            self.mark_look_stale()
-
-    def check_overridden(
-        self, library: Path, graded: list[str], gradings: Mapping[str, Any]
-    ) -> None:
-        """LC-R18 item 3: a key frame whose `profile.id` read back is not the profile of its camera
-        model (the user clicked Reset or chose another) is listed in `look_overridden`; the
-        render uses the fixed profile all the same, and the next step 3 puts it back."""
-        look = self.look
-        cli = lightcraft_config().cli
-        if look is None or cli is None:
-            return
-        models = {name_key(file): model for file, model in look.models.items()}
-        wanted = {models[name_key(name)]: look.files[models[name_key(name)]] for name in graded}
-        ids = ensure_profiles(self.runner, cli, library, self.folder, wanted, self.cancelled)
-        expected = {name: ids[models[name_key(name)]] for name in graded}
-        got = {name: gradings[name].result["profile"].get("id") for name in graded}
-        self.look_overridden = overridden(got, expected)
-        if self.look_overridden:
-            files = "、".join(self.look_overridden)
-            self.notes.append(LOOK_OVERRIDDEN_LINE.format(files=files))
+        prepared = None
+        if o.fixed_look:
+            first, last = self.first_last
+            phase = self.phase
+            prepared = prepare_look(
+                self.folder,
+                self.project.footage,
+                self.names,
+                [m.camera_model for m in self.metas],
+                first,
+                last,
+                version=self.lc_version or EXPECTED_VERSION,
+                runner=self.trial_runner,
+                cancelled=self.cancelled,
+                progress=phase and (lambda n, total: phase("look", n, total)),
+                rebuild=o.rebuild_look,
+            )
+        self.adopt_look(prepared)
 
     def look_summary(self) -> dict[str, Any] | None:
         """`look` of the result (LC-R21 item 3): None when the profile is off or was not looked at,
@@ -1029,49 +1014,9 @@ class _Run:
         self.store()
         return f"{made} {len(project.keyframes)} 个"
 
-    def verified_process(self) -> int | None:
-        """The `process` recorded when the key frame library was verified under the version now
-        running, None when it was not (another version, no record, a failed check)."""
-        record = self.project.lightcraft
-        verified = record is not None and record.verified == self.lc_version
-        return record.process if record is not None and verified else None
-
-    def lc_stale(self) -> bool:
-        return self.lc_version_changed or self.lc_lens_changed
-
-    def ensure_base(self) -> dict:
-        return ensure_base(self.folder, self.metas[0].path, runner=self.runner)
-
-    def rebuilt_base(self) -> dict:
-        """The camera defaults made by another LightCraft version or lens database are made again
-        (step 4 is stale and is redone: this runs only after `check_lightcraft` marked it). The
-        old `base.json` is put aside and comes back when the new one cannot be made."""
-        base, aside = self.folder / BASE_FILE, self.folder / (BASE_FILE + ".before")
-        if not base.exists():
-            return self.ensure_base()
-        move(base, aside)
-        try:
-            result = self.ensure_base()
-        except BaseException:
-            if base.exists():
-                delete(base)
-            move(aside, base)
-            raise
-        delete(aside)
-        return result
-
     def read_grading(self) -> str:
-        project = self.project
+        project, o = self.project, self.options
         phase = self.phase
-        self.ensure_look()  # the `look` phase comes before the read-back's
-        if phase:
-            phase("readback", 0, None)
-        self.base = self.rebuilt_base() if self.lc_stale() else self.ensure_base()
-        filled = [name for name, params in project.keyframes.items() if not params]
-        for name in filled:
-            project.keyframes[name] = copy.deepcopy(self.base)
-        if filled:
-            project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
         first, last = self.first_last
         in_range = [
             k.name
@@ -1079,36 +1024,55 @@ class _Run:
             if k.in_range
         ]
         library = self.folder / "lightcraft-library"
-        catalog = catalog_names(library, self.folder, runner=self.runner)
-        graded = [name for name in in_range if name_key(name) in catalog]
         changed: list[GradeChange] = []
-        read = 0
+        read, total = 0, 0
 
         def counting_runner(args, **kwargs):
             nonlocal read
             result = self.runner(args, **kwargs)
             if phase and "develop.get" in args and library in args:
                 read += 1
-                phase("readback", min(read, len(graded)), len(graded))
+                phase("readback", min(read, total), total)
             return result
 
+        def graded_count(count: int) -> None:
+            nonlocal total
+            total = count
+            if phase:
+                phase("readback", 0, count)
+
         if phase:
-            phase("readback", 0, len(graded))
-        migration = None
+            phase("readback", 0, None)
+        prep = prepare_step3(  # the same preparation as the window's step 3 (lapse.step3)
+            self.folder,
+            project.footage,
+            names=self.names,
+            models=[m.camera_model for m in self.metas],
+            first=first,
+            last=last,
+            keyframes=in_range,
+            fixed_look=o.fixed_look,
+            rebuild_look=o.rebuild_look,
+            info=self.lc_info,
+            runner=self.runner,
+            cancelled=self.cancelled,
+            phase=phase,
+            read_runner=counting_runner,
+            on_graded=graded_count,
+        )
+        self.base = prep.base
+        self.adopt_look(prep.look)
+        self.notes += prep.result.notes
+        filled = [name for name, params in project.keyframes.items() if not params]
+        for name in filled:
+            project.keyframes[name] = copy.deepcopy(self.base)
+        if filled:
+            project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
+        graded, migration = prep.graded, prep.migration
+        self.library_migrated = list(prep.result.library_migrated)
+        self.library_backup = prep.result.backup
         if graded:
-            migration = migrate_keyframe_library(
-                self.folder,
-                library,
-                project.footage,
-                graded,
-                version=self.lc_version or EXPECTED_VERSION,
-                verified_process=self.verified_process(),
-                runner=counting_runner,
-                on_migrate=phase and (lambda: phase("migrate", 0, None)),
-            )
-            self.library_migrated = list(migration.migrated)
-            self.library_backup = migration.backup
-            gradings = migration.gradings
+            gradings = prep.gradings
             for name in graded:
                 if gradings[name].result != project.keyframes[name]:
                     params = diff_params(project.keyframes[name], gradings[name].result)
@@ -1118,14 +1082,18 @@ class _Run:
                 project.workflow.set_input(
                     Change.LC_GRADES, {name: project.keyframes[name] for name in graded}
                 )
-            self.check_overridden(library, graded, gradings)
+            self.look_overridden = list(prep.result.look_overridden)
+            if self.look_overridden:
+                files = "、".join(self.look_overridden)
+                self.notes.append(LOOK_OVERRIDDEN_LINE.format(files=files))
         if self.lc_version is not None:
             old = project.lightcraft
             lenses = None if old is None else old.lenses
             lenses = lenses if self.lc_lenses is None else self.lc_lenses
-            process, verified = self.verified_process(), None
-            if self.verified_process() is not None:
-                verified = self.lc_version
+            record = project.lightcraft
+            verified_before = record is not None and record.verified == self.lc_version
+            process = record.process if record is not None and verified_before else None
+            verified = self.lc_version if process is not None else None
             if migration is not None and migration.verified:  # the check passed (or was not due)
                 process, verified = migration.process, self.lc_version
             project.lightcraft = LightCraftRecord(self.lc_version, lenses, process, verified)
@@ -1396,18 +1364,6 @@ class _Run:
         return f"{len(files)} 帧 -> {o.output}"
 
 
-def restore_base(folder: Path) -> None:
-    """A `base.json.before` that a killed run left (`_Run.rebuilt_base`): the old file comes back
-    when there is no `base.json`; when the new one was made it is whole (written by a rename) and
-    the old one goes."""
-    aside = folder / (BASE_FILE + ".before")
-    if aside.exists():
-        if (folder / BASE_FILE).exists():
-            delete(aside)
-        else:
-            move(aside, folder / BASE_FILE)
-
-
 def summary_lines(result: RunResult) -> list[str]:
     """The summary printed after the last step (WF-R7); only the fields that exist."""
     lines = ["摘要"]
@@ -1474,6 +1430,8 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     event["lightcraft_version_changed"] = result.lightcraft_version_changed
     event["lens_database_changed"] = result.lens_database_changed
     event["library_migrated"] = result.library_migrated
+    event["lightcraft_version_state"] = result.lightcraft_version_state
+    event["lightcraft_version"] = result.lightcraft_version
     event["look"] = result.look
     event["look_overridden"] = result.look_overridden
     event["output"] = None if result.output is None else str(result.output)
@@ -1620,7 +1578,7 @@ def run_headless(
     restored = options.from_step == 1
     fallback = _fallback_run(options)
     try:
-        restore_base(options.project)
+        restore_base(options.project)  # a half-done rebuild of `base.json` (lapse.step3)
         state.check_lightcraft()
         state.check_look()
     except (RunCancelled, ExportCancelled) as cancel:
@@ -1724,6 +1682,8 @@ def run_headless(
         wb_jumps=state.wb_jumps,
         wb_compensation=state.wb_compensation,
         wb_record_ignored=state.wb_record_ignored,
+        lightcraft_version_state=state.lc_state,
+        lightcraft_version=state.lc_detected,
         look=state.look_summary(),
         look_overridden=state.look_overridden,
         lightcraft_version_changed=state.lc_version_changed,

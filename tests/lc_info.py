@@ -20,3 +20,14 @@ def info_reply(args, version=VERSION, lenses=0, state="idle"):
         envelope = {"ok": True, "result": lens_status(lenses, state)}
         return subprocess.CompletedProcess(args, 0, (json.dumps(envelope) + "\n").encode(), b"")
     return None
+
+
+def no_profile(monkeypatch):
+    """The window's step 3 without the fixed profile, for tests whose subject is the key frame
+    library (base.json, import, rating): the profile has its own tests with the full stand-in."""
+    from functools import partial
+
+    from lapse import ui_session
+    from lapse.step3 import prepare_step3
+
+    monkeypatch.setattr(ui_session, "prepare_step3", partial(prepare_step3, fixed_look=False))

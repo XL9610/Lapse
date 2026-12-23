@@ -113,11 +113,11 @@ def lib_rig(tmp_path, monkeypatch):
 
 
 def stand_in_run(stand_in):
-    def run(args, *, outputs=(), cwd=None, cancelled=None):
+    def run(args, *, outputs=(), cwd=None, cancelled=None, **extra):
         if Path(args[0]).name == "lightcraft-app":
             stand_in.cli_calls.append(("app", "launch"))
             return subprocess.CompletedProcess(args, 0, b"", b"")
-        return stand_in(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+        return stand_in(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
 
     return run
 

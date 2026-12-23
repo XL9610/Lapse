@@ -22,7 +22,8 @@ when unknown) says that a run rebuilding the frames did not apply `cache/wb_comp
 `lightcraft_version_changed`, `lens_database_changed` (bools) and `library_migrated` (file names)
 of the last run (LC-R16); false and an empty list while a run is active or when unknown. `look`
 (LC-R21: null, or `{"changed", "profiles": [{"model", "source", "file"}]}`) and `look_overridden`
-(file names) are the last run's too.
+(file names) are the last run's too, and `lightcraft_version_state` ("ok", "newer", "unreadable",
+"unsupported", "not_configured" or null when the run did not ask) with `lightcraft_version`.
 """
 
 import asyncio
@@ -320,6 +321,8 @@ def build_server(
             )
             result["lens_database_changed"] = bool(summary.get("lens_database_changed", False))
             result["library_migrated"] = list(summary.get("library_migrated", []))
+            result["lightcraft_version_state"] = summary.get("lightcraft_version_state")
+            result["lightcraft_version"] = summary.get("lightcraft_version")
             result["look"] = summary.get("look")
             result["look_overridden"] = list(summary.get("look_overridden", []))
             if result["photos_changed"] is None and result["outcome"]:
