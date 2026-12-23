@@ -74,6 +74,14 @@ LightCraft is configured as in `.env.local` (spec 92 §1).
 returns at once; poll `status` for the progress and the outcome. One run at a time; closing the
 client cancels it.
 
+## Language
+
+The window, the `lapse` command and the MCP server speak Chinese or English (spec 18). The language
+is fixed at start-up: the environment variable `LAPSE_LANG` (`zh` or `en`), else the `language` key
+of `~/.lapse/settings.json`, else the system language (any Chinese locale gives `zh`, everything
+else `en`). All text is in the tables `lapse/lang/zh.json` and `lapse/lang/en.json`, one id per
+text, read through `lapse.i18n.t(id, **params)`; tests run in `zh`.
+
 ## Development
 
 ```
