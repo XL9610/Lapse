@@ -3,10 +3,12 @@
 import copy
 import csv
 import json
+import os
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -56,7 +58,7 @@ class Runner:
             time.sleep(self.delay)
             out = Path(args[args.index("-o") + 1])
             if self.write and self.exit_code == 0:
-                out.write_bytes(b"jpg")
+                out.write_bytes(b"jpg\xff\xd9")  # ends as a JPEG does
             return subprocess.CompletedProcess(args, self.exit_code, b"", b"")
         finally:
             with self.lock:
@@ -159,6 +161,51 @@ def test_size_or_quality_change_rerenders(env):
         again = Runner()
         render_frames(proj, project, frames, size=size, quality=quality, runner=again)
         assert again.calls == []
+
+
+def rendered_again(proj, project, frames, folder="render"):
+    runner = Runner()
+    render_frames(proj, project, frames, size=1080, quality=90, folder=folder, runner=runner)
+    return sorted(Path(c[0][2]).name for c in runner.calls)
+
+
+def test_lc_ac10_settings_written_for_another_folder_do_not_make_an_image_current(env):
+    """LC-AC10: `settings/` is shared; step 5 with a new grading left step 7 its old pictures."""
+    _, proj = env
+    project, frames = build(env, n=4)
+    names = [f.file for f in frames]
+    assert rendered_again(proj, project, frames, "render") == names
+    regraded = [replace(f, params=make_params(4.0)) for f in frames]
+    assert rendered_again(proj, project, regraded, "preview") == names
+    assert rendered_again(proj, project, regraded, "render") == names
+    assert rendered_again(proj, project, regraded, "render") == []
+
+
+def test_lc_ac10_a_replaced_photo_is_rendered_again(env):
+    """LC-AC10: another photo of the same name, also with the same size."""
+    footage, proj = env
+    project, frames = build(env, n=4)
+    photo = footage / frames[2].file
+    photo.write_bytes(b"damaged")
+    rendered_again(proj, project, frames)
+    photo.write_bytes(b"a good copy")
+    assert rendered_again(proj, project, frames) == [photo.name]
+    stat = photo.stat()
+    os.utime(photo, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+    assert rendered_again(proj, project, frames) == [photo.name]
+    assert rendered_again(proj, project, frames) == []
+
+
+@pytest.mark.parametrize("folder", ["preview", "render"])
+@pytest.mark.parametrize("left", [b"", b"\xff", b"jp", b"jpg\x00\x00"])
+def test_lc_ac10_an_image_that_is_not_whole_is_rendered_again(env, folder, left):
+    """LC-AC10: empty, cut short, or with a zero-filled tail, beside a stamp that matches."""
+    _, proj = env
+    project, frames = build(env, n=3)
+    rendered_again(proj, project, frames, folder)
+    (proj / folder / f"{Path(frames[1].file).stem}.jpg").write_bytes(left)
+    assert rendered_again(proj, project, frames, folder) == [frames[1].file]
+    assert rendered_again(proj, project, frames, folder) == []
 
 
 def test_cancel_stops_and_leaves_no_files(env):

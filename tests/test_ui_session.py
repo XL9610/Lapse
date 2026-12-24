@@ -525,7 +525,7 @@ def test_step_one_runs_headless_step_one_only_and_suggests_nothing(made, tmp_pat
         project = session.project
         project.workflow.complete(1)
         save(session.project_dir, project)
-        return SimpleNamespace(loaded=loaded)
+        return SimpleNamespace(loaded=loaded, damaged=[])
 
     monkeypatch.setattr(ui_session, "run_headless", fake_run)
     job = ui_session.StepJob(1, made[0], session.project_dir, None, ())
@@ -682,7 +682,7 @@ def test_step_three_opens_the_same_project_twice(made, tmp_path, monkeypatch):
     context = type(
         "Context", (), {"cancelled": lambda self: False, "publish": lambda self, p: None}
     )()
-    (tmp_path / "proj").mkdir()
+    create(tmp_path / "proj", footage)
     (tmp_path / "proj" / "base.json").write_text("{}", encoding="utf-8")  # step 3 reads it first
     job = ui_session.StepJob(3, footage, tmp_path / "proj", None, ("a.ARW", "b.ARW"))
     ui_session.run_job(job, context)
@@ -1015,8 +1015,8 @@ def test_scores_are_computed_when_step_five_is_done_and_drive_the_advice(made, t
     write_frames(made[1], [f"F{i}.ARW" for i in range(4)])
     seen = []
 
-    def score_fn(project_dir, files, radius):
-        seen.append((files, radius))
+    def score_fn(project_dir, files):
+        seen.append(files)
         return [0.01, 0.05, 0.02, 0.06]
 
     session = Session(tmp_path / "recent.json", score_fn=score_fn)
@@ -1025,22 +1025,24 @@ def test_scores_are_computed_when_step_five_is_done_and_drive_the_advice(made, t
     done_project(session, (5,))
     session.close()
     assert session.open_dir(made[1])
-    assert seen == [(["F0.ARW", "F1.ARW", "F2.ARW", "F3.ARW"], 7)]
+    assert seen == [["F0.ARW", "F1.ARW", "F2.ARW", "F3.ARW"]]
     step = session.state(CONFIG)["steps"][5]
     assert step["state"] == "可用" and step["advice"]["frames"] == [1, 3]
     assert session.set_deflicker_radius(9)
-    assert seen[-1][1] == 9
+    assert len(seen) == 1  # VIS-R3: always 15 frames, so the radius changes no score
     assert session.set_deflicker_threshold(0.06)
     assert session.state(CONFIG)["steps"][5]["state"] == "不需要"
 
 
 def test_scores_are_computed_on_the_preview_lane_and_a_stale_result_is_dropped(made, tmp_path):
     write_frames(made[1], ["F0.ARW"])
-    gate = threading.Event()
+    gate, started = threading.Event(), threading.Event()
+    results = iter([[0.5], [0.01]])
 
-    def score_fn(project_dir, files, radius):
+    def score_fn(project_dir, files):
+        started.set()
         gate.wait(5)
-        return [0.5] if radius == 7 else [0.01]
+        return next(results)
 
     dispatcher = QueueDispatcher()
     scheduler = TaskScheduler(dispatcher)
@@ -1049,7 +1051,7 @@ def test_scores_are_computed_on_the_preview_lane_and_a_stale_result_is_dropped(m
         assert session.open_dir(made[1])
         session.project.workflow.complete(5)
         session._refresh_scores()
-        session.project.deflicker.radius = 9
+        assert started.wait(5)
         session._refresh_scores()  # the first result is for an older request
         gate.set()
         deadline = time.monotonic() + 5
@@ -1066,15 +1068,15 @@ def test_scores_are_computed_on_the_preview_lane_and_a_stale_result_is_dropped(m
         scheduler.shutdown()
 
 
-def test_a_result_for_an_input_changed_while_it_ran_is_not_committed(made, tmp_path):
-    """UI-R1b, UI-AC5: the commit compares the inputs the result was made from with the current
-    ones; the old result is dropped whatever the scheduler does."""
+def test_a_result_is_not_committed_once_a_newer_one_was_asked_for(made, tmp_path):
+    """UI-R1b, UI-AC5: the commit compares the number of its request with the newest one; the old
+    result is dropped whatever the scheduler does."""
     write_frames(made[1], ["F0.ARW"])
     started, gate = threading.Event(), threading.Event()
     seen = []
 
-    def score_fn(project_dir, files, radius):
-        if radius == 7:
+    def score_fn(project_dir, files):
+        if not started.is_set():
             started.set()
             gate.wait(5)
             return [0.5]
@@ -1089,7 +1091,7 @@ def test_a_result_for_an_input_changed_while_it_ran_is_not_committed(made, tmp_p
         session.project.workflow.complete(5)
         session._refresh_scores()
         assert started.wait(5)
-        assert session.set_deflicker_radius(9)  # the real setter, while the old radius is scored
+        session._refresh_scores()  # while the older one is measured
         gate.set()
         deadline = time.monotonic() + 5
         while session.scores != [0.01] and time.monotonic() < deadline:
@@ -1098,7 +1100,6 @@ def test_a_result_for_an_input_changed_while_it_ran_is_not_committed(made, tmp_p
         dispatcher.drain()
         assert session.scores == [0.01]
         assert [0.5] not in seen
-        assert session.project.deflicker.radius == 9
     finally:
         gate.set()
         session.close()
@@ -1108,7 +1109,7 @@ def test_a_result_for_an_input_changed_while_it_ran_is_not_committed(made, tmp_p
 def test_score_job_returns_none_when_a_preview_is_missing(tmp_path):
     from lapse.ui_session import score_job
 
-    assert score_job(tmp_path, ["A.ARW"], 7) is None
+    assert score_job(tmp_path, ["A.ARW"]) is None
 
 
 def test_scores_follow_the_project_order_not_the_name_order(made, tmp_path):
@@ -1119,7 +1120,7 @@ def test_scores_follow_the_project_order_not_the_name_order(made, tmp_path):
     write_frames(made[1], shot, first=10)
     seen = []
 
-    def score_fn(project_dir, files, radius):
+    def score_fn(project_dir, files):
         seen.append(files)
         return [0.01, 0.01, 0.09, 0.01]
 
@@ -1356,8 +1357,8 @@ def test_legacy_unrecorded_project_reverts_and_ignores_the_threshold(made, tmp_p
     assert again.set_deflicker_strength(100)
     assert step_states(again)[5] == "已完成"
     saved = open_project(again.project_dir).project
-    assert saved.workflow.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
-    assert saved.workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    assert saved.workflow.inputs[Change.DEFLICKER_PARAMS] == (0.06, 7, 100.0)
+    assert saved.workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (0.04, 7, 100.0)
     assert saved.workflow.stale_steps() == set()
 
 
@@ -1629,7 +1630,7 @@ def test_scope_has_one_entry_per_row_with_target_colour_and_time(made, tmp_path)
 
 def test_scope_rendered_deflick_over_and_dashes_follow_the_steps(made, tmp_path):
     session = scope_session(
-        made, tmp_path, (4, 5), deflick_fn=lambda d, files, positions: [2.0] * 4
+        made, tmp_path, (4, 5), deflick_fn=lambda d, files, positions: ([2.0] * 4, None)
     )
     scope = scope_of(session)
     assert scope["rendered"] == [1.0, 1.1, None, 1.3]
@@ -1645,7 +1646,7 @@ def test_scope_rendered_deflick_over_and_dashes_follow_the_steps(made, tmp_path)
         made,
         tmp_path,
         (4, 5, 6),
-        deflick_fn=lambda d, files, positions: [2.0, 2.1, math_nan(), 2.3],
+        deflick_fn=lambda d, files, positions: ([2.0, 2.1, math_nan(), 2.3], None),
     )
     scope = scope_of(done)
     assert scope["deflick"] == [2.0, 2.1, None, 2.3]
@@ -1702,7 +1703,7 @@ def test_colours_and_deflicked_values_are_measured_once_in_the_task(made, tmp_pa
         score_fn=lambda *a: [0.01, 0.01],
         rendered_fn=lambda d, files: [1.0, 1.0],
         colors_fn=lambda d, files: calls.append("colors") or [(1, 2, 3), None],
-        deflick_fn=lambda d, files, positions: calls.append("deflick") or [2.0, 2.0],
+        deflick_fn=lambda d, files, positions: calls.append("deflick") or ([2.0, 2.0], None),
     )
     try:
         assert session.open_dir(made[1])
@@ -1760,9 +1761,10 @@ def test_colors_job_and_deflick_job_read_the_cached_images(tmp_path):
     identity = np.tile(np.arange(256, dtype=np.float32), (3, 1))
     save_lut(tmp_path / "deflicker", 0, identity)
     save_lut(tmp_path / "deflicker", 1, np.clip(identity + 40, 0, 255))
-    plain, lifted = deflick_job(tmp_path, ["A.ARW", "A.ARW", "C.ARW"], [0, 1, 2])[:2]
+    (plain, lifted, missing), scores = deflick_job(tmp_path, ["A.ARW", "A.ARW", "C.ARW"], [0, 1, 2])
     assert lifted > plain
-    assert math.isnan(deflick_job(tmp_path, ["C.ARW"], [0])[0])
+    assert math.isnan(missing) and scores is None  # not every corrected preview is known
+    assert len(deflick_job(tmp_path, ["A.ARW", "A.ARW"], [0, 1])[1]) == 2
 
 
 # The monitor, the sources and playback (UI-R5, UI-R22).
@@ -1981,7 +1983,7 @@ def write_grid(project_dir, count):
 def test_table_and_curve_screen_use_effective_lum_with_the_region(made, tmp_path):
     session = scope_session(made, tmp_path)
     whole = [0.0, 0.5, 1.0, 1.5]  # frames.csv lum, as before
-    assert table_of(session)["cells"]["raw"] == [f"{v:+.2f}" for v in whole]
+    assert table_of(session)["cells"]["raw"] == ["0.00", "+0.50", "+1.00", "+1.50"]
     assert scope_of(session)["raw"] == whole
     write_grid(made[1], 4)
     session.project.region = (0.0, 0.0, 1.0, 0.5)
@@ -2007,71 +2009,96 @@ def test_a_region_without_a_usable_grid_shows_no_value_not_the_whole_frame_one(m
     assert scope_of(session)["raw"] == [None] * 4
 
 
-def test_radius_change_keeps_the_colours_and_measures_scores_and_deflicked_again(made, tmp_path):
-    write_browse(made[1], "F1", (200, 100, 50))
+def test_a_radius_change_measures_nothing_and_putting_it_back_shows_step_6_again(made, tmp_path):
     calls = []
     write_cache(made[1], count=4)
     write_frames(made[1], [f"F{i}.ARW" for i in range(4)])
     session = Session(
         tmp_path / "recent.json",
-        score_fn=lambda d, files, radius: calls.append(("scores", radius)) or [0.01] * 4,
-        colors_fn=lambda d, files: calls.append(("colors",)) or [(1, 2, 3)] * 4,
-        deflick_fn=lambda d, files, positions: calls.append(("deflick",)) or [2.0] * 4,
-        rendered_fn=lambda d, files: calls.append(("rendered",)) or [1.0] * 4,
+        score_fn=lambda d, files: calls.append("scores") or [0.05] * 4,
+        colors_fn=lambda d, files: calls.append("colors") or [(1, 2, 3)] * 4,
+        deflick_fn=lambda d, files, positions: calls.append("deflick") or ([2.0] * 4, [0.01] * 4),
+        rendered_fn=lambda d, files: calls.append("rendered") or [1.0] * 4,
     )
     assert session.open_dir(made[1])
     done_project(session, (4, 5, 6))
     session.close()
+    calls.clear()
     assert session.open_dir(made[1])
-    assert ("scores", 7) in calls
-    before = scope_of(session)["color"]
-    assert before == [[1, 2, 3]] * 4
+    assert sorted(calls) == ["colors", "deflick", "rendered", "scores"]
+    before = scope_of(session)
+    assert before["color"] == [[1, 2, 3]] * 4 and before["deflick"] == [2.0] * 4
+    assert table_of(session)["cells"]["score"] == ["0.0100"] * 4
     calls.clear()
     assert session.set_deflicker_radius(9)
-    assert sorted(calls) == [("deflick",), ("scores", 9)]  # no colour job, no rendered measurement
     after = scope_of(session)
-    assert after["color"] == before and all(c is not None for c in after["color"])
-    assert after["rendered"] == [1.0] * 4  # the other cached curves stay
-    assert after["deflick"] == [None] * 4  # step 6 is stale now, so it is not drawn
+    assert after["color"] == before["color"] and after["rendered"] == [1.0] * 4
+    assert after["deflick"] == [None] * 4  # step 6 is stale now, so its result is not shown
+    assert table_of(session)["cells"]["score"] == ["0.0500"] * 4
+    session.close()
+    calls.clear()
+    assert session.open_dir(made[1])  # opened while stale
+    calls.clear()
+    assert session.set_deflicker_radius(7)
+    assert scope_of(session)["deflick"] == [2.0] * 4 and calls == []
+    assert table_of(session)["cells"]["score"] == ["0.0100"] * 4
     session.close()
 
 
-def test_the_state_between_a_radius_change_and_its_result_keeps_the_colour_bar(made, tmp_path):
-    write_cache(made[1], count=2)
-    write_frames(made[1], ["F0.ARW", "F1.ARW"])
-    dispatcher = QueueDispatcher()
-    scheduler = TaskScheduler(dispatcher)
-    calls = []
-    session = Session(
-        tmp_path / "recent.json",
-        scheduler,
-        score_fn=lambda *a: [0.01, 0.01],
-        rendered_fn=lambda d, files: [1.0, 1.0],
-        colors_fn=lambda d, files: calls.append("colors") or [(1, 2, 3), (4, 5, 6)],
-        deflick_fn=lambda d, files, positions: [2.0, 2.0],
-    )
-    try:
-        assert session.open_dir(made[1])
-        done_project(session, (4, 5))
-        session.close()
-        dispatcher.drain()
-        assert session.open_dir(made[1])
-        deadline = time.monotonic() + 5
-        while session.colors is None and time.monotonic() < deadline:
-            dispatcher.drain()
-            time.sleep(0.01)
-        assert scope_of(session)["color"] == [[1, 2, 3], [4, 5, 6]]
-        calls.clear()
-        assert session.set_deflicker_radius(9)
-        assert scope_of(session)["color"] == [[1, 2, 3], [4, 5, 6]]  # while the scores are measured
-        deadline = time.monotonic() + 5
-        while session.scores is None and time.monotonic() < deadline:
-            dispatcher.drain()
-            time.sleep(0.01)
-        assert scope_of(session)["color"] == [[1, 2, 3], [4, 5, 6]] and calls == []
-    finally:
-        session.close()
-        scheduler.shutdown()
+@pytest.mark.parametrize("helps", [True, False])
+def test_vis_r8_step_6_shows_the_scores_of_the_corrected_previews(made, tmp_path, helps):
+    """VIS-R3, VIS-R8: a film with two flickering frames and a deflicker radius of 9. The display,
+    the record screen and the curve screen use the previews with step 6's tables applied, in the
+    15-frame window; tables that change nothing are said not to help."""
+    import numpy as np
+    from PIL import Image
+
+    from lapse.core.visual import apply_lut, band_scores
+    from lapse.deflicker import load_lut, save_lut
+    from lapse.preview import fit_and_recheck
+
+    names = [f"F{i}.ARW" for i in range(24)]
+    write_cache(made[1], count=24)
+    write_frames(made[1], names)
+    (made[1] / "preview").mkdir()
+    ramp = np.linspace(60, 180, 480)[None, :, None] + np.zeros((320, 480, 3))
+    for i, name in enumerate(names):
+        pixels = np.rint(ramp * (1.12 if i in (3, 12) else 1.0)).astype(np.uint8)
+        Image.fromarray(pixels).save(made[1] / "preview" / f"{Path(name).stem}.jpg", quality=95)
+    guard.init([tmp_path / "elsewhere"])
+    frames = [SimpleNamespace(file=name, position=i) for i, name in enumerate(names)]
+    luts = made[1] / "deflicker"
+    fit_and_recheck(made[1], frames, luts, 9)
+    if not helps:
+        for i in range(24):
+            save_lut(luts, i, np.tile(np.arange(256.0), (3, 1)))
+    guard.reset()
+    previews = [
+        np.asarray(Image.open(made[1] / "preview" / f"{Path(name).stem}.jpg")) for name in names
+    ]
+    before = band_scores(previews).score
+    after = band_scores([apply_lut(p, load_lut(luts, i)) for i, p in enumerate(previews)]).score
+    assert before.max() > 0.04 and bool(after.max() < 0.02) is helps
+
+    session = Session(tmp_path / "recent.json")
+    assert session.open_dir(made[1])
+    session.project.deflicker.radius = 9
+    done_project(session, (1, 4, 5))
+    session.close()
+    assert session.open_dir(made[1])
+    advised = session.state(CONFIG)["steps"][5]
+    assert advised["advice"]["frames"] == [3, 12]
+    assert advised["display"]["text"].endswith(f"最高分 {before.max():.4f}")
+    session.project.workflow.set_input(Change.DEFLICKER_PARAMS, (9, 100.0))
+    session.project.workflow.complete(6)
+    session._refresh_scores()
+    word = "最高分" if helps else "没有改善"
+    shown = session.state(CONFIG)["steps"][5]["display"]["text"]
+    assert shown == f"已完成 · {word} {before.max():.3f} → {after.max():.3f}"
+    table = table_of(session)
+    assert table["cells"]["score"] == [f"{v:.4f}" for v in after]
+    assert table["over"] == ([] if helps else [3, 12])
+    session.close()
 
 
 def test_every_kind_of_notice_has_a_title_and_a_sentence_without_banned_words(made, tmp_path):
@@ -2528,7 +2555,7 @@ def preview_rig(made, tmp_path):
     write_frames(made[1], ["F0.ARW"])
     gate, started = threading.Event(), threading.Event()
 
-    def score_fn(project_dir, files, radius):
+    def score_fn(project_dir, files):
         started.set()
         assert gate.wait(5)
         return [0.5]
@@ -2772,6 +2799,35 @@ def test_repair_makes_the_folder_normal_again(damaged, monkeypatch):
     assert state["steps"][0]["state"] == "已完成"
     assert state["status_line"] != "项目文件损坏 · 先修复"
     assert session.repair() is False  # nothing to repair now
+
+
+def test_a_file_that_a_power_cut_emptied_is_repaired_to_the_defaults(tmp_path):
+    from tests.test_load_folder import Rig, done_folder
+
+    rig = Rig(tmp_path)
+    folder = done_folder(rig, tmp_path, range(4))
+    decoded = rig.decoder.calls
+    path = folder / ".lapse" / "project.json"
+    path.write_bytes(bytes(path.stat().st_size))
+    original = path.read_bytes()
+    session = rig.session
+    try:
+        assert session.load_folder(folder)
+        state = session.state(CONFIG)
+        assert state["notice"]["title"] == "项目文件损坏"
+        assert state["notice"]["text"].startswith("project.json 读不出来")
+        assert state["notice"]["action"] == {"label": "一键修复", "key": "repair"}
+        assert state["project"]["table"]["rows"] == 4
+        assert path.read_bytes() == original
+        assert session.repair()
+        rig.settle()
+        assert (folder / ".lapse" / "project.damaged.json").read_bytes() == original
+        assert session.damaged is None and session.notice["title"] == "已修复"
+        assert session.state(CONFIG)["steps"][0]["state"] == "已完成"
+        assert rig.decoder.calls == decoded  # the metering is kept
+    finally:
+        session.close()
+        rig.scheduler.shutdown()
 
 
 def test_repair_that_changes_nothing_says_the_file_is_fine(tmp_path, monkeypatch):

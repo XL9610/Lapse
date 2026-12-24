@@ -206,6 +206,7 @@ def settings_state(found: Programs | None, busy: bool, photos_root: Path) -> dic
     given = os.environ.get(i18n.ENV_VAR, "").strip().lower()
     in_env = given in LANGUAGES
     chosen = given if in_env else i18n.read_language() or SYSTEM
+    coming = i18n.pending_language()  # chosen in this run, shown only after a restart
     return {
         "label": "SETUP" if first else "SETTINGS",
         "title": t("settings.first" if first else "settings.title"),
@@ -223,7 +224,10 @@ def settings_state(found: Programs | None, busy: bool, photos_root: Path) -> dic
             "enabled": not in_env,
             "note": t("settings.from_env", names=i18n.ENV_VAR)
             if in_env
-            else t("settings.language.note"),
+            else t("settings.language.note")
+            if coming is None
+            else t("settings.language.restart", name=t(f"settings.language.{coming}")),
+            "restart": coming is not None,
         },
         "updates": {
             "name": t("settings.updates.name"),

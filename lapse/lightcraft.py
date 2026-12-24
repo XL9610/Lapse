@@ -37,7 +37,7 @@ import re
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from lapse import guard
@@ -75,6 +75,10 @@ class LightCraftConfig:
 
 class LightCraftFormatError(ValueError):
     """LightCraft output that is not a known structure (LC-R8) or a failed command."""
+
+
+class PhotoNotImported(LightCraftFormatError):
+    """LightCraft cannot open a photo (an empty or cut file); the message names it."""
 
 
 class LightCraftCommandError(LightCraftFormatError):
@@ -329,14 +333,13 @@ def _call(
     return envelope["result"]
 
 
-def _parse_catalog(result: Any) -> list[tuple[int, str]]:
+def _catalog_photos(result: Any) -> list[dict[str, Any]]:
     command = "catalog.query"
     _expect(command, "result", result, dict)
     if "photos" not in result:
         raise LightCraftFormatError(t("lc.missing", command=command, path="result.photos"))
     photos = result["photos"]
     _expect(command, "result.photos", photos, list)
-    parsed = []
     for index, photo in enumerate(photos):
         _expect(command, f"photos[{index}]", photo, dict)
         for name, kind in (("id", int), ("fileName", str)):
@@ -345,8 +348,11 @@ def _parse_catalog(result: Any) -> list[tuple[int, str]]:
                     t("lc.missing", command=command, path=f"photos[{index}].{name}")
                 )
             _expect(command, f"photos[{index}].{name}", photo[name], kind)
-        parsed.append((photo["id"], photo["fileName"]))
-    return parsed
+    return photos
+
+
+def _parse_catalog(result: Any) -> list[tuple[int, str]]:
+    return [(photo["id"], photo["fileName"]) for photo in _catalog_photos(result)]
 
 
 def _parse_develop(result: Any, photo_id: int, file_name: str) -> Grading:
@@ -376,8 +382,10 @@ def _parse_develop(result: Any, photo_id: int, file_name: str) -> Grading:
 
 def catalog_names(
     library: PathArg, cwd: PathArg, *, runner: Callable[..., Any] = guard.run
-) -> set[str]:
-    """The `name_key` of each catalog file name, with no LightCraft window opened (LC-R5).
+) -> dict[str, bool]:
+    """The `name_key` of each catalog file name, with no LightCraft window opened (LC-R5), and
+    whether the photo has a star: step 3 of the window rates every key frame it opens (LC-R13),
+    `ensure_base` imports the first frame without one.
 
     Raises `LightCraftNotConfigured` when the CLI path is unset, and `LightCraftFormatError`
     for a failed command or an unknown structure.
@@ -385,10 +393,8 @@ def catalog_names(
     config = lightcraft_config()
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
-    return {
-        name_key(name)
-        for _, name in _parse_catalog(_call(runner, config.cli, library, cwd, "catalog.query"))
-    }
+    photos = _catalog_photos(_call(runner, config.cli, library, cwd, "catalog.query"))
+    return {name_key(photo["fileName"]): bool(photo.get("rating")) for photo in photos}
 
 
 def read_back(
@@ -490,7 +496,7 @@ _IMPORT_FIELDS = {
 }
 
 
-def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any]]]:
+def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any]], list[str]]:
     command = "library.import"
     _expect(command, "result", result, dict)
     _check_fields(command, "result.", result, set(_IMPORT_FIELDS), {"warnings"})
@@ -509,6 +515,11 @@ def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any
                 )
             _expect(command, f"{prefix}.{name}", item[name], kind)
         existing_ids.append(item["existing"])
+    failed = []
+    for index, item in enumerate(result["failed"]):  # pairs of a path and LightCraft's reason
+        _expect(command, f"result.failed[{index}]", item, list)
+        _expect(command, f"result.failed[{index}][0]", next(iter(item), None), str)
+        failed.append(item[0])
     warnings = result.get("warnings", [])
     _expect(command, "result.warnings", warnings, list)
     for index, warning in enumerate(warnings):
@@ -518,7 +529,7 @@ def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any
                 t("lc.missing", command=command, path=f"result.warnings[{index}].code")
             )
         _expect(command, f"result.warnings[{index}].code", warning["code"], str)
-    return result["imported"], existing_ids, warnings
+    return result["imported"], existing_ids, warnings, failed
 
 
 def _count_xmp(paths: list[PathArg]) -> int:
@@ -570,14 +581,15 @@ def import_frames(
 ) -> ImportResult:
     """Import `paths` in add mode, then reset only the newly imported photos (LC-R10, LC-R11).
 
-    Raises `LightCraftFormatError` for an unknown structure or a failed command. A missing CLI
-    path is returned as "not_configured" without any call.
+    Raises `LightCraftFormatError` for an unknown structure or a failed command, and
+    `PhotoNotImported` when LightCraft could not open a photo. A missing CLI path is returned as
+    "not_configured" without any call.
     """
     config = lightcraft_config()
     if config.cli is None:
         return ImportResult("not_configured", config.status, (), (), (), 0)
     arg = json.dumps({"paths": [str(p) for p in paths], "mode": "add"}, ensure_ascii=False)
-    imported, duplicates, warnings = _parse_import(
+    imported, duplicates, warnings, failed = _parse_import(
         _call(runner, config.cli, library, cwd, "library.import", arg, outputs=[library])
     )
     if imported:
@@ -590,6 +602,9 @@ def import_frames(
             json.dumps({"ids": imported}),
             outputs=[library],
         )
+    if failed:  # after the reset: the next import finds the others as duplicates
+        names = t("lc.list_sep").join(PureWindowsPath(path).name for path in failed)
+        raise PhotoNotImported(tn("lc.not_imported", len(failed), names=names))
     return ImportResult(
         "ok", "", tuple(imported), tuple(duplicates), tuple(warnings), _count_xmp(paths)
     )

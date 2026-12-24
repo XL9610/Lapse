@@ -13,6 +13,7 @@ from test_run import BASE, FOLDER_FRAMES, Rig, go, listing, outside_lapse
 import lapse.__main__ as entry
 from lapse import guard, headless, ui_session
 from lapse.core.workflow import Change, Status
+from lapse.i18n import t
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
@@ -20,6 +21,7 @@ from lapse.ui_session import Session
 
 FIRST = "DSC0000.ARW"
 GRADED = "graded"
+NONE_GRADED = t("run.keys_none_graded")  # `catalog.query` of the stand-in lists no photo
 
 
 class LibraryRig(Rig):
@@ -175,7 +177,7 @@ def test_ui_step_three_then_step_four_on_a_fresh_project(lib_rig, ui):
     assert ui.session.notice is None
     assert base_json(project_dir) == BASE
     ui.press(4)
-    assert ui.session.notice is None
+    assert ui.session.notice["text"] == NONE_GRADED
     status = open_project(project_dir).project.workflow.status
     assert status(3) is Status.DONE and status(4) is Status.DONE
     assert base_json(project_dir) == BASE
@@ -191,7 +193,7 @@ def test_ui_step_four_recovers_a_project_in_the_bad_state(lib_rig, ui):
     before = outside_lapse(listing(lib_rig.footage))
     assert not (project_dir / "base.json").exists()
     ui.press(4)
-    assert ui.session.notice is None
+    assert ui.session.notice["text"] == NONE_GRADED
     assert base_json(project_dir) == BASE
     assert open_project(project_dir).project.workflow.status(4) is Status.DONE
     assert lib_rig.libraries["project"] == {FIRST: (1, GRADED)}
@@ -200,6 +202,16 @@ def test_ui_step_four_recovers_a_project_in_the_bad_state(lib_rig, ui):
     ) == 0
     assert not (project_dir / "lightcraft-base-tmp").exists()
     assert outside_lapse(listing(lib_rig.footage)) == before
+
+
+@pytest.mark.parametrize("steps", [("4", "4"), ("5", "5")])
+def test_a_later_step_makes_an_unreadable_base_json_again(lib_rig, tmp_path, steps):
+    project_dir = tmp_path / "proj"
+    assert go(lib_rig, tmp_path, "--to", "4", project=project_dir) == 0
+    (project_dir / "base.json").write_bytes(bytes(400))
+    assert go(lib_rig, tmp_path, "--from", steps[0], "--to", steps[1], project=project_dir) == 0
+    assert base_json(project_dir) == BASE
+    assert not (project_dir / "lightcraft-base-tmp").exists()
 
 
 def test_lapse_run_recovers_a_project_in_the_bad_state(lib_rig, tmp_path):

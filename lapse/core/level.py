@@ -70,7 +70,8 @@ def level(lum: Sequence[float] | np.ndarray, exposure: Sequence[float] | np.ndar
     """``corr`` per frame so that ``lum + corr`` follows the smoothed target.
 
     Non-finite ``lum`` or ``exposure`` is filled by interpolation and flagged in
-    ``filled``; those frames still get a ``corr``.
+    ``filled``; those frames still get a ``corr``. With no finite ``exposure`` at all it is taken
+    as constant: no steps, every frame is flagged.
     """
     lum = np.asarray(lum, dtype=float)
     exp = np.asarray(exposure, dtype=float)
@@ -78,12 +79,12 @@ def level(lum: Sequence[float] | np.ndarray, exposure: Sequence[float] | np.ndar
         raise ValueError("lum and exposure must be 1-D arrays of the same non-zero length")
     finite = np.isfinite(lum)
     known = np.isfinite(exp)
-    if not finite.any() or not known.any():
-        raise ValueError("lum and exposure must each have at least one finite value")
+    if not finite.any():
+        raise ValueError("lum must have at least one finite value")
     n = len(lum)
     positions = np.arange(n)
     values = np.interp(positions, positions[finite], lum[finite])
-    exp = np.interp(positions, positions[known], exp[known])
+    exp = np.interp(positions, positions[known], exp[known]) if known.any() else np.zeros(n)
     filled = ~(finite & known)
     steps = confirmed_steps(values, exp, valid=~filled)
     scene = values - steps

@@ -187,8 +187,8 @@ def test_all_six_states():
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     p.workflow.complete(1)
     p.workflow.complete(4)
-    p.workflow.mark_not_needed(6)
     p.workflow.set_input(Change.KEYFRAMES, ["a", "b"])
+    p.workflow.mark_not_needed(6)
     assert states(build_state(p, CONFIGURED, {2})) == [
         "已完成",
         "运行中",
@@ -482,6 +482,24 @@ def test_advice_lists_the_absolute_frames_over_the_threshold():
     state_json(state)
 
 
+def test_step_6_done_shows_the_top_before_and_after_and_whether_it_helped():
+    """VIS-R8: the score after step 6 is never the one of the uncorrected previews."""
+    p = with_previews()
+    p.workflow.complete(6)
+
+    def shown(corrected):
+        state = build_state(
+            p, CONFIGURED, scores=SCORES, corrected=corrected, frame_numbers=[0, 1, 2, 3]
+        )
+        return state["steps"][5]["display"]["text"]
+
+    assert shown([0.01, 0.02, 0.019, 0.01]) == "已完成 · 最高分 0.060 → 0.020"
+    assert shown([0.01, 0.06, 0.02, 0.01]) == "已完成 · 没有改善 0.060 → 0.060"
+    assert shown(None) == "已完成"
+    p.workflow.set_input(Change.DEFLICKER_PARAMS, (9, 100.0))
+    assert "最高分" not in shown([0.01, 0.02, 0.019, 0.01])  # stale: the reason stands there
+
+
 def test_advice_frames_start_at_zero_without_a_clip_range():
     state = build_state(with_previews(), CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
     assert state["steps"][5]["advice"]["frames"] == [1, 3]
@@ -499,6 +517,23 @@ def test_threshold_at_or_above_a_score_clears_the_advice():
     p.workflow.mark_not_needed(6)
     state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
     assert state["steps"][5]["state"] == "可用"
+
+
+def test_an_old_not_needed_is_stale_until_step_five_ran_again_and_then_judged_anew():
+    """WF-R5: with the scores of the new previews the window knows the answer itself."""
+    p = with_previews()
+    p.workflow.mark_not_needed(6)
+    p.workflow.set_input(Change.LEVEL, "changed")
+    shown = {"scores": SCORES, "frame_numbers": [0, 1, 2, 3]}
+    step = build_state(p, CONFIGURED, **shown)["steps"][5]
+    assert (step["state"], step["detail"]) == ("过期", "亮度平滑设置有改动")
+    p.workflow.complete(4)
+    p.workflow.complete(5)
+    step = build_state(p, CONFIGURED, **shown)["steps"][5]
+    assert (step["state"], step["detail"], step["suggested"]) == ("可用", "", True)
+    p.deflicker.threshold = 0.1
+    step = build_state(p, CONFIGURED, **shown)["steps"][5]
+    assert (step["state"], step["detail"], step["suggested"]) == ("不需要", "", False)
 
 
 def test_no_advice_without_scores_or_without_step_five_or_after_a_run():
@@ -918,8 +953,9 @@ def test_while_lightcraft_is_open_steps_3_and_4_say_to_close_it():
     """UI-R15 (#321): step 3 ends when the user closes LightCraft; its cancel key closes it."""
     state = build_state(opened(1, keyframes={"a.ARW": {}}), CONFIGURED, {3})
     text = "正在 LightCraft 中调色，关掉 LightCraft 才能继续"
+    assert step(state, 3)["display"]["text"] == text
+    assert step(state, 4)["display"]["text"] == "关掉 LightCraft 才能继续"  # beside its parameters
     for n in (3, 4):
-        assert step(state, n)["display"]["text"] == text
         assert step(state, n)["tip"].splitlines()[1] == text
     assert execute(state, 3) == ("取消", "会关掉 LightCraft", True, "plain", "cancel")
     assert step(state, 5)["display"]["text"] == "需要先完成步骤 4 读回并过渡"
@@ -1174,8 +1210,8 @@ def test_readout_and_monitor_text_come_from_the_table_cells():
     assert info["readout"] == {
         "clock": "00:00:01",
         "clock_dim": False,
-        "frame": "帧 0002 / 0004",
-        "frame_value": "0002 / 0004",
+        "frame": "帧 0002 / 0005",
+        "frame_value": "0002 / 0005",
         "exposure": "曝光 1/250 · f/8 · ISO 100",
         "exposure_value": "1/250 · f/8 · ISO 100",
         "shoot": "拍摄 17:02:07",
@@ -1810,10 +1846,10 @@ def test_nothing_can_be_started_while_another_step_runs():
     project = opened(1, 3, 4, 5, keyframes={"a.ARW": {}})
     state = build_state(project, CONFIGURED, {3})
     assert execute(state, 3) == ("取消", "会关掉 LightCraft", True, "plain", "cancel")
-    assert execute(state, 4) == ("重跑步骤 4", "等步骤 3 结束", False, "plain", None)
+    assert execute(state, 4) == ("重跑步骤 4", "先关掉 LightCraft", False, "plain", None)
     state = build_state(project, CONFIGURED, {5})
     assert execute(state, 3) == ("在 LightCraft 中打开", "等步骤 5 结束", False, "plain", None)
-    assert execute(state, 7)[2:] == (True, "orange", "open_export")  # the dialog says why not yet
+    assert execute(state, 7)[2:] == (True, "plain", "open_export")  # the dialog says why not yet
 
 
 def test_a_refusal_during_step_3_says_to_close_lightcraft():

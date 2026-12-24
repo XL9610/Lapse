@@ -4,6 +4,7 @@ import csv
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from lapse.core.visual import (
     DEFAULT_THRESHOLD,
@@ -349,3 +350,15 @@ def test_per_frame_functions_equal_the_whole_set_functions(n):
         assert np.array_equal(
             band_residuals(lumas[lo:hi], i - lo), scores.residuals[i], equal_nan=True
         )
+
+
+def test_vis_r3_pictures_of_other_sizes_are_scored_and_fitted_at_one_size():
+    """VIS-R3: a crop that changes between key frames; one row less must not change the result."""
+    frames = [f.transpose(1, 0, 2) for f in _ac3_frames()]  # the gradient runs down the picture
+    odd = [np.asarray(Image.fromarray(f).resize((540, 960 - i % 2))) for i, f in enumerate(frames)]
+    assert band_scores(odd).score == pytest.approx(band_scores(frames).score, abs=0.01)
+    luts, equal = fit_luts(odd), fit_luts(frames)
+    # the levels the pictures have; the others are carried on from them
+    assert np.abs(luts - equal)[:, :, 20:230].mean() < 0.3
+    wide = [f if i % 2 else f[60:480] for i, f in enumerate(frames)]  # 540x960 beside 540x420
+    assert np.isfinite(band_scores(wide).score).all()

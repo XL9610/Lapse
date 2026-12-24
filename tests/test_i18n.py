@@ -1076,10 +1076,13 @@ def test_chinese_sentences_join_without_a_space():
 
 def test_export_condition_names_stale_and_unfinished_steps_in_english(english):
     conditions = list(_export_conditions())
-    assert conditions[1]["text"].endswith("have not finished.")
-    assert conditions[2]["text"].endswith("has not finished.")
+    # step 4 was completed before, steps 5 and 6 never ran
+    assert conditions[1]["text"] == (
+        "Read Back & Transition has not finished. Visual Preview and Visual Deflicker have not run."
+    )
+    assert conditions[2]["text"] == "Visual Preview has not run."
     assert "are stale:" in conditions[0]["text"]
-    assert conditions[3]["text"].endswith("settings. Visual Preview has not finished.")
+    assert conditions[3]["text"].endswith("settings. Visual Preview has not run.")
 
 
 @pytest.mark.parametrize(

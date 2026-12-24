@@ -79,7 +79,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import astuple, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -90,9 +90,10 @@ from lapse.core.clip import set_clip_range
 from lapse.core.export_settings import ExportSettings, update_export_settings
 from lapse.core.frames import FrameMeta, LoadSummary, list_arw, read_tags
 from lapse.core.grading import GradeChange, diff_params, grade_summary
-from lapse.core.keyframes import resolve_keyframes, suggested_keyframes
+from lapse.core.keyframes import resolve_keyframes, suggested_keyframes, transition_keys
 from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, Project
+from lapse.core.project_check import ProjectDamaged
 from lapse.core.transition_frames import FrameResult
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.wb_jumps import WB_COMPENSATE_THRESHOLD, find_wb_jumps
@@ -123,7 +124,6 @@ from lapse.lightcraft import _count_xmp, catalog_names, read_back
 from lapse.preview import fit_and_recheck, score_previews
 from lapse.project import (
     PROJECT_FILE,
-    check_project,
     create,
     default_dir,
     ensure_base,
@@ -131,10 +131,12 @@ from lapse.project import (
     is_inside,
     is_photo_folder,
     open_project,
+    read_base,
+    read_project,
     relocate_footage,
     save,
 )
-from lapse.reconcile import reconcile_project
+from lapse.reconcile import key_names, reconcile_project
 from lapse.render import (
     PREVIEW_QUALITY,
     PREVIEW_SIZE,
@@ -229,6 +231,8 @@ class RunResult:
     elapsed: float
     frame_count: int | None = None
     keyframes: list[str] | None = None
+    keyframes_outside: list[str] = field(default_factory=list)  # those out of the clip range
+    keyframes_note: str | None = None  # KF-R3, KF-R6: key frames that took no part in step 4
     level_min: float | None = None
     level_max: float | None = None
     deflicker_ran: bool = False
@@ -239,12 +243,19 @@ class RunResult:
     grade_changes: list[GradeChange] = field(default_factory=list)
     skipped: list[int] = field(default_factory=list)
     loaded: LoadSummary | None = None  # SEQ-R1: how the photos were sorted
+    damaged: list[dict[str, Any]] = field(default_factory=list)  # `Step1Result.damaged`
     xmp_ignored: int = 0  # LC-R11: XMP files this run told the user about
     key_frame_failure: Exception | None = None
     photos_changed: str | None = None
     wb_jumps: list[dict[str, Any]] | None = None
     wb_compensation: list[dict[str, Any]] | None = None
     wb_record_ignored: bool = False
+
+    @property
+    def damaged_in_range(self) -> list[dict[str, Any]]:
+        """The `damaged` photos of the clip range: those a film shows."""
+        first, last = self.clip_range
+        return [photo for photo in self.damaged if first <= photo["frame"] <= last]
 
 
 class StepFailed(Exception):
@@ -343,15 +354,23 @@ def _fallback_run(options: RunOptions) -> bool:
 
 
 def check_project_file(options: RunOptions) -> None:
-    """Refuse a project.json with invalid values (PRJ-R11) as `BadArgs` with code
-    `project_damaged`, the messages one per line. First check of a run: nothing is written, not
-    even the lock. A missing or unreadable file is left to the later checks."""
+    """Refuse a damaged project.json (PRJ-R11) as `BadArgs` with code `project_damaged`: the
+    messages one per line, then how to repair it. One that cannot be opened for another reason (a
+    newer schema) is a plain `BadArgs`. First check of a run: nothing is written, not even the
+    lock. A missing file is a new project."""
+    folder = options.project
     try:
-        items = check_project(options.project)
-    except (OSError, ValueError, KeyError, TypeError):
+        read_project(folder)
+    except FileNotFoundError:
         return
-    if items:
-        raise BadArgs(None, "\n".join(item.message for item in items), "project_damaged")
+    except ProjectDamaged as damaged:
+        command = f'lapse repair "{options.footage}"'
+        if not is_default_dir(folder, options.footage):
+            command += f' --project "{folder}"'
+        text = f"{damaged}\n{t('run.repair_with', command=command)}"
+        raise BadArgs(None, text, "project_damaged") from None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise BadArgs(None, t("cli.error.unreadable", project=folder, error=error)) from error
 
 
 def check_options(options: RunOptions) -> None:
@@ -441,19 +460,27 @@ def check_start(options: RunOptions) -> None:
 def _check_space(options: RunOptions, project: Project | None, photos: int) -> None:
     """The space check of step 7 (EXP-R3) with what is known before any step: every photo when there
     is no clip range yet, no deflicker copies unless asked for, any frame already in `render/` as
-    up to date, the frame size of the resolution (a 9:16 film of landscape photos renders larger).
+    up to date unless the resolution changes, the frame size of the resolution (a 9:16 film of
+    landscape photos renders larger).
     Step 7 checks again with the real numbers."""
-    first, last = options.clip_range or (project and project.clip_range) or (0, photos - 1)
+    clip_range = options.clip_range or (project and project.clip_range)
+    first, last = clip_range or (0, photos - 1)
     count = max(min(last, photos - 1) - first + 1, 0)
     stored = ExportSettings() if project is None else project.export
     size = SIZES[options.resolution] if options.resolution else stored.size
     parents = (options.project, *options.project.parents)  # a new project has no folder yet
     folder = next((path for path in parents if path.exists()), options.project)
-    rendered = len(list((options.project / "render").glob("*.jpg")))
+    same = size == stored.size
+    rendered = len(list((options.project / "render").glob("*.jpg"))) if same else 0
     copies = count if options.deflicker == "on" else 0
-    check_render_space(
-        folder, estimate_render_bytes(max(count - rendered, 0) + copies, _frame_size(size[0]))
-    )
+    try:
+        check_render_space(
+            folder, estimate_render_bytes(max(count - rendered, 0) + copies, _frame_size(size[0]))
+        )
+    except InsufficientSpaceError as error:
+        if clip_range:
+            raise
+        raise BadArgs(7, t("run.no_space_all", error=error, photos=photos)) from error
 
 
 def check_region(options: RunOptions) -> None:
@@ -468,10 +495,10 @@ def check_region(options: RunOptions) -> None:
 
 def step_state_code(workflow: Workflow, step: int) -> str:
     """The language-independent state of one step: not_needed, stale, done or not_run."""
-    if workflow.status(step) is Status.NOT_NEEDED:
-        return "not_needed"
     if workflow.is_stale(step):
         return "stale"
+    if workflow.status(step) is Status.NOT_NEEDED:
+        return "not_needed"
     return "done" if workflow.status(step) is Status.DONE else "not_run"
 
 
@@ -503,10 +530,10 @@ def project_status(project: Project) -> dict[str, Any]:
 def check_ready(options: RunOptions) -> None:
     """Refuse, before anything is written, when a step before `from_step` is not done or stale.
 
-    A step the project marks "不需要" counts as done (WF-R5). Step 6 is not required with
-    `--deflicker off`: the export applies no correction (EXP-R2, WF-R4). Raises `NotReady`
-    naming the first such step. A missing project with `from_step` above 1 is a refusal naming
-    step 1.
+    A step the project marks "不需要" counts as done, and goes stale like one (WF-R5). Step 6 is
+    not required with `--deflicker off`: the export applies no correction (EXP-R2, WF-R4). Raises
+    `NotReady` naming the first such step. A missing project with `from_step` above 1 is a refusal
+    naming step 1.
     """
     if options.from_step == 1:
         return
@@ -538,6 +565,8 @@ def first_blocking_step(
         name = step_name(step)
         if workflow.is_stale(step):
             return NotReady(step, "stale_step", t("run.step_stale", step=step, name=name))
+        if step == 3 and from_step == 4 and workflow.unread_grading():
+            return NotReady(3, "stale_step", t("run.grading_unread"))
         if step == 6 and deflicker == "on" and workflow.status(6) is not Status.DONE:
             return NotReady(
                 6,
@@ -556,6 +585,11 @@ def _top(scores: np.ndarray, frames: list[FrameResult]) -> Top:
 
 def _steps_text(steps: list[int]) -> str:
     return t("run.steps_sep").join(str(step) for step in steps)
+
+
+def _with_outside(text: str, count: int) -> str:
+    """A line that counts the key frames of the clip range, with those out of it (KF-R3)."""
+    return t("run.keys_outside", text=text, count=count) if count else text
 
 
 def _range_text(clip_range: tuple[int, int]) -> str:
@@ -675,6 +709,7 @@ class _Run:
     project: Project = field(init=False)
     metas: list[FrameMeta] = field(init=False)
     loaded: LoadSummary = field(init=False)
+    damaged: list[dict[str, Any]] = field(init=False)
     names: list[str] = field(init=False)
     lum: list[float] = field(init=False)
     exposure: list[float] = field(init=False)
@@ -689,6 +724,8 @@ class _Run:
     phase: Callable[[str, int, int | None], None] | None = None
     fallback_decoder: FallbackDecoder = RAW_DECODER
     grade_changes: list[GradeChange] = field(default_factory=list)
+    opened_keys: set[str] = field(default_factory=set)  # step 3 of the window opened them
+    keyframes_note: str | None = None
     xmp_ignored: int = 0
     photos_changed: str | None = None
     wb_jumps: list[dict[str, Any]] | None = None
@@ -720,8 +757,6 @@ class _Run:
                     t("run.footage_mismatch", stored=stored, given=self.options.footage)
                 )
             self.project = relocate_footage(self.folder, self.project, self.options.footage)
-        elif opened.footage_missing:
-            raise ValueError(t("run.footage_missing", stored=stored, project=self.folder))
 
     def load_sequence(
         self, on_progress: Callable[[Any], None] | None = None, *, reconcile: bool = False
@@ -762,6 +797,7 @@ class _Run:
         if result.cancelled:
             raise RunCancelled("cancelled while metering")
         self.metas, self.loaded = result.loaded.frames, result.loaded.summary
+        self.damaged = result.damaged
         self.names = [m.path.name for m in self.metas]
         whole = [result.metered.lum.get(i, math.nan) for i in range(len(self.metas))]
         region = self.project.region
@@ -849,7 +885,6 @@ class _Run:
             self.before = score_previews(
                 self.folder,
                 self.frames,
-                self.project.deflicker.radius,
                 progress=self.report("score"),
             )
             self.after = self.before
@@ -859,6 +894,8 @@ class _Run:
             and self.project.workflow.status(6) is Status.DONE
         ):
             settings = self.project.deflicker
+            if phase:  # the longest part of the pass before an export, and it reports no count
+                phase("deflicker", 0, None)
             self.after = fit_and_recheck(
                 self.folder,
                 self.frames,
@@ -880,7 +917,13 @@ class _Run:
             made = "run.step2_suggested"
         project.workflow.complete(2)
         self.store()
-        return t(made, count=len(project.keyframes))
+        inside = len(self.keys_in_range())
+        return _with_outside(t(made, count=inside), len(project.keyframes) - inside)
+
+    def keys_in_range(self) -> list[str]:
+        first, last = self.first_last
+        keys = resolve_keyframes(self.project.keyframes, self.names, first, last)
+        return [k.name for k in keys if k.in_range]
 
     def read_grading(self) -> str:
         project = self.project
@@ -888,17 +931,9 @@ class _Run:
         if phase:
             phase("readback", 0, None)
         self.base = ensure_base(self.folder, self.metas[0].path, runner=self.runner)
-        filled = [name for name, params in project.keyframes.items() if not params]
-        for name in filled:
-            project.keyframes[name] = copy.deepcopy(self.base)
-        if filled:
-            project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
-        first, last = self.first_last
-        in_range = [
-            k.name
-            for k in resolve_keyframes(project.keyframes, self.names, first, last)
-            if k.in_range
-        ]
+        for name, params in project.keyframes.items():
+            project.keyframes[name] = params or copy.deepcopy(self.base)
+        in_range = self.keys_in_range()
         library = self.folder / "lightcraft-library"
         catalog = catalog_names(library, self.folder, runner=self.runner)
         graded = [name for name in in_range if name_key(name) in catalog]
@@ -922,31 +957,65 @@ class _Run:
                     params = diff_params(project.keyframes[name], gradings[name].result)
                     project.keyframes[name] = gradings[name].result
                     changed.append(GradeChange(name, tuple(params)))
-            if changed:
-                project.workflow.set_input(
-                    Change.LC_GRADES, {name: project.keyframes[name] for name in graded}
-                )
+        self.opened_keys = {name for name in project.keyframes if catalog.get(name_key(name))}
+        self.leave_out_ungraded(in_range)
+        # recorded from what is there now, not from what this read-back changed (WF-R2)
+        grades = {name: params for name, params in project.keyframes.items() if params}
+        if all(params == self.base for params in grades.values()):
+            grades = None
+        project.workflow.set_input(Change.LC_GRADES, grades)
+        project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
         project.workflow.complete(3)
         if not project.xmp_told:  # LC-R11: once per project, saved with the step
             self.xmp_ignored = _count_xmp([self.metas[0].path])
             project.xmp_told = self.xmp_ignored > 0
         self.store()
         self.grade_changes = changed
-        self.check_wb_jumps(in_range)
+        self.check_wb_jumps()
         text = t("run.step3_detail", graded=len(graded), changed=len(changed))
         return (
             t("run.step3_summary", text=text, summary=grade_summary(changed)) if changed else text
         )
 
-    def check_wb_jumps(self, in_range: list[str]) -> None:
+    def graded_keys(self) -> set[str]:
+        """The key frames the user graded: opened by step 3 of the window, also when they were left
+        as they are, or with a grading that is not the camera default."""
+        base = read_base(self.folder)
+        changed = {n for n, params in self.project.keyframes.items() if params and params != base}
+        return changed | self.opened_keys
+
+    def leave_out_ungraded(self, in_range: list[str]) -> None:
+        """KF-R6: a key frame that was never graded gets empty params, so it takes no part in the
+        transition. With none graded in the clip range those in it keep the camera default."""
+        graded = self.graded_keys()
+        default = set() if graded & set(in_range) else set(in_range)
+        for name in set(self.project.keyframes) - graded - default:
+            self.project.keyframes[name] = {}
+
+    def key_frame_note(self) -> str | None:
+        """What the user must know about the key frames of step 4: the ones of the clip range that
+        take no part (KF-R6), that every graded one lies outside it (KF-R3), or that none was
+        graded at all; else None."""
+        keyframes, in_range = self.project.keyframes, self.keys_in_range()
+        left = [name for name in in_range if not keyframes[name]]
+        if left and len(left) < len(in_range):
+            return tn("run.keys_ungraded", len(left), names=key_names(left))
+        graded = self.graded_keys()
+        if not graded:
+            return t("run.keys_none_graded")
+        if graded & set(in_range):
+            return None
+        return tn("run.keys_graded_outside", len(graded), names=key_names(sorted(graded)))
+
+    def check_wb_jumps(self) -> None:
         """LC-R14: after the read-back, a camera white balance that changes inside the clip range
         is listed in `wb_jumps`, only when the white balance of a key frame of the clip range is
-        relative (no ``scale: kelvin``): the one that takes part in the interpolation, the
-        read-back values of a graded key frame and the camera default (`base.json`) of one that was
-        not read back. No key frame in the clip range: nothing is checked. Without a record (an
+        relative (no ``scale: kelvin``): the ones that take part in the interpolation, the
+        read-back values of a graded key frame and the camera default (`base.json`) when none was
+        graded. No key frame in the clip range: nothing is checked. Without a record (an
         older project) nothing is checked and `wb_unrecorded` is set. Warning only: nothing is
         saved or changed."""
-        numbers, recorded, self.wb_unrecorded = self.wb_records(in_range)
+        numbers, recorded, self.wb_unrecorded = self.wb_records()
         if recorded is None:
             return
         self.wb_jumps = [
@@ -954,14 +1023,14 @@ class _Run:
             for jump in find_wb_jumps(numbers, recorded)
         ]
 
-    def wb_records(self, in_range: list[str]) -> tuple[list[int], list | None, bool]:
+    def wb_records(self) -> tuple[list[int], list | None, bool]:
         """The clip range's frame numbers and their camera white balance records, or None for the
-        records when the check does not apply (all key frames of the clip range are ``scale:
+        records when the check does not apply (all key frames of the transition are ``scale:
         kelvin``, or there is no record, which the third value says)."""
-        keyframes = self.project.keyframes
         first, last = self.first_last
         numbers = list(range(first, last + 1))
-        if all(keyframes[name].get("wb", {}).get("scale") == "kelvin" for name in in_range):
+        keys = transition_keys(self.project.keyframes, self.names, first, last)
+        if all(params.get("wb", {}).get("scale") == "kelvin" for _, params in keys):
             return numbers, None, False
         rows = camera_wb_rows(self.folder, self.metas)
         if rows is None:  # no file that matches frames.csv: an older project
@@ -985,6 +1054,7 @@ class _Run:
             runner=self.runner,
             on_phase=self.phase,
         )
+        self.keyframes_note = self.key_frame_note()
         record = self.compensate_white_balance() if o.wb_compensate else []
         write_record(self.folder, self.first_last, record)
         write_frames_csv(self.folder, self.frames)
@@ -994,23 +1064,16 @@ class _Run:
         return t("run.step4_detail", count=len(self.frames), low=f"{low:.3f}", high=f"{high:.3f}")
 
     def key_positions(self) -> list[int]:
-        """The positions of the key frames inside the clip range (LC-R15 item 6)."""
+        """The positions of the key frames of the transition (LC-R15 item 6)."""
         first, last = self.first_last
-        keys = resolve_keyframes(self.project.keyframes, self.names, first, last)
-        return [k.position for k in keys if k.in_range and k.position is not None]
+        return [p for p, _ in transition_keys(self.project.keyframes, self.names, first, last)]
 
     def compensate_white_balance(self) -> list[dict[str, Any]]:
         """LC-R15: with the gate of LC-R14 (a relative white balance and a camera record), fold
         the camera white balance changes of the clip range into `self.frames` before they are
         written. Evaluated here, not taken from step 3, so a run from step 4 works. Without the
         gate `wb_compensation` stays None. Returns the record of the places that changed a value."""
-        first, last = self.first_last
-        in_range = [
-            k.name
-            for k in resolve_keyframes(self.project.keyframes, self.names, first, last)
-            if k.in_range
-        ]
-        numbers, recorded, _ = self.wb_records(in_range)
+        numbers, recorded, _ = self.wb_records()
         if recorded is None:
             return []
         places = find_wb_jumps(numbers, recorded, WB_COMPENSATE_THRESHOLD)
@@ -1049,7 +1112,9 @@ class _Run:
 
     def preview(self) -> str:
         # a step 5 that stops early must not leave a key frame picture it would render again
-        delete_old_key_images(self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
+        delete_old_key_images(
+            self.folder, self.project, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview"
+        )
         render_preview(
             self.folder,
             self.project,
@@ -1061,7 +1126,6 @@ class _Run:
         self.before = score_previews(
             self.folder,
             self.frames,
-            self.project.deflicker.radius,
             progress=self.report("score"),
         )
         self.after = self.before
@@ -1080,7 +1144,12 @@ class _Run:
             if self.project.workflow.status(5) is not Status.DONE:
                 try:
                     delete_old_key_images(
-                        self.folder, self.frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview"
+                        self.folder,
+                        self.project,
+                        self.frames,
+                        PREVIEW_SIZE,
+                        PREVIEW_QUALITY,
+                        "preview",
                     )
                 except OSError:  # a locked file: step 4 is saved, the run still ends normally
                     pass
@@ -1114,6 +1183,7 @@ class _Run:
         if o.deflicker == "off":
             self.report_empty()
             return t("run.step6_off")
+        project.workflow.set_input(Change.DEFLICKER_PARAMS, astuple(settings))
         if (o.deflicker or "auto") == "auto" and not flagged(self.before, settings.threshold)[0]:
             self.report_empty()
             project.workflow.mark_not_needed(6)
@@ -1128,7 +1198,6 @@ class _Run:
             progress=self.report("deflicker"),
         )
         self.deflicker_ran = True
-        project.workflow.set_input(Change.DEFLICKER_PARAMS, (settings.radius, settings.strength))
         project.workflow.complete(6)
         self.store()
         return t(
@@ -1177,13 +1246,9 @@ def summary_lines(result: RunResult) -> list[str]:
     if result.region is not None:
         lines.append(t("run.summary_region", region=",".join(f"{v:.4g}" for v in result.region)))
     if result.keyframes is not None:
-        lines.append(
-            t(
-                "run.summary_keyframes",
-                count=len(result.keyframes),
-                names=", ".join(result.keyframes),
-            )
-        )
+        inside = [name for name in result.keyframes if name not in result.keyframes_outside]
+        text = t("run.summary_keyframes", count=len(inside), names=", ".join(inside))
+        lines.append(_with_outside(text, len(result.keyframes_outside)))
     if result.level_min is not None and result.level_max is not None:
         lines.append(
             t(
@@ -1211,6 +1276,8 @@ def summary_lines(result: RunResult) -> list[str]:
         )
     if result.output is not None:
         lines.append(t("run.summary_output", output=result.output))
+    if line := damaged_line(result.damaged_in_range):
+        lines.append(line)
     lines.append(t("run.summary_elapsed", seconds=f"{result.elapsed:.1f}"))
     return lines
 
@@ -1232,6 +1299,14 @@ def sort_line(loaded: LoadSummary) -> str | None:
     return tn("run.sorted_by_name", loaded.missing_time) if loaded.missing_time else None
 
 
+def damaged_line(damaged: list[dict[str, Any]]) -> str | None:
+    """SEQ-R1: every photo that is cut short or has no readable brightness; else None."""
+    if not damaged:
+        return None
+    listed = t("wb.list_sep").join(t("wb.place", **photo) for photo in damaged)
+    return tn("run.damaged_photos", len(damaged), listed=listed)
+
+
 def _sorting(loaded: LoadSummary | None) -> dict[str, Any]:
     """The `--json` fields of SEQ-R1: how the photos were sorted, how many lack EXIF data."""
     return {
@@ -1246,11 +1321,14 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     event["suggested_range"] = list(result.suggested_range)
     for key in ("frame_count", "keyframes", "level_min", "level_max", "deflicker_ran"):
         event[key] = getattr(result, key)
+    event["keyframes_outside"] = result.keyframes_outside
+    event["keyframes_note"] = result.keyframes_note
     for key in ("top_before", "top_after"):
         top = getattr(result, key)
         event[key] = None if top is None else {"score": top.score, "frame": top.frame}
     event["skipped"] = result.skipped
     event |= _sorting(result.loaded)
+    event["damaged_photos"] = result.damaged
     event["xmp_ignored"] = result.xmp_ignored
     event["photos_changed"] = result.photos_changed
     event["photos_changed_code"] = None if result.photos_changed is None else "photos_changed"
@@ -1321,6 +1399,8 @@ def run_headless(
     the exception of a failure. Without it, a run ending at step 4 while step 5 is not DONE deletes
     the key frame images in `preview/` that are not up to date (nothing is rendered).
     `export_progress(phase, done, total)` is the progress of step 7 (`export_sequence`).
+    `RunResult.keyframes_note` is what step 4 says about key frames that take no part (KF-R6: never
+    graded; KF-R3: every graded one is out of the clip range), one line after step 4, else None.
     When step 1 reconciled photos that changed (SEQ-R12 item 5), the notice's text goes to
     `on_photos_changed` at once, is printed as one line after step 1 and is
     `RunResult.photos_changed` (the summary's `photos_changed`, else None).
@@ -1343,7 +1423,10 @@ def run_headless(
     is called at once when that is found.
     `RunResult.loaded` says how the photos were sorted (SEQ-R1): the `done` event of step 1 and
     the summary have `sort_basis` and `missing_metadata`, and the text output prints one line
-    after step 1 when a photo has no shooting time. The first step 3 of a project with XMP files
+    after step 1 when a photo has no shooting time. `RunResult.damaged` lists the photos that are
+    cut short or whose brightness could not be read (`Step1Result.damaged`, the events'
+    `damaged_photos`): one line after step 1 names them all, one in the summary those of the clip
+    range. The first step 3 of a project with XMP files
     beside the photos prints one line (LC-R11) and gives their number as
     `RunResult.xmp_ignored` (the summary's `xmp_ignored`, else 0).
     """
@@ -1431,19 +1514,24 @@ def run_headless(
             raise StepFailed(number, name, error) from error
         if emit:
             done = {"event": "done", "step": number, "name": name, "details": details}
-            emit(done | _sorting(state.loaded) if number == 1 else done)
+            if number == 1:
+                done |= _sorting(state.loaded) | {"damaged_photos": state.damaged}
+            emit(done)
         else:
             out(t("run.line_done", step=number, name=name, details=details))
             if state.wb_record_note:
                 out(state.wb_record_note)
                 state.wb_record_note = None
-            if number == 1 and (line := sort_line(state.loaded)):
-                out(line)
+            if number == 1:
+                for line in filter(None, (damaged_line(state.damaged), sort_line(state.loaded))):
+                    out(line)
             if number == 3 and state.xmp_ignored:
                 out(tn("lc.xmp_notice", state.xmp_ignored))
             if number == 1 and state.photos_changed:
                 out(t("run.photos_changed", text=state.photos_changed))
             if number == 4:  # after the step 4 line; a run that stops at step 3 prints none
+                if state.keyframes_note:
+                    out(state.keyframes_note)
                 if state.wb_jumps:
                     out(wb_jumps_line(state.wb_jumps))
                 elif state.wb_unrecorded:
@@ -1473,6 +1561,8 @@ def run_headless(
             if project.keyframes
             else None
         ),
+        keyframes_outside=sorted(set(project.keyframes) - set(state.keys_in_range())),
+        keyframes_note=state.keyframes_note,
         level_min=levels[0],
         level_max=levels[1],
         deflicker_ran=state.deflicker_ran,
@@ -1483,6 +1573,7 @@ def run_headless(
         grade_changes=state.grade_changes,
         skipped=skipped,
         loaded=state.loaded,
+        damaged=state.damaged,
         xmp_ignored=state.xmp_ignored,
         key_frame_failure=key_frame_failure,
         photos_changed=state.photos_changed,

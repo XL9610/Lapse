@@ -9,9 +9,11 @@ are made only when something is first written into them: `create` writes `projec
 nothing else, and opening a folder with no `.lapse` writes nothing. A project folder that is
 the footage's own `.lapse` stores no `footage` key and no absolute path of the photo folder
 (`project.json` then survives renaming or moving the photo folder; `open_project` takes the
-footage as the folder's parent); any other project folder records the footage path.
+footage as the folder's parent, whatever the file says); any other project folder records the
+footage path.
 """
 
+import contextlib
 import copy
 import csv
 import json
@@ -23,7 +25,15 @@ from typing import Any
 from lapse import guard
 from lapse.core.frames import list_arw
 from lapse.core.project import Project, _encode, check_schema, from_dict, to_dict
-from lapse.core.project_check import InvalidItem, ProjectDamaged, check_data, safe_data, value_text
+from lapse.core.project_check import (
+    WHOLE_FILE,
+    InvalidItem,
+    ProjectDamaged,
+    check_data,
+    safe_data,
+    unreadable_item,
+    value_text,
+)
 from lapse.core.workflow import Change, Status
 from lapse.guard import (
     init,
@@ -41,6 +51,7 @@ from lapse.lightcraft import (
     LightCraftCommandError,
     LightCraftFormatError,
     LightCraftNotConfigured,
+    PhotoNotImported,
     _call,
     _parse_develop,
     import_frames,
@@ -129,7 +140,7 @@ def is_inside(project_dir: Path, footage: Path) -> bool:
 
 @dataclass(frozen=True)
 class _Inspection:
-    data: Any
+    data: dict[str, Any] | None  # None: the file is no JSON object, `items` has the one item for it
     items: list[InvalidItem]
     frame_names: list[str] | None
     first_keyframes: dict[str, Any]
@@ -185,12 +196,15 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _parse(project_dir: Path, text: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _parse(raw: bytes) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """The decoded project.json (one parse) and the keyframe names given twice with the raw
-    first entry of each; a top level that is not an object is a `ValueError`."""
-    loaded = json.loads(text, object_pairs_hook=_object)
+    first entry of each; None when it is no JSON object."""
+    try:
+        loaded = json.loads(raw, object_pairs_hook=_object)
+    except (ValueError, RecursionError):
+        return None
     if not isinstance(loaded, dict):
-        raise ValueError(t("project.not_object", file=project_dir / PROJECT_FILE))
+        return None
     keyframes = loaded.get("keyframes")
     if isinstance(keyframes, _Object) and set(keyframes) == {"$dict"}:
         keyframes = keyframes["$dict"]
@@ -198,35 +212,46 @@ def _parse(project_dir: Path, text: str) -> tuple[dict[str, Any], dict[str, Any]
     return _plain(loaded), first
 
 
-def _inspect(project_dir: Path, text: str) -> _Inspection:
-    data, first = _parse(project_dir, text)
+def _inspect(project_dir: Path, raw: bytes) -> _Inspection:
+    parsed = _parse(raw)
+    if parsed is None:
+        return _Inspection(None, [unreadable_item()], None, {})
+    data, first = parsed
     check_schema(data)
-    footage = _footage_of(project_dir, data) or Path(data["footage"])
-    names = _frame_names(project_dir, data, footage)
+    names = _frame_names(project_dir, data, _footage_of(project_dir, data))
     return _Inspection(data, check_data(data, names, duplicate_keyframes=list(first)), names, first)
 
 
-def _read_text(project_dir: Path) -> str:
-    return (project_dir / PROJECT_FILE).read_text(encoding="utf-8")
+def _read_bytes(project_dir: Path) -> bytes:
+    return (project_dir / PROJECT_FILE).read_bytes()
 
 
 def check_project(project_dir: Path) -> list[InvalidItem]:
     """The invalid items of project.json (PRJ-R11), `[]` when healthy. Reads only: no guard, no
-    write. Unreadable files and schema problems raise as `read_project` does."""
+    write. A missing file and schema problems raise as `read_project` does."""
     project_dir = Path(project_dir)
-    return _inspect(project_dir, _read_text(project_dir)).items
+    return _inspect(project_dir, _read_bytes(project_dir)).items
 
 
-def _footage_of(project_dir: Path, data: dict) -> Path | None:
-    if "footage" in data:
-        return None
+def _footage_of(project_dir: Path, data: dict | None, given: Path | None = None) -> Path:
+    """The photo folder of the project: always the parent for a photo folder's own `.lapse`
+    (PRJ-R1), so a `footage` key that came with a copied folder cannot send Lapse elsewhere; else
+    the stored one. ``given`` is for a file that cannot be read (``data`` None)."""
     resolved = project_dir.resolve()
-    if _fold(Path(resolved.name)) != _fold(Path(DATA_DIR)):
-        raise ValueError(t("project.no_footage", folder=project_dir))
-    return resolved.parent
+    named = _fold(Path(resolved.name)) == _fold(Path(DATA_DIR))
+    if data and "footage" in data and not (named and is_photo_folder(resolved.parent)):
+        return Path(data["footage"])
+    if named:
+        return resolved.parent
+    if data is None and given is not None:
+        return given
+    raise ValueError(t("project.no_footage", folder=project_dir))
 
 
-def _safe_project(inspection: _Inspection, footage: Path | None) -> tuple[Project, dict[str, Any]]:
+def _safe_project(inspection: _Inspection, footage: Path) -> tuple[Project, dict[str, Any]]:
+    """The project with each invalid item at its safe value, and the new values by key."""
+    if inspection.data is None:
+        return Project(footage=footage), {WHOLE_FILE: None}
     data, new = safe_data(
         inspection.data, inspection.items, inspection.frame_names, inspection.first_keyframes
     )
@@ -236,21 +261,18 @@ def _safe_project(inspection: _Inspection, footage: Path | None) -> tuple[Projec
 def read_project(project_dir: Path) -> Project:
     """Read project.json without touching the guard.
 
-    Without a `footage` key the footage folder is the parent of ``project_dir``, which must be
-    named `.lapse`; any other folder without the key is a `ValueError`. Invalid values (PRJ-R11)
-    raise `ProjectDamaged`.
+    The footage folder is that of `_footage_of`; a folder that is no `.lapse` and stores none is a
+    `ValueError`. Invalid values and a file that is no JSON object (PRJ-R11) raise `ProjectDamaged`.
     """
     project_dir = Path(project_dir)
-    inspection = _inspect(project_dir, _read_text(project_dir))
-    data = inspection.data
-    footage = _footage_of(project_dir, data)
+    inspection = _inspect(project_dir, _read_bytes(project_dir))
     if inspection.items:
         try:
-            safe = _safe_project(inspection, footage)[0]
+            safe = _safe_project(inspection, _footage_of(project_dir, inspection.data))[0]
         except (ValueError, KeyError, TypeError):
             safe = None
         raise ProjectDamaged(inspection.items, project_dir, safe)
-    return from_dict(data, footage)
+    return from_dict(inspection.data, _footage_of(project_dir, inspection.data))
 
 
 @dataclass(frozen=True)
@@ -273,35 +295,38 @@ def _group_inputs(project: Project) -> dict[str, tuple[Change, Any]]:
     return {
         "export": (Change.EXPORT_SETTINGS, astuple(export)),
         "level": (Change.LEVEL, (level.enabled, level.strength)),
-        "deflicker": (Change.DEFLICKER_PARAMS, (deflicker.radius, deflicker.strength)),
+        "deflicker": (Change.DEFLICKER_PARAMS, astuple(deflicker)),
         "clip_range": (Change.CLIP_RANGE, project.clip_range),
         "keyframes": (Change.KEYFRAMES, project.keyframes),
         "region": (Change.REGION, project.region),
     }
 
 
-def repair_project(project_dir: Path, opener: str = "cli") -> RepairResult:
+def repair_project(
+    project_dir: Path, opener: str = "cli", footage: Path | None = None
+) -> RepairResult:
     """Repair the invalid values of project.json (PRJ-R11); takes the project lock itself.
 
     Under the lock: with no invalid item nothing is written. Else the original bytes are saved as
     `project.damaged.json` (overwritten), each invalid item gets its safe value and the project is
     saved (PRJ-R3). The workflow inputs of the changed groups are set, so staleness follows WF-R2;
-    no step result, cache or LightCraft library is touched. Raises `ProjectLocked` when another
-    process holds the project (the caller must not hold the lock), and the errors `read_project`
-    raises for an unreadable file or a schema problem, writing nothing.
+    no step result, cache or LightCraft library is touched. A file that is no JSON object becomes a
+    new project; ``footage`` is its photo folder where a project folder outside it cannot say it.
+    Raises `ProjectLocked` when another process holds the project (the caller must not hold the
+    lock), and the errors `read_project` raises for a schema problem, writing nothing.
     """
     project_dir = Path(project_dir)
-    stored = _parse(project_dir, _read_text(project_dir))[0]
-    footage = _footage_of(project_dir, stored)
-    guard.init([footage or Path(stored["footage"])])
+    stored = _inspect(project_dir, _read_bytes(project_dir)).data
+    footage = _footage_of(project_dir, stored, footage)
+    guard.init([footage])
     with lock(project_dir, opener):
-        original = (project_dir / PROJECT_FILE).read_bytes()
-        inspection = _inspect(project_dir, original.decode("utf-8"))
+        original = _read_bytes(project_dir)
+        inspection = _inspect(project_dir, original)
         if not inspection.items:
             return RepairResult([], None)
         project, new = _safe_project(inspection, footage)
         groups = _group_inputs(project)
-        for key in {item.key.split(".")[0] for item in inspection.items}:
+        for key in groups.keys() & {item.key.split(".")[0] for item in inspection.items}:
             change, value = groups[key]
             project.workflow.set_input(change, value)
         changed = []
@@ -318,11 +343,13 @@ def repair_project(project_dir: Path, opener: str = "cli") -> RepairResult:
                     item.name,
                     item.value,
                     now,
-                    t("project.repair_line", name=item.name, old=item.value_text, new=shown),
+                    t("project.repair_file")
+                    if item.key == WHOLE_FILE
+                    else t("project.repair_line", name=item.name, old=item.value_text, new=shown),
                 )
             )
         damaged = project_dir / DAMAGED_FILE
-        write_bytes(damaged, original)
+        replace(write_bytes(project_dir / _TEMP_FILE, original), damaged)
         save(project_dir, project)
     return RepairResult(changed, damaged)
 
@@ -342,7 +369,9 @@ def relocate_footage(project_dir: Path, project: Project, new_footage: Path) -> 
     new_footage = Path(new_footage)
     if not new_footage.is_dir():
         raise FileNotFoundError(t("cli.error.not_folder", folder=new_footage))
-    cache_names(project_dir)  # raises for a cache that cannot be read: nothing to check with
+    # raises for a cache that cannot be read; without one there is nothing to check with either
+    if not cache_names(project_dir) and project.workflow.status(1) is Status.DONE:
+        raise ValueError(t("project.no_photo_record", folder=new_footage))
     diff = compare_cache(project_dir, list_arw(new_footage))
     if diff.removed or diff.replaced:
         raise ValueError(
@@ -388,6 +417,7 @@ def _recover_defaults(
     project library is not named in any call. The throwaway is removed first on every failure.
     Raises `LightCraftCommandError` unwrapped for a command that failed or answered not ok, or
     when the throwaway cannot be removed (temporary, a retry helps; nothing is stored then),
+    `PhotoNotImported` unwrapped for a photo LightCraft cannot open,
     `BaseRecoveryError` where recovery cannot work (the import does not give exactly one id, an
     unknown structure, autoWrite not confirmed), and `guard.RunCancelled` on a cancel.
     """
@@ -404,7 +434,7 @@ def _recover_defaults(
             runner, cli, throwaway, project_dir, "develop.get", json.dumps({"id": imported[0]})
         )
         _parse_develop(result, imported[0], name)
-    except LightCraftCommandError:
+    except (LightCraftCommandError, PhotoNotImported):
         _discard_throwaway(throwaway, project_dir)
         raise
     except LightCraftFormatError as error:
@@ -430,18 +460,20 @@ def ensure_base(
 ) -> dict[str, Any]:
     """Store the reset camera defaults of the first frame in base.json once (TR-R3, PRJ-R2).
 
-    An existing base.json is returned untouched, with no LightCraft call. Raises
+    An existing base.json is returned untouched, with no LightCraft call; one that cannot be read
+    (a power cut left it empty or full of zeros) counts as missing. Raises
     `LightCraftNotConfigured` without writing when the CLI path is unset, and
     `LightCraftFormatError` for an unknown `develop.get` structure or a first frame that was
     not imported and is not a duplicate either. The UI's step 3 and `lapse run` call it before any
-    keyframe is imported. When the import reports the first frame as a duplicate (it is already in
-    the project library, ungraded or graded, and base.json is missing), the defaults are read
-    through a throwaway library `lightcraft-base-tmp` in the project folder that is removed before
-    base.json is written; the project library is only named in the detection import and keeps its
-    entry and grading (`BaseRecoveryError` when that fails).
+    keyframe is imported, and `render.build_frames` reads the defaults through it. When the import
+    reports the first frame as a duplicate (it is already in the project library, ungraded or
+    graded, and base.json is missing), the defaults are read through a throwaway library
+    `lightcraft-base-tmp` in the project folder that is removed before base.json is written; the
+    project library is only named in the detection import and keeps its entry and grading
+    (`BaseRecoveryError` when that fails).
     """
     project_dir = Path(project_dir)
-    if (project_dir / BASE_FILE).exists():
+    with contextlib.suppress(FileNotFoundError, ValueError):  # not there, or not JSON
         return read_base(project_dir)
     config = lightcraft_config()
     if config.cli is None:

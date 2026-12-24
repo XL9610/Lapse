@@ -29,6 +29,7 @@ from lapse.sequence_cache import CacheDiff, NeedsRemeter, compare_cache, effecti
 from lapse.step1 import detect_step1, run_step1
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
 from lapse.ui_session import Session, changed_notice, unwritable
+from tests.test_frames import tiny_arw
 from tests.test_sequence_cache import Stub, make_frames
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -128,6 +129,27 @@ def test_load_starts_metering_by_itself(rig, tmp_path):
     assert [(e["path"], e["count"]) for e in session.recent] == [(str(folder.resolve()), 5)]
     session.close()
     assert not (folder / ".lapse" / lock.LOCK_FILE).exists()
+
+
+def test_a_downloaded_lapse_cannot_send_the_window_to_another_folder(rig, tmp_path):
+    """PRJ-AC11: the `footage` key in a photo folder's own `.lapse` is ignored: the window works on
+    the folder the user opened, and its photos stay write-protected."""
+    downloaded, victim = (make_folder(tmp_path, name, 3) for name in ("downloaded", "victim"))
+    guard.init([downloaded])
+    save(downloaded / ".lapse", Project(footage=downloaded))
+    path = downloaded / ".lapse" / PROJECT_FILE
+    data = json.loads(path.read_text(encoding="utf-8")) | {"footage": str(victim)}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    opened = []
+    real = rig.session.decoder
+    rig.session.decoder = lambda p: (opened.append(Path(p).parent.name), real(p))[1]
+    assert rig.session.load_folder(downloaded)
+    rig.settle()
+    assert rig.session.project.footage == downloaded.resolve()
+    assert read_project(downloaded / ".lapse").footage == downloaded.resolve()
+    assert set(opened) == {"downloaded"} and tree(victim) == ["F000.ARW", "F001.ARW", "F002.ARW"]
+    with pytest.raises(guard.FootageWriteError):
+        guard.check_write(downloaded / "F000.ARW")
 
 
 def test_refuses_a_folder_without_arw_files(rig, tmp_path):
@@ -1669,3 +1691,17 @@ def test_seq_ac27_browse_only_keeps_its_own_notice(rig, tmp_path, monkeypatch):
     assert rig.session.load_folder(folder)
     rig.settle()
     assert rig.session.notice == BROWSE_NOTICE
+
+
+def test_seq_r1_a_damaged_photo_is_named_before_the_sort_line(rig, tmp_path):
+    folder = make_folder(tmp_path, "sunset", 4)
+    (folder / "F002.ARW").write_bytes(tiny_arw()[:-1])
+    rig.session.reader = without_time(2)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    notice = rig.session.state(CONFIG)["notice"]
+    first, second = notice["text"].splitlines()
+    assert notice["title"] == "照片可能损坏"
+    assert first.startswith("有 1 张照片不完整，或读不出亮度：第 2 帧 F002.ARW。")
+    assert second == SORTED["text"]
+    assert rig.session.project.workflow.status(1) is Status.DONE  # a warning: the work goes on

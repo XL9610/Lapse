@@ -28,7 +28,7 @@ from lapse.core.visual import apply_lut
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
 from lapse.i18n import t
-from lapse.project import create
+from lapse.project import create, save
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
 BASE = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
@@ -86,7 +86,8 @@ class Rig:
         elif command == "library.import":
             result = {"imported": [7], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
         elif command == "catalog.query":
-            result = {"photos": [{"id": i, "fileName": n} for n, i in self.catalog.items()]}
+            photos = [{"id": i, "fileName": n, "rating": 4} for n, i in self.catalog.items()]
+            result = {"photos": photos}  # the window's step 3 opened them (LC-R13)
         elif command == "develop.get":
             result = self.gradings.get(json.loads(args[5])["id"], BASE)
         stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
@@ -330,7 +331,7 @@ def test_deflicker_run_records_the_parameter_basis_for_staleness(rig, tmp_path):
     project = load_project(tmp_path)
     assert project.workflow.status(6) is Status.DONE
     assert not project.workflow.is_stale(6)
-    assert project.workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    assert project.workflow.steps[6].basis[Change.DEFLICKER_PARAMS] == (0.04, 7, 100.0)
     project.workflow.set_input(Change.DEFLICKER_PARAMS, (7, 100.0))
     assert project.workflow.stale_causes(6) == []
     project.workflow.set_input(Change.DEFLICKER_PARAMS, (8, 100.0))
@@ -338,31 +339,21 @@ def test_deflicker_run_records_the_parameter_basis_for_staleness(rig, tmp_path):
 
 
 def old_record_project(tmp_path, **deflicker):
-    """A finished deflicker project rewritten as an old file: step 6 holds the three values.
+    """A finished deflicker project rewritten as an old file: step 6 holds no threshold.
 
     The given settings replace the project's and the current input, as the app stores them.
     """
     path = tmp_path / "proj" / "project.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    old = {"$tuple": [0.04, 7, 100.0]}
-
-    def widen(node):
-        if isinstance(node, dict):
-            if node == {"$tuple": [7, 100.0]}:
-                return dict(old)
-            return {key: widen(value) for key, value in node.items()}
-        if isinstance(node, list):
-            return [widen(item) for item in node]
-        return node
-
-    data["workflow"] = widen(data["workflow"])
+    basis = data["workflow"]["steps"]["6"]["basis"]
+    assert basis[Change.DEFLICKER_PARAMS.name] == {"$tuple": [0.04, 7, 100.0]}
+    basis[Change.DEFLICKER_PARAMS.name] = {"$tuple": [7, 100.0]}
     data["deflicker"].update(deflicker)
     now = {"threshold": 0.04, "radius": 7, "strength": 100.0} | deflicker
     data["workflow"]["inputs"][Change.DEFLICKER_PARAMS.name] = {
         "$tuple": [now["threshold"], now["radius"], now["strength"]]
     }
     path.write_text(json.dumps(data), encoding="utf-8")
-    assert json.dumps(old) in json.dumps(data["workflow"]["steps"]["6"])
 
 
 def step_6_state(capsys, tmp_path):
@@ -546,6 +537,7 @@ def test_second_run_makes_no_base_call(rig, tmp_path):
 
 
 def test_read_back_replaces_only_catalogued_keyframes(rig, tmp_path):
+    """KF-R6: the ones that were never graded lose the camera default, they take no part."""
     assert go(rig, tmp_path) == 0
     before = load_project(tmp_path).keyframes
     names = sorted(before)
@@ -556,7 +548,7 @@ def test_read_back_replaces_only_catalogued_keyframes(rig, tmp_path):
     assert go(rig, tmp_path) == 0
     after = load_project(tmp_path).keyframes
     assert after[names[0]] == graded
-    assert all(after[n] == before[n] for n in names[1:])
+    assert all(before[n] == BASE and after[n] == {} for n in names[1:])
     assert len(rig.calls_of("develop.get")) == 2
 
 
@@ -730,6 +722,73 @@ def test_stage_not_needed_step_6_satisfies_step_7(rig, tmp_path):
     assert load_project(tmp_path).workflow.status(6) is Status.NOT_NEEDED
     assert go(rig, tmp_path, "--from", "7") == 0
     assert (tmp_path / "out" / "x.mp4").is_file()
+
+
+def set_threshold(tmp_path, value):
+    """As the window stores it."""
+    project = load_project(tmp_path)
+    guard.init([project.footage])
+    project.deflicker.threshold = value
+    project.workflow.set_input(Change.DEFLICKER_PARAMS, (value, 7, 100.0))
+    save(tmp_path / "proj", project)
+
+
+@pytest.mark.parametrize("what", ["grade", "threshold", "photo"])
+def test_stage_not_needed_step_6_goes_stale_when_what_it_was_judged_on_changes(
+    rig, tmp_path, capsys, what
+):
+    """WF-R5: steps 3 to 5 again make a jump, and step 7 must not export it without a word."""
+    assert go(rig, tmp_path) == 0
+    assert load_project(tmp_path).workflow.status(6) is Status.NOT_NEEDED
+    photo = rig.footage / "DSC0018.ARW"
+    was = photo.read_bytes()
+    if what == "threshold":
+        set_threshold(tmp_path, 0.005)
+    elif what == "photo":
+        rig.jumps = {18: 30}
+        photo.write_bytes(b"another photo of the same name")
+        assert go(rig, tmp_path, "--to", "5") == 0
+    else:
+        keys = sorted(load_project(tmp_path).keyframes)
+        rig.catalog = {name: 10 + i for i, name in enumerate(keys)}
+        rig.gradings = {10: copy.deepcopy(BASE) | {"light": BASE["light"] | {"exposure": 2.0}}}
+        rig.jumps = {18: 30}
+        assert go(rig, tmp_path, "--from", "3", "--to", "5") == 0
+    assert step_6_state(capsys, tmp_path) == "已过期"
+    refused(rig, tmp_path, capsys, "--from", "7", step=6, text="已过期")
+    assert go(rig, tmp_path, "--from", "6") == 0
+    assert rig.result.deflicker_ran
+    assert not load_project(tmp_path).workflow.stale_steps()
+    photo.write_bytes(was)  # the fixture checks that the run changed no photo
+
+
+def test_an_old_not_needed_without_a_basis_is_judged_again(rig, tmp_path, capsys):
+    """A project of an older Lapse does not say what 不需要 was judged on."""
+    assert go(rig, tmp_path) == 0
+    path = tmp_path / "proj" / "project.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["workflow"]["steps"]["6"]["basis"] = {}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert step_6_state(capsys, tmp_path) == "已过期"
+    assert go(rig, tmp_path, "--from", "6") == 0
+    assert step_6_state(capsys, tmp_path) == "不需要"
+
+
+@pytest.mark.parametrize("folder", ["preview", "render"])
+def test_a_damaged_picture_does_not_block_the_project(rig, tmp_path, capsys, folder):
+    """An empty file beside a valid stamp: the step that makes it makes it again, and a later step
+    names the photo and that step."""
+    assert go(rig, tmp_path) == 0
+    film = (tmp_path / "out" / "x.mp4").read_bytes()
+    (tmp_path / "proj" / folder / "DSC0018.jpg").write_bytes(b"")
+    if folder == "preview":
+        capsys.readouterr()
+        assert go(rig, tmp_path, "--from", "7") == 1
+        assert "DSC0018.ARW 的视觉预览图缺失或打不开，需要重跑步骤 5" in capsys.readouterr().err
+        assert go(rig, tmp_path, "--from", "5") == 0
+    else:
+        assert go(rig, tmp_path, "--from", "7") == 0
+    assert (tmp_path / "out" / "x.mp4").read_bytes() == film
 
 
 def test_stage_from_7_after_deflicker_matches_full_run(rig, tmp_path):
@@ -1745,9 +1804,9 @@ def test_read_back_reports_the_changed_parameters(rig, tmp_path, capsys):
 def test_read_back_without_change_changes_nothing(rig, tmp_path, capsys):
     assert go(rig, tmp_path, "--deflicker", "on") == 0
     assert load_project(tmp_path).workflow.status(6) is Status.DONE
-    name = sorted(load_project(tmp_path).keyframes)[0]
-    rig.catalog = {name: 11}
-    rig.gradings = {11: copy.deepcopy(BASE)}
+    names = sorted(load_project(tmp_path).keyframes)
+    rig.catalog = {name: 11 + i for i, name in enumerate(names)}
+    rig.gradings = {id: copy.deepcopy(BASE) for id in rig.catalog.values()}
     before = load_project(tmp_path).workflow
     states, grades = stale_steps(tmp_path), copy.deepcopy(before.inputs[Change.LC_GRADES])
     capsys.readouterr()
@@ -1799,6 +1858,53 @@ def test_seq_ac27_a_photo_without_a_time_is_told_after_step_1(rig, tmp_path, cap
     assert code == 0
     for event in (events[1], events[-1]):
         assert (event["sort_basis"], event["missing_metadata"]) == ("filename", 2)
+
+
+def test_seq_r1_damaged_photos_are_named_after_step_1_and_with_the_film(rig, tmp_path, capsys):
+    """SEQ-R1: a cut photo LibRaw would still open, and one that does not decode. The run goes on;
+    the one outside the clip range (4 to 33) is not in the film, so the summary leaves it out."""
+    from tests.test_frames import tiny_arw  # `mcp_rig` imports this module without the repo root
+
+    cut, kept, plain = rig.footage / "DSC0010.ARW", b"raw 10", rig.decoder
+
+    def decoder(path):
+        assert path != cut  # its brightness would be wrong
+        if path.stem == "DSC0001":
+            raise ValueError("no picture data")
+        return plain(path)
+
+    rig.decoder = decoder
+    cut.write_bytes(tiny_arw()[:-20])
+    assert go(rig, tmp_path) == 0
+    lines = capsys.readouterr().out.splitlines()
+    told = next(i for i, line in enumerate(lines) if line.startswith("有 2 张照片不完整"))
+    assert lines[told - 1].startswith("步骤 1/7") and lines[told + 1].startswith("步骤 2/7")
+    assert "第 1 帧 DSC0001.ARW、第 10 帧 DSC0010.ARW" in lines[told]
+    [last] = [line for line in lines[lines.index("摘要") :] if "不完整" in line]
+    assert last.startswith("有 1 张照片不完整") and "第 10 帧 DSC0010.ARW" in last
+    code, events = run_json(rig, tmp_path, capsys, "--from", "7", "--deflicker", "off")
+    assert code == 0
+    both = [{"frame": 1, "file": "DSC0001.ARW"}, {"frame": 10, "file": "DSC0010.ARW"}]
+    assert events[-1]["damaged_photos"] == both
+    cut.write_bytes(kept)
+    rig.decoder = plain
+    code, events = run_json(rig, tmp_path, capsys, "--to", "1")
+    assert code == 0 and events[1]["damaged_photos"] == events[-1]["damaged_photos"] == []
+    assert go(rig, tmp_path, "--to", "1") == 0
+    assert "不完整" not in capsys.readouterr().out
+
+
+def test_tr_r7_photos_without_an_aperture_or_any_exposure_reach_the_levelling(
+    rig, tmp_path, capsys
+):
+    """SEQ-R2, TR-R7: a lens without contacts, then photos that say nothing about the exposure."""
+    plain = rig.reader
+    for gone in (("EXIF FNumber",), ("EXIF FNumber", "EXIF ExposureTime", "EXIF ISOSpeedRatings")):
+        rig.reader = lambda path, gone=gone: {
+            key: value for key, value in plain(path).items() if key not in gone
+        }
+        assert go(rig, tmp_path, "--to", "4", project=tmp_path / f"p{len(gone)}") == 0
+        assert "剪辑范围: 4–33" in capsys.readouterr().out  # the gaps are still found
 
 
 def test_lc_ac43_the_ignored_xmp_are_told_once_after_step_3(rig, tmp_path, capsys):
@@ -1922,7 +2028,8 @@ def test_wf_ac23_refused_before_any_step(rig, tmp_path, capsys, monkeypatch, cas
         says = t("export.ffmpeg_file_missing", file=tmp_path / "gone.exe")
     else:
         disk(monkeypatch, 43 * 1024**2)
-        says = f"{export.drive_label(tmp_path)}空间不够：中间帧大约需要 72 MB，还差 29 MB"
+        reason = f"{export.drive_label(tmp_path)}空间不够：中间帧大约需要 72 MB，还差 29 MB"
+        says = t("run.no_space_all", error=reason, photos=36)
     before = sorted(tmp_path.rglob("*"))
     command = ["run", str(footage), "-o", str(output)]
     assert entry.main(command) == 2
@@ -1962,6 +2069,18 @@ def test_exp_ac14_space_for_the_frames_and_the_deflicker_copies(
     assert go(rig, tmp_path, *steps) == 0
     disk(monkeypatch, needed - each)  # a second run renders nothing again
     assert go(rig, tmp_path, *steps) == 0
+    rig.calls.clear()  # but every frame for another resolution
+    assert go(rig, tmp_path, *steps, "--resolution", "4k") == 2 and rig.calls == []
+
+
+def test_the_space_of_a_new_project_counts_every_photo_and_says_so(
+    rig, tmp_path, monkeypatch, capsys
+):
+    disk(monkeypatch, 1)
+    assert go(rig, tmp_path) == 2
+    assert "--range" in capsys.readouterr().err
+    assert go(rig, tmp_path, "--range", "4,9") == 2
+    assert "--range" not in capsys.readouterr().err
 
 
 def test_relocate_without_a_project_makes_none(rig, tmp_path, capsys):

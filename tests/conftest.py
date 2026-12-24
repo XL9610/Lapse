@@ -4,6 +4,10 @@ import os
 from pathlib import Path
 
 os.environ["LAPSE_LANG"] = "zh"  # before the first lapse import: tests run in Chinese by default
+if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+    # Without a real window Chromium loses its graphics context all the time, and under load the
+    # process then ends (0x80000003). On a desktop this does not happen.
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 
 import pytest  # noqa: E402
 

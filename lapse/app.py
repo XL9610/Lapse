@@ -722,6 +722,7 @@ def run_ui(folder: Path | None = None) -> int:
     window.refresh()
     room = window.screen().availableSize()
     if room.width() <= WINDOW_SIZE[0] or room.height() <= WINDOW_SIZE[1]:
+        window.resize(room * 0.9)  # what Restore gives
         window.showMaximized()  # the frame of a normal window would reach outside a small screen
     else:
         window.show()

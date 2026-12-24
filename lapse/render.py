@@ -5,8 +5,10 @@ that, each in-range "asShot" keyframe becomes a custom white balance with the te
 own read-back (LC-R6); nothing is rendered or cached for it.
 `render_frames` writes `settings/<stem>.json` and runs `lightcraft-cli render` for each frame,
 at most 4 at a time, into `render/<stem>.jpg` through a `<stem>.part.jpg` sibling. A frame is
-up to date when its image exists, its settings file is byte-identical to the new parameters and
-`render/<stem>.stamp` records the same size and quality. `write_frames_csv` writes `frames.csv`.
+up to date when its image is whole and its own `render/<stem>.stamp` records the same size,
+quality, parameters and photo (`made_from`, `is_current`); `settings/` is shared by `preview/` and
+`render/`, so it does not tell what either image was made from. `write_frames_csv` writes
+`frames.csv`.
 `render_preview` is the VIS-R1 preview: the same render at long edge 960, quality 90, into
 `preview/`.
 `render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3), larger for a film
@@ -19,7 +21,9 @@ Every write goes through `lapse.guard`.
 """
 
 import errno
+import hashlib
 import json
+import os
 import shutil
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -50,8 +54,8 @@ from lapse.lightcraft import (
     LightCraftRenderError,
     lightcraft_config,
 )
-from lapse.project import read_base
-from lapse.sequence_cache import BROWSE_DIR
+from lapse.project import ensure_base
+from lapse.sequence_cache import BROWSE_DIR, file_stamp
 
 FRAMES_FILE = "frames.csv"
 MAX_PARALLEL = 4
@@ -81,7 +85,8 @@ def _resolved_keyframes(
     """
     keyframes = dict(project.keyframes)
     for k in resolve_keyframes(project.keyframes, names, first, last):
-        if k.in_range and project.keyframes[k.name]["wb"]["mode"] == "asShot":
+        params = project.keyframes[k.name]
+        if k.in_range and params and params["wb"]["mode"] == "asShot":
             resolved = json.loads(json.dumps(project.keyframes[k.name]))
             resolved["wb"]["mode"] = "custom"
             keyframes[k.name] = resolved
@@ -114,10 +119,10 @@ def build_frames(
     if project.clip_range is None:
         raise ValueError("the project has no clip range")
     first, last = project.clip_range
-    base = read_base(project_dir)
+    base = ensure_base(project_dir, project.footage / names[0], runner=runner)
     _check_complete(base, "base.json")
     for k in resolve_keyframes(project.keyframes, names, first, last):
-        if k.in_range:
+        if k.in_range and project.keyframes[k.name]:  # an empty one takes no part (KF-R6)
             _check_complete(project.keyframes[k.name], t("render.keyframe_of", name=k.name))
     keyframes = _resolved_keyframes(project, names, first, last, on_phase)
     if on_phase:
@@ -140,33 +145,48 @@ def settings_text(params: Mapping) -> str:
     return json.dumps(params, sort_keys=True, ensure_ascii=False, indent=2)
 
 
-def _up_to_date(out: Path, settings: Path, stamp: Path, text: str, stamp_text: str) -> bool:
-    return (
-        out.exists()
-        and settings.exists()
-        and settings.read_text(encoding="utf-8") == text
-        and stamp.exists()
-        and stamp.read_text(encoding="utf-8") == stamp_text
-    )
+def made_from(photo: Path, settings: str) -> str:
+    """The part of a stamp that says what the image was made from: the settings text and the
+    photo's size and modification time."""
+    digest = hashlib.sha256(settings.encode("utf-8")).hexdigest()
+    return f"settings={digest} photo={file_stamp(photo)}"
+
+
+def is_current(image: Path, stamp_text: str) -> bool:
+    """Whether ``image`` was made from what ``stamp_text`` says and is a whole JPEG. One cut short
+    or with zeros for a tail (a power cut) does not end with the JPEG end marker."""
+    try:
+        if image.with_suffix(".stamp").read_bytes() != stamp_text.encode("utf-8"):
+            return False
+        with image.open("rb") as file:
+            file.seek(-2, os.SEEK_END)
+            return file.read() == b"\xff\xd9"
+    except OSError:
+        return False
+
+
+def _stamp_text(project: Project, frame: FrameResult, size: int, quality: int) -> str:
+    source = made_from(project.footage / frame.file, settings_text(frame.params))
+    return f"size={size} quality={quality} {source}"
 
 
 def _pending(
-    project_dir: Path, frames: Sequence[FrameResult], size: int, quality: int, folder: str
+    project_dir: Path,
+    project: Project,
+    frames: Sequence[FrameResult],
+    size: int,
+    quality: int,
+    folder: str,
 ) -> list[FrameResult]:
     """The frames that `render_frames` would render: those that are not up to date."""
-    stamp_text = f"size={size} quality={quality}"
-    pending = []
-    for frame in frames:
-        stem = Path(frame.file).stem
-        if not _up_to_date(
-            project_dir / folder / f"{stem}.jpg",
-            project_dir / "settings" / f"{stem}.json",
-            project_dir / folder / f"{stem}.stamp",
-            settings_text(frame.params),
-            stamp_text,
-        ):
-            pending.append(frame)
-    return pending
+    return [
+        frame
+        for frame in frames
+        if not is_current(
+            project_dir / folder / f"{Path(frame.file).stem}.jpg",
+            _stamp_text(project, frame, size, quality),
+        )
+    ]
 
 
 def _frame_size(size: int) -> tuple[int, int]:
@@ -210,11 +230,14 @@ def render_frames(
     settings_dir, render_dir = project_dir / "settings", project_dir / folder
     make_dir(settings_dir, parents=True, exist_ok=True)
     make_dir(render_dir, parents=True, exist_ok=True)
-    stamp_text = f"size={size} quality={quality}"
     failed = threading.Event()
     counted = threading.Lock()
     done = 0
-    total = 0 if progress is None else len(_pending(project_dir, frames, size, quality, folder))
+    total = (
+        0
+        if progress is None
+        else len(_pending(project_dir, project, frames, size, quality, folder))
+    )
     if progress is not None:
         progress(0, total)
 
@@ -229,13 +252,14 @@ def render_frames(
         out = render_dir / f"{stem}.jpg"
         part = render_dir / f"{stem}.part.jpg"
         stamp = render_dir / f"{stem}.stamp"
-        text = settings_text(frame.params)
-        if _up_to_date(out, settings, stamp, text, stamp_text):
+        # before the render: a photo that changes meanwhile leaves an image that is not current
+        stamp_text = _stamp_text(project, frame, size, quality)
+        if is_current(out, stamp_text):
             return
         for old in (out, stamp, part):
             if old.exists():
                 delete(old)
-        write_text(settings, text)
+        write_text(settings, settings_text(frame.params))
         args: list[PathArg] = [
             cli,
             "render",
@@ -329,7 +353,12 @@ def render_preview(
 
 
 def delete_old_key_images(
-    project_dir: PathArg, frames: Sequence[FrameResult], size: int, quality: int, folder: str
+    project_dir: PathArg,
+    project: Project,
+    frames: Sequence[FrameResult],
+    size: int,
+    quality: int,
+    folder: str,
 ) -> None:
     """Delete the image, stamp and `.part.jpg` of each key frame that is not up to date.
 
@@ -338,7 +367,7 @@ def delete_old_key_images(
     """
     project_dir = Path(project_dir).absolute()
     keys = [f for f in frames if f.is_keyframe]
-    for frame in _pending(project_dir, keys, size, quality, folder):
+    for frame in _pending(project_dir, project, keys, size, quality, folder):
         stem = Path(frame.file).stem
         for suffix in (".jpg", ".stamp", ".part.jpg"):
             old = project_dir / folder / f"{stem}{suffix}"
@@ -360,7 +389,7 @@ def render_key_frames(
     The key frame images that are not up to date are deleted first, so no old picture stays if
     the render stops early.
     """
-    delete_old_key_images(project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
+    delete_old_key_images(project_dir, project, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
     render_preview(
         project_dir,
         project,
@@ -421,7 +450,7 @@ def render_export_frames(
     validate_export_settings(project.export, project.workflow)
     project_dir = Path(project_dir).absolute()
     size = export_long_edge(project_dir, project, frames)
-    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render")
+    pending = _pending(project_dir, project, frames, size, EXPORT_JPEG_QUALITY, "render")
     check_render_space(
         project_dir,
         estimate_render_bytes(len(pending), _frame_size(size)) + extra_bytes,

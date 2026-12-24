@@ -419,7 +419,7 @@ def test_only_a_notice_that_reports_a_failure_offers_the_package(session, tmp_pa
     data.mkdir(parents=True)
     (data.parent / "DSC0001.ARW").write_bytes(b"x")
     (data / "project.json").write_text("not JSON", encoding="utf-8")
-    assert not session.load_folder(data.parent)
+    assert session.load_folder(data.parent)  # shown as damaged (PRJ-R11)
     assert session.state(CONFIG)["diagnostics"]["offer"]
     session.dismiss()
     assert not session.state(CONFIG)["diagnostics"]["offer"]

@@ -31,6 +31,7 @@ from lapse.core.text import text as _text
 from lapse.core.visual import RADIUS_MIN, STRENGTH_MAX, STRENGTH_MIN
 
 TEXT_LIMIT = 60
+WHOLE_FILE = "project.json"  # the key of the one item of a file that is no JSON object
 
 _SECTIONS = (
     ("export", "check.name.export", ExportSettings),
@@ -65,6 +66,8 @@ class InvalidItem:
 
     @property
     def message(self) -> str:
+        if self.key == WHOLE_FILE:
+            return _text("check.message_file", name=self.name, reason=self.reason)
         return _text("check.message", name=self.name, value=self.value_text, reason=self.reason)
 
     def as_dict(self) -> dict[str, Any]:
@@ -98,6 +101,11 @@ class ProjectDamaged(ValueError):
 def _item(key: str, name: str, value: Any, reason: str) -> InvalidItem:
     value = _jsonable(value)
     return InvalidItem(key, name, value, value_text(value), reason)
+
+
+def unreadable_item() -> InvalidItem:
+    """The item of a project.json that is no JSON object, for example empty or all zeros."""
+    return InvalidItem(WHOLE_FILE, WHOLE_FILE, None, "", _text("check.reason.unreadable"))
 
 
 def _is_int(value: Any) -> bool:

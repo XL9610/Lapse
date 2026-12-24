@@ -343,7 +343,8 @@ def strip_states() -> list[tuple[str, dict]]:
     not_needed.workflow.mark_not_needed(6)
     found.append(("not needed", state_of(not_needed, **top)))
     done = widest(1, 3, 4, 5, 6)
-    found.append(("done", state_of(done, **top)))
+    found.append(("done", state_of(done, corrected=[0.019], **top)))
+    found.append(("no help", state_of(done, corrected=[0.032], **top)))
     for change in Change:
         found.append((f"stale {change.value}", state_of(changed(change), **top)))
     found.append(("unfinished", state_of(widest(1, 2, 3), cancelled={4: 40})))
@@ -395,6 +396,21 @@ def test_english_step_6_display_status_is_readable(english, size):
     problems = display_problems(app, window, only_step=6)
     window.close()
     assert problems == []
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])
+def test_chinese_top_score_before_and_after_fits_on_its_line(size):
+    """VIS-R8: Chinese texts of the step display do not wrap, so the whole result must fit."""
+    results = [state for label, state in strip_states() if label in ("done", "no help")]
+    app, window = open_window(results[0], size)
+    viewport_or_skip(app, window, size)
+    bad = []
+    for state in results:
+        push(app, window, state)
+        click_step(app, window, 6)
+        bad += js_json(app, window, STRIP)
+    window.close()
+    assert len(results) == 2 and bad == []
 
 
 @pytest.mark.parametrize("size", [(1440, 900), (1600, 1000)])

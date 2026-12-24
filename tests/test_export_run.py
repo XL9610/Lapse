@@ -134,7 +134,9 @@ class World:
         state = self.session.state(self.config)
         self.states.append(state["project"]["export"])
         text = state_payload(self.sent, state)
-        if self.sent is not None and text.startswith('{"patch"'):
+        # only the ticks of a run: its start changes every key at once
+        ticking = len(self.states) > 1 and self.states[-2]["run"] and self.states[-1]["run"]
+        if ticking and text.startswith('{"patch"'):
             self.patches.append(len(text.encode()))
         self.sent = state
 
@@ -274,6 +276,8 @@ def test_phases_progress_and_the_patch_size(world):
     encoding = [s for s in world.states if s["run"] and s["condition"]["title"] == "编码"]
     assert encoding and all(s["run"]["bar"]["percent"] is None for s in encoding)
     assert encoding[0]["condition"]["text"] == "正在编码，请稍候"
+    # the start arrives as one patch (the keys lock and their tips say why) with the stage the
+    # export begins with (#323); every tick after it is small
     assert world.patches and max(world.patches) <= 2048
 
 
@@ -824,3 +828,19 @@ def test_a_program_that_is_not_there_is_reported_through_the_real_guard_run(worl
     assert (
         shown["condition"]["text"] == "找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置"
     )
+
+
+def test_seq_r1_a_film_with_a_damaged_photo_says_so(world):
+    plain = world.stand.decoder
+
+    def decoder(path):
+        if path.stem == "DSC0010":
+            raise ValueError("no picture data")
+        return plain(path)
+
+    world.stand.decoder = decoder
+    (world.project_dir / "cache" / "browse" / "DSC0010.jpg").unlink()  # metered again, not reused
+    assert world.session.start_export()
+    world.settle()
+    assert world.dialog()["result"]["kind"] == "done"
+    assert "第 10 帧 DSC0010.ARW" in world.session.notice["text"]

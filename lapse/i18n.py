@@ -24,6 +24,7 @@ STRICT_VAR = "LAPSE_I18N_STRICT"
 _NO_LANGUAGE = ("C", "POSIX")  # the locale names that say no language
 _language: str | None = None
 _strict: bool | None = None
+_written = False  # a language choice was stored in this run
 
 
 def settings_file() -> Path:
@@ -112,9 +113,10 @@ def set_language(code: str) -> None:
 
 def reset() -> None:
     """For tests only: forget the resolved language and the strict switch."""
-    global _language, _strict
+    global _language, _strict, _written
     _language = None
     _strict = None
+    _written = False
 
 
 def set_strict(value: bool | None) -> None:
@@ -136,7 +138,18 @@ def write_language(value: str | None) -> None:
     """Store `language` in the settings file; None removes it (follow the system)."""
     if value is not None and value not in LANGUAGES:
         raise ValueError(f"language must be one of {LANGUAGES}, not {value!r}")
+    global _written
     write_settings(language=value)
+    _written = True
+
+
+def pending_language() -> str | None:
+    """The language the next start will use, when a choice stored in this run makes it another
+    than the one this run shows (the window is not redrawn in it); else None."""
+    if not _written:
+        return None
+    coming = resolve(os.environ, settings_file(), system_locale())
+    return None if coming == language() else coming
 
 
 def read_settings() -> dict[str, Any]:

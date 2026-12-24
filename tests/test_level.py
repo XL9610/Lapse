@@ -171,15 +171,22 @@ def test_tr_r5_tiny_sequence(n):
         (np.zeros(5), np.zeros(4)),
         (np.zeros((2, 3)), np.zeros((2, 3))),
         (np.zeros(0), np.zeros(0)),
-        (np.zeros(5), np.full(5, np.nan)),
         (np.full(5, np.nan), np.zeros(5)),
     ],
-    ids=["length", "2d", "empty", "exp_all_nan", "lum_all_nan"],
+    ids=["length", "2d", "empty", "lum_all_nan"],
 )
 def test_tr_r5_invalid_input(lum, exp):
     """TR-R5 input checks."""
     with pytest.raises(ValueError):
         level(lum, exp)
+
+
+def test_tr_r7_no_known_exposure_levels_as_a_constant_one():
+    """TR-R7: without any EXIF exposure there are no steps; every frame is flagged."""
+    lum = np.linspace(-5, -4, 40) + 0.02 * (np.arange(40) % 2)
+    got, constant = level(lum, np.full(40, np.nan)), level(lum, np.zeros(40))
+    assert np.array_equal(got.corr, constant.corr)
+    assert got.filled.all()
 
 
 def test_tr_r5_confirmed_steps_length_mismatch():

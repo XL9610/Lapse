@@ -33,7 +33,7 @@ from tests.test_ui_session import (
     write_preview,
 )
 
-STAMP = "size=960 quality=90"
+STAMP = "size=960 quality=90 settings="
 NO_IMAGE = "这一帧还没有预览图。执行“视觉预览”会渲染整段画面。"
 
 
@@ -68,7 +68,7 @@ def test_the_stage_renders_exactly_the_key_frames(staged):
     project = staged.options.project
     assert preview_files(staged) == sorted(f"{s}{x}" for s in stems for x in (".jpg", ".stamp"))
     for stem in stems:
-        assert (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8") == STAMP
+        assert (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8").startswith(STAMP)
         assert (project / "settings" / f"{stem}.json").is_file()
     assert sorted(p.stem for p in (project / "settings").glob("*.json")) == stems
 
@@ -312,6 +312,7 @@ class KeyRig:
             write_preview(self.project_dir, name)
         return SimpleNamespace(
             grade_changes=[],
+            keyframes_note=None,
             key_frame_failure=self.failure,
             wb_jumps=self.wb_jumps,
             xmp_ignored=self.xmp_ignored,

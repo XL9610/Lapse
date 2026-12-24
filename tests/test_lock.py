@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,26 @@ def test_stale_and_malformed_locks_are_cleared(tmp_path):
         assert lock.check(tmp_path) == (os.getpid(), "mcp")
         lock.release(tmp_path)
         assert not (tmp_path / lock.LOCK_FILE).exists()
+
+
+def test_a_lock_whose_number_went_to_a_later_program_is_stale(tmp_path, monkeypatch):
+    """PRJ-AC14: after a crash and a restart another program can have the number of the lock."""
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert abs(lock._started(other.pid) - time.time()) < 10
+        write(tmp_path, json.dumps({"pid": other.pid, "opener": "ui"}))
+        assert lock.check(tmp_path) == (other.pid, "ui")
+        then = time.time() - 3600
+        os.utime(tmp_path / lock.LOCK_FILE, (then, then))
+        with monkeypatch.context() as patched:
+            patched.setattr(lock, "_started", lambda pid: 0.0)  # it cannot be read
+            assert lock.check(tmp_path) == (other.pid, "ui")
+        assert lock.check(tmp_path) is None
+        lock.acquire(tmp_path, "cli")
+        assert lock.check(tmp_path) == (os.getpid(), "cli")
+    finally:
+        other.kill()
+        other.wait()
 
 
 def test_release_leaves_the_lock_of_another_process(tmp_path):

@@ -92,7 +92,7 @@ The defaults are those of a new project. A value you give is saved in the projec
 
 An option of a step outside `--from` and `--to` is refused: `--range` belongs to step 1; `--level`, `--curve` and `--region` to step 4; `--deflicker` to steps 6 and 7; `--resolution`, `--aspect`, `--crop-position`, `--fps`, `--crf` and `--engine` to step 7.
 
-`--from` is also refused when an earlier step has not run or is stale, or when the photos in the folder have changed. Run from step 1 then; what is still valid is not made again.
+`--from` is also refused when an earlier step has not run or is stale, or when the photos in the folder have changed. Run from step 1 then; what is still valid is not made again. After you graded in LightCraft again, `--from 4` and later are refused until step 3 has read the grades back.
 
 Examples:
 
@@ -114,7 +114,9 @@ Every line on standard output is one object; `event` says which kind.
 | `done` | `step`, `name`, `details` |
 | `skipped` | `step`, `name`, `reason`, `reason_code` |
 | `error` | `step` (or `null`), `code`, `message` |
-| `summary` | Last line of a run that succeeded: `clip_range`, `suggested_range`, `frame_count`, `keyframes`, `level_min`, `level_max`, `deflicker_ran`, `top_before`, `top_after`, `skipped`, `photos_changed`, `photos_changed_code`, `wb_jumps`, `wb_compensation`, `wb_record_ignored`, `output`, `region` (only when set), `elapsed` (seconds) |
+| `summary` | Last line of a run that succeeded: `clip_range`, `suggested_range`, `frame_count`, `keyframes`, `keyframes_outside`, `keyframes_note`, `level_min`, `level_max`, `deflicker_ran`, `top_before`, `top_after`, `skipped`, `photos_changed`, `photos_changed_code`, `wb_jumps`, `wb_compensation`, `wb_record_ignored`, `output`, `region` (only when set), `elapsed` (seconds) |
+
+`keyframes_outside` are the keyframes outside the clip range. `keyframes_note` is the text that says that a keyframe was left out of the transition because it was never graded, that every graded one is outside the clip range, or that none was graded yet; else `null`.
 
 `code` is one of `step_failed`, `not_run`, `stale_step`, `locked`, `bad_args`, `project_damaged`, `cancelled`. Test `code`, `reason_code` and `state_code`; `name`, `details`, `reason` and `message` are texts in the [language of the program](#language).
 
@@ -171,7 +173,7 @@ Lists the files of the diagnostics package, then saves it: logs and version numb
 lapse repair FOOTAGE [--project PROJECT]
 ```
 
-Replaces invalid values in a damaged project file with safe ones and lists what it changed. The old file is kept as `project.damaged.json`.
+Replaces invalid values in a damaged project file with safe ones and lists what it changed. A file that cannot be read at all, for example after a power cut, becomes a new one with the default settings; the brightness values stay. The old file is kept as `project.damaged.json`.
 
 ```
 lapse ui [FOLDER]
