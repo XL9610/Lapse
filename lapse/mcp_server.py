@@ -14,15 +14,22 @@ footage other than its `.lapse` is refused as `bad_args`); the other tools take 
 or a photo folder whose `.lapse` is the project. Refusals are tool errors whose text starts with
 the CLI's code (`bad_args`, `not_run`, `stale_step`, `locked`, `busy`, `not_found`). The tool
 reads never call `open_project`, which would re-initialise the guard for another footage folder
-in the middle of a run. `status` has top-level `photos_changed`, `wb_jumps` (LC-R14) and
+in the middle of a run. `status` has top-level `photos_changed`, `sort_basis` and
+`missing_metadata` (SEQ-R1, known once step 1 is done), `wb_jumps` (LC-R14) and
 `wb_compensation` (LC-R15, from `run`'s parameter `wb_compensate`, default false); each is the
 active run's, else the last run's of that project, else null. `wb_record_ignored` (a bool, false
 when unknown) says that a run rebuilding the frames did not apply `cache/wb_compensation.json`;
-`wb_compensation` also reports the places whose verification failed.
+`wb_compensation` also reports the places whose verification failed. `status` also has
+`lightcraft_version_changed`, `lens_database_changed` (bools) and `library_migrated` (file names)
+of the last run (LC-R16); false and an empty list while a run is active or when unknown. `look`
+(LC-R21: null, or `{"changed", "profiles": [{"model", "source", "file"}]}`) and `look_overridden`
+(file names) are the last run's too, and `lightcraft_version_state` ("ok", "newer", "unreadable",
+"unsupported", "not_configured" or null when the run did not ask) with `lightcraft_version`.
 """
 
 import asyncio
 import csv
+import logging
 import signal
 import sys
 import threading
@@ -39,8 +46,15 @@ from mcp.server.mcpserver import Image as ImageResult
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from lapse import guard
-from lapse.core.export_settings import CRF_HIGH_QUALITY, CRF_LOW_QUALITY, ENGINES, FRAME_RATES
+from lapse import guard, i18n
+from lapse.core.crop import ASPECTS
+from lapse.core.export_settings import (
+    CRF_HIGH_QUALITY,
+    CRF_LOW_QUALITY,
+    ENGINES,
+    FRAME_RATES,
+    is_crop_position,
+)
 from lapse.core.frames import read_tags
 from lapse.core.meter import decode_frame
 from lapse.core.project import Project
@@ -49,9 +63,7 @@ from lapse.core.visual import apply_lut
 from lapse.core.workflow import Status
 from lapse.deflicker import load_lut
 from lapse.headless import (
-    ROOT_FILE_MCP,
     SIZES,
-    STEP_NAMES,
     BadArgs,
     NotReady,
     RunCancelledError,
@@ -60,15 +72,21 @@ from lapse.headless import (
     check_options,
     check_project_file,
     check_ready,
+    check_start,
     find_project,
     only_root_file,
     project_status,
     resolve_project,
     run_headless,
+    step_entry,
+    step_name,
 )
+from lapse.i18n import t
 from lapse.lock import ProjectLocked, acquire, release
 from lapse.preview import score_previews, score_with_stored_luts
 from lapse.project import ProjectDamaged, default_dir, is_photo_folder, read_project
+
+_log = logging.getLogger(__name__)
 
 MAX_SIDE = 960
 STAGES = ("preview", "deflickered", "final")
@@ -90,12 +108,13 @@ class _Active:
     wb_jumps: list[dict[str, Any]] | None = None
     wb_compensation: list[dict[str, Any]] | None = None
     wb_record_ignored: bool = False
+    step1: dict[str, Any] | None = None  # its `done` event
 
     def progress(self) -> dict[str, Any]:
         step = self.step
         return {
             "step": step,
-            "name": STEP_NAMES[step - 1] if step else None,
+            "name": step_name(step) if step else None,
             "frame": self.frame,
             "total": self.total,
             "elapsed": time.monotonic() - self.started,
@@ -121,6 +140,7 @@ class _State:
 
 
 def _error(code: str, message: str) -> ToolError:
+    _log.warning("refused, %s: %s", code, message)
     return ToolError(f"{code}: {message}")
 
 
@@ -142,12 +162,12 @@ def _read_project(folder: Path, given: str | None = None) -> Project:
         return read_project(folder)
     except FileNotFoundError:
         if given is not None and only_root_file(given):
-            raise _error("not_found", ROOT_FILE_MCP) from None
-        raise _error("not_found", f"项目 {folder} 不存在") from None
+            raise _error("not_found", t("run.root_file_mcp")) from None
+        raise _error("not_found", t("mcp.project_missing", project=folder)) from None
     except ProjectDamaged as damaged:
         raise _error("project_damaged", str(damaged)) from None
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise _error("not_found", f"无法读取项目 {folder}: {error}") from None
+        raise _error("not_found", t("cli.error.unreadable", project=folder, error=error)) from None
 
 
 def _clip_frames(folder: Path, project: Project) -> list[FrameResult]:
@@ -155,11 +175,11 @@ def _clip_frames(folder: Path, project: Project) -> list[FrameResult]:
     try:
         text = (folder / "frames.csv").read_text(encoding="utf-8")
     except FileNotFoundError:
-        raise _error("not_run", "还没有 frames.csv,需要先执行步骤 4 过渡") from None
+        raise _error("not_run", t("mcp.no_frames_csv")) from None
     rows = list(csv.DictReader(text.splitlines()))
     frames = [FrameResult(int(r["position"]), r["file"], 0.0, 0.0, {}, False) for r in rows]
     if not frames or project.clip_range is None:
-        raise _error("not_run", "项目还没有剪辑范围内的帧")
+        raise _error("not_run", t("mcp.no_clip_frames"))
     return frames
 
 
@@ -168,6 +188,8 @@ def _check_values(
     level: int | None,
     deflicker: str | None,
     resolution: str | None,
+    aspect: str | None,
+    crop_position: float | None,
     fps: int | None,
     crf: int | None,
     engine: str | None,
@@ -178,22 +200,26 @@ def _check_values(
     if clip_range is not None and not (
         len(clip_range) == 2 and 0 <= clip_range[0] <= clip_range[1]
     ):
-        problems.append("range 需要 [FIRST, LAST] 且 0 <= FIRST <= LAST")
+        problems.append(t("mcp.bad.range"))
     if level is not None and not 0 <= level <= 100:
-        problems.append(f"level {level} 不在 0 到 100 之间")
+        problems.append(t("mcp.bad.level", value=level))
     if deflicker not in (None, "auto", "on", "off"):
-        problems.append(f"deflicker {deflicker!r} 必须是 auto、on 或 off")
+        problems.append(t("mcp.bad.deflicker", value=repr(deflicker)))
     if resolution is not None and resolution not in SIZES:
-        problems.append(f"resolution {resolution!r} 必须是 {', '.join(SIZES)}")
+        problems.append(t("mcp.bad.resolution", value=repr(resolution), choices=", ".join(SIZES)))
+    if aspect is not None and aspect not in ASPECTS:
+        problems.append(t("mcp.bad.aspect", value=repr(aspect), choices=", ".join(ASPECTS)))
+    if crop_position is not None and not is_crop_position(crop_position):
+        problems.append(t("mcp.bad.crop_position", value=crop_position))
     if fps is not None and fps not in FRAME_RATES:
-        problems.append(f"fps {fps} 必须是 {', '.join(map(str, FRAME_RATES))}")
+        problems.append(t("mcp.bad.fps", value=fps, choices=", ".join(map(str, FRAME_RATES))))
     if crf is not None and not CRF_HIGH_QUALITY <= crf <= CRF_LOW_QUALITY:
-        problems.append(f"crf {crf} 不在 {CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 之间")
+        problems.append(t("mcp.bad.crf", value=crf, low=CRF_HIGH_QUALITY, high=CRF_LOW_QUALITY))
     if engine is not None and engine not in ENGINES:
-        problems.append(f"engine {engine!r} 必须是 {', '.join(ENGINES)}")
+        problems.append(t("mcp.bad.engine", value=repr(engine), choices=", ".join(ENGINES)))
     for name, step in zip(("from_step", "to_step"), steps, strict=True):
         if not 1 <= step <= 7:
-            problems.append(f"{name} {step} 不在 1 到 7 之间")
+            problems.append(t("mcp.bad.step", name=name, value=step))
     if problems:
         raise _error("bad_args", ";".join(problems))
 
@@ -213,25 +239,24 @@ def _read_rgb(path: Path) -> np.ndarray:
         with Image.open(fp=path) as image:
             return np.asarray(image.convert("RGB"), np.uint8)
     except FileNotFoundError:
-        raise _error("not_found", f"文件不存在: {path}") from None
+        raise _error("not_found", t("mcp.file_missing", path=path)) from None
     except (OSError, ValueError) as error:
-        raise _error("not_found", f"无法读取 {path}: {error}") from None
+        raise _error("not_found", t("mcp.file_unreadable", path=path, error=error)) from None
 
 
 def _scores(project_dir: str) -> dict[str, Any]:
     folder = _resolve(project_dir)
     project = _read_project(folder, project_dir)
     frames = _clip_frames(folder, project)
-    radius = project.deflicker.radius
     try:
-        before = score_previews(folder, frames, radius)
+        before = score_previews(folder, frames)
         luts = folder / "deflicker"
         applied = project.workflow.status(6) is Status.DONE and all(
             (luts / f"{f.position:06d}.npy").exists() for f in frames
         )
-        after = score_with_stored_luts(folder, frames, luts, radius) if applied else before
+        after = score_with_stored_luts(folder, frames, luts) if applied else before
     except FileNotFoundError as error:
-        raise _error("not_run", f"没有预览: {error}") from None
+        raise _error("not_run", t("mcp.no_preview", error=error)) from None
     assert project.clip_range is not None
     return {
         "clip_range": list(project.clip_range),
@@ -244,14 +269,14 @@ def _scores(project_dir: str) -> dict[str, Any]:
 
 def _frame(project_dir: str, index: int, stage: str) -> ImageResult:
     if stage not in STAGES:
-        raise _error("bad_args", f"stage {stage!r} 必须是 {', '.join(STAGES)}")
+        raise _error("bad_args", t("mcp.bad.stage", value=repr(stage), choices=", ".join(STAGES)))
     folder = _resolve(project_dir)
     project = _read_project(folder, project_dir)
     frames = _clip_frames(folder, project)
     match = [f for f in frames if f.position == index]
     if not match:
         first, last = frames[0].position, frames[-1].position
-        raise _error("bad_args", f"帧 {index} 不在剪辑范围 {first} 到 {last} 之内")
+        raise _error("bad_args", t("mcp.frame_outside", index=index, first=first, last=last))
     stem = Path(match[0].file).stem
     if stage == "final":
         render = folder / "render"
@@ -263,7 +288,7 @@ def _frame(project_dir: str, index: int, stage: str) -> ImageResult:
         try:
             rgb = apply_lut(rgb, load_lut(folder / "deflicker", index))
         except FileNotFoundError:
-            raise _error("not_run", f"帧 {index} 没有去闪 LUT,需要先执行步骤 6") from None
+            raise _error("not_run", t("mcp.no_lut", index=index)) from None
     image = _fit(Image.fromarray(rgb, "RGB"))
     return ImageResult(data=guard.encode_jpeg(image), format="jpeg")
 
@@ -290,9 +315,7 @@ def build_server(
                 raise
             # The run has not written project.json yet.
             result = {
-                "steps": [
-                    {"step": n, "name": STEP_NAMES[n - 1], "state": "未执行"} for n in range(1, 8)
-                ],
+                "steps": [step_entry(n, "not_run") for n in range(1, 8)],
                 "clip_range": None,
                 "keyframes": [],
                 "output": None,
@@ -310,9 +333,26 @@ def build_server(
             if not mine and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["wb_record_ignored"] = bool(summary.get("wb_record_ignored", False))
+            summary = (result["outcome"] or {}).get("summary") or {} if not mine else {}
+            result["lightcraft_version_changed"] = bool(
+                summary.get("lightcraft_version_changed", False)
+            )
+            result["lens_database_changed"] = bool(summary.get("lens_database_changed", False))
+            result["library_migrated"] = list(summary.get("library_migrated", []))
+            result["lightcraft_version_state"] = summary.get("lightcraft_version_state")
+            result["lightcraft_version"] = summary.get("lightcraft_version")
+            result["look"] = summary.get("look")
+            result["look_overridden"] = list(summary.get("look_overridden", []))
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")
+            result["photos_changed_code"] = (
+                None if result["photos_changed"] is None else "photos_changed"
+            )
+            loaded = active.step1 if mine and active else None
+            loaded = loaded or (result["outcome"] or {}).get("summary") or {}
+            result["sort_basis"] = loaded.get("sort_basis")
+            result["missing_metadata"] = loaded.get("missing_metadata")
             if result["wb_jumps"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["wb_jumps"] = summary.get("wb_jumps")
@@ -333,14 +373,20 @@ def build_server(
         level: int | None = None,
         deflicker: str | None = None,
         resolution: str | None = None,
+        aspect: str | None = None,
+        crop_position: float | None = None,
         fps: int | None = None,
         crf: int | None = None,
         engine: str | None = None,
         wb_compensate: bool = False,
+        fixed_look: bool = True,
     ) -> dict[str, Any]:
         """Start steps `from_step` to `to_step` (the CLI's --from and --to) in the background and
         return at once; poll `status`. Options are those of `lapse run`; `range` is [FIRST, LAST].
-        `wb_compensate` is `--wb-compensate` (LC-R15).
+        `wb_compensate` is `--wb-compensate` (LC-R15); `fixed_look` false is `--no-fixed-look`
+        (LC-R17: every frame uses its own fit again, the picture may flicker or jump in colour).
+        `aspect` is auto, 16:9, 9:16, 1:1 or original; `crop_position` is 0 (left or top) to 1
+        (right or bottom), 0.5 the centre.
         Without `project` the data goes to the `.lapse` folder inside `footage`.
         """
         try:
@@ -351,9 +397,24 @@ def build_server(
             if state.active is not None:
                 active = state.active
                 step = active.step
-                where = f"步骤 {step} {STEP_NAMES[step - 1]}" if step else "正在启动"
-                raise _error("busy", f"已有运行在进行: 项目 {active.project},{where}")
-        _check_values(range, level, deflicker, resolution, fps, crf, engine, (from_step, to_step))
+                where = (
+                    t("mcp.where_step", step=step, name=step_name(step))
+                    if step
+                    else t("mcp.starting")
+                )
+                raise _error("busy", t("mcp.busy_where", project=active.project, where=where))
+        _check_values(
+            range,
+            level,
+            deflicker,
+            resolution,
+            aspect,
+            crop_position,
+            fps,
+            crf,
+            engine,
+            (from_step, to_step),
+        )
         options = RunOptions(
             footage=Path(footage).resolve(),
             project=folder,
@@ -362,23 +423,27 @@ def build_server(
             level=level,
             deflicker=deflicker,
             resolution=resolution,
+            aspect=aspect,
+            crop_position=crop_position,
             fps=fps,
             crf=crf,
             engine=engine,
             wb_compensate=wb_compensate,
+            fixed_look=fixed_look,
             from_step=from_step,
             to_step=to_step,
         )
         try:
             check_project_file(options)
             check_options(options)
+            check_start(options)
             check_ready(options)
         except (BadArgs, NotReady) as refusal:
             raise _error(refusal.code, str(refusal)) from None
         guard.init([options.footage])
         with state.lock:
             if state.active is not None:
-                raise _error("busy", f"已有运行在进行: 项目 {state.active.project}")
+                raise _error("busy", t("mcp.busy", project=state.active.project))
             try:
                 acquire(folder, "mcp")
             except ProjectLocked as locked:
@@ -402,7 +467,7 @@ def build_server(
         with state.lock:
             active = state.active
         if active is None or active.project != folder:
-            return {"cancelled": False, "message": f"项目 {folder} 没有正在进行的运行,无需取消"}
+            return {"cancelled": False, "message": t("mcp.nothing_to_cancel", project=folder)}
         active.cancel.set()
         stopped = await anyio.to_thread.run_sync(active.finished.wait, CANCEL_WAIT_SECONDS)
         with state.lock:
@@ -448,13 +513,24 @@ def _work(
         with state.lock:
             if event["event"] == "start":
                 active.step, active.frame, active.total = event["step"], None, None
+            elif event["event"] == "done" and event["step"] == 1:
+                active.step1 = event
         if event["event"] != "summary":
-            notify(f"步骤 {event['step']}/7 {event['name']}: {event['event']}")
+            notify(
+                t("mcp.notify_event", step=event["step"], name=event["name"], event=event["event"])
+            )
 
     def on_progress(step: int, frames_done: int, total: int | None) -> None:
         with state.lock:
             active.frame, active.total = frames_done, total
-        notify(f"步骤 {step}/7 帧 {frames_done}/{total if total is not None else '?'}")
+        notify(
+            t(
+                "mcp.notify_progress",
+                step=step,
+                done=frames_done,
+                total=total if total is not None else "?",
+            )
+        )
 
     def on_photos_changed(text: str) -> None:
         with state.lock:
@@ -496,12 +572,14 @@ def _work(
         )
         outcome = {"state": "done", "summary": summary}
     except StepFailed as failure:
+        _log.exception("the run failed")
         outcome = {"state": "failed", "step": failure.step, "message": str(failure)}
     except BadArgs as bad:
         outcome = {"state": "failed", "step": bad.step, "message": str(bad)}
     except RunCancelledError as stopped:
         outcome = {"state": "cancelled", "step": stopped.step, "message": str(stopped)}
     except Exception as error:
+        _log.exception("the run failed")
         outcome = {"state": "failed", "step": active.step, "message": str(error)}
     finally:
         release(options.project)
@@ -526,6 +604,7 @@ def serve(
 ) -> None:
     """Serve over stdio until the client closes it; then cancel an active run and wait for it."""
     _use_utf8_streams()
+    i18n.language()  # the language is fixed here, before any text is built
     state = _State()
     server = build_server(state, reader, decoder, runner)
 

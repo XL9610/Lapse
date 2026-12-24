@@ -3,7 +3,7 @@
 Pure core functions over numpy RGB frames (VIS-R9). No Qt, no disk I/O.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -12,6 +12,7 @@ from PIL import Image
 from lapse.core.meter import lum_ev
 
 RADIUS = 7
+TREND_RADIUS = 11
 LONG_EDGE = 480
 BAND_WIDTH = 32
 BANDS = 8
@@ -55,13 +56,62 @@ def window_bounds(i: int, n: int, radius: int) -> tuple[int, int]:
     return lo, min(n, lo + 2 * radius + 1)
 
 
-def band_residuals(window: Sequence[np.ndarray], k: int) -> np.ndarray:
+def _sized(picture: np.ndarray, like: np.ndarray) -> np.ndarray:
+    """``picture`` at the size of ``like``. Only a picture of another size is resized: a crop that
+    changes between key frames gives such pictures."""
+    height, width = like.shape[:2]
+    if picture.shape[:2] == (height, width):
+        return picture
+    return np.asarray(Image.fromarray(picture).resize((width, height), Image.Resampling.BILINEAR))
+
+
+def frames_needed(i: int, n: int, radius: int) -> tuple[int, int]:
+    """The frames ``lo:hi`` of frame i's window and of its `end_trend`."""
+    lo, hi = window_bounds(i, n, radius)
+    return (lo, hi) if 2 * i == lo + hi - 1 else window_bounds(i, n, max(radius, TREND_RADIUS))
+
+
+def end_trend(
+    frames: Sequence[np.ndarray] | Mapping[int, np.ndarray], i: int, n: int, radius: int
+) -> np.ndarray | None:
+    """The steady change per frame of each pixel around frame i of n, for a frame within ``radius``
+    of an end; None for the others.
+
+    There the window is shifted inward, and its median is the picture at the window's centre: a
+    brightness that changes steadily (a sunset, a transition between key frames) looks like a
+    difference, which is no flicker. The trend is the median of the changes over half of the
+    ``2 * TREND_RADIUS + 1`` frames at that end, so a few flickering frames do not move it.
+    """
+    lo, hi = window_bounds(i, n, radius)
+    if 2 * i == lo + hi - 1:
+        return None
+    lo, hi = frames_needed(i, n, radius)
+    half = (hi - lo) // 2
+    signed = np.result_type(frames[i], np.int16)
+    change = np.empty((hi - lo - half, *frames[i].shape), signed)
+    for row, j in zip(change, range(lo, hi - half), strict=True):
+        later, earlier = _sized(frames[j + half], frames[i]), _sized(frames[j], frames[i])
+        np.subtract(later, earlier, out=row, dtype=signed)
+    return np.median(change, axis=0, overwrite_input=True) / half
+
+
+def _reference(window: np.ndarray, k: int, trend: np.ndarray | None) -> np.ndarray:
+    """What frame k of the window is compared with: the median, moved along `end_trend` from the
+    window's centre to the frame."""
+    ref = np.median(window, axis=0)
+    return ref if trend is None else np.clip(ref + (k - (len(window) - 1) / 2) * trend, 0, 255)
+
+
+def band_residuals(
+    window: Sequence[np.ndarray], k: int, trend: np.ndarray | None = None
+) -> np.ndarray:
     """The 7 band residuals (bands 1 to 7; skipped bands NaN) of ``window[k]`` against the window.
 
-    ``window`` is the ``luma`` of the frames ``window_bounds`` gives for the frame.
+    ``window`` is the ``luma`` of the frames ``window_bounds`` gives for the frame, ``trend`` their
+    `end_trend`.
     """
-    y = np.stack(window)
-    ref = np.median(y, axis=0)
+    y = np.stack([_sized(p, window[k]) for p in window])
+    ref = _reference(y, k, trend)
     band = np.minimum((ref // BAND_WIDTH).astype(int), BANDS - 1)
     row = np.full(BANDS - 1, np.nan)
     for b in range(1, BANDS):
@@ -79,7 +129,7 @@ def luma_scores(lumas: Sequence[np.ndarray], radius: int = RADIUS) -> BandScores
     residuals = np.empty((n, BANDS - 1))
     for i in range(n):
         lo, hi = window_bounds(i, n, radius)
-        residuals[i] = band_residuals(lumas[lo:hi], i - lo)
+        residuals[i] = band_residuals(lumas[lo:hi], i - lo, end_trend(lumas, i, n, radius))
     kept = ~np.isnan(residuals)
     score = np.where(kept, residuals, 0.0).max(axis=1)
     return BandScores(residuals=residuals, score=score)
@@ -89,7 +139,7 @@ def band_scores(frames: Sequence[np.ndarray], radius: int = RADIUS) -> BandScore
     """Band residuals against the windowed median reference, and their max per frame.
 
     Bands 1 to 7 are columns 0 to 6 of ``residuals``; skipped bands are NaN.
-    The window keeps ``2 * radius + 1`` frames and shifts inward at the ends.
+    The window keeps ``2 * radius + 1`` frames and shifts inward at the ends (`end_trend`).
     """
     if not len(frames):
         raise ValueError("frames must not be empty")
@@ -174,19 +224,25 @@ def _fit_channel(values: np.ndarray, reference: np.ndarray, strength: float) -> 
     return identity + strength / 100 * (fitted - identity)
 
 
-def fit_lut(window: Sequence[np.ndarray], k: int, strength: float = DEFAULT_STRENGTH) -> np.ndarray:
+def fit_lut(
+    window: Sequence[np.ndarray],
+    k: int,
+    strength: float = DEFAULT_STRENGTH,
+    trend: np.ndarray | None = None,
+) -> np.ndarray:
     """The ``(3, 256)`` LUT of ``window[k]`` against the median of ``window`` (VIS-R6).
 
-    ``window`` holds the frames ``window_bounds`` gives for the frame, as 8-bit RGB arrays.
+    ``window`` holds the frames ``window_bounds`` gives for the frame, as 8-bit RGB arrays, and
+    ``trend`` is their `end_trend`.
     Step 4: levels 0 and 255 take no part; the others are smoothed with a 9-level mean
     weighted by pixel count, then made non-decreasing by a pixel-count-weighted isotonic
     regression (the correction of levels without pixels is interpolated and held flat past
     the outermost ones). Levels 0 and 255 copy the corrections of levels 1 and 254.
     """
-    stack = np.stack([np.asarray(f, np.uint8) for f in window])
+    stack = np.stack([_sized(np.asarray(f, np.uint8), window[k]) for f in window])
     if stack.ndim != 4 or stack.shape[3] != 3:
         raise ValueError("frames must be HxWx3 RGB arrays")
-    ref = np.median(stack, axis=0)
+    ref = _reference(stack, k, trend)
     return np.stack([_fit_channel(stack[k, ..., c], ref[..., c], strength) for c in range(3)])
 
 
@@ -209,7 +265,7 @@ def fit_luts(
     luts = np.empty((n, 3, 256))
     for i in range(n):
         lo, hi = window_bounds(i, n, radius)
-        luts[i] = fit_lut(frames[lo:hi], i - lo, strength)
+        luts[i] = fit_lut(frames[lo:hi], i - lo, strength, end_trend(frames, i, n, radius))
     return luts
 
 

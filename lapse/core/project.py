@@ -41,7 +41,8 @@ class DeflickerSettings:
 
 @dataclass
 class ExportSettings:
-    """EXP-R2. ``size`` is (width, height); ``engine`` is "lightcraft" or "fallback"."""
+    """EXP-R2. ``size`` is (width, height); ``engine`` is "lightcraft" or "fallback"; ``aspect``
+    is one of `crop.ASPECTS` and ``crop_position`` 0 to 1 along what is cut (#290)."""
 
     size: tuple[int, int] = (1920, 1080)
     fps: int = 30
@@ -49,12 +50,30 @@ class ExportSettings:
     apply_deflicker: bool = False
     engine: str = "lightcraft"
     output: str | None = None
+    aspect: str = "auto"
+    crop_position: float = 0.5
+
+
+@dataclass
+class LightCraftRecord:
+    """LC-R16: what step 4's read-back saw. `version` is the `--version` number (or "unknown");
+    `lenses` is the lens database's lens count, None when it was not recorded; `process` is the
+    `develop.get` `process` of a photo this LightCraft imports (the key frames were migrated to
+    it), None when not known. `verified` is the version under which the key frame library passed
+    the check of LC-R16 item 4 (written only after it passed), None before."""
+
+    version: str
+    lenses: int | None = None
+    process: int | None = None
+    verified: str | None = None
+    scale: str | None = None  # the fresh import's white balance scale when verified ("" none)
 
 
 @dataclass
 class Project:
     footage: Path
     clip_range: tuple[int, int] | None = None
+    xmp_told: bool = False  # LC-R11: the user was told the XMP files are ignored
     keyframes: dict[str, dict] = field(default_factory=dict)
     level: LevelSettings = field(default_factory=LevelSettings)
     deflicker: DeflickerSettings = field(default_factory=DeflickerSettings)
@@ -63,6 +82,15 @@ class Project:
     curve: str = "linear"  # TR-R9: "linear" or "smooth"
     region: tuple[float, float, float, float] | None = None  # SEQ-R9, grid-aligned, 0..1
     range_chosen: bool = False  # SEQ-R11: the user has settled the clip range; state only
+    lightcraft: LightCraftRecord | None = None  # LC-R16; None: made before it was recorded
+    # the fixed camera profile step 4 was built with (LC-R21): [{"model", "sha256"}] by model, None
+    # when it was built without; `look_recorded` False: made before the profile existed
+    look_basis: list[dict[str, str]] | None = None
+    look_recorded: bool = False
+    # TR-R3, KF-R6: the as-shot white balance [temp, tint] (kelvin scale) of the photo of each key
+    # frame that takes part without having been graded, and of the first frame of the clip range
+    # when no key frame does; read once in step 3, written only when there is one
+    own_wb: dict[str, list[float]] = field(default_factory=dict)
 
 
 def _encode(value: Any) -> Any:
@@ -106,15 +134,12 @@ def _decode_changes(data: dict[str, Any]) -> dict[Change, Any]:
 
 
 def _unrecorded(step: int, status: Status, basis: dict[Change, Any]) -> dict[Change, Any]:
-    """A finished step of an older project has no TR-R9 curve or SEQ-R9 region in its basis:
-    record each as `None` (never recorded), which `Workflow.adopt_unrecorded` fills in on the
-    first change."""
-    if status is not Status.DONE:
+    """A finished step of a project saved before a setting existed has no basis for it: record it
+    as `None` (never recorded), which `Workflow.adopt_unrecorded` fills in on the first change. An
+    old 不需要 has no basis at all: it is stale and judged again once."""
+    if status is Status.NOT_DONE:
         return basis
-    missing = {
-        c: None for c in (Change.CURVE, Change.REGION) if c in dependencies(step) and c not in basis
-    }
-    return basis | missing
+    return dict.fromkeys(dependencies(step)) | basis
 
 
 def _region(value: Any) -> tuple[float, float, float, float] | None:
@@ -133,6 +158,7 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
         "schema_version": SCHEMA_VERSION,
         "footage": str(project.footage),
         "clip_range": _encode(project.clip_range),
+        "xmp_told": project.xmp_told,
         "keyframes": _encode(project.keyframes),
         "level": _encode(asdict(project.level)),
         "curve": project.curve,
@@ -152,6 +178,12 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
         }
         | ({"film_engine": workflow.film_engine} if workflow.film_engine != "lightcraft" else {}),
     }
+    if project.lightcraft is not None:
+        data["lightcraft"] = asdict(project.lightcraft)
+    if project.look_recorded:
+        data["look_basis"] = project.look_basis
+    if project.own_wb:
+        data["own_wb"] = project.own_wb
     if not with_footage:
         del data["footage"]
     return data
@@ -172,21 +204,29 @@ def check_schema(data: dict) -> None:
 def from_dict(data: dict, footage: Path | None = None) -> Project:
     """The Project stored in ``data``; refuses a schema newer than ``SCHEMA_VERSION``.
 
-    The footage folder is ``data["footage"]`` when present, else ``footage``; with neither the
+    The footage folder is ``footage`` when given, else ``data["footage"]``; with neither the
     data is refused with `ValueError`.
     """
     check_schema(data)
-    if "footage" not in data and footage is None:
-        raise ValueError("project.json has no footage folder and none was given")
+    if footage is None:
+        if "footage" not in data:
+            raise ValueError("project.json has no footage folder and none was given")
+        footage = data["footage"]
     workflow = data["workflow"]
+    record = data.get("lightcraft")
     return Project(
-        footage=Path(data["footage"]) if "footage" in data else Path(footage),
+        footage=Path(footage),
         clip_range=_decode(data["clip_range"]),
+        xmp_told=data.get("xmp_told", False),
         keyframes=_decode(data["keyframes"]),
         level=LevelSettings(**_decode(data["level"])),
         curve=data.get("curve", "linear"),
         region=_region(data.get("region")),
         range_chosen=data.get("range_chosen", data["clip_range"] is not None),
+        lightcraft=None if record is None else LightCraftRecord(**record),
+        look_basis=data.get("look_basis"),
+        look_recorded="look_basis" in data,
+        own_wb={name: list(pair) for name, pair in data.get("own_wb", {}).items()},
         deflicker=DeflickerSettings(**_decode(data["deflicker"])),
         export=ExportSettings(**_decode(data["export"])),
         workflow=Workflow(

@@ -23,6 +23,7 @@ from lapse.project import open_project
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import Session
 from lapse.ui_state import apply_patch, state_payload
+from tests.lc_info import info_reply
 from tests.test_run import FOLDER_FRAMES, SUGGESTED, Rig, probe_frames, probe_size
 
 CONFIG = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
@@ -48,9 +49,11 @@ class Gate(Rig):
         self.release = threading.Event()
         self.started = 0
         self.lock = threading.Lock()
+        self.render_libraries.hold = self.gate
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
-        if args[1] == "render" and Path(args[args.index("-o") + 1]).parent.name == "render":
+    def gate(self, args, cancelled, out):
+        """Before each export: the frames of step 7 (`render/`) may block or run out of space."""
+        if out.parent.name == "render":
             with self.lock:
                 self.started += 1
                 number = self.started
@@ -59,11 +62,10 @@ class Gate(Rig):
                 raise OSError(errno.ENOSPC, "disk full")
             if self.block_after is not None and number > self.block_after:
                 self.reached.set()
-                while not self.release.is_set():
+                while number > (self.block_after or number) and not self.release.is_set():
                     if cancelled is not None and cancelled():
                         raise guard.RunCancelled("cancelled")
                     time.sleep(0.005)
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
 
 
 class World:
@@ -134,7 +136,9 @@ class World:
         state = self.session.state(self.config)
         self.states.append(state["project"]["export"])
         text = state_payload(self.sent, state)
-        if self.sent is not None and text.startswith('{"patch"'):
+        # only the ticks of a run: its start changes every key at once
+        ticking = len(self.states) > 1 and self.states[-2]["run"] and self.states[-1]["run"]
+        if ticking and text.startswith('{"patch"'):
             self.patches.append(len(text.encode()))
         self.sent = state
 
@@ -274,6 +278,8 @@ def test_phases_progress_and_the_patch_size(world):
     encoding = [s for s in world.states if s["run"] and s["condition"]["title"] == "编码"]
     assert encoding and all(s["run"]["bar"]["percent"] is None for s in encoding)
     assert encoding[0]["condition"]["text"] == "正在编码，请稍候"
+    # the start arrives as one patch (the keys lock and their tips say why) with the stage the
+    # export begins with (#323); every tick after it is small
     assert world.patches and max(world.patches) <= 2048
 
 
@@ -670,11 +676,15 @@ def test_a_missing_lightcraft_program_has_its_own_reason(world):
     def gone(args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", cli)
 
-    world.stand.render = gone
+    world.stand.render_libraries.hold = lambda args, cancelled, out: gone(
+        args
+    )  # at the first export
     assert world.session.start_export()
     world.settle()
     shown = world.dialog()
-    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+    assert (
+        shown["condition"]["text"] == "找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置"
+    )
     assert world.residue() == [] and not world.output.exists()
 
 
@@ -723,13 +733,13 @@ def test_the_patch_of_a_tick_applies_to_the_state(world):
     assert world.stand.reached.wait(5)
     world.drain_until(lambda: world.session.export_run["done"] >= 5)
     first = world.session.state(world.config)
-    world.stand.block_after = None
-    world.stand.release.set()
-    world.drain_until(lambda: world.dialog()["condition"]["title"] in ("编码", "导出完成"))
+    world.stand.block_after = 12  # still rendering: a finished export sends the whole state
+    world.drain_until(lambda: world.session.export_run["done"] >= 12)
     second = world.session.state(world.config)
     patch = state_payload(first, second)
     assert patch.startswith('{"patch"')
     assert apply_patch(first, json.loads(patch)["patch"]) == second
+    world.stand.release.set()
     world.settle()
 
 
@@ -743,13 +753,17 @@ def test_the_summed_space_check_fails_before_any_write(tmp_path, monkeypatch):
         monkeypatch.setitem(
             render.render_export_frames.__kwdefaults__, "disk_usage", lambda path: Usage(1, 0, free)
         )
-        calls = len(made.stand.calls)
+
+        def work():  # the two version questions before step 1 do not count
+            return [a for a, _ in made.stand.calls if info_reply(a) is None]
+
+        calls = len(work())
         assert made.session.start_export()
         made.settle()
         text = made.dialog()["condition"]["text"]
         assert text.startswith(f"{drive_label(made.project_dir)}空间不够：")
         assert export._size_text(2 * each) in text
-        assert len(made.stand.calls) == calls and not (made.project_dir / "render").exists()
+        assert len(work()) == calls and not (made.project_dir / "render").exists()
     finally:
         made.close()
 
@@ -777,12 +791,16 @@ def test_a_missing_program_is_found_by_its_file_not_the_error(world, how):
             raise OSError(5, "Input/output error")
         raise FileNotFoundError(2, "No such file or directory")
 
-    world.stand.render = gone
+    world.stand.render_libraries.hold = lambda args, cancelled, out: gone(
+        args
+    )  # at the first export
     assert world.session.start_export()
     world.settle()
     shown = world.dialog()
     assert shown["result"] == {"kind": "failed"}
-    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+    assert (
+        shown["condition"]["text"] == "找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置"
+    )
 
 
 def test_with_the_program_present_a_failure_is_the_usual_one(world):
@@ -791,7 +809,9 @@ def test_with_the_program_present_a_failure_is_the_usual_one(world):
     def gone(args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory")
 
-    world.stand.render = gone
+    world.stand.render_libraries.hold = lambda args, cancelled, out: gone(
+        args
+    )  # at the first export
     assert world.session.start_export()
     world.settle()
     assert_failed_in_chinese(world, "渲染中间帧失败，没有生成视频")
@@ -817,4 +837,22 @@ def test_a_program_that_is_not_there_is_reported_through_the_real_guard_run(worl
     world.settle()
     shown = world.dialog()
     assert shown["result"] == {"kind": "failed"}
-    assert shown["condition"]["text"] == "找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI"
+    assert (
+        shown["condition"]["text"] == "找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置"
+    )
+
+
+def test_seq_r1_a_film_with_a_damaged_photo_says_so(world):
+    plain = world.stand.decoder
+
+    def decoder(path):
+        if path.stem == "DSC0010":
+            raise ValueError("no picture data")
+        return plain(path)
+
+    world.stand.decoder = decoder
+    (world.project_dir / "cache" / "browse" / "DSC0010.jpg").unlink()  # metered again, not reused
+    assert world.session.start_export()
+    world.settle()
+    assert world.dialog()["result"]["kind"] == "done"
+    assert "第 10 帧 DSC0010.ARW" in world.session.notice["text"]

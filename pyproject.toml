@@ -1,6 +1,6 @@
 [project]
 name = "lapse"
-version = "0.1.0"
+dynamic = ["version"]  # from lapse/__init__.py, the one place that has it (INS-R11)
 description = "Timelapse workbench for LightCraft (spec/00-overview.md)"
 readme = "README.md"
 license = "MIT"
@@ -20,11 +20,28 @@ dependencies = [
 lapse = "lapse.__main__:main"
 
 [dependency-groups]
+build = [
+    "pyinstaller==6.22.3",
+]
 dev = ["pytest>=8", "ruff>=0.8"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.uv]
+# hatchling and all it needs: it runs in the release build, and uv.lock does not pin a build backend
+build-constraint-dependencies = [
+    "hatchling==1.33.0",
+    "packaging==26.3",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+]
+
+[tool.hatch.version]
+path = "lapse/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["lapse"]

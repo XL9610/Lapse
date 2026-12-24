@@ -29,7 +29,7 @@ def test_sizes_and_outputs(env):  # noqa: F811
             assert option(call, "--size") == long_edge
             assert option(call, "--quality") == "95"
             out = Path(option(call, "-o"))
-            assert out.name.endswith(".part.jpg") and out.parent == proj / "render"
+            assert out.suffix == ".jpg" and out.parent == proj / "render"  # exported in place
         assert len(list((proj / "render").glob("*.jpg"))) == 12
         assert not list((proj / "render").glob("*.part.jpg"))
 
@@ -80,11 +80,8 @@ def test_size_is_the_long_edge_in_both_orientations(env, portrait):  # noqa: F81
     project, frames = build(env)
 
     class Orienting(Runner):
-        def __call__(self, args, *, outputs, cwd, cancelled=None):
-            result = super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
-            size = (60, 90) if portrait else (90, 60)
-            Image.new("RGB", size).save(Path(args[args.index("-o") + 1]))
-            return result
+        def make_image(self, out, file, long_edge, quality):
+            Image.new("RGB", (60, 90) if portrait else (90, 60)).save(out, "JPEG")
 
     for size, long_edge in (((1920, 1080), "1920"), ((3840, 2160), "3840")):
         update_export_settings(project, size=size)

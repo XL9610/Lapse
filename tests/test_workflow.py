@@ -5,6 +5,7 @@ import copy
 import pytest
 
 from lapse.core.workflow import (
+    STALE_TABLE,
     STEPS,
     Change,
     Status,
@@ -53,7 +54,7 @@ def all_done() -> Workflow:
     ids=lambda v: v.name if isinstance(v, Change) else None,
 )
 def test_wf_ac1_stale_table(change, expected):
-    """WF-AC1."""
+    """WF-AC1, WF-AC10: steps 1 to 3 are never stale."""
     wf = all_done()
     assert wf.stale_steps() == set()
     wf.set_input(change, CHANGED[change])
@@ -93,8 +94,7 @@ def test_stale_step_keeps_result_and_names_source():
     assert wf.steps[4].basis == basis
     assert wf.steps[4].basis[Change.CLIP_RANGE] == INITIAL[Change.CLIP_RANGE]
     (cause,) = wf.stale_causes(4)
-    assert "SEQ-R6" in cause.label
-    assert "步骤 1" in cause.label
+    assert cause.label == "步骤 1 剪辑范围"
 
 
 def test_caller_mutation_does_not_change_record():
@@ -126,8 +126,6 @@ def test_not_needed_is_separate():
     assert Status.NOT_DONE.value == "未完成"
     wf.set_input(Change.DEFLICKER_PARAMS, CHANGED[Change.DEFLICKER_PARAMS])
     wf.set_input(Change.KEYFRAMES, CHANGED[Change.KEYFRAMES])
-    assert not wf.is_stale(6)
-    assert wf.stale_causes(6) == []
     wf.complete(4)
     wf.complete(5)
     check = export_check(wf, deflicker_enabled=False)
@@ -136,6 +134,57 @@ def test_not_needed_is_separate():
     assert not check.offer_rerun_and_export
     wf.complete(6)
     assert wf.status(6) is Status.DONE
+
+
+def judged(step=6):
+    """WF-R5: a workflow whose step 6 was judged 不需要 on (threshold, radius, strength)."""
+    wf = all_done()
+    wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
+    wf.mark_not_needed(step)
+    assert not wf.is_stale(step)
+    return wf
+
+
+@pytest.mark.parametrize("change", [c for c, steps in STALE_TABLE.items() if 6 in steps])
+def test_wf_ac1_not_needed_goes_stale_with_what_it_was_judged_on(change):
+    """WF-AC1, WF-R5: 不需要 expires like a finished step, and comes back with the old value."""
+    wf = judged()
+    before = copy.deepcopy(wf.inputs[change])
+    wf.set_input(change, "changed")
+    assert wf.stale_causes(6) == [change]
+    wf.complete(4)
+    wf.complete(5)
+    assert wf.is_stale(6)
+    wf.set_input(change, before)
+    assert not wf.is_stale(6)
+    wf.set_input(change, "changed")
+    wf.mark_not_needed(6)
+    assert not wf.is_stale(6)
+
+
+def test_not_needed_was_judged_on_the_threshold_and_not_on_the_strength():
+    for value, stale in (
+        ((0.03, 7, 100.0), True),
+        ((0.04, 8, 100.0), True),
+        ((0.04, 7, 80), False),
+    ):
+        wf = judged()
+        wf.set_input(Change.DEFLICKER_PARAMS, value)
+        assert wf.is_stale(6) is stale, value
+
+
+def test_steps_made_from_changed_photos_stay_stale_until_they_run():
+    """SEQ-R12 item 5: finding the photos again does not renew what was made from the old ones."""
+    wf = judged()
+    wf.reset_to_available(1)
+    wf.complete(1)
+    assert [step for step in STEPS if wf.upstream_causes(step)] == [4, 5, 6]
+    wf.complete(4)
+    wf.complete(5)
+    assert wf.stale_steps() >= {6}
+    wf.mark_not_needed(6)
+    wf.complete(7)
+    assert wf.stale_steps() == set()
 
 
 def test_wf_ac2_export_lists_stale_step_5():
@@ -207,8 +256,8 @@ def test_adopt_unrecorded_fills_only_none_entries_of_done_steps():
     wf2.complete(6)
     wf2.steps[6].basis[Change.DEFLICKER_PARAMS] = None
     wf2.adopt_unrecorded(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
-    assert wf2.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
-    assert wf2.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    assert wf2.inputs[Change.DEFLICKER_PARAMS] == (0.04, 7, 100.0)
+    assert wf2.steps[6].basis[Change.DEFLICKER_PARAMS] == (0.04, 7, 100.0)
 
 
 def test_adopt_unrecorded_leaves_a_set_input_with_none_basis_stale():
@@ -237,7 +286,7 @@ def test_threshold_change_does_not_make_step_six_stale():
         assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
 
 
-def test_old_three_value_record_is_normalised_in_the_workflow():
+def test_a_record_with_and_one_without_the_threshold_compare_equal():
     wf = Workflow()
     wf.inputs[Change.DEFLICKER_PARAMS] = [0.04, 7, 100]
     wf.complete(6)
@@ -247,18 +296,6 @@ def test_old_three_value_record_is_normalised_in_the_workflow():
     for value in ((8, 100.0), (7, 99.0), (0.04, 8, 100.0), [0.04, 7]):
         wf.inputs[Change.DEFLICKER_PARAMS] = value
         assert wf.stale_causes(6) == [Change.DEFLICKER_PARAMS]
-    wf.set_input(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
-    assert wf.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
-    wf.set_input(Change.LEVEL, (1, 2, 3))
-    assert wf.inputs[Change.LEVEL] == (1, 2, 3)
-
-
-def test_adopt_unrecorded_stores_the_deflicker_pair():
-    wf = Workflow()
-    wf.complete(6)
-    wf.adopt_unrecorded(Change.DEFLICKER_PARAMS, (0.04, 7, 100.0))
-    assert wf.inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
-    assert wf.steps[6].basis[Change.DEFLICKER_PARAMS] == (7, 100.0)
 
 
 def cancelled(step: int) -> Workflow:
@@ -277,13 +314,14 @@ def test_cancelled_rerun_marks_finished_downstream_steps():
     assert wf.stale_causes(6) == []
 
 
-def test_cancelled_rerun_leaves_not_needed_alone():
-    wf = all_done()
-    wf.mark_not_needed(6)
+def test_cancelled_rerun_marks_not_needed_too():
+    wf = judged()
     wf.reset_to_available(5)
     assert wf.status(6) is Status.NOT_NEEDED
-    assert not wf.is_stale(6)
+    assert wf.upstream_causes(6) == [5]
     assert wf.is_stale(7)
+    wf.complete(5)
+    assert not wf.is_stale(6)
 
 
 def test_completing_again_clears_the_marks():
@@ -353,3 +391,16 @@ def test_no_export_record_leaves_step_7_alone():
     fresh.complete(5)
     fresh.reset_to_available(5)
     assert not fresh.is_stale(7)
+
+
+def test_mark_stale_from_marks_a_step_6_judged_not_needed_too():
+    """LC-R16 item 2 with WF-R5: LightCraft changed, so step 4 and everything after it is stale,
+    also a step 6 that was judged 不需要 on the old pictures; completing step 4 clears it."""
+    wf = all_done()
+    wf.mark_not_needed(6)
+    assert not wf.is_stale(6)
+    wf.mark_stale_from(4)
+    assert wf.status(6) is Status.NOT_NEEDED and wf.is_stale(6)
+    assert all(wf.is_stale(step) for step in (4, 5, 7))
+    wf.complete(4)
+    assert not wf.is_stale(4) and not wf.is_stale(6)

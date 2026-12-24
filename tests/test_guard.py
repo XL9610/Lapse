@@ -5,6 +5,7 @@ import ast
 import builtins
 import errno
 import io
+import json
 import os
 import pathlib
 import shutil
@@ -24,6 +25,7 @@ from lapse.guard import (
     FootageWriteError,
     GuardNotInitialisedError,
     RunCancelled,
+    append_text,
     check_write,
     delete,
     make_dir,
@@ -220,6 +222,7 @@ def _every_operation(project):
         lambda: check_write(project / "x.bin"),
         lambda: write_bytes(project / "x.bin", b"x"),
         lambda: write_text(project / "x.txt", "x"),
+        lambda: append_text(project / "x.txt", "x"),
         lambda: delete(project / "a.bin"),
         lambda: remove_dir(project / "sub"),
         lambda: remove_link(project / "a.bin"),
@@ -240,6 +243,48 @@ def test_uninitialised_refuses_every_operation(dirs, tmp_path):
         with pytest.raises(GuardNotInitialisedError):
             operation()
     assert _snapshot(tmp_path) == before
+
+
+def test_uninitialised_allows_the_user_folder_only(tmp_path):
+    """PRJ-R5: settings and logs in `~/.lapse` can be written before a folder is loaded."""
+    folder = Path.home() / ".lapse"
+    make_dir(folder / "logs", parents=True)
+    write_text(folder / "settings.json.tmp", "{}")
+    replace(folder / "settings.json.tmp", folder / "settings.json")
+    move(folder / "settings.json", folder / "logs" / "old.json")
+    assert run([sys.executable, "-c", "print(1)"], outputs=[], cwd=folder).stdout.strip() == b"1"
+    delete(folder / "logs" / "old.json")
+    before = _snapshot(tmp_path), _snapshot(Path.home())
+    for target in (
+        Path.home() / "a.txt",
+        Path.home() / ".lapse2" / "a.txt",
+        folder / ".." / "a.txt",
+        tmp_path / ".lapse" / "a.txt",
+    ):
+        with pytest.raises(GuardNotInitialisedError):
+            write_text(target, "x")
+        with pytest.raises(GuardNotInitialisedError):
+            move(folder / "logs", target)
+    assert (_snapshot(tmp_path), _snapshot(Path.home())) == before
+
+
+def test_uninitialised_refuses_a_linked_user_folder(tmp_path):
+    (tmp_path / "photos").mkdir()
+    link = Path.home() / ".lapse"
+    try:
+        link.symlink_to(tmp_path / "photos", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks need a privilege on Windows")
+    with pytest.raises(GuardNotInitialisedError):
+        write_text(link / "settings.json", "{}")
+    assert not any((tmp_path / "photos").iterdir())
+
+
+def test_user_folder_inside_loaded_footage_is_checked_as_footage(tmp_path):
+    """Once a folder is loaded the ordinary rule decides, for `~/.lapse` as well."""
+    guard.init([Path.home() / ".lapse" / "logs"])
+    with pytest.raises(FootageWriteError):
+        write_text(Path.home() / ".lapse" / "logs" / "a.txt", "x")
 
 
 def test_init_with_empty_list_raises(dirs):
@@ -303,6 +348,7 @@ def _refused_operations(footage, project):
         "write_bytes_new": lambda: write_bytes(footage / "new.bin", b"x"),
         "write_text": lambda: write_text(footage / "DSC0001.ARW", "x"),
         "write_text_new": lambda: write_text(footage / "new.txt", "x"),
+        "append_text": lambda: append_text(footage / "DSC0001.ARW", "x"),
         "delete": lambda: delete(footage / "DSC0001.ARW"),
         "remove_dir": lambda: remove_dir(footage / "empty"),
         "remove_dir_footage": lambda: remove_dir(footage),
@@ -578,6 +624,122 @@ def test_run_starts_read_only_program(ready, stand_in):
     result = run([sys.executable, script, marker, project / "out.txt"], outputs=[], cwd=project)
     assert marker.exists()
     assert result.returncode == EXIT_CODE
+
+
+@pytest.mark.parametrize("cancelled", [None, lambda: False], ids=["plain", "cancellable"])
+def test_run_gives_no_console_window_and_an_empty_standard_input(ready, monkeypatch, cancelled):
+    """INS-AC1: the window program of the installed copy has no console and no standard input."""
+    _, project = ready
+    flags = []
+    real_popen = guard.subprocess.Popen
+
+    class Popen(real_popen):
+        def __init__(self, *args, **kwargs):
+            flags.append(kwargs.get("creationflags", 0))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", Popen)
+    code = "import sys; print(len(sys.stdin.read()))"
+    result = run([sys.executable, "-c", code], outputs=[], cwd=project, cancelled=cancelled)
+    assert result.stdout.split() == [b"0"]
+    assert flags == [getattr(guard.subprocess, "CREATE_NO_WINDOW", 0)]
+
+
+@pytest.mark.parametrize("cancelled", [None, lambda: False], ids=["plain", "cancellable"])
+def test_run_keeps_the_installed_copys_folders_from_the_program(
+    ready, tmp_path, monkeypatch, cancelled
+):
+    """INS-AC1: what the start-up of the installed copy and PySide6 add to the environment."""
+    _, project = ready
+    own, other = tmp_path / "Lapse" / "_internal", tmp_path / "Lapse" / "ffmpeg"
+    monkeypatch.setattr(sys, "_MEIPASS", str(own), raising=False)
+    path = os.pathsep.join([str(own / "PySide6"), str(own), str(other), os.environ["PATH"]])
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("QT_PLUGIN_PATH", str(own / "PySide6" / "plugins"))
+    monkeypatch.setenv("LAPSE_TEST", "a;;b")
+    # only names and these values: a failing assert must never print the machine's own secrets
+    code = """import json, os, sys
+names = ("PATH", "QT_PLUGIN_PATH", "LAPSE_TEST")
+own = [name for name, value in os.environ.items() if sys.argv[1] in value]
+print(json.dumps([own, *map(os.environ.get, names)]))"""
+    program = [sys.executable, "-c", code, str(own)]
+    result = run(program, outputs=[], cwd=project, cancelled=cancelled)
+    own_names, path_seen, plugins, kept = json.loads(result.stdout)
+    assert own_names == [] and plugins is None and kept == "a;;b"
+    assert str(other) in path_seen.split(os.pathsep)
+    assert os.environ["PATH"] == path  # Lapse itself still needs them
+
+
+def test_a_streaming_run_has_no_console_window_and_the_same_empty_standard_input(
+    ready, monkeypatch
+):
+    """INS-AC1 on the route with `on_line` (the render libraries' scripts)."""
+    _, project = ready
+    flags = []
+    real_popen = guard.subprocess.Popen
+
+    class Popen(real_popen):
+        def __init__(self, *args, **kwargs):
+            flags.append(kwargs.get("creationflags", 0))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", Popen)
+    code = "import sys; print(len(sys.stdin.read()))"
+    lines = []
+    result = run([sys.executable, "-c", code], outputs=[], cwd=project, on_line=lines.append)
+    assert lines == ["0"] and result.stdout.split() == [b"0"]
+    assert flags == [getattr(guard.subprocess, "CREATE_NO_WINDOW", 0)]
+
+
+def test_a_streaming_run_keeps_the_installed_copys_folders_and_adds_env_on_top(
+    ready, tmp_path, monkeypatch
+):
+    """INS-AC1 on the streaming route: `env` is applied on top of the cleaned environment."""
+    _, project = ready
+    own, other = tmp_path / "Lapse" / "_internal", tmp_path / "Lapse" / "ffmpeg"
+    monkeypatch.setattr(sys, "_MEIPASS", str(own), raising=False)
+    path = os.pathsep.join([str(own / "PySide6"), str(own), str(other), os.environ["PATH"]])
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("QT_PLUGIN_PATH", str(own / "PySide6" / "plugins"))
+    code = """import json, os, sys
+own = [name for name, value in os.environ.items() if sys.argv[1] in value]
+print(json.dumps([own, os.environ.get("PATH"), os.environ.get("QT_PLUGIN_PATH"),
+                  os.environ.get("LAPSE_ADDED")]))"""
+    result = run(
+        [sys.executable, "-c", code, str(own)],
+        outputs=[],
+        cwd=project,
+        env={"LAPSE_ADDED": "1"},
+        on_line=lambda text: None,
+    )
+    own_names, path_seen, plugins, added = json.loads(result.stdout)
+    assert own_names == [] and plugins is None and added == "1"
+    assert str(other) in path_seen.split(os.pathsep)
+
+
+def test_a_streaming_run_is_logged_once_with_its_duration(ready, caplog):
+    """DIAG-R2 on the streaming route: one line when the program ended, the end of the output when
+    it failed."""
+    _, project = ready
+    caplog.set_level("INFO", "lapse")
+    run([sys.executable, "-c", "print(1)"], outputs=[], cwd=project, on_line=lambda text: None)
+    code = "import sys; print('lost', file=sys.stderr); sys.exit(3)"
+    run([sys.executable, "-c", code], outputs=[], cwd=project, on_line=lambda text: None)
+    ends = [m for m in caplog.messages if m.startswith("program ")]
+    assert len(ends) == 2
+    assert ends[0].startswith("program exit 0 after ") and " s: " in ends[0]
+    assert ends[1].startswith("program exit 3 after ") and "lost" in ends[1]
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(RunCancelled):
+        run(
+            [sys.executable, "-c", "pass"],
+            outputs=[],
+            cwd=project,
+            on_line=lambda text: None,
+            cancelled=cancelled.is_set,
+        )
+    assert any(m.startswith("program cancelled after ") for m in caplog.messages)
 
 
 # PRJ-AC9: cancellable run
@@ -950,6 +1112,26 @@ def test_no_writes_outside_guard():
     assert hits == []
 
 
+# Made-up photo folders and pictures in a temp folder, and screenshots: no footage near them.
+REVIEW_WRITES = {
+    "image.save(str(path), quality=92)",
+    "folder.mkdir(parents=True, exist_ok=True)",
+    '(folder / f"DSC{i:05d}.ARW").write_bytes(b"")',
+    '(folder / ".lapse").mkdir()',
+    'window.grab().save(str(out / f"{label}.png"))',
+    'window.grab().save(str(out / f"{label}-frame-{session.frame:04d}.png"))',
+}
+
+
+def test_the_owner_recipes_write_through_the_guard():
+    """PRJ-R5: `tools/review.py` runs on the owner's photos, so a new direct write is refused."""
+    source = (ROOT / "tools" / "review.py").read_text(encoding="utf-8")
+    lines = [source.splitlines()[int(hit.split(":")[1]) - 1] for hit in scan_source(source)]
+    lines = {line.strip() for line in lines}
+    checked = ("guard.", "project.save(", "project_store.save(", "with Image.open(")
+    assert {line for line in lines if not line.startswith(checked)} == REVIEW_WRITES
+
+
 FLAGGED_SNIPPETS = [
     'open(p, "w")',
     "open(p, mode)",
@@ -1112,6 +1294,26 @@ def test_retry_ignores_other_errors(ready, monkeypatch, clock, name):
         operation(project / "src.bin", project / "dst.bin")
     assert stub.calls == 1
     assert clock.now == 0.0
+
+
+@pytest.mark.parametrize("error", [None, OSError("this drive cannot flush")])
+def test_replace_puts_the_data_on_the_disk_before_the_rename(ready, monkeypatch, error):
+    """PRJ-AC3: a file renamed before its data is written holds zeros after a power cut."""
+    _, project = ready
+    source, target = project / "new.tmp", project / "project.json"
+    source.write_bytes(b"new")
+    steps = []
+    rename = os.replace
+
+    def flush(number):
+        steps.append("data" if os.path.samestat(os.fstat(number), source.stat()) else "other")
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(os, "fsync", flush)
+    monkeypatch.setattr(os, "replace", lambda *a: (steps.append("rename"), rename(*a)))
+    replace(source, target)
+    assert steps == ["data", "rename"] and target.read_bytes() == b"new"
 
 
 @pytest.mark.skipif(
@@ -1555,3 +1757,155 @@ def test_create_text_ignores_a_temp_file_that_cannot_be_removed(ready, monkeypat
     target = project / "new.lock"
     assert guard.create_text(target, "ok") == target.resolve()
     assert target.read_text(encoding="utf-8") == "ok"
+
+
+# --- `run` with `on_line`: the streaming path, on a real small program -----------------------
+
+
+def _python(code, *args):
+    return [sys.executable, "-c", code, *[str(a) for a in args]]
+
+
+def test_streaming_run_gives_each_line_while_the_program_runs_and_all_of_it_after(ready):
+    footage, project = ready
+    code = (
+        "import sys, time\n"
+        "print('{\"n\": 1}', flush=True)\n"
+        "time.sleep(0.3)\n"
+        "print('{\"n\": 2}', flush=True)\n"
+    )
+    seen = []
+    start = time.monotonic()
+
+    def on_line(text):
+        seen.append((text, time.monotonic() - start))
+
+    result = run(_python(code), outputs=[], cwd=project, on_line=on_line)
+    assert [text for text, _ in seen] == ['{"n": 1}', '{"n": 2}']
+    assert seen[0][1] < seen[1][1] - 0.15  # the first line came before the program ended
+    assert result.returncode == 0 and result.stdout.decode().splitlines() == [t for t, _ in seen]
+
+
+def test_streaming_run_does_not_deadlock_on_a_flood_of_stderr(ready):
+    _, project = ready
+    code = "import sys\nsys.stderr.write('e' * 5_000_000)\nsys.stderr.flush()\nprint('done')\n"
+    lines = []
+    result = run(_python(code), outputs=[], cwd=project, on_line=lines.append)
+    assert lines == ["done"] and len(result.stderr) == 5_000_000
+
+
+def test_streaming_run_passes_env_to_the_program(ready, monkeypatch):
+    _, project = ready
+    monkeypatch.delenv("LAPSE_TEST_STREAM", raising=False)
+    code = (
+        "import os\n"
+        "print(os.environ.get('LAPSE_TEST_STREAM'), os.environ.get('PATH') is not None)\n"
+    )
+    lines = []
+    run(
+        _python(code),
+        outputs=[],
+        cwd=project,
+        on_line=lines.append,
+        env={"LAPSE_TEST_STREAM": "yes"},
+    )
+    assert lines == ["yes True"]  # added to the environment, not instead of it
+    plain = []
+    run(_python(code), outputs=[], cwd=project, on_line=plain.append)
+    assert plain == ["None True"]
+
+
+def test_streaming_run_raises_the_error_of_on_line_after_the_program_ended(ready):
+    _, project = ready
+    marker = project / "ended.txt"
+    code = (
+        "import sys, time\nprint('first', flush=True)\ntime.sleep(0.2)\n"
+        "open(sys.argv[1], 'w').write('x')\nprint('last', flush=True)\n"
+    )
+
+    def on_line(text):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        run(_python(code, marker), outputs=[], cwd=project, on_line=on_line)
+    assert marker.exists()  # the program was left to end
+
+
+def test_streaming_run_cancel_returns_in_bounded_time_and_reaps(ready):
+    _, project = ready
+    code = "import time\nprint('started', flush=True)\ntime.sleep(60)\n"
+    started = threading.Event()
+
+    def on_line(text):
+        started.set()
+
+    begin = time.monotonic()
+    with pytest.raises(RunCancelled):
+        run(_python(code), outputs=[], cwd=project, on_line=on_line, cancelled=started.is_set)
+    assert time.monotonic() - begin < 15
+
+
+def test_streaming_run_refuses_an_output_in_the_photo_folder_before_it_starts(ready):
+    footage, project = ready
+    marker = project / "started.txt"
+    code = "import sys\nopen(sys.argv[1], 'w').write('x')\n"
+    with pytest.raises(FootageWriteError):
+        run(_python(code, marker), outputs=[footage / "x.jpg"], cwd=project, on_line=print)
+    assert not marker.exists()
+
+
+def test_streaming_run_cancel_does_not_wait_for_a_grandchild_that_holds_the_pipes(
+    ready, monkeypatch
+):
+    """A helper process that inherits stdout and stderr keeps the pipes open after the program
+    is gone: the cancel must return after the bounded wait, not when that helper ends."""
+    import signal
+
+    _, project = ready
+    monkeypatch.setattr(guard, "_TERMINATE_SECONDS", 1)
+    pid_file = project / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])\n"
+        "open(sys.argv[1], 'w').write(str(child.pid))\n"
+        "print('started', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    started = threading.Event()
+    begin = time.monotonic()
+    try:
+        with pytest.raises(RunCancelled):
+            run(
+                _python(code, pid_file),
+                outputs=[],
+                cwd=project,
+                on_line=lambda text: started.set(),
+                cancelled=started.is_set,
+            )
+        assert time.monotonic() - begin < 10  # the helper sleeps 20 s
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+            except OSError:
+                pass
+
+
+def test_a_streaming_cancel_carries_the_stderr_read_until_then(ready):
+    _, project = ready
+    code = (
+        "import sys, time\n"
+        "print('out', flush=True)\n"
+        "print('[profile] camera look: x', file=sys.stderr, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    seen = threading.Event()
+    with pytest.raises(RunCancelled) as stopped:
+        run(
+            _python(code),
+            outputs=[],
+            cwd=project,
+            on_line=lambda text: seen.set(),
+            cancelled=lambda: seen.is_set() and time.sleep(0.5) is None,
+        )
+    assert b"camera look: x" in stopped.value.stderr

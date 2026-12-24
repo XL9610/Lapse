@@ -10,6 +10,7 @@ import pytest
 from lapse import guard
 from lapse.lightcraft import (
     LightCraftFormatError,
+    PhotoNotImported,
     import_frames,
     read_back,
     set_autowrite_off,
@@ -133,6 +134,22 @@ def test_bad_duplicate_items_are_rejected(cli, tmp_path, item):
     assert "develop.reset" not in runner.commands()
 
 
+def test_lc_ac7_a_photo_lightcraft_cannot_open_is_named(cli, tmp_path):
+    """The answer of LightCraft 0.21.1 to an empty file; the others are reset before the refusal."""
+    failed = [["X:\\footage\\Dawn 1.ARW", "unrecognized file format"]]
+    runner = Runner({"library.import": _import([2], [], failed=failed)})
+    with pytest.raises(PhotoNotImported, match=r"打不开 Dawn 1\.ARW"):
+        import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
+    assert json.loads(runner.calls_of("develop.reset")[0][0][5]) == {"ids": [2]}
+
+
+@pytest.mark.parametrize("item", [3, "x", [], [1, "reason"]])
+def test_bad_failed_items_are_rejected(cli, tmp_path, item):
+    runner = Runner({"library.import": _import([], [], failed=[item])})
+    with pytest.raises(LightCraftFormatError, match=r"library\.import.*failed"):
+        import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
+
+
 def test_recorded_fixture_parses(cli, fixtures_dir, tmp_path):
     env = json.loads((fixtures_dir / "lightcraft" / "library_import.json").read_text("utf-8"))
     runner = Runner({"library.import": env})
@@ -160,7 +177,8 @@ def test_xmp_files_counted_and_footage_untouched(cli, tmp_path):
     runner = Runner({"library.import": _import([1], [])})
     got = import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
     assert got.xmp_count == 2
-    assert got.xmp_notice == "素材文件夹里有 2 个 XMP，已忽略"
+    assert got.xmp_notice.startswith("素材文件夹里有 2 个 XMP，已忽略。")
+    assert "请在 LightCraft 里调色" in got.xmp_notice
     assert snapshot() == before
 
 

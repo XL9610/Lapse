@@ -41,6 +41,7 @@ from lapse.core.project import Project
 from lapse.core.transition_frames import FrameResult
 from lapse.core.wb_jumps import WB_JUMP_THRESHOLD, WbJump
 from lapse.guard import PathArg, delete, make_dir, remove_tree, run, write_text
+from lapse.i18n import t, tn
 from lapse.lightcraft import LightCraftNotConfigured, LightCraftRenderError, lightcraft_config
 from lapse.render import settings_text
 
@@ -48,9 +49,11 @@ TRIAL_FOLDER = "wb-compensate"  # inside the project's `cache/`
 TRIAL_SIZE = 960
 TRIAL_QUALITY = 95
 LISTED = 5
-NOT_ENOUGH = "可用像素不足"
-RENDER_FAILED = "试渲染失败"
-VERIFY_FAILED = "核对时试渲染失败"
+_REASON_IDS = {
+    "NOT_ENOUGH": "wb.not_enough",
+    "RENDER_FAILED": "wb.render_failed",
+    "VERIFY_FAILED": "wb.verify_failed",
+}
 
 
 class _NotEnoughPixels(Exception):
@@ -112,16 +115,18 @@ def compensate(
         try:
             result = runner(args, outputs=[out], cwd=project_dir, cancelled=cancelled)
         except OSError as error:  # the program cannot be started
-            raise LightCraftRenderError(f"render {frame.file}: 无法启动 {cli}") from error
+            raise LightCraftRenderError(t("wb.cannot_start", file=frame.file, cli=cli)) from error
         if result.returncode != 0:
-            raise LightCraftRenderError(f"render {frame.file}: 退出码为 {result.returncode}")
+            raise LightCraftRenderError(
+                t("render.exit_code", file=frame.file, code=result.returncode)
+            )
         if not out.exists():
-            raise LightCraftRenderError(f"render {frame.file}: 退出码为 0 但没有输出文件")
+            raise LightCraftRenderError(t("render.no_output", file=frame.file))
         try:
             with Image.open(fp=out) as image:
                 return np.asarray(image.convert("RGB"))
         except OSError as error:  # an image that cannot be read counts as a failed render
-            raise LightCraftRenderError(f"render {frame.file}: 图像无法读取") from error
+            raise LightCraftRenderError(t("wb.image_unreadable", file=frame.file)) from error
 
     place_at = {place.frame: place for place in places}
     done: list[FrameResult] = []
@@ -142,9 +147,9 @@ def compensate(
                 try:
                     solved = _solve(render, done[-1], start)
                 except LightCraftRenderError:
-                    solved, reason = None, RENDER_FAILED
+                    solved, reason = None, t("wb.render_failed")
                 except _NotEnoughPixels:
-                    solved, reason = None, NOT_ENOUGH
+                    solved, reason = None, t("wb.not_enough")
                 if solved is None:
                     reasons[place.frame] = reason
                     items.append({**item, "residual": None, "applied": False})
@@ -213,10 +218,10 @@ def _verify(
             try:
                 found = wbc.chroma_difference(render(final[i - 1]), render(final[i]))
             except LightCraftRenderError:
-                reasons[at] = VERIFY_FAILED
+                reasons[at] = t("wb.verify_failed")
                 break
             if found is None:
-                reasons[at] = NOT_ENOUGH
+                reasons[at] = t("wb.not_enough")
                 break
             measured = (found[0], found[1])
             if best is None or max(map(abs, measured)) < max(map(abs, best[0])):
@@ -277,22 +282,30 @@ def _over(residual: list[float]) -> bool:
 
 def compensation_line(items: list[dict[str, Any]], reasons: dict[int, str]) -> str:
     """The one text line for the places (LC-R15 item 8): the first 5 and the total."""
-    listed = "、".join(f"第 {i['frame']} 帧 {i['file']}" for i in items[:LISTED])
-    more = "等" if len(items) > LISTED else ""
+    listed = t("wb.list_sep").join(
+        t("wb.place", frame=i["frame"], file=i["file"]) for i in items[:LISTED]
+    )
+    more = t("wb.more") if len(items) > LISTED else ""
     small = sum(1 for i in items if abs(i["delta"]) <= WB_JUMP_THRESHOLD)
-    note = f"；其中 {small} 处变化较小，上面没有提示" if small else ""
-    line = f"已补偿 {len(items)} 处相机白平衡变化（{listed}{more}{note}）。"
+    note = tn("wb.small_note", small) if small else ""
+    line = tn("wb.compensated", len(items), listed=listed, more=more, note=note)
     short = [i for i in items if not i["applied"] or i["frame"] in reasons or _over(i["residual"])]
     if short:
         parts = []
         for item in short[:LISTED]:
             if item["frame"] in reasons:
-                parts.append(f"第 {item['frame']} 帧 {reasons[item['frame']]}")
+                parts.append(
+                    t("wb.place_reason", frame=item["frame"], reason=reasons[item["frame"]])
+                )
             else:
                 rg, bg = item["residual"]
-                parts.append(f"第 {item['frame']} 帧 残差 R/G {rg:+.3f}、B/G {bg:+.3f}")
-        etc = "等" if len(short) > LISTED else ""
-        line += f"其中 {len(short)} 处没有完全补偿：{'；'.join(parts)}{etc}。"
+                parts.append(
+                    t("wb.place_residual", frame=item["frame"], rg=f"{rg:+.3f}", bg=f"{bg:+.3f}")
+                )
+        etc = t("wb.more") if len(short) > LISTED else ""
+        line += t("sentence.gap") + tn(
+            "wb.not_full", len(short), parts=t("wb.part_sep").join(parts), more=etc
+        )
     return line
 
 
@@ -374,3 +387,10 @@ def apply_record(
     except (ArithmeticError, ValueError, np.linalg.LinAlgError):
         return list(frames), False
     return (done, True) if finite else (list(frames), False)
+
+
+def __getattr__(name: str) -> str:
+    """`NOT_ENOUGH`, `RENDER_FAILED`, `VERIFY_FAILED`: the reason texts in the current language."""
+    if name in _REASON_IDS:
+        return t(_REASON_IDS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

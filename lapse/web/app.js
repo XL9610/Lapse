@@ -9,6 +9,20 @@
   let pending = null;
   let shown = null;
 
+  // The words of the page come with the state (I18N-R5): `lang` and `strings`, by id. A string
+  // takes {name} parameters; `tn` picks the .one or .other id by the count.
+  let lang = 'zh';
+  let strings = {};
+  const S = (id, params) => {
+    const text = strings[id];
+    return params === undefined
+      ? text
+      : text.replace(/\{(\w+)(:,)?\}/g, (_, name, comma) =>
+          comma ? params[name].toLocaleString('en-US') : params[name]
+        );
+  };
+  const tn = (id, count) => S(id + (count === 1 ? '.one' : '.other'), { count });
+
   let bridge = null;
   const call = (name, ...args) => {
     if (bridge !== null) {
@@ -28,45 +42,95 @@
     threshold: 'set_deflicker_threshold',
     radius: 'set_deflicker_radius',
     strength: 'set_deflicker_strength',
+    range_in: 'set_range_in',
+    range_out: 'set_range_out',
+    curve: 'set_curve',
   };
 
+  // key, the class of the heading (its text is column.<key>)
   const COLUMNS = [
-    ['index', '序号', ''],
-    ['file', '文件名', ''],
-    ['time', '时间', ''],
-    ['shutter', '快门', ''],
-    ['aperture', '光圈', ''],
-    ['iso', 'ISO', ''],
-    ['key', '◆', ''],
-    ['raw', '亮度', 'r'],
-    ['correction', '修正', 'r'],
-    ['rendered', '渲染后', 'r'],
-    ['score', '去闪', 'r'],
-    ['flags', '标记', 'flag'],
+    ['index', ''],
+    ['file', ''],
+    ['time', ''],
+    ['shutter', ''],
+    ['aperture', ''],
+    ['iso', ''],
+    ['key', ''],
+    ['raw', 'r'],
+    ['correction', 'r'],
+    ['rendered', 'r'],
+    ['score', 'r'],
+    ['flags', 'flag'],
   ];
 
-  // id, text, the swatch class and its colour (the design's curve colours on the light panel)
+  // id (its text is web.legend.<id>), the swatch class and its colour (the design's curve colours
+  // on the light panel)
   const LEGEND = [
-    ['raw', '拍摄亮度', 'line', { borderTopColor: '#7f9d8a', borderTopWidth: '1px' }],
-    ['target', '平滑目标', 'line', { borderTopColor: '#22221f', borderTopWidth: '3px' }],
-    ['rendered', '渲染后', 'line', { borderTopColor: '#2f9e6a' }],
-    ['deflick', '去闪后', 'dots', { borderTopColor: '#4a9bd4' }],
-    ['keys', '关键帧', 'diamond', null],
-    ['suspect', '乱帧', 'bar', null],
+    ['raw', 'line', { borderTopColor: '#7f9d8a', borderTopWidth: '1px' }],
+    ['target', 'line', { borderTopColor: '#22221f', borderTopWidth: '3px' }],
+    ['rendered', 'line', { borderTopColor: '#2f9e6a' }],
+    ['deflick', 'dots', { borderTopColor: '#4a9bd4' }],
+    ['keys', 'diamond', null],
+    ['suspect', 'bar', null],
   ];
 
-  const SOURCES = [
-    ['browse', '浏览图'],
-    ['visual', '视觉预览'],
-    ['deflick', '去闪后'],
-  ];
+  // the source ids (their names are source.name.<id>)
+  const SOURCES = ['browse', 'visual', 'deflick'];
 
+  // how close to a trim line a press must be to drag that end of the clip range (UI-R24), in px
+  const TRIM_REACH = 8;
+
+  // the key and the id of its word (web.hint.<id>)
   const HINTS = [
-    ['1', '加关键帧'],
-    ['0', '移除'],
-    ['SPACE', '播放'],
-    ['← →', '逐帧'],
+    ['1', 'add_key'],
+    ['0', 'remove'],
+    ['SPACE', 'play'],
+    ['← →', 'step'],
+    ['I', 'in'],
+    ['O', 'out'],
   ];
+
+  // The clip range as the page shows it while an end is dragged (UI-R24, UI-R1): the range, the
+  // frame count and the film length, from the state's fps; the same words and rounding as the state.
+  // Only the interval of the full range (UI-R14) waits for the state after the release.
+  const pad4 = (n) => String(n).padStart(4, '0');
+  function withTrim(state, trim) {
+    const project = state.project;
+    if (trim === null || project === null) {
+      return state;
+    }
+    const frames = trim.last - trim.first + 1;
+    const seconds = Math.floor((frames / state.range.fps) * 10 + 0.5) / 10;
+    const steps = state.steps.map((step) => {
+      const range = step.display.range;
+      if (step.step !== 1 || !range) {
+        return step;
+      }
+      const text = S('range.display', {
+        frames: tn('range.frames', frames),
+        seconds: seconds.toFixed(1),
+      });
+      const parameters = step.display.parameters.map((p) =>
+        p.key === 'range_in'
+          ? { ...p, value: trim.first, text: pad4(trim.first) }
+          : p.key === 'range_out'
+          ? { ...p, value: trim.last, text: pad4(trim.last) }
+          : p
+      );
+      return { ...step, display: { ...step.display, parameters, range: { ...range, text } } };
+    });
+    const whole = trim.first === 0 && trim.last === project.table.frames.length - 1;
+    const [start, end] = [trim.first, trim.last].map((frame) => project.scope.time[frame]);
+    const caption =
+      project.caption === ''
+        ? ''
+        : [
+            tn('caption.frames', frames),
+            ...(whole ? [] : [S('caption.clip', { first: pad4(trim.first), last: pad4(trim.last) })]),
+            ...(start && end ? [start.slice(11, 16) + '\u2013' + end.slice(11, 16)] : []),
+          ].join(' \u00b7 ');
+    return { ...state, steps, project: { ...project, clip_range: [trim.first, trim.last], caption } };
+  }
 
   // The data attributes of a tip: its text (the first line says what the thing is, the second its
   // state), whether the state needs action (amber) and whether the target sits on a display
@@ -177,12 +241,12 @@
     return tip;
   }
 
-  // UI-R16: the panel is drawn 1600 px wide at scale min(1, width / 1600), not below 0.8; a
-  // narrower window scrolls. Wider and taller windows give the extra room to the screens.
+  // UI-R16: the panel is drawn at least 1600 x 860 px, scaled down to fit the window's width and
+  // height, not below 0.8; a smaller window scrolls. A larger one gives the room to the screens.
   function readLayout() {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const scale = Math.max(0.8, Math.min(1, vw / 1600));
+    const scale = Math.max(0.8, Math.min(1, vw / 1600, vh / 860));
     const width = Math.max(vw / scale, 1600);
     const height = Math.max(vh / scale, 860);
     return { vw, vh, scale, width, height };
@@ -198,9 +262,13 @@
     return layout;
   }
 
-  function Section({ id, label, name, style, aside, children }) {
+  // The English interface shows only the code of a section (I18N-R7), the Chinese one the code and
+  // the name (web.section.<id>).
+  const labelWith = (label, name) => (lang === 'en' ? label : html`${label} <b>${name}</b>`);
+
+  function Section({ id, label, style, aside, children }) {
     return html`<div class="section" data-section=${id} style=${style}>
-      <span class="lbl">${label} <b>${name}</b></span>
+      <span class="lbl">${labelWith(label, S('web.section.' + id))}</span>
       ${aside}
       ${children}
     </div>`;
@@ -220,7 +288,7 @@
       <span class="brand">LAPSE</span>
       ${project === null
         ? html`<div class="scr namescreen" data-empty="true" data-name="">
-            <span class="name">没有选择文件夹</span>
+            <span class="name">${S('web.top.no_folder')}</span>
           </div>`
         : html`<div class="scr namescreen" data-empty="false" data-name="">
             <span class="parent mono">\u200e${project.parent}\u200e</span>
@@ -234,6 +302,9 @@
           <${Lamp} color=${tools[id].on ? 'green' : 'off'} />${tools[id].label}
         </span>`
       )}
+      <button class="key setupkey" data-settings-key=""
+        ...${tipOf({ text: S('web.top.settings_tip'), alert: false }, false)}
+        onClick=${() => call('open_settings')}>${S('web.top.settings')}</button>
     </div>`;
   }
 
@@ -247,18 +318,20 @@
   const Row = React.memo(function Row({ table, i, current, top }) {
     const cells = table.cells;
     const hot = table.marks[i];
-    const cell = (key, cls) => {
+    const cell = (key, cls, shown) => {
       const value = cells[key][i];
       return value === null
         ? html`<span class="nil" data-col=${key}>·</span>`
-        : html`<span class=${cls} data-col=${key}>${value}</span>`;
+        : html`<span class=${cls} data-col=${key}>${shown === undefined ? value : shown}</span>`;
     };
+    // a key frame out of the clip range is drawn hollow (KF-R3, UI-R24)
+    const keyShown = cells.key[i] === '◆' && !table.inside[i] ? '◇' : undefined;
     const over = table.over.includes(i);
     return html`<div class="lrow" data-frame=${table.frames[i]} data-current=${current ? 'true' : 'false'}
       data-odd=${i % 2 ? 'true' : 'false'} data-outside=${table.inside[i] ? 'false' : 'true'}
       style=${{ top: top + 'px' }} onClick=${() => call('set_frame', table.frames[i])}>
       ${cell('index')}${cell('file', 'dim')}${cell('time')}${cell('shutter')}${cell('aperture', 'dim')}
-      ${cell('iso')}${cell('key')}${cell('raw', 'r')}${cell('correction', 'r dim')}${cell('rendered', 'r')}
+      ${cell('iso')}${cell('key', '', keyShown)}${cell('raw', 'r')}${cell('correction', 'r dim')}${cell('rendered', 'r')}
       <span class=${over ? 'r over' : cells.score[i] === null ? 'nil r' : 'r dim'} data-col="score"
         data-over=${over ? 'true' : 'false'}>${cells.score[i] === null ? '·' : cells.score[i]}</span>
       <span class="flag" data-col="flags">${hot.join(' ')}</span>
@@ -268,7 +341,7 @@
   function Log({ state }) {
     const tips = state.tips.columns;
     const project = state.project;
-    const dialog = project !== null && project.export.open;
+    const dialog = dialogOf(state) !== null;
     const dialogOpen = React.useRef(false);
     dialogOpen.current = dialog;
     const table = project === null ? null : project.table;
@@ -378,7 +451,7 @@
     const label = String(frame).padStart(4, '0');
     // while the shooting info is read the state says so; none (older state, no folder): no data
     const lines = project !== null && typeof project.log_note === 'string' ? project.log_note : '';
-    const note = lines !== '' ? lines : '— 没有数据 —';
+    const note = lines !== '' ? lines : S('web.log.no_data');
     // no label with no folder, or in a state that lacks the key (a patch over an older state)
     const metered = project === null || !project.meter_label ? '' : project.meter_label;
     const meta =
@@ -386,21 +459,21 @@
         ? metered
         : rows === 0
         ? ''
-        : table.cells.key.filter((k) => k === '◆').length + ' 个关键帧';
+        : tn('web.log.keyframes', table.cells.key.filter((k, i) => k === '◆' && table.inside[i]).length);
     const aside = !following && rows > 0
-      ? html`<span class="lbl followlbl" data-follow-label=""><b>跟随已暂停</b></span>
+      ? html`<span class="lbl followlbl" data-follow-label=""><b>${S('web.log.paused')}</b></span>
           <button class="key back" data-back="" onClick=${resume}>
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"
               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10V2.5M2.8 5.5 6 2.3l3.2 3.2"></path></svg>
-            回到当前帧 <span class="mono num">${label}</span>
+            ${S('web.log.back')} <span class="mono num">${label}</span>
           </button>`
       : html`<span class="lbl meta" data-meta="">${meta}</span>`;
-    return html`<${Section} id="log" label="LOG" name="每帧记录" aside=${aside}
+    return html`<${Section} id="log" label="LOG" aside=${aside}
       style=${{ gridColumn: 3, gridRow: 2 }}>
       <div class="scr log">
         <div class="row head">
           ${COLUMNS.map(
-            ([key, text, cls]) => html`<span class=${cls} ...${tipOf(tips[key], true)} key=${key}>${text}</span>`
+            ([key, cls]) => html`<span class=${cls} ...${tipOf(tips[key], true)} key=${key}>${S('column.' + key)}</span>`
           )}
         </div>
         ${[216, 360, 582].map(
@@ -414,10 +487,10 @@
           <div class="spacer" style=${{ height: rows * ROW_HEIGHT + 'px' }}>${shown}</div>
         </div>
         ${above
-          ? html`<button class="pointer up" data-pointer="above" onClick=${resume}>▲ 当前帧 ${label} 在上方</button>`
+          ? html`<button class="pointer up" data-pointer="above" onClick=${resume}>${S('web.log.above', { label })}</button>`
           : null}
         ${below
-          ? html`<button class="pointer down" data-pointer="below" onClick=${resume}>▼ 当前帧 ${label} 在下方</button>`
+          ? html`<button class="pointer down" data-pointer="below" onClick=${resume}>${S('web.log.below', { label })}</button>`
           : null}
       </div>
     <//>`;
@@ -450,12 +523,15 @@
       }
     };
     const chip = missing
-      ? html`<span class="fmiss mono">找不到</span>`
+      ? html`<span class="fmiss mono">${S('web.folders.missing')}</span>`
       : photos
         ? html`<span class="fchip mono">${row.count}</span>`
         : null;
     const mark = (text, cls) => html`<span class=${'fmark mono' + (cls ? ' ' + cls : '')}>${text}</span>`;
-    const name = html`<span class="fname">${row.name}</span>${chip}`;
+    // the root's name is a whole path: cut short at its start, so the folder's own name stays
+    const name = level === 0 && !recent
+      ? html`<span class="fname tail">${'\u200e' + row.name + '\u200e'}</span>${chip}`
+      : html`<span class="fname">${row.name}</span>${chip}`;
     const clickable = recent ? !missing && !row.current : whole || (photos && !row.dim && !row.current);
     return html`<div class="frow" data-folder=${row.path} data-level=${level}
       data-current=${row.current ? 'true' : 'false'} data-dim=${dim ? 'true' : 'false'}
@@ -463,7 +539,7 @@
       style=${{ paddingLeft: 10 + level * 12 + 'px', top: top === undefined ? undefined : top + 'px' }}
       ...${tipOf({ text: row.tip, alert: row.tip_alert }, false)}>
       ${split
-        ? html`${dot ? mark(dot, 'dot') : null}<button class="ftri fmark mono" aria-label="展开或收起"
+        ? html`${dot ? mark(dot, 'dot') : null}<button class="ftri fmark mono" aria-label=${S('web.folders.toggle')}
             aria-expanded=${open ? 'true' : 'false'} onClick=${() => onToggle(row.path)}>${tri}</button>
           <button class="fmain" data-name="" onClick=${act} aria-disabled=${clickable ? 'false' : 'true'}>${name}</button>`
         : html`<button class="fmain" data-name="" onClick=${act} aria-disabled=${clickable ? 'false' : 'true'}>
@@ -565,17 +641,17 @@
               recent=${false} top=${i * FOLDER_ROW} onLoad=${onLoad} onToggle=${onToggle} />`
           : html`<div class="frow wait" key=${'wait:' + item.wait} data-level=${item.level} data-wait=""
               style=${{ paddingLeft: 10 + item.level * 12 + 'px', top: i * FOLDER_ROW + 'px' }}>
-              <span class="fmark mono"></span><span class="fname">读取中…</span></div>`
+              <span class="fmark mono"></span><span class="fname">${S('web.folders.reading')}</span></div>`
       );
     }
-    return html`<${Section} id="folders" label="FOLDERS" name="文件夹"
+    return html`<${Section} id="folders" label="FOLDERS"
       style=${{ gridColumn: 1, gridRow: '2 / 5' }}>
       <div class="scr folders" data-folders="">
         <div class="fscroll" ref=${scroller} data-rows-rendered=${shown.length} data-rows=${list.length}
           onScroll=${(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}>
           ${recent.length === 0
             ? null
-            : html`<div class="frow fhead mono" data-recent-head="">最近</div>
+            : html`<div class="frow fhead mono" data-recent-head="">${S('web.folders.recent')}</div>
               ${recent.map(
                 (item) => html`<${FolderRow} key=${'recent:' + item.path} row=${item} level=${0} open=${false}
                   recent=${true} />`
@@ -588,33 +664,178 @@
   }
 
   // The three source keys sit at the right of the monitor's label row (UI-R5): the chosen one is
-  // pressed with a green lamp, the small text is the source's state when it is not 正常.
+  // pressed with a green lamp, the small text is the source's state when it is not normal.
   function Sources({ state }) {
     const project = state.project;
-    return html`<div class="sources" role="radiogroup" aria-label="画面来源">
-      ${SOURCES.map(([id, text], i) => {
+    return html`<div class="sources" role="radiogroup" aria-label=${S('web.sources.label')}>
+      ${SOURCES.map((id, i) => {
         const source = project === null ? null : project.sources[i];
         const current = source !== null && source.current;
-        const sub = source === null || source.state === '正常' ? '' : source.state;
+        const sub = source === null || source.state === S('source.state.normal') ? '' : source.state;
         return html`<button class=${'key source' + (current ? ' on' : '') + (source === null ? ' off' : '')}
           key=${id} data-source=${id} role="radio" aria-checked=${current ? 'true' : 'false'}
           aria-disabled=${source === null ? 'true' : 'false'} data-state=${source === null ? '' : source.state}
+          data-state-code=${source === null ? '' : source.state_code}
           ...${tipOf(state.tips.sources[id], false)} onClick=${() => source !== null && call('set_source', id)}>
-          <${Lamp} color=${current ? 'green' : 'off'} /><span class="sname">${text}</span>
-          <span class="ssub mono" data-amber=${sub === '过期' ? 'true' : 'false'}>${sub}</span>
+          <${Lamp} color=${current ? 'green' : 'off'} /><span class="sname">${S('source.name.' + id)}</span>
+          <span class="ssub mono" data-amber=${sub === S('state.stale') ? 'true' : 'false'}>${sub}</span>
         </button>`;
       })}
     </div>`;
   }
 
+  // The reference region keys (UI-R25) at the left of the source keys: 参考区域 with the small text
+  // 整帧 or 已设 (it enters and leaves the selection mode) and, in the mode with a region set, 清除.
+  // Under a dialog (settings, diagnostics, export) the keys do nothing: the dialog owns the input.
+  function RegionKeys({ region, dialog }) {
+    if (region === null) {
+      return null;
+    }
+    const pressable = region.can_edit;
+    return html`<div class="regionkeys">
+      <button class=${'key regionkey' + (region.active ? ' on' : '') + (pressable ? '' : ' off')}
+        data-region-key="" aria-pressed=${region.active ? 'true' : 'false'} aria-disabled=${pressable ? 'false' : 'true'}
+        data-region-state=${region.current === null ? 'whole' : 'set'}
+        ...${tipOf({ text: region.tip, alert: region.tip_alert }, false)}
+        onClick=${() => pressable && !dialog && call(region.active ? 'leave_region' : 'enter_region')}>
+        <span class="sname">${region.label}</span><span class="ssub mono">${region.small}</span>
+      </button>
+      ${region.clear
+        ? html`<button class="key regionkey" data-region-clear=""
+            ...${tipOf({ text: region.clear_tip, alert: false }, false)}
+            onClick=${() => !dialog && call('clear_region')}><span class="sname">${region.clear_label}</span></button>`
+        : null}
+    </div>`;
+  }
+
+  // Selection mode (UI-R25 item 2): press on the photo and drag to draw a rectangle (kept inside the
+  // photo, drawn as the pointer made it); the one save is at release, with the photo's own
+  // coordinates. A plain click saves nothing; pointercancel and Esc drop the drag. After release the
+  // rectangle stays until the state holds another region (or 600 ms), so a refusal shows the stored
+  // one again. While a dialog is open (`dialog`: settings, diagnostics, export) the mode stays as it
+  // is but takes no input: Esc belongs to the dialog and does not leave the mode, a press on the
+  // photo starts nothing and a drag under way is dropped.
+  const REGION_MOVE = 3;
+  function useRegionDrag(region, dialog) {
+    const [raw, setRaw] = React.useState(null);
+    const gesture = React.useRef(null);
+    const timer = React.useRef(null);
+    const active = region !== null && region.active;
+    const live = active && !dialog;
+    const key = region === null ? '' : JSON.stringify(region.current);
+    React.useEffect(() => {
+      if (gesture.current === null) {
+        setRaw(null);
+      }
+    }, [key, active]);
+    const drop = () => {
+      gesture.current = null;
+      setRaw(null);
+    };
+    React.useEffect(() => {
+      if (!live) {
+        if (gesture.current !== null) {
+          drop();
+        }
+        return undefined;
+      }
+      const onKey = (e) => {
+        const typing = e.target.closest ? e.target.closest('input, textarea, select, [contenteditable]') : null;
+        if (e.key !== 'Escape' || typing !== null) {
+          return;
+        }
+        e.preventDefault();
+        if (gesture.current !== null) {
+          drop();
+        } else {
+          call('leave_region');
+        }
+      };
+      window.addEventListener('keydown', onKey, true);
+      return () => window.removeEventListener('keydown', onKey, true);
+    }, [live]);
+    React.useEffect(() => () => clearTimeout(timer.current), []);
+    const clamp = (v) => Math.min(Math.max(v, 0), 1);
+    const at = (e) => {
+      const box = e.currentTarget.getBoundingClientRect();
+      return { x: clamp((e.clientX - box.left) / box.width), y: clamp((e.clientY - box.top) / box.height), box };
+    };
+    const rectOf = (g) => ({
+      x0: Math.min(g.from.x, g.to.x),
+      y0: Math.min(g.from.y, g.to.y),
+      x1: Math.max(g.from.x, g.to.x),
+      y1: Math.max(g.from.y, g.to.y),
+    });
+    const handlers = !live
+      ? {}
+      : {
+          onPointerDown: (e) => {
+            if (e.button !== 0) {
+              return;
+            }
+            e.currentTarget.setPointerCapture(e.pointerId);
+            clearTimeout(timer.current);
+            const p = at(e);
+            gesture.current = { id: e.pointerId, from: p, to: p, moved: false };
+            setRaw(null);
+          },
+          onPointerMove: (e) => {
+            const g = gesture.current;
+            if (g === null || g.id !== e.pointerId) {
+              return;
+            }
+            const p = at(e);
+            g.to = p;
+            g.moved = g.moved || Math.abs(p.x - g.from.x) * p.box.width >= REGION_MOVE || Math.abs(p.y - g.from.y) * p.box.height >= REGION_MOVE;
+            if (g.moved) {
+              setRaw(rectOf(g));
+            }
+          },
+          onPointerUp: (e) => {
+            const g = gesture.current;
+            if (g === null || g.id !== e.pointerId) {
+              return;
+            }
+            gesture.current = null;
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+            if (!g.moved) {
+              setRaw(null);
+              return;
+            }
+            const r = rectOf(g);
+            setRaw(r);
+            timer.current = setTimeout(() => setRaw(null), 600);
+            call('set_region', r.x0, r.y0, r.x1, r.y1);
+          },
+          onPointerCancel: (e) => {
+            if (gesture.current !== null && gesture.current.id === e.pointerId) {
+              drop();
+            }
+          },
+        };
+    return { active, raw, handlers };
+  }
+
   // The photo whole inside the black screen, its box has the photo's own ratio (UI-R5); the output
   // range is two amber lines over it and its label (EXP-R4).
-  function Photo({ monitor }) {
+  function Photo({ monitor, region, selecting }) {
     const crop = monitor.crop;
-    const sides = crop !== null && crop.x0 > 0;
+    const sides = crop !== null && crop.x1 - crop.x0 < 1;
     const pct = (v) => v * 100 + '%';
-    return html`<div class="photo" data-photo="" style=${{ '--a': monitor.aspect }}>
-        <img src=${monitor.image} alt="当前帧" data-image="" />
+    const stored = region === null || region.current === null ? null
+      : { x0: region.current[0], y0: region.current[1], x1: region.current[2], y1: region.current[3] };
+    const framed = selecting.active ? (selecting.raw === null ? stored : selecting.raw) : null;
+    return html`<div class="photo" data-photo="" data-selecting=${selecting.active ? 'true' : 'false'}
+        style=${{ '--a': monitor.aspect }} ...${selecting.handlers}>
+        <img src=${monitor.image} alt=${S('web.monitor.image_alt')} data-image="" />
+        ${framed === null
+          ? null
+          : html`<div class="regionlayer"><div class="regionbox" data-region-box=""
+              data-dragging=${selecting.raw === null ? 'false' : 'true'}
+              style=${{ left: framed.x0 * 100 + '%', top: framed.y0 * 100 + '%',
+                width: (framed.x1 - framed.x0) * 100 + '%', height: (framed.y1 - framed.y0) * 100 + '%' }}></div></div>`}
         ${crop === null
           ? null
           : sides
@@ -627,48 +848,66 @@
       </div>
       <div class="mon tl mono" data-overlay="tl">
         <span class="badge" data-tag="">${monitor.source} · ${monitor.frame}</span>
-        ${monitor.stale ? html`<span class="badge warn" data-stale="">过期 · 需要重跑</span>` : null}
+        ${monitor.stale ? html`<span class="badge warn" data-stale="">${S('web.monitor.stale')}</span>` : null}
         ${typeof monitor.note === 'string' && monitor.note !== '' ? html`<span class="badge warn" data-note="">${monitor.note}</span>` : null}
       </div>
+      ${region !== null && typeof region.note === 'string'
+        ? html`<div class="mon note badge" data-region-note="">${region.note}</div>`
+        : null}
       <div class="mon bl mono badge" data-overlay="bl">${monitor.exposure}</div>`;
+  }
+
+  // The key 导出诊断包 of a notice that reports a failure and of a failed export (DIAG-R5)
+  function DiagnosticsKey({ state }) {
+    return html`<button class="key diagnostics" data-export-diagnostics="" ...${tipOf(state.tips.controls.diagnostics, false)}
+      onClick=${() => call('open_diagnostics')}>${S('web.diagnostics.export')}</button>`;
   }
 
   function Monitor({ state }) {
     const project = state.project;
     const standby = project === null;
     const monitor = standby ? null : project.monitor;
-    return html`<${Section} id="monitor" label="MONITOR" name="监视器"
+    const region = standby ? null : state.region;
+    const dialog = dialogOf(state) !== null;
+    const selecting = useRegionDrag(region, dialog);
+    const quiet = state.notice !== null && state.notice.quiet === true;
+    return html`<${Section} id="monitor" label="MONITOR"
       style=${{ gridColumn: '5 / -1', gridRow: 2 }}>
-      <${Sources} state=${state} />
+      <div class="monrow"><${RegionKeys} region=${region} dialog=${dialog} /><${Sources} state=${state} /></div>
       <div class="monitor">
         <div class="glass-screen" data-screen="">
           ${standby
             ? html`<div class="gridlines"></div>
                 <div class="standby">
                   <span class="tag">STANDBY</span>
-                  <span class="title">在左边选一个文件夹</span>
-                  <span class="hint">右边带数字的文件夹里有照片，点一下就载入</span>
+                  <span class="title">${S(state.folders.empty ? 'web.standby.empty_title' : 'web.standby.title')}</span>
+                  <span class="hint wrap">${S(state.folders.empty ? 'web.standby.empty_hint' : 'web.standby.hint')}</span>
                 </div>`
             : monitor.image === null
               ? html`<div class="nosignal" data-missing="">
                   <span class="tag">NO SIGNAL</span>
                   <span class="title">${monitor.missing}</span>
-                  <span class="hint" data-reason="">${monitor.reason}</span>
+                  <span class="hint wrap" data-reason="">${monitor.reason}</span>
                 </div>`
-              : html`<${Photo} monitor=${monitor} />`}
+              : html`<${Photo} monitor=${monitor} region=${region} selecting=${selecting} />`}
           ${state.notice === null
             ? null
-            : html`<div class="notice" role="alert" data-notice="">
-                <${Lamp} color="amber" />
+            : html`<div class="notice" role=${quiet ? 'status' : 'alert'} data-notice="" data-quiet=${quiet ? 'true' : 'false'}>
+                <${Lamp} color=${quiet ? 'green' : 'amber'} />
                 <span class="title" data-notice-title="">${state.notice.title}</span>
                 <span class="text" data-notice-text="">${state.notice.text}</span>
-                ${typeof state.notice.action === 'object' && state.notice.action !== null
-                  ? html`<button class="key go repair" data-notice-action=${state.notice.action.key}
-                      ...${tipOf(state.tips.controls.repair, false)}
-                      onClick=${() => call('repair')}>${state.notice.action.label}</button>`
-                  : null}
-                <button class="key close" aria-label="关闭" ...${tipOf(state.tips.controls.close_notice, false)}
-                  onClick=${() => call('dismiss_notice')}>关闭</button>
+                <span class="acts">
+                  ${state.diagnostics.offer ? html`<${DiagnosticsKey} state=${state} />` : null}
+                  ${typeof state.notice.action === 'object' && state.notice.action !== null
+                    ? html`<button class=${quiet ? 'key releases' : 'key go repair'} data-notice-action=${state.notice.action.key}
+                        ...${state.notice.action.key === 'remeter' && region !== null
+                          ? tipOf({ text: region.remeter_tip, alert: false }, false)
+                          : tipOf(state.tips.controls[state.notice.action.key], false)}
+                        onClick=${() => call(state.notice.action.key)}>${state.notice.action.label}</button>`
+                    : null}
+                  <button class="key close" aria-label=${S('web.close')} ...${tipOf(state.tips.controls.close_notice, false)}
+                    onClick=${() => call('dismiss_notice')}>${S('web.close')}</button>
+                </span>
               </div>`}
           <div class="sheen"></div>
         </div>
@@ -678,7 +917,7 @@
 
   function ProcessKey({ step, selected, onSelect }) {
     return html`<button class=${selected ? 'key step on' : 'key step'} data-step=${step.step}
-      data-state=${step.state} data-blocked=${step.blocked === null ? '' : step.blocked}
+      data-state=${step.state} data-state-code=${step.state_code} data-blocked=${step.blocked === null ? '' : step.blocked}
       data-suggested=${step.suggested ? 'true' : 'false'} data-dim=${step.dim ? 'true' : 'false'}
       aria-pressed=${selected} ...${tipOf({ text: step.tip, alert: step.tip_alert }, false)} onClick=${() => onSelect(step.step)}>
       <${Lamp} color=${step.lamp} />
@@ -692,16 +931,34 @@
     </button>`;
   }
 
+  // The hover text of step 1's range line: the scan result, and why the range cannot be set when
+  // it cannot (UI-R24 item 7).
+  function rangeTip(display, range) {
+    const reason = range.can_edit || range.reason === null ? '' : '\n' + range.reason;
+    return display.scan + reason;
+  }
+
   function Program({ state, selected, setSelected, param, setParam, touched }) {
     const step = state.steps.find((s) => s.step === selected);
     const display = step.display;
     const execute = step.execute;
     const parameters = display.parameters;
     const index = Math.min(param, Math.max(parameters.length - 1, 0));
+    // a parameter's tip: what it is, then its value, or why none of them can change now
+    const locked = typeof display.locked === 'string' ? display.locked : null;
+    const paramTip = (p) => (locked === null
+      ? { text: typeof p.tip === 'string' ? p.tip : p.label + '\n' + p.label + ' ' + p.text, alert: p.tip_alert === true }
+      : { text: (typeof p.tip === 'string' ? p.tip.split('\n')[0] : p.label) + '\n' + locked, alert: true });
+    // the tip of - and + ends with the highlighted parameter: its value, or why it cannot change
+    const adjustTip = (tip) => {
+      const p = parameters[index];
+      return { text: tip.text.split('\n')[0] + '\n' + paramTip(p).text.split('\n')[1], alert: p.enabled === false };
+    };
+    const canAdjust = parameters.length > 0 && parameters[index].enabled !== false;
     const adjust = (direction) => {
       const p = parameters[index];
       const target = direction < 0 ? p.minus : p.plus;
-      if (target !== p.value) {
+      if (p.enabled !== false && target !== p.value) {
         call(SETTERS[p.key], target);
       }
     };
@@ -723,8 +980,24 @@
         call('run_step', step.step);
       }
     };
+    const useCurrent = () => {
+      if (parameters.length > 0) {
+        call('set_range_from_cursor', parameters[index].key === 'range_in' ? 'in' : 'out');
+      }
+    };
+    // step 1 with its range: the text (the range line, or the scan text while the suggestion is
+    // pending) on the left, In over Out at the right end ('stack'), else 'false'
+    const hasRange = step.step === 1 && display.range && parameters.length > 0;
+    const layout = hasRange ? 'stack' : 'false';
+    // step 4's three parameters are one block that is two rows high in English (UI-R25 item 5)
+    const fields = parameters.map(
+      (p, i) => html`<button class=${p.enabled === false ? 'fld off' : 'fld'} key=${p.key} data-param=${p.key}
+        aria-pressed=${i === index} aria-disabled=${p.enabled === false ? 'true' : 'false'}
+        ...${typeof p.tip === 'string' ? tipOf(paramTip(p), true) : {}}
+        onClick=${() => p.enabled !== false && setParam(i)}>${p.label} ${p.text}</button>`
+    );
     const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
-    return html`<${Section} id="program" label="PROGRAM" name="流程" style=${{ gridColumn: 3, gridRow: 4 }}>
+    return html`<${Section} id="program" label="PROGRAM" style=${{ gridColumn: 3, gridRow: 4 }}>
       <div class="keys">
         ${state.steps.map(
           (s) => html`<${ProcessKey} key=${s.step} step=${s} selected=${s.step === selected}
@@ -742,18 +1015,18 @@
         </button>
       </div>
       <div class="stripline">
-        <div class="scr strip" data-display=${step.step}>
+        <div class="scr strip" data-display=${step.step} data-ranged=${layout}>
           <span class="title">${display.title}</span>
-          <span class="text" data-tone=${display.tone}>${display.text}</span>
+          ${display.range && !display.range.undecided
+            ? html`<span class="text" data-tone="plain" data-range=""
+                ...${tipOf({ text: rangeTip(display, state.range), alert: !state.range.can_edit }, true)}>${display.range.text}</span>`
+            : html`<span class="text" data-tone=${display.tone}>${display.text}</span>`}
           ${display.bar === null
             ? html`<span class="grow"></span>`
             : html`<span class="bar" data-bar=""><span
                   style=${{ width: (display.bar.percent === null ? 0 : display.bar.percent) + '%' }}></span></span>
                 <span class="figure">${display.bar.text}</span>`}
-          ${parameters.map(
-            (p, i) => html`<button class="fld" key=${p.key} data-param=${p.key}
-              aria-pressed=${i === index} onClick=${() => setParam(i)}>${p.label} ${p.text}</button>`
-          )}
+          ${step.step === 4 && parameters.length === 3 ? html`<span class="params" data-params="">${fields}</span>` : fields}
         </div>
         ${display.choice !== null
           ? html`<button class=${display.choice.enabled ? 'key adjust choice' : 'key adjust choice off'}
@@ -761,12 +1034,19 @@
               aria-disabled=${display.choice.enabled ? 'false' : 'true'}
               ...${tipOf({ text: display.choice.tip, alert: display.choice.tip_alert }, false)}
               onClick=${() => display.choice.enabled && call('keep_all_frames')}>${display.choice.label}</button>`
-          : parameters.length === 0
+          : null}
+        ${parameters.length === 0
           ? null
-          : html`<button class="key adjust" aria-label="减小" data-adjust="minus"
-              ...${tipOf(state.tips.controls.decrease, false)} onClick=${() => adjust(-1)}>−</button>
-            <button class="key adjust" aria-label="增大" data-adjust="plus"
-              ...${tipOf(state.tips.controls.increase, false)} onClick=${() => adjust(1)}>+</button>`}
+          : html`${hasRange
+              ? html`<button class="key adjust use" data-use-current="" ...${tipOf({ text: S('web.range.use_current_about'), alert: false }, false)}
+                  onClick=${useCurrent}>${S('web.range.use_current')}</button>`
+              : null}
+            <button class=${canAdjust ? 'key adjust' : 'key adjust off'} aria-label=${S('web.adjust.minus')} data-adjust="minus"
+              aria-disabled=${canAdjust ? 'false' : 'true'}
+              ...${tipOf(adjustTip(state.tips.controls.decrease), false)} onClick=${() => adjust(-1)}>−</button>
+            <button class=${canAdjust ? 'key adjust' : 'key adjust off'} aria-label=${S('web.adjust.plus')} data-adjust="plus"
+              aria-disabled=${canAdjust ? 'false' : 'true'}
+              ...${tipOf(adjustTip(state.tips.controls.increase), false)} onClick=${() => adjust(1)}>+</button>`}
       </div>
     <//>`;
   }
@@ -779,13 +1059,13 @@
     const live = shown && readout.clock_dim !== true;
     const shoot = readout !== null && typeof readout.shoot_value === 'string' ? readout.shoot_value : '--';
     const [hh, mm, ss] = clock.split(':');
-    return html`<${Section} id="frame" label="FRAME" name="当前帧" style=${{ gridColumn: 5, gridRow: 4 }}>
+    return html`<${Section} id="frame" label="FRAME" style=${{ gridColumn: 5, gridRow: 4 }}>
       <div class="scr frame">
         <span class="clock" data-clock="" data-live=${live ? 'true' : 'false'}>${hh}<span class="colon">:</span>${mm}<span class="colon">:</span>${ss}</span>
         <div class="readout">
-          <span class="k">帧</span><span class="v" data-readout="frame">${readout === null ? '----' : readout.frame_value}</span>
-          <span class="k">曝光</span><span class="v" data-readout="exposure">${readout === null ? '--' : readout.exposure_value}</span>
-          <span class="k">拍摄</span><span class="v" data-readout="shoot">${shoot}</span>
+          <span class="k">${S('web.readout.frame')}</span><span class="v" data-readout="frame">${readout === null ? '----' : readout.frame_value}</span>
+          <span class="k">${S('web.readout.exposure')}</span><span class="v" data-readout="exposure">${readout === null ? '--' : readout.exposure_value}</span>
+          <span class="k">${S('web.readout.shoot')}</span><span class="v" data-readout="shoot">${shoot}</span>
         </div>
       </div>
     <//>`;
@@ -807,15 +1087,15 @@
       stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
       aria-hidden="true"><path d=${path}></path></svg>`;
     const playing = open && play.playing;
-    return html`<${Section} id="transport" label="TRANSPORT" name="播放" style=${{ gridColumn: 7, gridRow: 4 }}>
+    return html`<${Section} id="transport" label="TRANSPORT" style=${{ gridColumn: 7, gridRow: 4 }}>
       <div class="transport">
         ${key('previous', tips.previous, '', arrow('M10 3.5 5.5 8 10 12.5'), open, false, () => call('step_frame', -1))}
         ${key('play', tips.play, 'wide', playing
           ? html`<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect
               x="3.5" y="3" width="3" height="10" rx="0.6"></rect><rect x="9.5" y="3" width="3" height="10"
-              rx="0.6"></rect></svg>暂停`
+              rx="0.6"></rect></svg>${S('web.transport.pause')}`
           : html`<svg width="14" height="14" viewBox="0 0 16 16"
-              fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>播放`,
+              fill="currentColor" aria-hidden="true"><path d="M4.8 2.8v10.4L13 8z"></path></svg>${S('web.transport.play')}`,
           open, playing, () => call('toggle_play'))}
         ${key('next', tips.next, '', arrow('M6 3.5 10.5 8 6 12.5'), open, false, () => call('step_frame', 1))}
         ${[24, 25, 30].map((n) =>
@@ -823,10 +1103,10 @@
         )}
         <span class="lbl">fps</span>
         ${key('add_key', tips.add_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
-          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>加关键帧`, keys.add, false, () => call('add_key'))}
+          aria-hidden="true"><path d="M5 0.6 9.4 5 5 9.4 0.6 5z" fill="currentColor"></path></svg>${S('web.transport.add_key')}`, keys.add, false, () => call('add_key'))}
         ${key('remove_key', tips.remove_key, 'wide', html`<svg width="10" height="10" viewBox="0 0 10 10"
           aria-hidden="true"><path d="M5 1.2 8.8 5 5 8.8 1.2 5z" fill="none" stroke="currentColor"
-          stroke-width="1"></path></svg>移除`, keys.remove, false, () => call('remove_key'))}
+          stroke-width="1"></path></svg>${S('web.transport.remove')}`, keys.remove, false, () => call('remove_key'))}
       </div>
     <//>`;
   }
@@ -834,10 +1114,10 @@
   // The curves of the scope (UI-R4): colour, stroke width and dash of each, as in the design. The
   // paths are drawn in a 1000 x 100 box, so the data range is mapped to y here and nothing else.
   const CURVES = [
-    ['raw', '拍摄亮度', '#7f9d8a', 1, null],
-    ['target', '平滑目标', '#e6ffee', 1.5, 'target_dashed'],
-    ['rendered', '渲染后', '#35d07f', 2, 'rendered_dashed'],
-    ['deflick', '去闪后', '#6bb9ee', 1.5, null],
+    ['raw', '#7f9d8a', 1, null],
+    ['target', '#e6ffee', 1.5, 'target_dashed'],
+    ['rendered', '#35d07f', 2, 'rendered_dashed'],
+    ['deflick', '#6bb9ee', 1.5, null],
   ];
   const NO_COLOR = '#131915';
 
@@ -857,10 +1137,11 @@
     return d;
   }
 
-  // The data decide the EV range: 0 to 12 as designed, wider only where the data go outside it.
+  // The data decide the EV range, in whole EV; 0 to 12 only without any. A sequence often spans
+  // less than 1 EV, far below 0, and would be a flat line on a fixed range.
   function evRange(scope) {
-    let lo = 0;
-    let hi = 12;
+    let lo = Infinity;
+    let hi = -Infinity;
     CURVES.forEach(([id]) =>
       scope[id].forEach((v) => {
         if (v !== null) {
@@ -869,11 +1150,12 @@
         }
       })
     );
-    return [lo, hi];
+    return lo > hi ? [0, 12] : [lo, Math.max(hi, lo + 1)];
   }
 
   const evText = (x) => String(Math.round(x * 10) / 10);
-  const clockText = (iso) => Number(iso.slice(11, 13)) + ':' + iso.slice(14, 16);
+  // a shooting time on the scope's scale; with seconds when the labels would else repeat
+  const clockText = (iso, seconds) => Number(iso.slice(11, 13)) + ':' + iso.slice(14, seconds ? 19 : 16);
 
   // consecutive rows as [first, last] runs
   function runs(rows) {
@@ -892,7 +1174,7 @@
   // `drag` is the frame under the pointer while the scope is being dragged (front-end transient
   // state, UI-R1); the App sends it with `set_frame` while it is dragged (one request at a time)
   // and once more on release.
-  function Scope({ state, setDrag }) {
+  function Scope({ state, setDrag, trim }) {
     const tips = state.tips.legend;
     const project = state.project;
     const scope = project === null ? null : project.scope;
@@ -908,6 +1190,7 @@
     const [hover, setHover] = React.useState(null);
     const dragging = React.useRef(false);
     const lastFrame = React.useRef(null);
+    const seek = React.useRef(null);
     const [lo, hi] = React.useMemo(() => (n === 0 ? [0, 12] : evRange(scope)), [scope]);
     const paths = React.useMemo(
       () => (n === 0 ? {} : Object.fromEntries(CURVES.map(([id]) => [id, curvePath(scope[id], lo, hi)]))),
@@ -924,6 +1207,19 @@
       return 'linear-gradient(90deg, ' + stops.join(', ') + ')';
     }, [scope]);
     const at = (row) => (n <= 1 ? 0 : (row / (n - 1)) * 100);
+    // the system took the pointer away: a trim drag is dropped, never saved (UI-R24 item 1)
+    const cancel = (e) => {
+      if (dragging.current === 'trim') {
+        dragging.current = false;
+        trim.cancel();
+        return;
+      }
+      release(e);
+    };
+    const clip = project === null ? null : project.clip_range;
+    const first = clip === null || n === 0 ? -1 : frames.findIndex((f) => f >= clip[0]);
+    const lastFromEnd = clip === null || n === 0 ? -1 : [...frames].reverse().findIndex((f) => f <= clip[1]);
+    const last = lastFromEnd < 0 ? -1 : n - 1 - lastFromEnd;
     const row = n === 0 ? -1 : frames.indexOf(project.frame);
     const rowAt = (e) => {
       const box = e.currentTarget.getBoundingClientRect();
@@ -935,8 +1231,52 @@
         setHiding({ folder, items: { ...hidden, [id]: !hidden[id] } });
       }
     };
+    // UI-R24 item 1: the trim lines are at the ends of the clip range; a press within TRIM_REACH px
+    // of one (on the screen, whatever the panel scale) drags that end, nearer one first, the in-point
+    // on a tie. The ends of the drag stop at the limits (the range stays 2 frames or more).
+    const canTrim = project !== null && state.range.can_edit && n > 0 && project.clip_range !== null;
+    const endAt = (e) => {
+      if (!canTrim || first < 0 || last < 0) {
+        return null;
+      }
+      const box = e.currentTarget.getBoundingClientRect();
+      const reach = TRIM_REACH * (box.width / e.currentTarget.offsetWidth);
+      const near = (row) => Math.abs(e.clientX - (box.left + (at(row) / 100) * box.width));
+      const [toIn, toOut] = [near(first), near(last)];
+      if (Math.min(toIn, toOut) > reach) {
+        return null;
+      }
+      return toIn <= toOut ? 'in' : 'out';
+    };
+    const begin = (end, e) => {
+      seek.current.setPointerCapture(e.pointerId);
+      dragging.current = 'trim';
+      const [a, b] = project.clip_range;
+      setHover(null);
+      trim.start({ end, first: a, last: b, from: { first: a, last: b, frame: project.frame } });
+    };
+    const trimMove = (e) => {
+      const t = trim.get();
+      if (t === null) {
+        return;
+      }
+      const frame = frames[rowAt(e)];
+      const least = state.range.min_frames - 1;
+      const next =
+        t.end === 'in'
+          ? { ...t, first: Math.max(Math.min(frame, t.last - least), frames[0]) }
+          : { ...t, last: Math.min(Math.max(frame, t.first + least), frames[n - 1]) };
+      if (next.first !== t.first || next.last !== t.last) {
+        trim.move(next);
+      }
+    };
     const press = (e) => {
       if (n === 0 || e.button !== 0) {
+        return;
+      }
+      const end = endAt(e);
+      if (end !== null) {
+        begin(end, e);
         return;
       }
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -947,6 +1287,10 @@
     };
     const move = (e) => {
       if (n === 0) {
+        return;
+      }
+      if (dragging.current === 'trim') {
+        trimMove(e);
         return;
       }
       const next = rowAt(e);
@@ -961,25 +1305,27 @@
       if (!dragging.current) {
         return;
       }
+      const trimming = dragging.current === 'trim';
       dragging.current = false;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      if (trimming) {
+        trim.end();
+        return;
+      }
       setDrag({ frame: lastFrame.current, released: true });
     };
-    const clip = project === null ? null : project.clip_range;
-    const first = clip === null || n === 0 ? -1 : frames.findIndex((f) => f >= clip[0]);
-    const lastFromEnd = clip === null || n === 0 ? -1 : [...frames].reverse().findIndex((f) => f <= clip[1]);
-    const last = lastFromEnd < 0 ? -1 : n - 1 - lastFromEnd;
-    const ticks = [];
-    if (n > 0) {
-      for (let k = 0; k <= 6; k++) {
-        const i = Math.round(((n - 1) * k) / 6);
-        if (scope.time[i] !== null) {
-          ticks.push([i, clockText(scope.time[i])]);
-        }
+    // up to 7 labels, one per frame at most (a short sequence has fewer frames than labels)
+    const marks = [];
+    for (let k = 0; n > 0 && k <= 6; k++) {
+      const i = Math.round(((n - 1) * k) / 6);
+      if (scope.time[i] !== null && !marks.includes(i)) {
+        marks.push(i);
       }
     }
+    const minutes = new Set(marks.map((i) => clockText(scope.time[i], false)));
+    const ticks = marks.map((i) => [i, clockText(scope.time[i], minutes.size < marks.length)]);
     // how far the metering has come (a number once 10 frames are measured; older states lack it)
     const front = n > 0 && typeof scope.front === 'number' && scope.front < n ? scope.front : null;
     const shown = (id) => !hidden[id];
@@ -987,13 +1333,13 @@
     // the table may have shrunk or gone since the pointer last moved
     const hovered = hover !== null && hover < n ? hover : null;
     const hoverLeft = hovered === null ? 0 : at(hovered);
-    return html`<${Section} id="scope" label="SCOPE" name="亮度曲线" style=${{ gridColumn: '1 / -1', gridRow: 6 }}>
+    return html`<${Section} id="scope" label="SCOPE" style=${{ gridColumn: '1 / -1', gridRow: 6 }}>
       <div class="legend">
         ${LEGEND.map(
-          ([id, text, cls, style]) => html`<button class="lbl" key=${id} data-legend=${id} ...${tipOf(tips[id], true)}
+          ([id, cls, style]) => html`<button class="lbl" key=${id} data-legend=${id} ...${tipOf(tips[id], true)}
             data-hidden=${hidden[id] ? 'true' : 'false'} aria-pressed=${!hidden[id]}
             style=${{ opacity: hidden[id] ? 0.4 : 1 }} onClick=${() => toggle(id)}>
-            <i class=${cls} style=${style}></i><b>${text}</b>
+            <i class=${cls} style=${style}></i><b>${S('web.legend.' + id)}</b>
           </button>`
         )}
       </div>
@@ -1011,9 +1357,9 @@
           ${n === 0
             ? null
             : html`<svg class="curves" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img"
-                aria-label="亮度曲线">
+                aria-label=${S('web.section.scope')}>
                 ${visibleCurves.map(
-                  ([id, , color, width, dashed]) => html`<path key=${id} data-curve=${id} d=${paths[id]} fill="none"
+                  ([id, color, width, dashed]) => html`<path key=${id} data-curve=${id} d=${paths[id]} fill="none"
                     stroke=${color} stroke-width=${width} vector-effect="non-scaling-stroke"
                     stroke-dasharray=${id === 'deflick' ? '1 3' : dashed !== null && scope[dashed] ? '5 4' : null}></path>`
                 )}
@@ -1021,12 +1367,35 @@
           ${n > 0 && shown('keys')
             ? project.keyframe_frames.map((frame) => {
                 const at_ = frames.indexOf(frame);
+                const outside = state.range.keyframe_outside.includes(frame);
                 return at_ < 0
                   ? null
-                  : html`<button class="keymark" key=${frame} data-keyframe=${frame} style=${{ left: at(at_) + '%' }}
-                      aria-label=${'关键帧 ' + String(frame).padStart(4, '0')}
+                  : html`<button class="keymark" key=${frame} data-keyframe=${frame} data-outside=${outside ? 'true' : 'false'}
+                      style=${{ left: at(at_) + '%' }}
+                      aria-label=${S(outside ? 'web.scope.keyframe_outside' : 'web.scope.keyframe', { frame: String(frame).padStart(4, '0') })}
                       ...${tipOf(state.tips.controls.keyframe, true)}
                       onClick=${() => call('set_frame', frame)}><span></span></button>`;
+              })
+            : null}
+          ${n > 0 && first >= 0 && last >= 0
+            ? ['in', 'out'].map((end) => {
+                const index = end === 'in' ? first : last;
+                return html`<span class="trimline" key=${'line' + end} data-trim=${end}
+                  style=${{ left: at(index) + '%' }}></span>`;
+              })
+            : null}
+          ${canTrim && first >= 0 && last >= 0
+            ? ['in', 'out'].map((end) => {
+                const index = end === 'in' ? first : last;
+                const text = S('web.range.grip.' + end, { frame: pad4(frames[index]) });
+                return html`<div class="grip" key=${'grip' + end} data-grip=${end} style=${{ left: at(index) + '%' }}
+                  ...${tipOf({ text, alert: false }, true)}
+                  onPointerDown=${(e) => {
+                    if (e.button === 0) {
+                      e.preventDefault();
+                      begin(end, e);
+                    }
+                  }}><span></span></div>`;
               })
             : null}
           ${n > 0
@@ -1037,7 +1406,7 @@
             ? null
             : html`<span class="frontline" data-front-line="" style=${{ left: at(front) + '%' }}></span>
                 <span class=${at(front) < 5 ? 'frontlbl after' : 'frontlbl'} data-front-label=""
-                  style=${{ left: at(front) + '%' }}>已测到这里</span>`}
+                  style=${{ left: at(front) + '%' }}>${S('web.scope.metered_to')}</span>`}
           ${hovered !== null
             ? html`<span class="hoverline" data-hover-line="" style=${{ left: hoverLeft + '%' }}></span>
                 <div class=${hoverLeft > 50 ? 'hovertip flip' : 'hovertip'} data-hover="" data-frame=${frames[hovered]}
@@ -1045,8 +1414,8 @@
                   <span class="hf">${String(frames[hovered]).padStart(4, '0')}</span>
                   <span class="ht" data-hover-time="">${scope.time[hovered] === null ? '' : scope.time[hovered].slice(11, 19)}</span>
                   ${visibleCurves.map(
-                    ([id, name, color]) => html`<span class="hv" key=${id} data-hover-curve=${id}>
-                      <i style=${{ background: color }}></i>${name}
+                    ([id, color]) => html`<span class="hv" key=${id} data-hover-curve=${id}>
+                      <i style=${{ background: color }}></i>${S('web.legend.' + id)}
                       <b>${scope[id][hovered] === null ? '·' : scope[id][hovered].toFixed(2)}</b></span>`
                   )}
                 </div>`
@@ -1066,10 +1435,92 @@
         ${ticks.map(
           ([i, text]) => html`<span class=${i === n - 1 ? 'tick end' : 'tick'} key=${i} style=${{ left: 'calc(44px + (100% - 58px) * ' + (n <= 1 ? 0 : i / (n - 1)) + ')' }}>${text}</span>`
         )}
-        <div class="seek" data-seek="" onPointerDown=${press} onPointerMove=${move} onPointerUp=${release}
-          onPointerCancel=${release} onPointerLeave=${() => setHover(null)}></div>
+        <div class="seek" data-seek="" ref=${seek} onPointerDown=${press} onPointerMove=${move} onPointerUp=${release}
+          onPointerCancel=${cancel} onPointerLeave=${() => setHover(null)}></div>
       </div>
     <//>`;
+  }
+
+  // The crop in the export dialog (#290): the picture the film is made from, the part the film keeps
+  // (position.crop) inside an amber frame. Dragging anywhere on the picture moves the frame by as much
+  // as the pointer moves. An invisible native range input has the focus and the keys (Home, End); the
+  // arrow keys are handled here, so that Up and Left move the frame up or left.
+  const CROP_BOX = [270, 180];
+  function Crop({ position, locked }) {
+    const crop = position.crop;
+    const sides = crop !== null && crop.x1 - crop.x0 < 1;
+    const grab = React.useRef(null);
+    // A drag asks for positions faster than they are saved: one request at a time, then the newest.
+    const asked = React.useRef({ sent: null, next: null });
+    const pump = () => {
+      const a = asked.current;
+      if (a.sent === null && a.next !== null) {
+        const value = a.next;
+        a.next = null;
+        if (value !== position.value) {
+          a.sent = value;
+          call('set_export_crop_position', value);
+        }
+      }
+    };
+    const move = (value) => {
+      asked.current.next = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+      pump();
+    };
+    React.useEffect(() => { // a new state came
+      asked.current.sent = null;
+      pump();
+    });
+    const newest = () => asked.current.next ?? asked.current.sent ?? position.value;
+    const onKey = (e) => {
+      const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+      if (step !== undefined) {
+        e.preventDefault();
+        move(newest() + step / 100);
+      }
+    };
+    const onDown = (e) => {
+      if (crop !== null && !locked && e.button === 0) {
+        e.preventDefault();
+        e.currentTarget.querySelector('input').focus({ focusVisible: false });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        grab.current = { at: sides ? e.clientX : e.clientY, from: newest() };
+      }
+    };
+    const onMove = (e) => {
+      if (grab.current !== null && crop !== null) {
+        const box = e.currentTarget.getBoundingClientRect();
+        const free = sides ? box.width * (1 - crop.x1 + crop.x0) : box.height * (1 - crop.y1 + crop.y0);
+        move(grab.current.from + ((sides ? e.clientX : e.clientY) - grab.current.at) / free);
+      }
+    };
+    const onUp = () => {
+      grab.current = null;
+    };
+    const width = position.image === null ? 0 : Math.min(CROP_BOX[0], CROP_BOX[1] * position.aspect);
+    const height = position.image === null ? 0 : width / position.aspect;
+    const pct = (v) => v * 100 + '%';
+    return html`<div class="cropping">
+      <div class="scr cropbox" style=${{ width: CROP_BOX[0] + 'px', height: CROP_BOX[1] + 'px' }}>
+        ${position.image === null
+          ? html`<span class="none wrap" data-crop-missing="">${position.missing}</span>`
+          : html`<div class=${crop === null || locked ? 'picture' : 'picture live'} data-crop-picture=""
+              onPointerDown=${onDown} onPointerMove=${onMove} onPointerUp=${onUp} onPointerCancel=${onUp}
+              style=${{ width: width + 'px', height: height + 'px' }}>
+              <img src=${position.image} alt=${S('web.monitor.image_alt')} draggable="false" />
+              ${crop === null ? null : html`<input type="range" min="0" max="1" step="0.01" value=${position.value}
+                  aria-label=${S('web.export.position')} aria-valuetext=${position.text} data-crop-position=${position.value}
+                  disabled=${locked} onKeyDown=${onKey} onChange=${(e) => move(Number(e.target.value))} />
+                <div class="keep" data-keep="" style=${{
+                  left: pct(crop.x0), top: pct(crop.y0), width: pct(crop.x1 - crop.x0), height: pct(crop.y1 - crop.y0),
+                }}></div>`}
+            </div>`}
+      </div>
+      <div class="about">
+        ${position.text === '' ? null : html`<span class="mono" data-crop-text="">${position.text}</span>`}
+        <span class="wrap" data-crop-hint="">${position.hint}</span>
+      </div>
+    </div>`;
   }
 
   // The export dialog (EXP-R2): drawn only from project.export; every text, state and tip comes
@@ -1088,9 +1539,9 @@
       ...${tipOf(tip, false)} onClick=${() => !locked && call(setter, option.value)}>${option.label}</button>`;
     const result = dialog.result === null ? null : dialog.result.kind;
     return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => !locked && call('close_export')}></div>
-      <div class="plate export" role="dialog" aria-label="渲染导出" data-export="" tabindex="-1">
+      <div class="plate export" role="dialog" aria-label=${S('web.section.export')} data-export="" tabindex="-1">
         <div class="head">
-          <span class="lbl">EXPORT <b>渲染导出</b></span><span class="grow"></span>
+          <span class="lbl">${labelWith('EXPORT', S('web.section.export'))}</span><span class="grow"></span>
           <span class="mono caption" data-export-title="">${dialog.title}</span>
         </div>
         <div class="scr condition" data-tone=${dialog.condition.tone} data-condition="">
@@ -1101,44 +1552,51 @@
                   style=${{ width: (dialog.run.bar.percent === null ? 0 : dialog.run.bar.percent) + '%' }}></span></span>
                 <span class="figure">${dialog.run.bar.text}</span></span>`}
           <span class=${result === 'done' ? 'wrap text elide' : 'wrap text'} data-condition-text="">${result === 'done' ? '\u200e' + dialog.condition.text + '\u200e' : dialog.condition.text}</span>
+          ${result === 'failed' ? html`<${DiagnosticsKey} state=${state} />` : null}
         </div>
         <div class="settings">
-          <span class="name">分辨率</span>
+          <span class="name">${S('web.export.size')}</span>
           <div class="opts">
             ${dialog.size.options.map((o) => choice('size', o, tips['size_' + o.value], 'set_export_size', 'mono'))}
             <span class="mono note" data-note="size">${dialog.size.text}</span>
           </div>
-          <span class="name">帧率</span>
+          <span class="name">${S('web.export.aspect')}</span>
+          <div class="opts">
+            ${dialog.aspect.options.map((o) => choice('aspect', o, tips['aspect_' + o.value], 'set_export_aspect', o.value === 'original' ? '' : 'mono'))}
+          </div>
+          <span class="name" style=${{ alignSelf: 'start', marginTop: '9px' }}>${S('web.export.position')}</span>
+          <${Crop} position=${dialog.position} locked=${locked} />
+          <span class="name">${S('web.export.fps')}</span>
           <div class="opts">
             ${dialog.fps.options.map((o) => choice('fps', o, tips['fps_' + o.value], 'set_export_fps', 'fps'))}
             <span class="mono note" data-note="fps">${dialog.fps.text}</span>
           </div>
-          <span class="name">质量</span>
+          <span class="name">${S('web.export.quality')}</span>
           <div class="quality" ...${tipOf(tips.crf, false)}>
             <span class="mono end">${crf.low}</span>
             <div class=${locked ? 'groove8 off' : 'groove8'} data-groove="">
               <div class="fill" style=${{ width: fraction * 100 + '%' }}></div>
               <input type="range" min="0" max=${crf.values.length - 1} step="1" value=${crf.index}
-                aria-label="质量" aria-valuetext=${crf.text} data-crf=${crf.value} disabled=${locked}
+                aria-label=${S('web.export.quality')} aria-valuetext=${crf.text} data-crf=${crf.value} disabled=${locked}
                 onChange=${(e) => call('set_export_crf', crf.values[Number(e.target.value)])} />
               <div class="thumb" style=${{ left: fraction * 100 + '%' }}></div>
             </div>
             <span class="mono end">${crf.high}</span>
             <span class="mono figure" data-crf-text="">${crf.text}</span>
           </div>
-          <span class="name">渲染引擎</span>
+          <span class="name">${S('web.export.engine')}</span>
           <div class="opts">
             ${dialog.engine.options.map((o) => choice('engine', o, tips['engine_' + o.value], 'set_export_engine', ''))}
           </div>
-          <span class="name">视觉去闪</span>
+          <span class="name">${S('web.export.deflicker')}</span>
           <div class="opts center">
             <button class=${dialog.deflicker.enabled && !locked ? (dialog.deflicker.on ? 'key on' : 'key') : 'key off'}
               data-deflicker="" aria-pressed=${dialog.deflicker.on}
               aria-disabled=${dialog.deflicker.enabled && !locked ? 'false' : 'true'} ...${tipOf(tips.deflicker, false)}
-              onClick=${() => dialog.deflicker.enabled && !locked && call('set_export_deflicker', !dialog.deflicker.on)}>套用</button>
+              onClick=${() => dialog.deflicker.enabled && !locked && call('set_export_deflicker', !dialog.deflicker.on)}>${S('web.export.apply')}</button>
             ${dialog.deflicker.reason === '' ? null : html`<span class="reason" data-reason="deflicker">${dialog.deflicker.reason}</span>`}
           </div>
-          <span class="name" style=${{ alignSelf: 'start', marginTop: '9px' }}>输出文件</span>
+          <span class="name" style=${{ alignSelf: 'start', marginTop: '9px' }}>${S('web.export.output')}</span>
           <div class="output">
             <div class="opts">
               <div class="scr mono path" data-path="" ...${tipOf(tips.path, true)} data-allowed=${output.allowed ? 'true' : 'false'}>
@@ -1146,15 +1604,16 @@
               </div>
               <button class=${locked ? 'key off' : 'key'} data-choose="" aria-disabled=${locked ? 'true' : 'false'}
                 ...${tipOf(tips.choose, false)}
-                onClick=${() => !locked && call('choose_export_output')}>选择位置…</button>
+                onClick=${() => !locked && call('choose_export_output')}>${S('web.export.choose')}</button>
             </div>
-            ${output.reason === null ? null : html`<span class="warn" data-output-reason="">${output.reason}</span>`}
+            ${output.reason === null ? null : html`<span class="warn wrap" data-output-reason="">${output.reason}</span>`}
+            ${dialog.replaces === null ? null : html`<span class="warn wrap" data-replaces="">${dialog.replaces}</span>`}
           </div>
         </div>
         ${dialog.clean === null || dialog.clean.kind !== 'offer' || dialog.clean.text === '' ? null
           : html`<span class="clean-reason" data-clean-reason="">${dialog.clean.text}</span>`}
         <div class="foot">
-          <span class="mono format" data-footer="">${dialog.footer}</span>
+          <span class=${lang === 'en' ? 'mono format wrap' : 'mono format'} data-footer="">${dialog.footer}</span>
           ${dialog.clean === null ? null : dialog.clean.kind === 'offer'
             ? html`<button class=${dialog.clean.enabled ? 'key' : 'key off'} data-clean=""
                 aria-disabled=${dialog.clean.enabled ? 'false' : 'true'} ...${tipOf(tips.clean, false)}
@@ -1170,11 +1629,108 @@
       </div><//>`;
   }
 
+  // The files of the diagnostics package before it is saved (DIAG-R5), in the export dialog's plate.
+  function DiagnosticsDialog({ dialog }) {
+    return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => call('close_diagnostics')}></div>
+      <div class="plate export" role="dialog" aria-label=${S('web.section.diagnostics')} data-diagnostics="" tabindex="-1">
+        <div class="head"><span class="lbl">${labelWith('DIAGNOSTICS', S('web.section.diagnostics'))}</span></div>
+        <div class="scr condition" data-tone=${dialog.tone} data-condition="">
+          <span class="title">${dialog.title}</span>
+          <span class="wrap text" data-condition-text="">${dialog.text}</span>
+        </div>
+        <div class="scr mono files" data-files="">
+          ${dialog.files.map((file) => html`<div key=${file.name}><span>${file.name}</span><span>${file.size}</span></div>`)}
+        </div>
+        <div class="foot">
+          <span class="grow"></span>
+          <button class="key" data-cancel="" onClick=${() => call('close_diagnostics')}>${S('web.close')}</button>
+          <button class=${dialog.tone === 'ok' ? 'key' : 'key go'} data-primary=""
+            onClick=${() => call('save_diagnostics')}>${S('web.diagnostics.save')}</button>
+        </div>
+      </div><//>`;
+  }
+
+  // The settings page, also the first-start guide (UI-R26): the plate of the export dialog, drawn
+  // only from state.settings. Every text and state comes from there.
+  function Settings({ state }) {
+    const page = state.settings;
+    return html`<${React.Fragment}><div class="scrim" data-scrim="" onClick=${() => call('close_settings')}></div>
+      <div class="plate export setup" role="dialog" aria-label=${page.title} data-settings="" tabindex="-1">
+        <div class="head"><span class="lbl">${labelWith(page.label, page.title)}</span></div>
+        <div class="scr condition" data-tone=${page.condition.tone} data-condition="">
+          <span class="title">${page.condition.title}</span>
+          <span class="wrap text">${page.condition.text}</span>
+        </div>
+        <div class="settings">
+          ${page.rows.map((row) => html`<${React.Fragment} key=${row.id}>
+            <span class="name">${row.name}</span>
+            <div class="setting" data-setting=${row.id}>
+              <div class="scr mono paths">
+                ${row.paths.length === 0
+                  ? html`<span class="none">${row.none}</span>`
+                  : row.paths.map((path) => html`<span class="text" ...${tipOf({ text: path, alert: false }, true)} key=${path}>${'\u200e' + path + '\u200e'}</span>`)}
+              </div>
+              <div class="keys2">
+                <button class=${row.enabled ? 'key' : 'key off'} data-choose=${row.id}
+                  aria-disabled=${row.enabled ? 'false' : 'true'}
+                  onClick=${() => row.enabled && call('choose_setting', row.id)}>${row.choose}</button>
+                ${row.id !== 'lightcraft' || page.download === null ? null
+                  : html`<button class=${page.download.orange ? 'key go' : 'key'} data-download=""
+                      onClick=${() => call('open_download_page')}>${page.download.label}</button>`}
+              </div>
+              <div class="notes">
+                ${row.notes.map((note) => html`<span class="wrap note" data-alert=${note.alert ? 'true' : 'false'}
+                  key=${note.text}>${note.text}</span>`)}
+              </div>
+            </div>
+          <//>`)}
+          ${[['language', 'set_language'], ['updates', 'set_update_check']].map(([id, slot]) => html`<${React.Fragment} key=${id}>
+            <span class="name">${page[id].name}</span>
+            <div class="opts center">
+              ${page[id].options.map((o) => html`<button key=${o.value} ...${{ ['data-' + id]: o.value }}
+                class=${(page[id].enabled ? 'key' : 'key off') + (o.selected ? ' on' : '')}
+                aria-pressed=${o.selected} aria-disabled=${page[id].enabled ? 'false' : 'true'}
+                onClick=${() => page[id].enabled && call(slot, o.value)}>${o.label}</button>`)}
+              <span class="wrap reason" data-alert=${page[id].restart === true ? 'true' : 'false'}>${page[id].note}</span>
+            </div>
+          <//>`)}
+        </div>
+        <div class="foot">
+          <button class=${page.search.enabled ? 'key' : 'key off'} data-search=""
+            aria-disabled=${page.search.enabled ? 'false' : 'true'}
+            onClick=${() => page.search.enabled && call('find_programs')}>${page.search.label}</button>
+          <${DiagnosticsKey} state=${state} />
+          <span class="grow"></span>
+          <button class="key" data-close="" onClick=${() => call('close_settings')}>${page.close}</button>
+          ${page.use === null ? null
+            : html`<button class="key go" data-use="" onClick=${() => call('use_lightcraft')}>${page.use}</button>`}
+        </div>
+      </div><//>`;
+  }
+
+  // The dialog that is open: its element, the slot that closes it (null while it may not close) and
+  // the element that gets the focus back.
+  function dialogOf(state) {
+    if (state === null) {
+      return null;
+    }
+    if (state.diagnostics.dialog !== null) {
+      return { box: '[data-diagnostics]', close: 'close_diagnostics', back: '[data-execute]' };
+    }
+    if (state.settings) {
+      return { box: '[data-settings]', close: 'close_settings', back: '[data-settings-key]' };
+    }
+    if (state.project !== null && state.project.export.open) {
+      return { box: '[data-export]', close: state.project.export.locked ? null : 'close_export', back: '[data-execute]' };
+    }
+    return null;
+  }
+
   function Footer({ state }) {
     return html`<div class="footer">
       <span class="lbl" data-status=""><b>${state.status_line}</b></span>
       <span class="grow"></span>
-      ${HINTS.map(([key, text]) => html`<span class="lbl" key=${key}>${key} <b>${text}</b></span>`)}
+      ${HINTS.map(([key, id]) => html`<span class="lbl" key=${key}>${key} <b>${S('web.hint.' + id)}</b></span>`)}
     </div>`;
   }
 
@@ -1193,6 +1749,11 @@
     // `sent` and `got` the frame last requested and the frame the state after it held (a frame the
     // backend answers with another one, a clamp, is not asked again until the state changes).
     const sending = React.useRef({ drag: null, busy: false, release: false, sent: null, got: null });
+    // The clip range while an end of it is dragged (UI-R24, UI-R1): `{end, first, last, from}`, `from`
+    // the range and frame before the drag; `released` once the drag ended and its one save was sent
+    // (it stays until the state holds that range). Nothing is sent while it is dragged but the frame.
+    const [trim, setTrim] = React.useState(null);
+    const trimRef = React.useRef(null);
     const layout = useLayout();
     const tip = useTips();
     const latest = React.useRef(null);
@@ -1235,6 +1796,52 @@
       }
       pump();
     };
+    const trimEnd = (t) => (t.end === 'in' ? t.first : t.last);
+    const setTrimTo = (t) => {
+      trimRef.current = t;
+      setTrim(t);
+    };
+    const trimTools = {
+      get: () => (trimRef.current !== null && !trimRef.current.released ? trimRef.current : null),
+      start: (t) => {
+        setTrimTo(t);
+        dragTo({ frame: trimEnd(t), released: false });
+      },
+      move: (t) => {
+        setTrimTo(t);
+        dragTo({ frame: trimEnd(t), released: false });
+      },
+      // the pointer went up: the one save, then the page keeps the range until the state holds it
+      end: () => {
+        const t = trimRef.current;
+        if (t === null || t.released) {
+          return;
+        }
+        dragTo({ frame: trimEnd(t), released: true });
+        if (t.first === t.from.first && t.last === t.from.last) {
+          setTrimTo(null);
+          return;
+        }
+        const done = { ...t, released: true };
+        setTrimTo(done);
+        call('set_clip_ends', t.first, t.last);
+        setTimeout(() => {
+          if (trimRef.current === done) {
+            setTrimTo(null);
+          }
+        }, 500);
+      },
+      // Esc: back to the range and frame before the drag, nothing saved
+      cancel: () => {
+        const t = trimRef.current;
+        if (t === null || t.released) {
+          return false;
+        }
+        setTrimTo(null);
+        dragTo({ frame: t.from.frame, released: true });
+        return true;
+      },
+    };
     // Space plays or pauses, ArrowLeft/Right step one frame, 1 and 0 add and remove a key frame; not in a text control, not with
     // Ctrl/Alt/Meta, and Space on a button presses that button. A held Space toggles only once.
     React.useEffect(() => {
@@ -1242,15 +1849,16 @@
         const target = e.target;
         const typing = target.closest ? target.closest('input, textarea, select, [contenteditable]') : null;
         const shown = latest.current;
-        if (shown !== null && shown.project !== null && shown.project.export.open) {
+        const dialog = dialogOf(shown);
+        if (dialog !== null) {
           // the dialog owns the keys: Esc closes, Tab stays inside, the rest goes to its controls
           if (e.key === 'Escape') {
             e.preventDefault();
-            if (!shown.project.export.locked) {
-              call('close_export');
+            if (dialog.close !== null) {
+              call(dialog.close);
             }
           } else if (e.key === 'Tab') {
-            const box = document.querySelector('[data-export]');
+            const box = document.querySelector(dialog.box);
             const items = Array.from(box.querySelectorAll('button, input')).filter((n) => !n.disabled);
             const at = items.indexOf(document.activeElement);
             const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
@@ -1258,6 +1866,12 @@
               e.preventDefault();
               items[next].focus();
             }
+          }
+          return;
+        }
+        if (e.key === 'Escape' && shown !== null && shown.project !== null && trimRef.current !== null) {
+          if (trimTools.cancel()) {
+            e.preventDefault();
           }
           return;
         }
@@ -1275,6 +1889,12 @@
         } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
           e.preventDefault();
           call('step_frame', e.key === 'ArrowLeft' ? -1 : 1);
+        } else if (e.key === 'i' || e.key === 'I' || e.key === 'o' || e.key === 'O') {
+          // I and O set the in-point and the out-point to the cursor frame, when the state allows it
+          e.preventDefault();
+          if (!e.repeat && trimRef.current === null && shown.range.can_edit) {
+            call('set_range_from_cursor', e.key === 'i' || e.key === 'I' ? 'in' : 'out');
+          }
         } else if (e.key === '1' || e.key === '0') {
           // 1 adds and 0 removes the key frame of the cursor frame, when the state allows it
           e.preventDefault();
@@ -1310,6 +1930,18 @@
           (next.project === null ||
             (s.drag.released &&
               (next.project.frame === s.drag.frame || !next.project.table.frames.includes(s.drag.frame))));
+        const kept = trimRef.current;
+        if (
+          kept !== null &&
+          kept.released &&
+          (next.project === null ||
+            (next.project.clip_range !== null &&
+              next.project.clip_range[0] === kept.first &&
+              next.project.clip_range[1] === kept.last))
+        ) {
+          trimRef.current = null;
+          setTrim(null);
+        }
         if (s.busy) {
           s.got = next.project === null ? null : next.project.frame;
         }
@@ -1333,23 +1965,19 @@
         apply = null;
       };
     }, []);
-    // focus goes into the dialog when it opens and back to the execute key when it closes
-    const dialogOpen = current !== null && current.project !== null && current.project.export.open;
-    const wasOpen = React.useRef(false);
+    // focus goes into the dialog when it opens and back to the key that opened it when it closes
+    const dialog = dialogOf(current);
+    const dialogOpen = dialog !== null;
+    const box = dialogOpen ? dialog.box : null;
+    const wasOpen = React.useRef(null);
     React.useEffect(() => {
-      if (dialogOpen && !wasOpen.current) {
-        const plate = document.querySelector('[data-export]');
-        if (plate !== null) {
-          plate.focus();
-        }
-      } else if (!dialogOpen && wasOpen.current) {
-        const run = document.querySelector('[data-execute]');
-        if (run !== null) {
-          run.focus();
-        }
+      const selector = box ?? wasOpen.current;
+      const target = selector === null ? null : document.querySelector(selector);
+      if (target !== null) {
+        target.focus();
       }
-      wasOpen.current = dialogOpen;
-    }, [dialogOpen]);
+      wasOpen.current = dialogOpen ? dialog.back : null;
+    }, [box]);
     const focus = current !== null && current.project !== null && typeof current.project.focus === 'object' && current.project.focus !== null ? current.project.focus : null;
     // token 0 is a state that did not come from a folder load: it never moves the selection
     const focusToken = focus !== null && typeof focus.token === 'number' && focus.token > 0 ? focus.token : null;
@@ -1376,13 +2004,14 @@
     const noProject = current.project === null;
     const view =
       drag === null || noProject ? current : { ...current, project: { ...current.project, frame: drag.frame } };
+    const shown = withTrim(view, trim);
     if (noProject && selected !== 1) {
       setSelected(1);
     }
     const scaledHeight = layout.height * layout.scale;
     const viewport = {
       width: '100%',
-      height: '100%',
+      height: '100vh',
       overflowX: layout.vw < 1280 ? 'auto' : 'hidden',
       overflowY: scaledHeight - layout.vh > 1 ? 'auto' : 'hidden',
     };
@@ -1397,20 +2026,23 @@
             <rect width="100%" height="100%" filter="url(#pn)"></rect>
           </svg>
           <div style=${{ display: 'contents' }} data-workbench="" inert=${dialogOpen ? '' : undefined}>
-            <${TopBar} state=${current} />
+            <${TopBar} state=${shown} />
             <${Folders} state=${current} />
-            <${Log} state=${view} />
+            <${Log} state=${shown} />
             <${Monitor} state=${current} />
             <div class="groove" style=${{ gridColumn: '3 / -1', gridRow: 3 }}></div>
-            <${Program} state=${current} selected=${selected} setSelected=${setSelected} param=${param} touched=${touched}
+            <${Program} state=${shown} selected=${selected} setSelected=${setSelected} param=${param} touched=${touched}
               setParam=${setParam} />
-            <${FrameReadout} state=${view} />
+            <${FrameReadout} state=${shown} />
             <${Transport} state=${current} />
             <div class="groove" style=${{ gridRow: 5 }}></div>
-            <${Scope} state=${view} setDrag=${dragTo} />
+            <${Scope} state=${shown} setDrag=${dragTo} trim=${trimTools} />
             <${Footer} state=${current} />
           </div>
-          ${dialogOpen ? html`<${ExportDialog} state=${current} />` : null}
+          ${!dialogOpen ? null
+            : box === '[data-diagnostics]' ? html`<${DiagnosticsDialog} dialog=${current.diagnostics.dialog} />`
+            : box === '[data-settings]' ? html`<${Settings} state=${current} />`
+            : html`<${ExportDialog} state=${current} />`}
         </div>
       </div>
       ${tip === null ? null : html`<${Tip} tip=${tip} />`}
@@ -1473,6 +2105,11 @@
         next.project.scope = old.project.scope;
       }
       shown = next;
+      // a state without them (a hand-built one) keeps the words the page already has
+      lang = next.lang || lang;
+      strings = next.strings || strings;
+      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      if (strings['web.title'] !== undefined) document.title = S('web.title');
       if (apply === null) {
         pending = next;
       } else {

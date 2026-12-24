@@ -86,7 +86,7 @@ def test_every_tip_has_what_it_is_and_a_state_line_without_banned_words():
         "legend": 7,
         "transport": 6,
         "sources": 3,
-        "controls": 5,
+        "controls": 7,
     }
     transport = groups["transport"]
     for key, shortcut in (("previous", "←"), ("play", "空格"), ("next", "→")):
@@ -332,7 +332,8 @@ def test_a_stopped_step_1_offers_to_continue_from_the_measured_frames():
     assert step["execute"]["action"] == "run"
     assert state["project"]["meter_label"] == ""
     stopped_early = build_state(with_steps(), CONFIGURED, (), frame_count=285, cancelled={1: None})
-    assert "上次没有跑完" in stopped_early["steps"][0]["display"]["text"]
+    assert stopped_early["steps"][0]["display"]["text"] == "未完成"
+    assert stopped_early["steps"][0]["tip"].splitlines()[1] == "上次没有跑完"
 
 
 def test_the_page_reads_the_new_project_keys_only_under_a_guard():

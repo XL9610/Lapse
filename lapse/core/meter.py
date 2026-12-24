@@ -10,6 +10,8 @@ import numpy as np
 import rawpy
 from PIL import Image
 
+from lapse.core.text import text
+
 METER_MAX_SIDE = 1024
 GRID_LONG = 48
 GRID_SHORT = 32
@@ -179,15 +181,15 @@ def align_region(
     """
     values = tuple(region)
     if len(values) != 4 or not all(math.isfinite(v) for v in values):
-        raise ValueError("参考区域需要四个有限的数 x0,y0,x1,y1")
+        raise ValueError(text("meter.region_four"))
     if not all(0.0 <= v <= 1.0 for v in values):
-        raise ValueError(f"参考区域 {values} 超出画面,坐标需要在 0 到 1 之间")
+        raise ValueError(text("meter.region_outside", region=str(values)))
     x0, y0, x1, y1 = values
     if x0 >= x1 or y0 >= y1:
-        raise ValueError(f"参考区域 {values} 需要 x0 < x1 且 y0 < y1")
+        raise ValueError(text("meter.region_inverted", region=str(values)))
     c0, r0, c1, r1 = _cells(values, rows, cols)
     if c1 - c0 < 2 or r1 - r0 < 2:
-        raise ValueError(f"参考区域 {values} 太小,按 {cols} x {rows} 的网格对齐后不足 2 x 2 个格子")
+        raise ValueError(text("meter.region_small", region=str(values), cols=cols, rows=rows))
     return c0 / cols, r0 / rows, c1 / cols, r1 / rows
 
 

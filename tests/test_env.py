@@ -1,7 +1,9 @@
 """The `.env.local` loader (spec 92 §1): file values load, the system environment wins."""
 
 import os
+import sys
 
+from lapse import env
 from lapse.env import load_env_local
 
 
@@ -55,3 +57,16 @@ def test_missing_file_is_fine(tmp_path):
     before = dict(os.environ)
     load_env_local(tmp_path / "does-not-exist" / ".env.local")
     assert dict(os.environ) == before
+
+
+def test_an_installed_copy_reads_no_env_local(tmp_path, monkeypatch):
+    """INS-AC2: from source the default file loads, in the frozen program it does not."""
+    monkeypatch.setattr(env, "ENV_LOCAL", _env_file(tmp_path, "LAPSE_TEST_DEFAULT=yes\n"))
+    monkeypatch.setenv("LAPSE_TEST_DEFAULT", "")
+    monkeypatch.delenv("LAPSE_TEST_DEFAULT")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    load_env_local()
+    assert "LAPSE_TEST_DEFAULT" not in os.environ
+    monkeypatch.delattr(sys, "frozen")
+    load_env_local()
+    assert os.environ["LAPSE_TEST_DEFAULT"] == "yes"

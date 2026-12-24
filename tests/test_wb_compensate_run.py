@@ -9,15 +9,24 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import test_run
 from mcp import Client
 from PIL import Image
 from test_mcp import bench, call, complete_run, drive, finished, held  # noqa: F401
-from test_run import BASE, go, listing, rig  # noqa: F401
-from test_wb_jumps_run import prepare, summary_of
+from test_run import listing
+from test_run import rig as _rig  # noqa: F401
+from test_wb_jumps_run import BASE, prepare, rig, summary_of  # noqa: F401
 
 from lapse import wb_compensate
 from lapse.core import wb_compensation as wbc
 from lapse.project import open_project
+
+
+# The subject is the relative white balance scale (LC-R15), see test_wb_jumps_run: the runs switch
+# the fixed camera profile off.
+def go(stand_in, tmp_path, *extra, **kwargs):
+    return test_run.go(stand_in, tmp_path, "--no-fixed-look", *extra, **kwargs)
+
 
 LINE = "相机白平衡在剪辑范围内变了"
 FIRST, SECOND = 12, 22  # the frames after which the camera multipliers differ
@@ -187,7 +196,7 @@ def test_both_places_are_compensated(rig, tmp_path, capsys):  # noqa: F811
     assert f"第 {FIRST} 帧 DSC{FIRST:04d}.ARW" in line and "其中 1 处没有" not in line
     assert line.endswith("；其中 1 处变化较小，上面没有提示）。")
     assert "相机白平衡在剪辑范围内变了 1 处" in out  # the other place is not in the LC-R14 line
-    jumps = next(i for i, x in enumerate(lines) if x.startswith("步骤 4/7 过渡: 完成"))
+    jumps = next(i for i, x in enumerate(lines) if x.startswith("步骤 4/7 读回并过渡: 完成"))
     assert jumps < lines.index(line)
 
     rows = white(folder)
@@ -257,7 +266,7 @@ def test_a_small_change_gives_an_empty_list_and_no_render(rig, tmp_path, capsys)
     assert "已补偿" not in capsys.readouterr().out
 
 
-def test_a_kelvin_read_back_is_not_compensated(rig, tmp_path, capsys):  # noqa: F811
+def test_the_0_23_0_recording_is_kelvin_and_is_not_compensated(rig, tmp_path, capsys):  # noqa: F811
     with_camera(rig)
     with_render(rig)
     prepare(rig, tmp_path, kelvin=True)
@@ -364,10 +373,12 @@ def test_mcp_run_and_status(bench):  # noqa: F811
         params = bench.params()
         params.env["RIG_WB_JUMP"] = "20"
         async with Client(params) as client:
-            plain = await complete_run(client, bench, range=[4, 30])
+            plain = await complete_run(client, bench, range=[4, 30], fixed_look=False)
             assert plain["wb_compensation"] is None
             assert plain["outcome"]["summary"]["wb_compensation"] is None
-            status = await complete_run(client, bench, range=[4, 30], wb_compensate=True)
+            status = await complete_run(
+                client, bench, range=[4, 30], wb_compensate=True, fixed_look=False
+            )
             places = status["wb_compensation"]
             assert [(p["frame"], p["file"], p["applied"]) for p in places] == [
                 (20, "DSC0020.ARW", True)
@@ -452,7 +463,7 @@ def test_a_record_for_other_photos_is_ignored_and_step_4_is_stale(rig, tmp_path,
     assert (wb["temp"], wb["tint"]) == (BASE["wb"]["temp"], BASE["wb"]["tint"])
     capsys.readouterr()
     assert go(rig, tmp_path, "--from", "5", "--to", "5") == 2  # step 4 is out of date now
-    assert "步骤 4 过渡 已过期,需要先执行步骤 4" in capsys.readouterr().err
+    assert "步骤 4 读回并过渡 已过期,需要先执行步骤 4" in capsys.readouterr().err
 
 
 def test_an_ignored_record_is_reported_and_names_step_4(rig, tmp_path, capsys):  # noqa: F811
@@ -989,6 +1000,10 @@ def test_a_record_with_temp_and_tint_is_applied_by_its_ratio_alone(rig, tmp_path
     record.write_text(json.dumps(data), "utf-8")
     for p in (folder / "settings").glob("DSC*.json"):
         p.unlink()
+    # a whole picture with its stamp is not rendered again whatever `settings/` holds (LC-R7), so
+    # the previews go too: step 5 writes every frame's parameters again
+    for p in (folder / "preview").glob("DSC*.*"):
+        p.unlink()
     rig.calls.clear()
     capsys.readouterr()
     assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
@@ -1035,7 +1050,7 @@ def test_wb_record_ignored_is_false_unless_a_present_record_is_not_applied(rig, 
 
 
 async def step_5(client, harness, to_step=5):
-    args = harness.args(from_step=5, to_step=to_step)
+    args = harness.args(from_step=5, to_step=to_step, fixed_look=False)
     del args["range"]
     await call(client, "run", **args)
     status = await finished(client, harness.project)
@@ -1048,9 +1063,11 @@ def test_mcp_status_has_wb_record_ignored(bench):  # noqa: F811
         params = bench.params()
         params.env["RIG_WB_JUMP"] = "20"
         async with Client(params) as client:
-            plain = await complete_run(client, bench, range=[4, 30])
+            plain = await complete_run(client, bench, range=[4, 30], fixed_look=False)
             assert plain["wb_record_ignored"] is False
-            status = await complete_run(client, bench, range=[4, 30], wb_compensate=True)
+            status = await complete_run(
+                client, bench, range=[4, 30], wb_compensate=True, fixed_look=False
+            )
             assert status["wb_record_ignored"] is False
             record = bench.project / "cache" / "wb_compensation.json"
             place = {"frame": 20, "file": "DSC0020.ARW", "ratio": [1.01, 1.0, 0.99]}
@@ -1071,11 +1088,11 @@ def test_mcp_status_has_wb_record_ignored(bench):  # noqa: F811
 def test_mcp_status_shows_wb_record_ignored_while_the_run_is_active(bench):  # noqa: F811
     async def scenario():
         async with Client(bench.params(hold=True)) as client:
-            await complete_run(client, bench, range=[4, 30], to_step=6)
+            await complete_run(client, bench, range=[4, 30], to_step=6, fixed_look=False)
             record = bench.project / "cache" / "wb_compensation.json"
             place = {"frame": 20, "file": "DSC0099.ARW", "ratio": [1.01, 1.0, 0.99]}
             record.write_text(json.dumps({"clip_range": [4, 30], "places": [place]}), "utf-8")
-            args = bench.args(from_step=5, to_step=7)
+            args = bench.args(from_step=5, to_step=7, fixed_look=False)
             del args["range"]
             await call(client, "run", **args)
             await held(client, bench)  # step 7 is rendering: the run is still active

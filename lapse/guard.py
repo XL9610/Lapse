@@ -1,38 +1,51 @@
 """The single guarded writer (PRJ-R5): every filesystem change goes through here.
 
 `init` must be called with the project's footage folders before any write; until then every
-operation is refused (default deny). `check_write` refuses any target that is a footage folder
+operation is refused (default deny), except in the per-user folder `~/.lapse` (settings and logs,
+needed before a folder is loaded). `check_write` refuses any target that is a footage folder
 or lies inside one, except the footage folder's first-level `.lapse` sub-folder and everything
 under it (the project data, PRJ-R5 item 4), and on Windows any path with a colon other than the
-drive colon (NTFS data streams). The operations `write_bytes`, `write_text`, `delete`,
-`remove_dir`, `remove_tree`, `make_dir`, `move`, `replace`, `save_image` and `save_npy` call it
-first and act only on the paths it approved. `remove_link` removes a symlink or junction itself
-without following it, after checking both the link's target and the link's own location.
+drive colon (NTFS data streams). The operations `write_bytes`, `write_text`, `append_text`,
+`delete`, `remove_dir`, `remove_tree`, `make_dir`, `move`, `replace`, `save_image` and `save_npy`
+call it first and act only on the paths it approved. `remove_link` removes a symlink or junction
+itself without following it, after checking both the link's target and the link's own location.
 `remove_tree` removes a folder and all it holds, only strictly inside a folder the caller names,
 entering no link and refusing footage, project data, drive roots and home folders. `run` is the
 only way to start an external program: it checks every declared output path and the working
 directory first, takes the arguments as a list and never uses a shell.
-`make_project_dir` makes a project folder and, on Windows, hides a newly made first-level `.lapse`
-with `attrib +h` through `run`; a failure to hide it is ignored.
+`make_project_dir` makes a project folder and, on Windows, hides a newly made first-level `.lapse`;
+a failure to hide it is ignored. `replace` puts the new file's data on the disk before the rename.
 Given a `cancelled` check, `run` polls it while the program runs and on cancel terminates the
-program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`.
+program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`. `run` logs
+every program with its arguments, exit code and duration (DIAG-R2).
+A program started by `run` reads end of file from standard input and opens no console window
+(INS-R5): the window program of the installed copy has neither a console nor a standard input. The
+installed copy's own folders are taken out of the environment the program gets.
+`save_chosen` writes the one file that needs no `init`: the diagnostics package, at the place the
+user chose.
 """
 
+import contextlib
+import ctypes
 import errno
 import io
+import logging
 import os
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+_log = logging.getLogger(__name__)
 
 WINDOWS = sys.platform == "win32"
 
@@ -42,6 +55,7 @@ _DRIVE = re.compile(r"[A-Za-z]:")
 
 _footage_dirs: tuple[Path, ...] | None = None
 
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # the flag exists only on Windows
 _POLL_SECONDS = 0.05
 _TERMINATE_SECONDS = 5
 _RETRY_INTERVAL = 0.05
@@ -61,7 +75,10 @@ class GuardNotInitialisedError(PermissionError):
 
 
 class RunCancelled(Exception):
-    """`run` stopped the program, or never started it, because its cancel check turned true."""
+    """`run` stopped the program, or never started it, because its cancel check turned true.
+    `stderr` is what a streaming run had read from the program until then (b"" otherwise)."""
+
+    stderr: bytes = b""
 
 
 def init(footage_dirs: Iterable[PathArg], *, allow_empty: bool = False) -> None:
@@ -112,15 +129,23 @@ def _refused(path: Path, folder: Path) -> bool:
     return first != (".lapse",)
 
 
+def _in_user_folder(resolved: Path) -> bool:
+    """Whether `resolved` is `~/.lapse` or inside it. When `.lapse` there is a link, nothing is:
+    the resolved path is then elsewhere."""
+    return _within(resolved, Path.home().resolve() / ".lapse")
+
+
 def check_write(target: PathArg) -> Path:
-    """Resolve `target` and return it, or raise if it is a footage folder or inside one."""
-    folders = _footage_folders()
+    """Resolve `target` and return it, or raise if it is a footage folder or inside one. Before
+    `init`, only the per-user folder `~/.lapse` passes."""
     if WINDOWS:
         _check_stream(os.fspath(target))
     resolved = Path(target).resolve()
     if WINDOWS:
         _check_stream(str(resolved))
-    for folder in folders:
+    if _footage_dirs is None and _in_user_folder(resolved):
+        return resolved
+    for folder in _footage_folders():
         if _refused(resolved, folder):
             raise FootageWriteError(
                 f"refusing to write {resolved}: it is inside the footage folder {folder}"
@@ -131,6 +156,8 @@ def check_write(target: PathArg) -> Path:
 def _check_source(source: PathArg) -> Path:
     """`check_write` for a path that moves away, which must not contain a footage folder."""
     resolved = check_write(source)
+    if _footage_dirs is None:  # only the per-user folder passed
+        return resolved
     for folder in _footage_folders():
         if _within(folder, resolved):
             raise FootageWriteError(
@@ -153,6 +180,45 @@ def write_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
     """Write `text` to `target` after `check_write` approves it. Parents must exist."""
     resolved = check_write(target)
     resolved.write_text(text, encoding=encoding)
+    return resolved
+
+
+def append_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
+    """Add `text` at the end of `target` (made when missing) after `check_write` approves it."""
+    resolved = check_write(target)
+    with open(resolved, "ab") as file:
+        file.write(text.encode(encoding, "backslashreplace"))
+    return resolved
+
+
+def save_chosen(target: PathArg, data: bytes, footage: Iterable[PathArg]) -> Path:
+    """Write `data` to `target`, a file whose place the user chose; works before `init` too and
+    leaves its state alone (DIAG-R4). Only for the diagnostics package.
+
+    ``footage`` lists the folders above ``target`` that hold photos; ``target`` is refused inside
+    any of them and inside the loaded footage folders, by the rule of `check_write`. The data goes
+    to a temp file beside ``target`` first: a failed write leaves an existing file as it was.
+    """
+    if WINDOWS:
+        _check_stream(os.fspath(target))
+    resolved = Path(target).resolve()
+    if WINDOWS:
+        _check_stream(str(resolved))
+    loaded = () if _footage_dirs is None else _footage_dirs
+    for folder in (*loaded, *footage):
+        if _refused(resolved, Path(folder).resolve()):
+            raise FootageWriteError(
+                f"refusing to write {resolved}: it is inside the footage folder {folder}"
+            )
+    temp = resolved.with_name(f".{resolved.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temp.write_bytes(data)
+        _retry_busy(lambda: os.replace(temp, resolved))
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return resolved
 
 
@@ -323,18 +389,20 @@ def make_project_dir(folder: PathArg) -> Path:
     """Create the project folder `folder` with its parents; hide it when it is new (PRJ-R6).
 
     Only a newly created first-level `.lapse` of a footage folder on Windows gets the hidden
-    attribute, set by `attrib +h` through `run` with the folder itself as output and cwd. A
-    failure to set it is not an error. A folder that already exists is left alone.
+    attribute. A failure to set it is not an error. A folder that already exists is left alone.
     """
     resolved = check_write(folder)
     existed = resolved.is_dir()
     make_dir(resolved, parents=True, exist_ok=True)
     if not existed and WINDOWS and is_data_dir(resolved):
-        try:
-            run(["attrib", "+h", resolved], outputs=[resolved], cwd=resolved)
-        except Exception:
-            pass
+        with contextlib.suppress(Exception):
+            _hide(resolved)
     return resolved
+
+
+def _hide(folder: Path) -> None:
+    hidden = folder.stat().st_file_attributes | stat.FILE_ATTRIBUTE_HIDDEN
+    ctypes.WinDLL("kernel32").SetFileAttributesW(str(folder), hidden)
 
 
 def _retry_busy[T](operation: Callable[[], T]) -> T:
@@ -359,10 +427,21 @@ def move(src: PathArg, dst: PathArg) -> Path:
     return dst_resolved
 
 
+def _flush(path: Path) -> None:
+    """Put the data of `path` on the disk (PRJ-R3)."""
+    with open(path, "r+b") as file:
+        os.fsync(file.fileno())
+
+
 def replace(src: PathArg, dst: PathArg) -> Path:
-    """Rename `src` to `dst`, overwriting it atomically, after both are checked."""
+    """Rename `src` to `dst`, overwriting it atomically, after both are checked.
+
+    The data goes to the disk first: after a power cut a file renamed before that holds zeros.
+    """
     src_resolved = _check_source(src)
     dst_resolved = check_write(dst)
+    with contextlib.suppress(OSError):  # a drive that cannot do it is still written to
+        _retry_busy(lambda: _flush(src_resolved))
     _retry_busy(lambda: os.replace(src_resolved, dst_resolved))
     return dst_resolved
 
@@ -389,6 +468,88 @@ def save_npy(target: PathArg, array: np.ndarray) -> Path:
     return resolved
 
 
+def _outside_env() -> dict[str, str] | None:
+    """The environment for a started program: without the folders inside the installed copy, which
+    PyInstaller's start-up and PySide6 put in PATH and the Qt variables (INS-R5)."""
+    packed = getattr(sys, "_MEIPASS", None)
+    if packed is None:
+        return None
+    own = {Path(packed), Path(packed).resolve()}
+    env = {}
+    for name, value in os.environ.items():
+        parts = value.split(os.pathsep)
+        kept = [part for part in parts if not any(_within(Path(part), folder) for folder in own)]
+        if kept:
+            env[name] = os.pathsep.join(kept)
+    return env
+
+
+def _run_streaming(
+    argv: list[str],
+    cwd: Path,
+    environment: dict[str, str] | None,
+    cancelled: Callable[[], bool] | None,
+    on_line: Callable[[str], None],
+) -> subprocess.CompletedProcess[bytes]:
+    """`run` with ``on_line`` for each stdout line while the program runs."""
+    if cancelled is not None and cancelled():
+        raise RunCancelled(f"cancelled before starting {argv[0]}")
+    process = subprocess.Popen(
+        argv,
+        shell=False,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=environment,
+        creationflags=_NO_WINDOW,
+    )
+    chunks: dict[str, list[bytes]] = {"out": [], "err": []}
+    failures: list[BaseException] = []
+
+    def pump(stream, key: str) -> None:
+        for raw in iter(stream.readline, b""):
+            chunks[key].append(raw)
+            if key == "out" and not failures:
+                try:
+                    on_line(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                except BaseException as error:  # shown to the caller after the program ends
+                    failures.append(error)
+
+    readers = [
+        threading.Thread(target=pump, args=(process.stdout, "out"), daemon=True),
+        threading.Thread(target=pump, args=(process.stderr, "err"), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        while process.poll() is None:
+            if cancelled is not None and cancelled():
+                process.terminate()
+                try:
+                    process.wait(timeout=_TERMINATE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                for reader in readers:  # a child that keeps a pipe open must not hang the cancel
+                    reader.join(timeout=_TERMINATE_SECONDS)
+                cancel = RunCancelled(f"cancelled while running {argv[0]}")
+                cancel.stderr = b"".join(chunks["err"])
+                raise cancel
+            time.sleep(_POLL_SECONDS)
+        for reader in readers:
+            reader.join()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            process.wait()
+    if failures:
+        raise failures[0]
+    return subprocess.CompletedProcess(
+        argv, process.returncode, b"".join(chunks["out"]), b"".join(chunks["err"])
+    )
+
+
 def run(
     args: Sequence[PathArg],
     *,
@@ -396,12 +557,19 @@ def run(
     cwd: PathArg,
     shell: bool = False,
     cancelled: Callable[[], bool] | None = None,
+    env: Mapping[str, str] | None = None,
+    on_line: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Start the program `args` in `cwd` after every path in `outputs` and `cwd` are checked.
 
     Never uses a shell. Returns the finished process with its exit code and raw output. With
     `cancelled`, the check is polled while the program runs; once it is true the program is
-    terminated (killed after a bounded wait), reaped, and `RunCancelled` is raised.
+    terminated (killed after a bounded wait), reaped, and `RunCancelled` is raised. `env` adds
+    variables to the environment of the program (on top of `_outside_env()`). `on_line(text)` gets
+    each line of stdout as the program writes it (from a reader thread), so the caller sees
+    progress before the program ends; the returned `CompletedProcess` still holds all of stdout
+    and stderr. Every call that gets past the checks is logged once, when the program ended or
+    could not start; a failed one with the end of its output.
     """
     if shell:
         raise ValueError("guard.run never starts a shell")
@@ -413,23 +581,63 @@ def run(
         check_write(output)
     resolved_cwd = check_write(cwd)
     argv = [os.fspath(arg) for arg in args]
+    base = _outside_env()
+    environment = base if not env else {**(os.environ if base is None else base), **env}
+    began = time.monotonic()
+    try:
+        result = _finish(argv, resolved_cwd, cancelled, environment, on_line)
+    except Exception as error:
+        how = "cancelled" if isinstance(error, RunCancelled) else f"{type(error).__name__}: {error}"
+        level = logging.INFO if isinstance(error, RunCancelled) else logging.ERROR
+        _log.log(level, "program %s after %.1f s: %s", how, time.monotonic() - began, argv)
+        raise
+    took = time.monotonic() - began
+    if result.returncode == 0:
+        _log.info("program exit 0 after %.1f s: %s", took, argv)
+    else:
+        text = _last_lines(result.stderr, 20) + _last_lines(result.stdout, 1)
+        _log.error("program exit %d after %.1f s: %s\n%s", result.returncode, took, argv, text)
+    return result
+
+
+def _last_lines(output: bytes | None, count: int) -> str:
+    """The last ``count`` lines of a program's output, each with a line end."""
+    lines = (output or b"").decode("utf-8", "replace").splitlines()
+    return "".join(f"    {line}\n" for line in lines[-count:])
+
+
+def _finish(
+    argv: list[str],
+    cwd: Path,
+    cancelled: Callable[[], bool] | None,
+    environment: dict[str, str] | None,
+    on_line: Callable[[str], None] | None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Start the checked program and wait for it (`run`)."""
+    if on_line is not None:
+        return _run_streaming(argv, cwd, environment, cancelled, on_line)
     if cancelled is None:
         return subprocess.run(
             argv,
             shell=False,
-            cwd=resolved_cwd,
+            cwd=cwd,
+            env=environment,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
+            creationflags=_NO_WINDOW,
         )
     if cancelled():
         raise RunCancelled(f"cancelled before starting {argv[0]}")
     process = subprocess.Popen(
         argv,
         shell=False,
-        cwd=resolved_cwd,
+        cwd=cwd,
+        env=environment,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        creationflags=_NO_WINDOW,
     )
     try:
         while True:

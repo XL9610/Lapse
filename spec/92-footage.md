@@ -2,7 +2,9 @@
 
 ## 1. 环境变量
 
-写在仓库根目录的 `.env.local`（不进 git），格式为每行一个 `KEY=VALUE`。程序和 pytest 启动时读取；如果系统环境变量里已有同名变量，以系统环境变量为准。本文件不写任何实际路径。
+写在仓库根目录的 `.env.local`（不进 git），格式为每行一个 `KEY=VALUE`。程序和 pytest 启动时读取；如果系统环境变量里已有同名变量，以系统环境变量为准。安装版不读 `.env.local`（INS-R4）。本文件不写任何实际路径。
+
+四个路径（`LAPSE_LIGHTCRAFT_CLI`、`LAPSE_LIGHTCRAFT_APP`、`LAPSE_FFMPEG`、`LAPSE_PHOTOS_DIR`）按这个顺序取第一个有的（#291）：系统环境变量 → `.env.local` → 用户设置 `~/.lapse/settings.json`（UI-R26）→ 自动找到的。空的变量当作没有。设置里的路径现在不存在时也当作没有（网络位置连不上或拒绝登录时也一样，程序照常启动），但不从文件里删掉。环境变量和 `.env.local` 供开发和测试用；窗口、命令行和 MCP 服务用同一条规则。自动找到的 LightCraft 要用户在设置页上确认、写进设置之后才使用（LC-R2），ffmpeg 和照片根目录不用确认。
 
 | 变量 | 含义 |
 |---|---|
@@ -11,7 +13,7 @@
 | `LAPSE_FOOTAGE_FUJI_MOONSET` | Moonset 的 RAW 文件夹 |
 | `LAPSE_LIGHTCRAFT_CLI` | `lightcraft-cli.exe` 的路径 |
 | `LAPSE_LIGHTCRAFT_APP` | `lightcraft.exe` 的路径 |
-| `LAPSE_FFMPEG` | `ffmpeg` 的路径；可选，未设置时从 PATH 查找 |
+| `LAPSE_FFMPEG` | `ffmpeg` 的路径；可选，未设置时的查找顺序见 EXP-R9 |
 | `LAPSE_PHOTOS_DIR` | 文件夹屏的根目录：平时放照片的那个文件夹；可选，未设置时用用户的“图片”文件夹（UI-R21） |
 
 仓库里提交一份 `.env.example`，列出变量名，值留空。

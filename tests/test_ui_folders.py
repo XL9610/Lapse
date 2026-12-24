@@ -88,7 +88,13 @@ def test_rows_agree_with_the_tree(world):
         False,
     )
     assert rows["saved"]["lapse"] is True and rows["leaf"]["lapse"] is False
-    assert all(row["tip"].startswith(row["path"] + "\n") for row in rows.values())
+    # the tip's path breaks after a separator and not inside a name (#323)
+    plain = {"\u200b": "", "\u00a0": " "}
+    for row in rows.values():
+        shown = row["tip"].split("\n")[0]
+        for mark, text in plain.items():
+            shown = shown.replace(mark, text)
+        assert shown == row["path"]
     assert "这里没有 ARW" in rows["empty"]["tip"] and "3 张 ARW" in rows["leaf"]["tip"]
     assert "已有 Lapse 数据" in rows["saved"]["tip"]
 
@@ -444,7 +450,9 @@ def test_rows_look_and_click_rules(tmp_path, monkeypatch):
     tree = {r["path"]: r for r in rows_info(app, window)}
     recent = {r["path"]: r for r in rows_info(app, window, False)}
     top = tree[str(root)]
-    assert abs(top["h"] - 26) <= 0.5 and top["pad"] == 10 and top["name"] == str(root)
+    assert (
+        abs(top["h"] - 26) <= 0.5 and top["pad"] == 10 and top["name"].strip("\u200e") == str(root)
+    )
     leaf = tree[str(root / "leaf")]
     assert abs(leaf["h"] - 26) <= 0.5 and leaf["pad"] == 22
     assert leaf["bg"] == "rgb(201, 247, 214)" and leaf["weight"] == "600" and leaf["chip"] == "3"
@@ -457,7 +465,7 @@ def test_rows_look_and_click_rules(tmp_path, monkeypatch):
         recent[str(gone)]["color"] == "rgb(85, 112, 95)" and recent[str(gone)]["miss"] == "找不到"
     )
     assert tree[str(root / "mixed")]["chipBg"] == "rgba(125, 255, 176, 0.12)"
-    assert str(root / "mixed") in tree[str(root / "mixed")]["tip"]
+    assert str(root / "mixed") in tree[str(root / "mixed")]["tip"].replace("\u200b", "")
     # clicks: a photo row loads, the current, dim and missing rows and the root do nothing
     row_click(app, window, str(root / "mixed"))
     row_click(app, window, str(root / "leaf"))
@@ -576,7 +584,8 @@ def test_long_names_stay_inside_the_screen_and_the_hint_has_the_path(tmp_path, m
     move_to(app, window, '[data-folders] .frow[data-level="1"] .fname')
     wait(app, 0.7)
     shown = evaluate(app, window, "(document.querySelector('.tip') || {}).textContent")
-    assert str(root / long) in shown
+    # the tip's path breaks after a separator and not inside a name (#323)
+    assert str(root / long) in shown.replace("\u200b", "").replace("\u00a0", " ")
     window.close()
 
 

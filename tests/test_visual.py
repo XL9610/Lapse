@@ -4,6 +4,7 @@ import csv
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from lapse.core.visual import (
     DEFAULT_THRESHOLD,
@@ -14,6 +15,7 @@ from lapse.core.visual import (
     apply_lut,
     band_residuals,
     band_scores,
+    end_trend,
     fit_lut,
     fit_luts,
     flagged,
@@ -63,20 +65,13 @@ def test_flagged_honours_threshold(fixtures_dir):
 
 
 def test_window_shifts_inward_at_the_ends():
-    """VIS-R3 step 2: the 15-frame window keeps its length and shifts inward at both ends."""
+    """VIS-R3 step 2: at both ends the reference of the shifted window is moved to the frame."""
     n = 20
     values = [100 + i for i in range(n)]
     result = band_scores([_gray(v) for v in values])
     assert result.residuals.shape == (n, 7)
     band3 = result.residuals[:, 2]
-    head = np.median(values[: 2 * RADIUS + 1])
-    tail = np.median(values[n - 2 * RADIUS - 1 :])
-    for i in range(RADIUS + 1):
-        assert band3[i] == pytest.approx(abs(np.log2(values[i] + 1) - np.log2(head + 1)), abs=1e-5)
-    for i in range(n - RADIUS - 1, n):
-        assert band3[i] == pytest.approx(abs(np.log2(values[i] + 1) - np.log2(tail + 1)), abs=1e-5)
-    assert band3[RADIUS] == pytest.approx(0.0, abs=1e-5)
-    assert band3[n - 1 - RADIUS] == pytest.approx(0.0, abs=1e-5)
+    np.testing.assert_allclose(band3, 0, atol=1e-5)
     assert np.isnan(np.delete(result.residuals, 2, axis=1)).all()
     np.testing.assert_allclose(result.score, band3)
 
@@ -162,9 +157,10 @@ def test_vis_ac3_deflicker_removes_the_jump():
     assert (after.score[jumped] < 0.02).all()
 
 
-def test_vis_ac4_even_ramp_keeps_its_brightness():
-    """VIS-AC4: an even 0.045 EV ramp moves centre frames by 0.005 EV, end frames by d * gap."""
-    d, n, r = 0.045, 30, RADIUS
+@pytest.mark.parametrize("d", [0.013, 0.045])
+def test_vis_ac4_an_even_change_is_not_flattened(d):
+    """VIS-AC4: 0.013 EV per frame is the fastest real sunset; 0.045 EV shows the limit."""
+    n, r = 30, RADIUS
     base = _gradient(top=100.0)
     frames = [np.rint(base * 2 ** (d * i)).astype(np.uint8) for i in range(n)]
     assert max(f.max() for f in frames) < 255
@@ -175,9 +171,9 @@ def test_vis_ac4_even_ramp_keeps_its_brightness():
             for f, lut in zip(frames, luts, strict=True)
         ]
     )
-    bound = np.array([d * max(r - i, i - (n - 1 - r), 0) + 0.005 for i in range(n)])
-    assert (change <= bound).all(), change
-    assert change[0] > 0.005, change
+    gap = np.array([max(r - i, i - (n - 1 - r), 0) for i in range(n)])
+    assert (change[gap == 0] <= 0.005).all(), change
+    assert (change <= (0.01 if d < 0.02 else d * gap / 3 + 0.005)).all(), change
 
 
 def test_vis_ac5_luts_are_monotonic():
@@ -304,6 +300,33 @@ def test_smoothing_keeps_the_offset_without_pixels_and_isotonic_is_weighted():
     assert np.maximum.accumulate([5.0, 3.0])[1] == 5.0
 
 
+def _sunset(n, ev_per_frame=0.01, jump=None, ev=0.0):
+    """A textured scene that gets steadily darker; frame ``jump`` is ``ev`` brighter."""
+    scene = 60 + 120 * np.random.default_rng(4).random((120, 160, 3))
+    ev_of = [ev * (i == jump) - ev_per_frame * i for i in range(n)]
+    return [np.rint(scene * 2.0**e).astype(np.uint8) for e in ev_of]
+
+
+def test_a_steady_change_is_no_flicker_at_the_ends():
+    """VIS-AC16: a steady change scores nothing, and its ends are not pulled inward."""
+    frames = _sunset(30)
+    luts = fit_luts(frames)
+    assert band_scores(frames).score.max() < 0.01
+    for i in (0, 29):
+        kept = np.mean([luts[i][c][frames[i][..., c]].mean() for c in range(3)])
+        assert np.log2(kept / frames[i].mean()) == pytest.approx(0, abs=0.01)
+
+
+@pytest.mark.parametrize("jump", [0, 2, 15, 27, 29])
+def test_a_jump_in_a_steady_change_is_found_and_corrected_anywhere(jump):
+    frames = _sunset(30, jump=jump, ev=0.1)
+    before, after = recheck(frames, fit_luts(frames))
+    assert before.score.argmax() == jump
+    assert before.score[jump] == pytest.approx(0.1, abs=0.02)
+    assert np.delete(before.score, jump).max() < 0.02
+    assert after.score.max() < 0.03
+
+
 def test_apply_lut_at_any_resolution():
     """VIS-R7: LUTs fitted on small frames map an image of another size, rounded per pixel."""
     rng = np.random.default_rng(1)
@@ -345,7 +368,19 @@ def test_per_frame_functions_equal_the_whole_set_functions(n):
     for i in range(n):
         lo, hi = window_bounds(i, n, 2)
         assert hi - lo == min(n, 5)
-        assert np.array_equal(fit_lut(frames[lo:hi], i - lo, 70), luts[i])
-        assert np.array_equal(
-            band_residuals(lumas[lo:hi], i - lo), scores.residuals[i], equal_nan=True
-        )
+        lut = fit_lut(frames[lo:hi], i - lo, 70, end_trend(frames, i, n, 2))
+        assert np.array_equal(lut, luts[i])
+        row = band_residuals(lumas[lo:hi], i - lo, end_trend(lumas, i, n, 2))
+        assert np.array_equal(row, scores.residuals[i], equal_nan=True)
+
+
+def test_vis_r3_pictures_of_other_sizes_are_scored_and_fitted_at_one_size():
+    """VIS-AC16: a crop that changes between key frames; one row less must not change the result."""
+    frames = [f.transpose(1, 0, 2) for f in _ac3_frames()]  # the gradient runs down the picture
+    odd = [np.asarray(Image.fromarray(f).resize((540, 960 - i % 2))) for i, f in enumerate(frames)]
+    assert band_scores(odd).score == pytest.approx(band_scores(frames).score, abs=0.01)
+    luts, equal = fit_luts(odd), fit_luts(frames)
+    # the levels the pictures have; the others are carried on from them
+    assert np.abs(luts - equal)[:, :, 20:230].mean() < 0.3
+    wide = [f if i % 2 else f[60:480] for i, f in enumerate(frames)]  # 540x960 beside 540x420
+    assert np.isfinite(band_scores(wide).score).all()

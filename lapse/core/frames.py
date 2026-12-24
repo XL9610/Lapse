@@ -4,7 +4,9 @@ No Qt, no disk writes.
 """
 
 import math
+import os
 import re
+import struct
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -13,6 +15,9 @@ from pathlib import Path
 import exifread
 
 _DATETIME_RE = re.compile(r"^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$")
+_SUB_IFDS = 0x014A
+_DATA_TAGS = {0x0111: 0x0117, 0x0144: 0x0145}  # the offsets of strips, of tiles: their byte counts
+_TIFF_KINDS = {3: "H", 4: "L"}
 
 
 @dataclass(frozen=True)
@@ -26,6 +31,7 @@ class FrameMeta:
     camera_model: str | None
     metadata_missing: bool
     camera_ev: float
+    cut_short: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,6 +39,7 @@ class LoadSummary:
     frame_count: int
     sort_basis: str
     missing_metadata: int
+    missing_time: int = 0  # any photo without a time sorts them all by file name
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,48 @@ def read_tags(path) -> dict[str, str]:
         return {str(k): str(v) for k, v in tags.items()}
     except Exception:
         return {}
+
+
+def _tiff_directory(f, order: str, at: int, size: int) -> dict[int, tuple[int, ...]]:
+    """The whole-number tags of the TIFF directory at ``at``; ``size`` is that of the file."""
+    f.seek(at)
+    (entries,) = struct.unpack(order + "H", f.read(2))
+    found = {}
+    for tag, kind, count, value in struct.iter_unpack(order + "HHL4s", f.read(12 * entries)):
+        if kind not in _TIFF_KINDS:
+            continue
+        form = f"{order}{count}{_TIFF_KINDS[kind]}"
+        length = struct.calcsize(form)
+        if length > len(value):
+            f.seek(struct.unpack(order + "L", value)[0])
+            value = f.read(min(length, size))
+        found[tag] = struct.unpack(form, value[:length])
+    return found
+
+
+def is_cut_short(path) -> bool:
+    """Whether the picture data of a photo ends past the end of its file, as after an interrupted
+    copy: LibRaw and LightCraft open some of these files and give a wrong picture.
+
+    Reads only the TIFF directories: the strips and tiles of the first one and its SubIFDs. False
+    for a file without readable directories (it does not decode at all). Data that is there but
+    was filled with zeros is not found: that takes a full decode.
+    """
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            head = f.read(8)
+            order = {b"II*\0": "<", b"MM\0*": ">"}[head[:4]]
+            first = _tiff_directory(f, order, struct.unpack(order + "L", head[4:])[0], size)
+            subs = [_tiff_directory(f, order, at, size) for at in first.get(_SUB_IFDS, ())]
+    except (OSError, KeyError, struct.error, OverflowError):
+        return False
+    return any(
+        start + length > size
+        for tags in (first, *subs)
+        for starts, lengths in _DATA_TAGS.items()
+        for start, length in zip(tags.get(starts, ()), tags.get(lengths, ()), strict=False)
+    )
 
 
 def _positive(value: str | None) -> float | None:
@@ -124,26 +173,26 @@ def sort_frames(frames: Sequence[FrameMeta]) -> tuple[list[FrameMeta], str]:
     return sorted(frames, key=lambda f: natural_key(f.path.name)), "filename"
 
 
-def _raw_exposure(f: FrameMeta) -> float:
-    """log2(shutter_s * iso / aperture**2) as a sum of logs; NaN on any failure or non-finite."""
+def _raw_exposure(f: FrameMeta, no_aperture: float | None = None) -> float:
+    """log2(shutter_s * iso / aperture**2) as a sum of logs; NaN on any failure or non-finite.
+    ``no_aperture`` stands in for an aperture that is not known."""
     try:
-        e = math.log2(f.shutter_s) + math.log2(f.iso) - 2 * math.log2(f.aperture)
+        aperture = no_aperture if f.aperture is None else f.aperture
+        e = math.log2(f.shutter_s) + math.log2(f.iso) - 2 * math.log2(aperture)
     except Exception:
         return math.nan
     return e if math.isfinite(e) else math.nan
 
 
 def camera_exposure(frames: Sequence[FrameMeta]) -> list[float]:
-    """E per frame relative to the first frame with shutter, aperture and ISO and a finite E."""
-    raw = [_raw_exposure(f) for f in frames]
-    ref = next(
-        (
-            e
-            for f, e in zip(frames, raw, strict=True)
-            if None not in (f.shutter_s, f.aperture, f.iso) and math.isfinite(e)
-        ),
-        math.nan,
-    )
+    """E per frame relative to the first frame with a finite E.
+
+    When no frame has an aperture (a lens without contacts), shutter and ISO alone give E: the
+    aperture is taken as one that does not change.
+    """
+    manual_lens = all(f.aperture is None for f in frames)
+    raw = [_raw_exposure(f, 1.0 if manual_lens else None) for f in frames]
+    ref = next((e for e in raw if math.isfinite(e)), math.nan)
     return [e - ref for e in raw]
 
 
@@ -153,9 +202,9 @@ def _load_frame(path: Path, reader: Callable[[Path], Mapping[str, str]]) -> Fram
         meta = parse_tags(path, reader(path))
         if not math.isfinite(_raw_exposure(meta)):
             meta = replace(meta, metadata_missing=True)
-        return meta
     except Exception:
-        return parse_tags(path, {})
+        meta = parse_tags(path, {})
+    return replace(meta, cut_short=is_cut_short(path))
 
 
 class LoadCancelled(Exception):
@@ -188,5 +237,6 @@ def load_folder(
         frame_count=len(frames),
         sort_basis=basis,
         missing_metadata=sum(f.metadata_missing for f in frames),
+        missing_time=sum(f.capture_time is None for f in frames),
     )
     return LoadedSequence(frames=frames, summary=summary)

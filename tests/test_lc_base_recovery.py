@@ -10,13 +10,18 @@ import pytest
 
 from lapse import guard, ui_session
 from lapse.lightcraft import (
+    EXPECTED_VERSION,
     BaseRecoveryError,
     LightCraftCommandError,
     LightCraftConfig,
     LightCraftFormatError,
+    PhotoNotImported,
 )
+from lapse.preview import TurnedPhotos
 from lapse.project import create, ensure_base
 from lapse.ui_session import failure_notice
+from tests.lc_info import info_reply, no_profile
+from tests.lc_libraries import catalog_answer
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "camera_defaults_fuji_sunset.json"
 RESULT = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
@@ -42,7 +47,10 @@ class StandIn:
 
     @staticmethod
     def kind(library):
-        return "tmp" if Path(library).name == "lightcraft-base-tmp" else "project"
+        name = Path(library).name
+        return (
+            "tmp" if name == "lightcraft-base-tmp" else "probe" if "migrate" in name else "project"
+        )
 
     def state(self, library):
         known = self.libs.get(str(library))
@@ -51,6 +59,9 @@ class StandIn:
         return self.libs.setdefault(str(library), {"photos": {}, "autoWrite": True})
 
     def __call__(self, args, **kwargs):
+        info = info_reply(args)
+        if info is not None:
+            return info
         cli, library, command = args[0], args[3], args[4]
         if Path(cli).name == "app":
             self.app_files = [str(a) for a in args[3:]]
@@ -103,6 +114,9 @@ class StandIn:
                     lib["photos"][file] = (ident, "default")
         elif command == "develop.get":
             result = copy.deepcopy(RESULT)
+        elif command == "catalog.query":
+            listed = [{"id": i, "fileName": n} for n, (i, _) in lib["photos"].items()]
+            result = catalog_answer(listed, payload or {})
         out = json.dumps({"ok": True, "result": result}) + "\n"
         return subprocess.CompletedProcess(args, 0, out.encode(), b"")
 
@@ -168,6 +182,7 @@ def test_recovery_reads_defaults_without_touching_the_project_library(setup):
         "xmp-read",
         "library.import",
         "develop.reset",
+        "photo.rate",
         "develop.get",
     ]
     assert listing(footage) == before
@@ -183,6 +198,7 @@ def test_normal_path_is_unchanged_and_uses_no_throwaway(setup):
         "xmp-read",
         "library.import",
         "develop.reset",
+        "photo.rate",
         "develop.get",
     ]
     assert {k for k, _, _ in stand_in.calls} == {"project"}
@@ -205,7 +221,14 @@ def test_import_with_no_duplicates_keeps_the_old_error(setup):
     assert not (project_dir / "lightcraft-base-tmp").exists()
 
 
-COMMANDS = ["xmp-write", "xmp-read", "library.import", "develop.reset", "develop.get"]
+COMMANDS = [
+    "xmp-write",
+    "xmp-read",
+    "library.import",
+    "develop.reset",
+    "photo.rate",
+    "develop.get",
+]
 
 
 @pytest.mark.parametrize("failure", [1, "not-ok"])
@@ -332,9 +355,11 @@ def test_not_configured_calls_nothing(setup, monkeypatch):
 
 def run_step3(setup, monkeypatch, stand_in, keys=NAMES):
     footage, project_dir = setup
-    frames = [type("M", (), {"path": footage / n}) for n in NAMES]
+    create(project_dir, footage)
+    frames = [type("M", (), {"path": footage / n, "camera_model": "ILCE"}) for n in NAMES]
     monkeypatch.setattr(ui_session, "load_folder", lambda *a: type("F", (), {"frames": frames})())
     monkeypatch.setattr(ui_session.guard, "run", lambda args, **kw: stand_in(args, **kw))
+    no_profile(monkeypatch)
     context = type("Context", (), {"cancelled": lambda self: False, "publish": lambda s, p: None})()
     job = ui_session.StepJob(3, footage, project_dir, None, tuple(keys))
     ui_session.run_job(job, context)
@@ -367,8 +392,11 @@ def test_step_three_recovers_then_imports_the_keyframes(setup, monkeypatch):
     assert stand_in.state(library)["photos"]["b.ARW"][0] == 2
     assert stand_in.app_files == [str(footage / n) for n in NAMES]
     project_names = [n for k, n, _ in stand_in.calls if k == "project"]
-    assert "develop.get" not in project_names
-    assert project_names.count("develop.reset") == 1  # b.ARW only
+    # the project library is only read for the key frame already in it (the check of LC-R16, a.ARW);
+    # its defaults still come from the throwaway library and the reset is for b.ARW only
+    assert project_names.count("develop.get") == 1
+    assert [n for k, n, _ in stand_in.calls if k == "tmp"].count("develop.get") == 1
+    assert project_names.count("develop.reset") == 1
 
 
 def test_step_three_not_configured_calls_no_program(setup, monkeypatch):
@@ -401,7 +429,7 @@ NOTICE_COMMAND = (
 )
 NOTICE_FORMAT = (
     "图库里的内容或 LightCraft 的回应不是 Lapse 预期的，再运行一次也不会好。"
-    "请确认 LightCraft 是 0.21.1，并先点“LightCraft 编辑”"
+    f"请确认 LightCraft 是 {EXPECTED_VERSION}，并先点“LightCraft 编辑”"
 )
 
 
@@ -467,6 +495,12 @@ def test_the_retry_sentence_only_where_a_rerun_helps():
         notice = failure_notice(error, 4, ui_session.known_reason(error, None, False))
         assert ("可以再运行一次" in notice["text"]) == (title in RETRY_TITLES or "boom" in text)
         assert not any(w in notice["text"] for w in ("步骤 3", "步骤 4", "library.", "develop."))
+
+
+def test_an_error_that_names_a_photo_is_shown_as_it_is():
+    for error in (PhotoNotImported("DSC1.ARW empty"), TurnedPhotos("DSC1.ARW turned")):
+        notice = failure_notice(error, 4, ui_session.known_reason(error, None, False))
+        assert notice["text"] == f"读回并过渡没有完成：{error}"
 
 
 def test_a_stepfailed_is_unwrapped_to_its_cause():

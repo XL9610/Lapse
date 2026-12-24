@@ -9,7 +9,7 @@ import pytest
 
 from lapse import guard, lock, ui_session
 from lapse.core.project import Project
-from lapse.core.workflow import Change
+from lapse.core.workflow import Change, export_check
 from lapse.export import OUTPUT_IN_PHOTO_FOLDER
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create, open_project
@@ -93,6 +93,24 @@ def test_stale_steps_name_the_reason_and_the_primary_says_which_to_rerun():
     assert "视觉去闪" in shown["condition"]["text"]
 
 
+def test_steps_that_never_ran_say_run_and_so_does_a_mix():
+    """WF-R4 (#321): "rerun" only when every step it names was completed before."""
+    p = fresh(1, 2, 3)
+    shown = dialog(p)
+    assert shown["condition"]["title"] == "需要先运行 2 个步骤"
+    assert shown["primary"]["label"] == "运行步骤 4、5，然后导出"
+    assert export_check(p.workflow, False).message.startswith("需要先运行步骤 4、5")
+    state = build_state(p, CONFIG, name="a", frame_count=1062, ffmpeg=True)
+    assert state["steps"][6]["rerun_text"] == "运行读回并过渡、视觉预览，然后导出"
+    p.workflow.complete(4)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # step 4 is stale, step 5 never ran
+    assert dialog(p)["primary"]["label"] == "运行步骤 4、5，然后导出"
+    p.workflow.complete(4)
+    p.workflow.complete(5)
+    p.workflow.set_input(Change.KEYFRAMES, ["b"])
+    assert dialog(p)["primary"]["label"] == "重跑步骤 4、5，然后导出"
+
+
 def test_a_stored_deflicker_that_went_stale_stays_on():
     p = fresh()
     p.export.apply_deflicker = True
@@ -112,6 +130,8 @@ def test_deflicker_reasons_when_it_cannot_be_applied():
     }
     p.workflow.mark_not_needed(6)
     assert dialog(p)["deflicker"]["reason"] == "步骤 6 当前不需要，没有可套用的结果"
+    p.workflow.set_input(Change.LEVEL, "changed")
+    assert dialog(p)["deflicker"]["reason"] == "步骤 6 还没有跑，没有可套用的结果"
 
 
 def test_ffmpeg_missing_explains_and_disables_the_primary():
@@ -150,7 +170,7 @@ def test_sizes_length_crf_and_engine_texts():
     assert [o["label"] for o in shown["engine"]["options"]] == ["LightCraft", "备用渲染（无调色）"]
     p.export.size = (3840, 2160)
     assert dialog(p)["size"]["text"] == "3840 × 2160"
-    shown = dialog(p, export_portrait=True)
+    shown = dialog(p, export_frame=(2000, 3000))
     assert shown["size"]["text"] == "2160 × 3840"
     assert shown["footer"].endswith("9:16")
 
@@ -236,6 +256,8 @@ def test_setters_accept_legal_values_save_them_and_make_no_step_stale(made, tmp_
         ("set_export_size", ["8K", "4k", None, 4, ["4K"], True]),
         ("set_export_fps", [23, 60, True, "25", None, 25.0]),
         ("set_export_crf", [13, 29, True, "18", None, 18.5]),
+        ("set_export_aspect", ["4:3", "Original", None, 1, ["1:1"]]),
+        ("set_export_crop_position", [-0.01, 1.01, True, "0.5", None, float("nan")]),
         ("set_export_engine", ["other", "LightCraft", None, 1]),
         ("set_export_deflicker", [1, "on", None]),
     ],
@@ -279,6 +301,28 @@ def test_the_default_file_name_follows_size_and_fps(made, tmp_path, monkeypatch)
     assert Path(path).name == "footage_2160p24.mp4"
 
 
+def test_the_dialog_says_that_an_existing_film_will_be_replaced(made, tmp_path, monkeypatch):
+    """The path of the first export is kept, so another format would go over that film unsaid."""
+    session = session_for(made, tmp_path, monkeypatch)
+    session.project.workflow.complete(1)
+    session.open_export()
+
+    def line():
+        return session.state(CONFIG)["project"]["export"]["replaces"]
+
+    assert line() is None
+    film = Path(session.state(CONFIG)["project"]["export_output"]["path"])
+    film.write_bytes(b"the 16:9 film")
+    assert line() == "这个文件已经存在，导出会替换它。"
+    session.export_result = {"kind": "done", "text": str(film)}  # this very export made it
+    assert line() is None
+    assert session.set_export_aspect("9:16") and line() is not None
+    assert session.set_export_output(str(tmp_path / "other.mp4")) and line() is None
+    inside = made[0] / "x.mp4"
+    inside.write_bytes(b"x")
+    assert session.set_export_output(str(inside)) and line() is None  # refused, not replaced
+
+
 def test_a_lock_held_by_another_opener_refuses_the_change(made, tmp_path, monkeypatch):
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
@@ -305,6 +349,8 @@ def test_open_close_and_each_setter_reach_the_page_as_a_patch(made, tmp_path, mo
         lambda: session.set_export_size("4K"),
         lambda: session.set_export_fps(24),
         lambda: session.set_export_crf(20),
+        lambda: session.set_export_aspect("1:1"),
+        lambda: session.set_export_crop_position(0.25),
         lambda: session.set_export_engine("fallback"),
         lambda: session.set_export_output(str(made[0].parent / "o.mp4")),
         session.close_export,

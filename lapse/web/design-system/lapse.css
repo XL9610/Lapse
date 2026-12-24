@@ -331,8 +331,9 @@ img {
 }
 
 .namescreen .name {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -361,6 +362,13 @@ img {
 
 .tool {
   cursor: default;
+}
+
+.setupkey {
+  height: 26px;
+  padding: 0 12px;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 /* folders (UI-R21): 最近 and the tree in one scroller; rows 26 px, the tree rows virtualised */
@@ -463,6 +471,11 @@ img {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.fname.tail {
+  direction: rtl;
+  text-align: left;
 }
 
 .fchip {
@@ -904,10 +917,26 @@ img {
   background: #1c1508;
   box-shadow: inset 0 0 0 1px var(--amber-text);
   display: flex;
+  flex-wrap: wrap; /* the keys go under the text when they leave it less than its 240 px */
   align-items: center;
   gap: 10px;
   padding: 7px 6px 7px 12px;
   z-index: 2;
+}
+
+/* a newer Lapse (UI-R27) is no trouble: the colours of a screen, no amber */
+.notice[data-quiet="true"] {
+  background: #121814;
+  box-shadow: inset 0 0 0 1px var(--data-dim);
+}
+
+.notice[data-quiet="true"] .title {
+  color: var(--data-bright);
+}
+
+.notice[data-quiet="true"] .text {
+  flex-basis: auto; /* short: all of it stays on one line */
+  color: var(--data);
 }
 
 .notice .title {
@@ -917,16 +946,31 @@ img {
   color: var(--amber-text);
 }
 
+/* a long list scrolls: the keys stay in the monitor (80 px: the margins, the padding, the keys) */
 .notice .text {
-  flex: 1;
+  flex: 1 1 240px;
   min-width: 0;
+  max-height: calc(100cqh - 80px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 184, 77, 0.4) transparent;
   font-size: 13px;
   color: #f2dfc0;
   white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.notice .acts {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
 }
 
 .notice .repair,
-.notice .close {
+.notice .releases,
+.notice .diagnostics,
+.notice .close,
+.export .condition .diagnostics {
   flex-shrink: 0;
   height: 30px;
   padding: 0 14px;
@@ -937,7 +981,7 @@ img {
 /* program */
 .keys {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -993,7 +1037,7 @@ img {
 
 .execute {
   height: 40px;
-  padding: 0 12px;
+  padding: 0 8px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1011,6 +1055,16 @@ img {
   font-size: 10px;
   line-height: 12px;
   opacity: 0.7;
+}
+
+/* a long label or small line (several stale reasons) never widens the key's column: one line with
+   an ellipsis, the whole text is in the tip and in the step display */
+.execute .label,
+.execute .sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stripline {
@@ -1047,6 +1101,17 @@ img {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* English only (the page sets lang="en"): a sentence wraps to two lines, never cut off */
+html[lang="en"] .strip .text {
+  white-space: normal;
+  line-height: 16px;
+  max-height: 32px;
+  /* more than two lines: the second ends with an ellipsis (the whole text is in the tip) */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .strip .text[data-tone="muted"] {
@@ -1119,6 +1184,56 @@ img {
   font-size: 12px;
 }
 
+/* step 1 (UI-R24): "use current frame" sits left of - and + */
+.adjust.use {
+  width: 80px;
+  font-size: 12px;
+}
+
+/* step 1 with its In / Out parameters, decided or not: the text (the range line, or the scan text
+   while the suggestion is pending, up to two lines) on the left, centred, In over Out at the right
+   end with at least 3 px of the display above and below the pair */
+.strip[data-ranged="stack"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: 15px 15px;
+  align-content: center;
+  align-items: center;
+  gap: 0 6px;
+}
+
+.strip[data-ranged="stack"] .title {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  align-self: center;
+}
+
+.strip[data-ranged="stack"] .text {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: center;
+  white-space: normal;
+  line-height: 16px;
+  max-height: 32px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.strip[data-ranged="stack"] .grow {
+  display: none;
+}
+
+.strip[data-ranged="stack"] .fld {
+  grid-column: 3;
+  justify-self: end;
+  box-sizing: border-box;
+  height: 15px;
+  padding: 0 8px;
+  line-height: 15px;
+  font-size: 11px;
+}
+
 /* frame, transport, source */
 .frame {
   flex: 1;
@@ -1174,7 +1289,7 @@ img {
 
 .transport {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -1235,6 +1350,94 @@ img {
 .source .lamp {
   width: 5px;
   height: 5px;
+}
+
+/* the reference region keys at the left of the source keys, in the same row (UI-R25) */
+.monrow {
+  position: absolute;
+  right: 0;
+  top: -9px;
+  display: flex;
+  gap: 8px;
+}
+
+.monrow .sources {
+  position: static;
+}
+
+.regionkeys {
+  display: flex;
+  gap: 8px;
+}
+
+.regionkey {
+  height: 21px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.regionkey .ssub {
+  font-size: 9px;
+  opacity: 0.55;
+}
+
+/* selection mode: the stored or dragged rectangle in light green, the rest of the photo dimmed */
+.photo[data-selecting="true"] {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.regionlayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.regionbox {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--data);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.4);
+}
+
+.glass-screen .mon.note {
+  bottom: 38px;
+  max-width: calc(100% - 20px);
+  color: var(--data-mid);
+}
+
+.fld.off {
+  color: var(--data-dim);
+  cursor: default;
+}
+
+/* step 4's three parameters: in a row in Chinese; two rows in English, the third under the second,
+   so the status text keeps its room (UI-R25 item 5) */
+.strip .params {
+  display: contents;
+}
+
+html[lang="en"] .strip .params {
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 6px;
+  justify-items: end;
+}
+
+html[lang="en"] .strip .params .fld {
+  padding: 0 8px;
+  line-height: 18px;
+}
+
+html[lang="en"] .strip .params .fld:nth-child(3) {
+  grid-column: 1 / -1;
 }
 
 /* scope */
@@ -1367,6 +1570,58 @@ img {
   height: 7px;
   background: #e6ffee;
   transform: rotate(45deg);
+}
+
+/* a key frame out of the clip range (KF-R3): hollow and dimmed */
+.scope .keymark[data-outside="true"] span {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px #e6ffee;
+  opacity: 0.45;
+}
+
+/* the ends of the clip range (UI-R24): a thin light-green line and a grip on top of it, the grip's
+   hit area 16 x 16 px */
+.scope .trimline {
+  position: absolute;
+  top: -4px;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--data);
+  pointer-events: none;
+}
+
+.scope .grip {
+  position: absolute;
+  top: -10px;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 4;
+}
+
+/* the in grip hangs left of its line, the out grip right of it, clear of a key frame mark on it */
+.scope .grip[data-grip="in"] {
+  margin-left: -16px;
+  justify-items: end;
+}
+
+.scope .grip[data-grip="out"] {
+  justify-items: start;
+}
+
+.scope .grip span {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px 2px 0 0;
+  background: var(--data);
+}
+
+.scope .grip:hover span {
+  background: var(--data-bright);
 }
 
 .scope .overline {
@@ -1602,9 +1857,11 @@ img {
 /* The export dialog (EXP-R2): a dark scrim over the whole panel and a raised plate of the same
    material, 600 px wide, centred, 150 px from the top of the 1600 x 1000 panel. The workbench
    behind it is inert. */
+/* a dialog is above everything of the workbench: the notice, the marks of the scope */
 .scrim {
   position: absolute;
   inset: 0;
+  z-index: 5; /* over the playhead and the marks of the curve screen */
   background: rgba(24, 24, 22, 0.5);
 }
 
@@ -1617,8 +1874,12 @@ img {
 
 .export {
   position: absolute;
+  z-index: 5;
   left: calc(50% - 300px);
-  top: 150px;
+  --top: min(150px, 100% - 790px); /* higher on a low panel (860 px at least): all of it shows */
+  top: var(--top);
+  max-height: calc(100% - var(--top)); /* whatever a state adds, its keys can be reached */
+  overflow-y: auto;
   width: 600px;
   box-sizing: border-box;
   padding: 22px 24px 24px;
@@ -1666,6 +1927,8 @@ img {
 .export .condition .text {
   font-size: 12px;
   line-height: 17px;
+  max-height: 68px; /* a long error of ffmpeg scrolls inside it */
+  overflow-y: auto;
   color: var(--data);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -1696,6 +1959,25 @@ img {
   text-overflow: ellipsis;
   direction: rtl;
   text-align: left;
+}
+
+.export .condition .diagnostics {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+/* the diagnostics package (DIAG-R5): its files, name and size */
+.export .files {
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--data);
+}
+
+.export .files > div {
+  display: flex;
+  justify-content: space-between;
 }
 
 .export .settings {
@@ -1746,6 +2028,84 @@ img {
 .export .opts .reason {
   font-size: 12px;
   color: var(--label);
+}
+
+/* the crop: the picture whole, what is cut darkened, the kept part in an amber frame */
+.export .cropping {
+  display: flex;
+  gap: 14px;
+}
+
+.export .cropbox {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 0;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.export .cropbox .none {
+  padding: 12px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--data);
+  text-align: center;
+}
+
+.export .cropbox .picture {
+  position: relative;
+  overflow: hidden;
+}
+
+.export .cropbox .picture.live {
+  cursor: grab;
+  touch-action: none;
+}
+
+.export .cropbox .picture.live:active {
+  cursor: grabbing;
+}
+
+.export .cropbox img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.export .cropbox .keep {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid #ffb84d;
+  box-shadow: 0 0 0 300px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+.export .cropbox input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.export .cropbox input:focus-visible + .keep {
+  border-width: 3px;
+}
+
+.export .cropping .about {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 9px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--label);
+}
+
+.export .cropping .about .mono {
+  color: var(--ink);
 }
 
 .export .quality {
@@ -1872,6 +2232,7 @@ img {
 .export .output .warn {
   font-size: 12px;
   color: #b8650f;
+  overflow-wrap: anywhere;
 }
 
 .export .clean-reason {
@@ -1911,4 +2272,96 @@ img {
 .export .foot .key.go {
   padding: 0 22px;
   font-weight: 700;
+}
+
+/* The settings page (UI-R26): the export dialog's plate and rows, 680 px wide. Each row is a
+   screen with the paths, its keys on the right and its notes under the screen. */
+.setup {
+  left: calc(50% - 340px);
+  top: min(120px, 100% - 790px);
+  width: 680px;
+}
+
+.setup .settings {
+  row-gap: 16px;
+}
+
+.setup .settings > .name:has(+ .setting) {
+  align-self: start;
+  margin-top: 9px;
+}
+
+.setup .setting {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px;
+  column-gap: 12px;
+  row-gap: 6px;
+  align-items: start;
+}
+
+.setup .paths {
+  min-height: 36px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--data);
+}
+
+/* a path is cut at its left end, so the file name stays visible */
+.setup .paths .text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+.setup .paths .none {
+  color: var(--data-dim);
+}
+
+.setup .keys2 {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.setup .keys2 .key {
+  height: 34px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.setup .keys2 .key.go {
+  font-weight: 700;
+}
+
+.setup .notes {
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.setup .notes .note {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--label);
+  overflow-wrap: anywhere;
+}
+
+.setup .notes .note[data-alert="true"] {
+  color: #b8650f;
+}
+
+/* the language was changed in this run: the note says a restart shows it */
+.rp .reason[data-alert="true"] {
+  color: #b8650f;
 }

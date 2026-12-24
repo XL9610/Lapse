@@ -53,20 +53,7 @@ def test_snapshot_task_sees_inputs_as_submitted(scheduler, dispatcher):
     assert handle.state is TaskState.DONE
 
 
-def test_version_bump_while_running_discards_result(scheduler, dispatcher):
-    started, release = threading.Event(), threading.Event()
-    committed = []
-    handle = scheduler.submit_heavy(held(started, release, "old"), {}, on_commit=committed.append)
-    assert started.wait(TIMEOUT)
-    assert scheduler.bump_version() == 1
-    release.set()
-    assert handle.wait(TIMEOUT)
-    dispatcher.drain()
-    assert committed == []
-    assert handle.state is TaskState.DISCARDED
-
-
-def test_version_unchanged_commits_result(scheduler, dispatcher):
+def test_finished_task_commits_result(scheduler, dispatcher):
     started, release = threading.Event(), threading.Event()
     committed = []
     handle = scheduler.submit_heavy(held(started, release, "new"), {}, on_commit=committed.append)
@@ -76,17 +63,6 @@ def test_version_unchanged_commits_result(scheduler, dispatcher):
     dispatcher.drain()
     assert committed == ["new"]
     assert handle.state is TaskState.DONE
-    assert scheduler.version == 0
-
-
-def test_version_bump_after_return_before_drain_discards(scheduler, dispatcher):
-    committed = []
-    handle = scheduler.submit_heavy(lambda data, ctx: "late", {}, on_commit=committed.append)
-    assert handle.wait(TIMEOUT)
-    scheduler.bump_version()
-    dispatcher.drain()
-    assert committed == []
-    assert handle.state is TaskState.DISCARDED
 
 
 def test_dispatcher_commit_runs_on_draining_thread(scheduler, dispatcher):
@@ -174,19 +150,6 @@ def test_preview_only_newest_waiting_request_survives(scheduler, dispatcher):
     assert committed == ["p0", "p3"]
     assert p0.state is TaskState.DONE
     assert p[3].state is TaskState.DONE
-
-
-def test_preview_stale_result_discarded(scheduler, dispatcher):
-    started, release = threading.Event(), threading.Event()
-    committed = []
-    handle = scheduler.submit_preview(held(started, release, "p"), None, committed.append)
-    assert started.wait(TIMEOUT)
-    scheduler.bump_version()
-    release.set()
-    assert handle.wait(TIMEOUT)
-    dispatcher.drain()
-    assert committed == []
-    assert handle.state is TaskState.DISCARDED
 
 
 def test_cancel_running_heavy_keeps_partials(scheduler, dispatcher):

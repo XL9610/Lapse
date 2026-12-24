@@ -1,7 +1,7 @@
 {
  "source": "DSC00001.ARW",
  "command": "develop.get",
- "ms": 0.8,
+ "ms": 0.2,
  "ok": true,
  "result": {
   "bw_mix": {
@@ -198,7 +198,7 @@
   },
   "orientation": "Normal",
   "point_colors": [],
-  "process": 8,
+  "process": 19,
   "profile": {
    "amount": 100.0,
    "id": "lc.color"
@@ -217,8 +217,9 @@
   },
   "wb": {
    "mode": "asShot",
-   "temp": 6500.0,
-   "tint": 0.0
+   "scale": "kelvin",
+   "temp": 5397.0,
+   "tint": 4.0
   }
  }
 }

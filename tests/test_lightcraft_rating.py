@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from lapse.lightcraft import edit_in_lightcraft, import_frames, rate_keyframes
+from tests.lc_libraries import catalog_answer
 
 CLI = "/opt/lightcraft/lightcraft-cli"
 APP = "/opt/lightcraft/lightcraft"
@@ -24,6 +25,7 @@ class Runner:
         self.calls = []
         self.library_ids = library_ids
         self.fail_rate = fail_rate
+        self.rate_calls = 0
 
     def __call__(self, args, **kwargs):
         self.calls.append(args)
@@ -43,11 +45,15 @@ class Runner:
         elif command == "library.xmpPreferences":
             result = {"autoWrite": False}
         elif command == "catalog.query":
-            result = {"photos": [{"id": i, "fileName": f"{i}.ARW"} for i in self.library_ids]}
-        elif command == "photo.rate" and self.fail_rate == "exit":
+            listed = [{"id": i, "fileName": f"{i}.ARW"} for i in self.library_ids]
+            result = catalog_answer(listed, json.loads(args[5]) if len(args) > 5 else {})
+        rating = command == "photo.rate"
+        self.rate_calls += rating
+        failing = rating and self.rate_calls > 1  # the first one clears the stars of the import
+        if failing and self.fail_rate == "exit":
             code = 1
         envelope = {
-            "ok": not (command == "photo.rate" and self.fail_rate == "ok"),
+            "ok": not (failing and self.fail_rate == "ok"),
             "result": result,
         }
         stdout = (json.dumps(envelope) + "\n").encode()
@@ -64,7 +70,11 @@ def test_rates_union_and_resets_only_imported(cli, tmp_path):
     runner = Runner()
     got = edit_in_lightcraft(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
     assert got.rating_error is None
-    assert runner.rates() == [{"rating": 4, "ids": [1, 2, 3]}, {"rating": 0, "ids": [4]}]
+    assert runner.rates() == [
+        {"rating": 0, "ids": [1, 2]},  # the import clears what an `.xmp` brought, imported only
+        {"rating": 4, "ids": [1, 2, 3]},
+        {"rating": 0, "ids": [4]},
+    ]
     resets = [json.loads(c[5])["ids"] for c in runner.named("develop.reset")]
     assert resets == [[1, 2]]
 
@@ -72,7 +82,7 @@ def test_rates_union_and_resets_only_imported(cli, tmp_path):
 def test_no_zero_call_when_all_are_keyframes(cli, tmp_path):
     runner = Runner(library_ids=(1, 2, 3))
     edit_in_lightcraft(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
-    assert runner.rates() == [{"rating": 4, "ids": [1, 2, 3]}]
+    assert runner.rates() == [{"rating": 0, "ids": [1, 2]}, {"rating": 4, "ids": [1, 2, 3]}]
 
 
 def test_commands_and_library(cli, tmp_path):
@@ -98,10 +108,10 @@ def test_rating_failure_still_launches(cli, tmp_path, mode):
     assert got.state == "ok" and got.rating_error and "photo.rate" in got.rating_error
 
 
-def test_import_alone_does_not_rate(cli, tmp_path):
+def test_import_alone_gives_no_star(cli, tmp_path):
     runner = Runner()
     import_frames(LIB, [tmp_path / "a.ARW"], tmp_path, runner=runner)
-    assert runner.named("photo.rate") == []
+    assert runner.rates() == [{"rating": 0, "ids": [1, 2]}]  # only the imported ones, only 0
 
 
 def test_not_configured_makes_no_call(monkeypatch, tmp_path):

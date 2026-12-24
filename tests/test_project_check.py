@@ -13,6 +13,7 @@ from mcp.client.stdio import StdioServerParameters
 import lapse.__main__ as entry
 from lapse import guard
 from lapse import project as store
+from lapse.core.project import Project
 from lapse.core.project_check import InvalidItem, check_data
 from lapse.core.workflow import Change, Status
 from lapse.lock import LOCK_FILE, ProjectLocked
@@ -119,6 +120,8 @@ CASES = [
     ("crf-str", {"export.crf": "18"}, False, "export.crf", '导出 CRF是 "18"'),
     ("crf-99", {"export.crf": 99}, False, "export.crf", "导出 CRF是 99"),
     ("engine", {"export.engine": "x"}, False, "export.engine", '导出引擎是 "x"'),
+    ("aspect", {"export.aspect": "4:3"}, False, "export.aspect", '导出画幅是 "4:3"'),
+    ("crop", {"export.crop_position": 2}, False, "export.crop_position", "导出裁切位置是 2"),
     ("apply", {"export.apply_deflicker": 1}, False, "export.apply_deflicker", "导出去闪开关是 1"),
     ("strength", {"level.strength": 150}, False, "level.strength", "level 强度是 150"),
     ("enabled", {"level.enabled": "yes"}, False, "level.enabled", 'level 开关是 "yes"'),
@@ -189,7 +192,7 @@ def test_two_items_are_both_listed(bench, capsys):
     lines = [i.message for i in check_project(bench.project)]
     assert len(lines) == 2
     assert bench.run() == 2
-    assert capsys.readouterr().err.splitlines() == lines
+    assert capsys.readouterr().err.splitlines()[:-1] == lines  # then how to repair them
     assert bench.status() == 2
     assert capsys.readouterr().err.splitlines() == lines
 
@@ -254,16 +257,50 @@ def test_value_text_is_cut():
     assert len(item.value_text) == 61 and item.value_text.endswith("…")
 
 
-def test_non_json_top_level_and_schema_behave_as_before(bench, capsys):
-    for text in ("{oops", "[]", json.dumps({**bench.data(), "schema_version": 2})):
-        bench.write(text=text)
-        before = bench.snapshot()
-        with pytest.raises((ValueError, AttributeError)) as error:
-            read_project(bench.project)
-        assert not isinstance(error.value, ProjectDamaged)
-        assert bench.repair() == 2
-        assert capsys.readouterr().err
-        assert bench.snapshot() == before
+@pytest.mark.parametrize("version", [2, 0, None])
+def test_an_unknown_schema_is_refused_with_a_message_and_not_repaired(bench, capsys, version):
+    bench.edit(schema_version=version)
+    before = bench.snapshot()
+    with pytest.raises(ValueError) as error:
+        read_project(bench.project)
+    assert not isinstance(error.value, ProjectDamaged)
+    for refused in (bench.run, bench.status, bench.repair):
+        assert refused() == 2
+        assert "schema" in capsys.readouterr().err
+    assert bench.snapshot() == before
+
+
+@pytest.mark.parametrize("damage", [b"", bytes(900), b'{"schema_ver', b"\xff\xfe\x00", b"[]"])
+def test_an_unreadable_file_is_refused_set_aside_and_the_project_starts_new(bench, capsys, damage):
+    """PRJ-AC15: what a power cut leaves of project.json is no traceback and no dead end."""
+    bench.frames()
+    bench.path.write_bytes(damage)
+    before = bench.snapshot()
+    (item,) = check_project(bench.project)
+    for refused in (bench.run, lambda: bench.run("--from", "7"), bench.status):
+        assert refused() == 2
+        assert item.message in capsys.readouterr().err
+    assert bench.run("--json") == 2
+    event = json.loads(capsys.readouterr().out)
+    assert event["code"] == "project_damaged"
+    command = f'lapse repair "{bench.footage}" --project "{bench.project}"'
+    assert event["message"].splitlines()[-1] == f"修复：{command}"
+    assert bench.snapshot() == before
+    assert bench.repair() == 0
+    assert DAMAGED_FILE in capsys.readouterr().out
+    after = bench.snapshot()
+    assert after.pop(DAMAGED_FILE) == damage
+    assert after.keys() == before.keys()
+    assert all(after[name] == before[name] for name in before if name != PROJECT_FILE)
+    assert read_project(bench.project) == Project(footage=bench.footage.resolve())
+    assert bench.repair() == 0
+    assert "项目文件没有问题" in capsys.readouterr().out
+
+
+def test_run_ends_a_refusal_with_the_repair_command(bench, capsys):
+    bench.edit(**{"export.fps": 0})
+    assert bench.run() == 2
+    assert capsys.readouterr().err.splitlines()[-1].startswith("修复：lapse repair ")
 
 
 def test_damaged_carries_items_and_a_safe_project(bench):
@@ -444,9 +481,18 @@ def test_changed_input_shape_matches_the_writers(bench):
     bench.edit(**{"export.fps": 0, "level.strength": 500, "deflicker.radius": -1})
     repair_project(bench.project)
     inputs = read_project(bench.project).workflow.inputs
-    assert inputs[Change.EXPORT_SETTINGS] == ((1920, 1080), 30, 18, False, "lightcraft", None)
+    assert inputs[Change.EXPORT_SETTINGS] == (
+        (1920, 1080),
+        30,
+        18,
+        False,
+        "lightcraft",
+        None,
+        "auto",
+        0.5,
+    )
     assert inputs[Change.LEVEL] == (True, 100.0)
-    assert inputs[Change.DEFLICKER_PARAMS] == (7, 100.0)
+    assert inputs[Change.DEFLICKER_PARAMS] == (0.04, 7, 100.0)
     assert copy.deepcopy(inputs[Change.CLIP_RANGE]) is None
 
 

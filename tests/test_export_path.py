@@ -103,6 +103,8 @@ def test_check_output(tmp_path):
     assert OUTPUT_IN_PHOTO_FOLDER == "不能导出到照片文件夹里面，请另选一个位置"
     assert check_output(parent / "x.mp4", photo) is None
     assert check_output(parent / "2024-0312b" / "x.mp4", photo) is None
+    assert "不存在" in check_output(parent / "films" / "x.mp4", photo)
+    assert "是一个文件夹" in check_output(parent / "2024-0312b", photo)
 
 
 def test_check_output_through_a_link(tmp_path):
@@ -121,6 +123,7 @@ def test_check_output_compares_case_insensitively_on_windows(tmp_path, monkeypat
     monkeypatch.setattr(guard, "WINDOWS", True)
     assert check_output(tmp_path / "PHOTO" / "x.mp4", photo) == OUTPUT_IN_PHOTO_FOLDER
     monkeypatch.setattr(guard, "WINDOWS", False)
+    (tmp_path / "PHOTO").mkdir(exist_ok=True)
     assert check_output(tmp_path / "PHOTO" / "x.mp4", photo) in (None, OUTPUT_IN_PHOTO_FOLDER)
 
 
@@ -204,14 +207,13 @@ def test_enospc_during_render_names_the_drive(env):  # noqa: F811
     project, frames = build(env)
 
     def hook(args, cancelled):
-        out = Path(args[args.index("-o") + 1])
-        out.write_bytes(b"partial")
+        (proj / "render" / "IMG 000.jpg").write_bytes(b"partial")
         raise OSError(errno.ENOSPC, "No space left on device")
 
     with pytest.raises(InsufficientSpaceError, match="空间写满了，导出中断") as raised:
         render_export_frames(proj, project, frames, runner=Runner(hook=hook))
     assert raised.value.drive in str(raised.value)
-    assert not list((proj / "render").glob("*.part.jpg"))
+    assert not list((proj / "render").glob("*.jpg"))  # no frame without a success result stays
 
 
 def test_failed_render_with_a_full_disk_is_a_space_error(env):  # noqa: F811
@@ -228,7 +230,7 @@ def test_failed_render_with_a_full_disk_is_a_space_error(env):  # noqa: F811
 def test_failed_render_with_room_is_a_render_error(env):  # noqa: F811
     _, proj = env
     project, frames = build(env)
-    with pytest.raises(LightCraftRenderError, match="退出码为 1"):
+    with pytest.raises(LightCraftRenderError, match=r"IMG \d+\.ARW"):
         render_export_frames(
             proj, project, frames, runner=Runner(exit_code=1), disk_usage=fake_disk(10**12)
         )
@@ -248,6 +250,7 @@ def test_build_state_export_output(tmp_path):
     photo = tmp_path / "shoots" / "2024-0312"
     photo.mkdir(parents=True)
     out = tmp_path / "out"
+    out.mkdir()
     default = str(out / "2024-0312_1080p30.mp4")
     state = build_state(opened_project(photo), CONFIG, export_dir=out)
     assert state["project"]["export_output"] == {
@@ -257,7 +260,7 @@ def test_build_state_export_output(tmp_path):
         "allowed": True,
     }
     portrait = build_state(
-        opened_project(photo, fps=25), CONFIG, export_dir=out, export_portrait=True
+        opened_project(photo, fps=25), CONFIG, export_dir=out, export_frame=(2000, 3000)
     )
     assert portrait["project"]["export_output"]["path"] == str(out / "2024-0312_1080p25.mp4")
     inside = str(photo / "x.mp4")

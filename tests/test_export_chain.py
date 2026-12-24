@@ -126,6 +126,21 @@ def test_a_step_that_makes_another_stale_is_followed(make):
     assert titles[:2] == ["步骤 4 读回并过渡 · 1 / 1", "步骤 5 视觉预览 · 2 / 2"]
 
 
+def test_the_notice_of_a_step_outlives_the_tasks_after_it(make):
+    """The XMP notice is shown once per project: the chain must not drop it."""
+    chain = make([4, 5])
+    notice = {"title": "a", "text": "b", "tone": "plain"}
+
+    def work(job, context):
+        chain.work(job, context)
+        if job.step == 4:
+            context.publish(("notice", notice))
+
+    chain.session.work = work
+    chain.run()
+    assert chain.log == [4, 5, 7] and chain.session.notice == notice
+
+
 def test_a_failed_step_stops_the_chain(make):
     chain = make([4, 5])
     chain.fail[5] = RuntimeError("boom in english")
@@ -152,8 +167,21 @@ def test_a_known_reason_is_kept(make):
     chain.run()
     text = chain.dialog()["condition"]["text"]
     assert text.startswith(
-        "停在步骤 4 读回并过渡：找不到 LightCraft 程序，请检查 LAPSE_LIGHTCRAFT_CLI。"
+        "停在步骤 4 读回并过渡：找不到 LightCraft 程序，请在窗口右上角的“设置”里检查它的位置。"
     )
+
+
+def test_a_damaged_preview_names_the_photo_and_the_way_out(make):
+    from lapse.core.transition_frames import FrameResult
+    from lapse.preview import PreviewError, score_previews
+
+    with pytest.raises(PreviewError) as error:
+        score_previews("no-such-project", [FrameResult(18, "DSC0018.ARW", 0.0, 0.0, {}, False)])
+    chain = make([5])
+    chain.fail[5] = error.value
+    chain.run()
+    text = chain.dialog()["condition"]["text"]
+    assert "DSC0018.ARW 的视觉预览图缺失或打不开，需要重跑步骤 5" in text
 
 
 def test_a_base_recovery_failure_shows_its_notice_text_in_the_chain(make):
@@ -163,7 +191,7 @@ def test_a_base_recovery_failure_shows_its_notice_text_in_the_chain(make):
     chain = make([4])
     chain.fail[4] = BaseRecoveryError("x")
     chain.run()
-    reason = LIGHTCRAFT_NOTICES[0][2]
+    reason = next(text for kind, _, text in LIGHTCRAFT_NOTICES if kind is BaseRecoveryError)
     assert chain.dialog()["condition"]["text"] == (
         f"停在步骤 4 读回并过渡：{reason}。已完成的步骤保留，没有导出。"
     )

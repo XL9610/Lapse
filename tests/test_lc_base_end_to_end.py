@@ -13,13 +13,17 @@ from test_run import BASE, FOLDER_FRAMES, Rig, go, listing, outside_lapse
 import lapse.__main__ as entry
 from lapse import guard, headless, ui_session
 from lapse.core.workflow import Change, Status
+from lapse.i18n import t
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import Session
+from tests.lc_info import info_reply
+from tests.lc_libraries import is_render_library
 
 FIRST = "DSC0000.ARW"
 GRADED = "graded"
+NONE_GRADED = t("run.keys_none_graded")  # `catalog.query` of the stand-in lists no photo
 
 
 class LibraryRig(Rig):
@@ -41,7 +45,13 @@ class LibraryRig(Rig):
         (library / "library.sqlite").write_bytes(b"db")
         self.libraries["project"] = {FIRST: (1, GRADED)}
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __call__(self, args, *, outputs, cwd, cancelled=None, **extra):
+        if info_reply(args) is not None:
+            return info_reply(args)
+        if is_render_library(args):  # the render libraries are the base `Rig`'s
+            return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
+        if args[1] == "run" and Path(str(args[3])).name == "lightcraft-migrate-tmp":
+            return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
         if args[1] == "run":
             kind = self.kind(args[3])
             command = args[4]
@@ -65,7 +75,7 @@ class LibraryRig(Rig):
                 self.calls.append((list(args), Path(cwd)))
                 stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
                 return subprocess.CompletedProcess(args, 0, stdout, b"")
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
 
 
 @pytest.fixture(autouse=True)
@@ -107,11 +117,11 @@ def lib_rig(tmp_path, monkeypatch):
 
 
 def stand_in_run(stand_in):
-    def run(args, *, outputs=(), cwd=None, cancelled=None):
+    def run(args, *, outputs=(), cwd=None, cancelled=None, **extra):
         if Path(args[0]).name == "lightcraft-app":
             stand_in.cli_calls.append(("app", "launch"))
             return subprocess.CompletedProcess(args, 0, b"", b"")
-        return stand_in(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+        return stand_in(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
 
     return run
 
@@ -175,7 +185,7 @@ def test_ui_step_three_then_step_four_on_a_fresh_project(lib_rig, ui):
     assert ui.session.notice is None
     assert base_json(project_dir) == BASE
     ui.press(4)
-    assert ui.session.notice is None
+    assert ui.session.notice["text"] == NONE_GRADED
     status = open_project(project_dir).project.workflow.status
     assert status(3) is Status.DONE and status(4) is Status.DONE
     assert base_json(project_dir) == BASE
@@ -191,7 +201,7 @@ def test_ui_step_four_recovers_a_project_in_the_bad_state(lib_rig, ui):
     before = outside_lapse(listing(lib_rig.footage))
     assert not (project_dir / "base.json").exists()
     ui.press(4)
-    assert ui.session.notice is None
+    assert ui.session.notice["text"] == NONE_GRADED
     assert base_json(project_dir) == BASE
     assert open_project(project_dir).project.workflow.status(4) is Status.DONE
     assert lib_rig.libraries["project"] == {FIRST: (1, GRADED)}
@@ -200,6 +210,16 @@ def test_ui_step_four_recovers_a_project_in_the_bad_state(lib_rig, ui):
     ) == 0
     assert not (project_dir / "lightcraft-base-tmp").exists()
     assert outside_lapse(listing(lib_rig.footage)) == before
+
+
+@pytest.mark.parametrize("steps", [("4", "4"), ("5", "5")])
+def test_a_later_step_makes_an_unreadable_base_json_again(lib_rig, tmp_path, steps):
+    project_dir = tmp_path / "proj"
+    assert go(lib_rig, tmp_path, "--to", "4", project=project_dir) == 0
+    (project_dir / "base.json").write_bytes(bytes(400))
+    assert go(lib_rig, tmp_path, "--from", steps[0], "--to", steps[1], project=project_dir) == 0
+    assert base_json(project_dir) == BASE
+    assert not (project_dir / "lightcraft-base-tmp").exists()
 
 
 def test_lapse_run_recovers_a_project_in_the_bad_state(lib_rig, tmp_path):

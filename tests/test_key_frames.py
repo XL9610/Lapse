@@ -33,7 +33,7 @@ from tests.test_ui_session import (
     write_preview,
 )
 
-STAMP = "size=960 quality=90"
+STAMP = "size=960 quality=90 version=0.23.0 lenses=0"  # the stand-in CLI answers 0.23.0, 0 lenses
 NO_IMAGE = "这一帧还没有预览图。执行“视觉预览”会渲染整段画面。"
 
 
@@ -68,7 +68,9 @@ def test_the_stage_renders_exactly_the_key_frames(staged):
     project = staged.options.project
     assert preview_files(staged) == sorted(f"{s}{x}" for s in stems for x in (".jpg", ".stamp"))
     for stem in stems:
-        assert (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8") == STAMP
+        stamp = (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8")
+        assert stamp.startswith(STAMP + " profile=")  # and the SHA-256 of the profile file
+        assert " settings=" in stamp and " photo=" in stamp  # and what it was made from
         assert (project / "settings" / f"{stem}.json").is_file()
     assert sorted(p.stem for p in (project / "settings").glob("*.json")) == stems
 
@@ -284,7 +286,7 @@ class KeyRig:
             (footage / f"F{n}.ARW").write_bytes(b"")
         write_cache(self.project_dir, count=6)
         self.write, self.failure, self.options = write, failure, []
-        self.wb_jumps = None
+        self.wb_jumps, self.xmp_ignored = None, 0
         self.dispatcher = QueueDispatcher()
         self.scheduler = TaskScheduler(self.dispatcher)
         self.session = Session(
@@ -311,7 +313,11 @@ class KeyRig:
         for name in self.write:
             write_preview(self.project_dir, name)
         return SimpleNamespace(
-            grade_changes=[], key_frame_failure=self.failure, wb_jumps=self.wb_jumps
+            grade_changes=[],
+            keyframes_note=None,
+            key_frame_failure=self.failure,
+            wb_jumps=self.wb_jumps,
+            xmp_ignored=self.xmp_ignored,
         )
 
     def run(self, step=4):
@@ -399,7 +405,10 @@ def test_the_notice_names_the_known_reasons():
     missing = ui_session.key_frames_notice(FileNotFoundError("x"), Path("/no/such/cli"))
     assert ui_session.LIGHTCRAFT_MISSING in missing["text"]
     format_error = ui_session.key_frames_notice(lightcraft.LightCraftFormatError("x"), None)
-    assert "LightCraft 的内容不对" not in format_error["text"] and "0.21.1" in format_error["text"]
+    assert (
+        "LightCraft 的内容不对" not in format_error["text"]
+        and lightcraft.EXPECTED_VERSION in format_error["text"]
+    )
 
 
 def test_a_cancel_in_the_stage_keeps_step_4_done_and_records_nothing(key_rig):
@@ -583,3 +592,16 @@ def test_a_key_frame_failure_and_jumps_give_one_notice(key_rig):
         notice["text"]
         == only_failure + "\n相机白平衡在剪辑范围内变了 1 处（第 0261 帧 DSC06090.ARW）" + WB_TAIL
     )
+
+
+def test_a_read_back_that_is_the_first_step_3_says_the_xmp_are_ignored(key_rig):
+    """LC-R11: step 4 of the window runs the headless step 3; a user may skip the window's."""
+    key_rig.wb_jumps, key_rig.xmp_ignored = [jump(261)], 2
+    key_rig.run()
+    notice = key_rig.session.notice
+    lines = notice["text"].splitlines()
+    assert notice["title"] == "白平衡跳变" and len(lines) == 2
+    assert lines[1].startswith("素材文件夹里有 2 个 XMP，已忽略。")
+    key_rig.wb_jumps = None
+    key_rig.run()
+    assert key_rig.session.notice == {"title": "XMP 已忽略", "text": lines[1]}

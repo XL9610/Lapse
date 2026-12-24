@@ -5,14 +5,15 @@ footage folder, `RIG_HOLD` a file that holds every export render (step 7) while 
 stand-in then runs a sleeper program through the guard, which writes its pid into `RIG_PIDS`), and
 `RIG_PORTRAIT` is set for portrait frames. `RIG_WB_JUMP` (a frame number) makes the decoder give
 the frames from there on a camera white balance that differs by 0.1 in log2(R/B), and every frame
-of the folder is in the catalog (so the read-back covers the key frames).
+of the folder is in the catalog (so the read-back covers the key frames). `RIG_NO_TIME` (a frame
+number) is the photo that has no shooting time.
 """
 
 import os
 import sys
 from pathlib import Path
 
-from test_run import FOLDER_FRAMES, Rig
+from test_run import FOLDER_FRAMES, RECORDED, Rig, relative
 
 from lapse import guard
 from lapse.mcp_server import serve
@@ -28,17 +29,21 @@ SLEEPER = (
 
 
 class HeldRig(Rig):
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __init__(self, footage):
+        super().__init__(footage)
+        self.render_libraries.hold = self.held
+
+    def held(self, args, cancelled, out):
+        """Before each export of step 7: a sleeper program stands for the running export."""
         hold = os.environ.get("RIG_HOLD")
-        exporting = args[1] == "render" and Path(args[args.index("-o") + 1]).parent.name == "render"
-        if exporting and hold and Path(hold).exists():
+        if out.parent.name == "render" and hold and Path(hold).exists():
+            cwd = out.parent.parent
             guard.run(
                 [sys.executable, "-c", SLEEPER, hold, os.environ["RIG_PIDS"]],
                 outputs=[cwd],
                 cwd=cwd,
                 cancelled=cancelled,
             )
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
 
 
 def main() -> None:
@@ -55,7 +60,18 @@ def main() -> None:
             return image, wb
 
         rig.decoder = decoder
+        rig.default_grading = relative(RECORDED)  # LC-R14, LC-R15: a relative white balance scale
         rig.catalog = {f"DSC{i:04d}.ARW": 100 + i for i in range(FOLDER_FRAMES)}
+    if os.environ.get("RIG_NO_TIME"):
+        plain_reader, untimed = rig.reader, int(os.environ["RIG_NO_TIME"])
+
+        def reader(path):
+            tags = plain_reader(path)
+            if int(Path(path).stem[3:]) == untimed:
+                del tags["EXIF DateTimeOriginal"]
+            return tags
+
+        rig.reader = reader
     serve(reader=rig.reader, decoder=rig.decoder, runner=rig)
 
 

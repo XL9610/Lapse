@@ -69,7 +69,7 @@ def test_read_back_values(envs, tmp_path):
     first, second = got.gradings["DSC00180.ARW"], got.gradings["DSC00163.ARW"]
     assert (first.id, second.id) == (1, 2)
     assert (first.exposure, first.contrast) == (-0.4, 0.0)
-    assert (first.wb.mode, first.wb.temp, first.wb.tint) == ("custom", 4800.0, 0.0)
+    assert (first.wb.mode, first.wb.temp, first.wb.tint) == ("custom", 4800.0, 4.0)
     assert second.wb.mode == "asShot"
     assert first.result == envs[1]["result"]
     assert second.result == envs[2]["result"]
@@ -197,6 +197,7 @@ def _renamed(envs, *file_names):
     """The catalog with its photos named `file_names` in order, the develop results kept by id."""
     catalog, custom, asshot = copy.deepcopy(envs)
     catalog["result"]["photos"] = catalog["result"]["photos"][: len(file_names)]
+    catalog["result"]["total"] = len(file_names)  # the real command says how many there are
     for photo, name in zip(catalog["result"]["photos"], file_names, strict=True):
         photo["fileName"] = name
     return catalog, {1: custom, 2: asshot}

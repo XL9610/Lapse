@@ -26,6 +26,7 @@ from lapse.core.visual import (
 from lapse.deflicker import load_lut
 from lapse.preview import fit_and_recheck, load_previews, preview_curve, score_previews
 from lapse.render import build_frames, render_preview
+from tests.footage_rules import vis_ac6_problems
 from tests.test_render import BASE, Runner, make_params, make_project
 
 THRESHOLD = 0.04
@@ -43,12 +44,9 @@ def linear(value):
 class JpegRunner(Runner):
     """Stub CLI that writes a gray JPEG whose level rises with the frame number."""
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
-        result = super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
-        out = Path(args[args.index("-o") + 1])
-        number = int(Path(args[2]).stem.split()[-1])
+    def make_image(self, out, file, long_edge, quality):
+        number = int(Path(file).stem.split()[-1])
         Image.new("RGB", (32, 24), (60 + number * 10,) * 3).save(out, "JPEG", quality=90)
-        return result
 
 
 @pytest.fixture
@@ -84,9 +82,9 @@ def test_preview_size_quality_and_outputs(env):
         out = Path(args[args.index("-o") + 1])
         assert out.is_absolute()
         assert out.parent == proj / "preview"
-        assert out.name.endswith(".part.jpg")
-        assert kwargs["outputs"] == [out]
-        assert "--library" not in args
+        assert out.suffix == ".jpg" and ".part" not in out.name
+        assert out in kwargs["outputs"]  # the guard checks the file LightCraft writes
+    assert all("--library" in args for args in runner.all_calls)  # every call names a library
     assert len(list((proj / "preview").glob("*.jpg"))) == 12
     assert list((proj / "preview").glob("*.part.jpg")) == []
 
@@ -265,7 +263,7 @@ def test_vis_ac6_skytree_sunrise_deflicker(tmp_path, fixtures_dir):
     print("\n" + report)
     assert len(images) == 298 and len(curve) == 298, report
     assert all(a[i] < THRESHOLD for i in range(292, 296)), report
-    assert a[ia] <= b[ib] / 2, report
+    assert vis_ac6_problems(float(b[ib]), float(a[ia]), still, THRESHOLD) == [], report
     assert blue_after <= blue_before + 0.01, report
 
 
@@ -297,8 +295,8 @@ def windowed(tmp_path):
 
 def test_score_previews_equals_band_scores(windowed):
     proj, frames = windowed
-    expected = band_scores(load_previews(proj, frames), RADIUS).score
-    assert np.array_equal(score_previews(proj, frames, RADIUS), expected)
+    expected = band_scores(load_previews(proj, frames)).score
+    assert np.array_equal(score_previews(proj, frames), expected)
 
 
 def test_fit_and_recheck_equals_fit_luts_and_recheck(windowed):
@@ -313,10 +311,14 @@ def test_fit_and_recheck_equals_fit_luts_and_recheck(windowed):
 
 
 def test_fit_and_recheck_with_a_short_radius_and_strength(windowed):
+    """VIS-R3, VIS-R8: the radius is the one of the fit; the scores always use 15 frames."""
     proj, frames = windowed
+    for i, frame in enumerate(frames):  # a steady ramp, which scores higher in a wider window
+        gray = np.full((240, 320, 3), 60 + 3 * i, np.uint8)
+        Image.fromarray(gray).save(proj / "preview" / f"{Path(frame.file).stem}.jpg", quality=95)
     images = load_previews(proj, frames)
     luts = fit_luts(images, RADIUS, 80)
-    after = band_scores([apply_lut(f, lut) for f, lut in zip(images, luts, strict=True)], RADIUS)
+    after = band_scores([apply_lut(f, lut) for f, lut in zip(images, luts, strict=True)])
     got = fit_and_recheck(proj, frames, proj / "deflicker", RADIUS, 80)
     assert np.array_equal(got, after.score)
 
@@ -330,7 +332,9 @@ def _peak(work):
         tracemalloc.stop()
 
 
-def test_windowed_pass_peaks_below_half_of_the_whole_set(windowed):
+def test_windowed_pass_does_not_hold_the_whole_set(windowed):
+    """Not half: these previews are as small as their lumas, which are all kept, and
+    at the ends of the range 23 of them are read."""
     proj, frames = windowed
 
     def whole():
@@ -340,7 +344,7 @@ def test_windowed_pass_peaks_below_half_of_the_whole_set(windowed):
     whole_peak = _peak(whole)
     windowed_peak = _peak(lambda: fit_and_recheck(proj, frames, proj / "deflicker", RADIUS))
     print(windowed_peak, whole_peak)
-    assert windowed_peak < whole_peak / 2
+    assert windowed_peak < whole_peak * 3 / 4
 
 
 def test_fit_and_recheck_rejects_no_frames(windowed):
@@ -360,3 +364,13 @@ def test_preview_curve_region_takes_the_rectangle(env):
     top = preview_curve(proj, frames, (0.0, 0.0, 1.0, 0.5))
     assert top == pytest.approx([math.log2(linear(200))] * 2, abs=1e-4)
     assert np.array_equal(preview_curve(proj, frames), preview_curve(proj, frames, None))
+
+
+def test_a_picture_that_lies_the_other_way_round_is_named(windowed):
+    """VIS-AC16: a wrong orientation mark would put a turned picture into the film."""
+    proj, frames = windowed
+    file = proj / "preview" / "IMG 004.jpg"
+    with Image.open(file) as image:
+        image.transpose(Image.Transpose.ROTATE_90).save(file, quality=95)
+    with pytest.raises(ValueError, match=r"IMG 004\.ARW 的横竖方向"):
+        score_previews(proj, frames)

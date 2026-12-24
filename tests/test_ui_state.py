@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,18 @@ from lapse.core.grading import GradeChange
 from lapse.core.project import DeflickerSettings, LevelSettings, Project
 from lapse.core.workflow import Change, Status
 from lapse.lightcraft import LightCraftConfig
-from lapse.ui_state import STATES, build_state, list_folders, photos_root, state_json
+from lapse.ui_state import (
+    STATES,
+    TableBase,
+    build_scope,
+    build_state,
+    build_table,
+    busy_text,
+    caption,
+    list_folders,
+    photos_root,
+    state_json,
+)
 
 WEB = Path(__file__).resolve().parent.parent / "lapse" / "web"
 CONFIGURED = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
@@ -45,6 +57,7 @@ def check_complete(state) -> None:
 
 
 def test_complete_state_for_several_situations():
+    """UI-AC17: no frames without a folder; the parent path and the name of a loaded one."""
     opened = project(clip_range=(3, 90))
     done = project()
     done.workflow.complete(1)
@@ -112,16 +125,61 @@ def test_notice_is_a_title_and_a_sentence_or_none():
     assert state["project"] is None
 
 
-def test_caption_uses_absolute_four_digit_frames():
-    def caption(clip, count):
-        state = build_state(project(clip_range=clip), CONFIGURED, frame_count=count)
-        return state["project"]["caption"]
+def _caption(clip, count, seconds=None, missing=()):
+    """The caption of `count` photos taken every `seconds` from 17:02:05 on."""
+    taken = {}
+    if seconds is not None:
+        start = datetime(2026, 1, 1, 17, 2, 5)
+        taken = {i: (start + timedelta(seconds=seconds * i)).isoformat() for i in range(count)}
+    return caption(count, clip, taken | dict.fromkeys(missing))
 
-    assert caption((17, 1061), 1200) == "1045 帧 · 剪辑 0017–1061"
-    assert caption((3, 9), 20) == "7 帧 · 剪辑 0003–0009"
-    assert caption(None, 20) == "20 帧"
-    assert caption((3, 9), None) == ""
+
+def test_caption_of_a_clip_has_the_frames_in_it_and_its_first_and_last_time():
+    """UI-R14: absolute 4-digit numbers, the count with a comma, the times of the clip."""
+    assert _caption((17, 1061), 1200, 4) == "1,045 帧 · 剪辑 0017–1061 · 17:03–18:12"
+    assert _caption((3, 9), 20, 60) == "7 帧 · 剪辑 0003–0009 · 17:05–17:11"
+    assert _caption((3, 9), 20) == "7 帧 · 剪辑 0003–0009"
+    assert _caption((3, 9), None) == ""
     assert build_state(None, CONFIGURED)["project"] is None
+
+
+def test_caption_of_every_frame_has_the_interval_instead_of_the_clip():
+    """UI-R14: the main interval is the median, so one gap does not change it."""
+    assert _caption(None, 285, 8) == "285 帧 · 17:02–17:39 · 8 s 间隔"
+    assert _caption((0, 284), 285, 8) == "285 帧 · 17:02–17:39 · 8 s 间隔"
+    assert _caption(None, 20, 2.5, missing=(7,)) == "20 帧 · 17:02–17:02 · 2.5 s 间隔"
+    assert _caption(None, 20) == "20 帧"
+    assert _caption(None, 1) == "1 帧"
+    assert _caption(None, 1, 8) == "1 帧 · 17:02–17:02"
+
+
+def test_the_state_gives_the_caption_the_capture_times_of_the_table():
+    """UI-AC17: the path screen's line of UI-R14 in the state the window gets."""
+    count = 20
+    start = datetime(2026, 1, 1, 17, 2, 5)
+    none = [None] * count
+    base = TableBase(
+        frames=list(range(count)),
+        files=[f"DSC{i:04d}.ARW" for i in range(count)],
+        times=[start + timedelta(minutes=i) for i in range(count)],
+        shutter=none,
+        aperture=none,
+        iso=none,
+        lum=none,
+        corr=none,
+        key=[False] * count,
+        marks=[[]] * count,
+        inside=[True] * count,
+    )
+    p = project(clip_range=(3, 9))
+    more = {"table": build_table(base), "scope": build_scope(p, base), "frame_count": count}
+    state = build_state(p, CONFIGURED, **more)
+    assert state["project"]["caption"] == "7 帧 · 剪辑 0003–0009 · 17:05–17:11"
+
+
+def test_caption_without_the_first_or_last_time_leaves_the_times_out():
+    assert _caption((3, 9), 20, 60, missing=(3,)) == "7 帧 · 剪辑 0003–0009"
+    assert _caption(None, 20, 8, missing=(19,)) == "20 帧 · 8 s 间隔"
 
 
 def test_all_six_states():
@@ -129,8 +187,8 @@ def test_all_six_states():
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     p.workflow.complete(1)
     p.workflow.complete(4)
-    p.workflow.mark_not_needed(6)
     p.workflow.set_input(Change.KEYFRAMES, ["a", "b"])
+    p.workflow.mark_not_needed(6)
     assert states(build_state(p, CONFIGURED, {2})) == [
         "已完成",
         "运行中",
@@ -262,6 +320,7 @@ def own_files():
 
 
 def test_no_network_references_and_no_banned_words():
+    """UI-AC10: the front-end files."""
     paths = list(own_files())
     assert {p.name for p in paths} >= {"index.html", "app.js", "lapse.css"}
     for path in paths:
@@ -273,6 +332,15 @@ def test_no_network_references_and_no_banned_words():
         assert not any(word in text for word in BANNED), path
     for path in (WEB / "vendor").glob("*.js"):
         assert not any(word in path.read_text(encoding="utf-8") for word in BANNED), path
+
+
+def test_no_banned_words_in_english():
+    """UI-AC10: the English names, in the front-end files and in both language tables (I18N-R1)."""
+    banned = ("source luminance", "visual layer", "holy grail", "not implemented", *BANNED)
+    pages = [p for p in own_files() if p.suffix in (".html", ".js", ".css")]
+    for path in (*pages, *(WEB.parent / "lang").glob("*.json")):
+        text = path.read_text(encoding="utf-8").lower()
+        assert not [word for word in banned if word in text], path
 
 
 def all_strings(value):
@@ -399,6 +467,7 @@ def with_previews(**fields) -> Project:
 
 
 def test_advice_lists_the_absolute_frames_over_the_threshold():
+    """VIS-AC9, UI-AC6: 建议 with the frames over the threshold."""
     p = with_previews(clip_range=(10, 13))
     state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[10, 11, 12, 13])
     step = state["steps"][5]
@@ -413,12 +482,31 @@ def test_advice_lists_the_absolute_frames_over_the_threshold():
     state_json(state)
 
 
+def test_step_6_done_shows_the_top_before_and_after_and_whether_it_helped():
+    """VIS-R8: the score after step 6 is never the one of the uncorrected previews."""
+    p = with_previews()
+    p.workflow.complete(6)
+
+    def shown(corrected):
+        state = build_state(
+            p, CONFIGURED, scores=SCORES, corrected=corrected, frame_numbers=[0, 1, 2, 3]
+        )
+        return state["steps"][5]["display"]["text"]
+
+    assert shown([0.01, 0.02, 0.019, 0.01]) == "已完成 · 最高分 0.060 → 0.020"
+    assert shown([0.01, 0.06, 0.02, 0.01]) == "已完成 · 没有改善 0.060 → 0.060"
+    assert shown(None) == "已完成"
+    p.workflow.set_input(Change.DEFLICKER_PARAMS, (9, 100.0))
+    assert "最高分" not in shown([0.01, 0.02, 0.019, 0.01])  # stale: the reason stands there
+
+
 def test_advice_frames_start_at_zero_without_a_clip_range():
     state = build_state(with_previews(), CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
     assert state["steps"][5]["advice"]["frames"] == [1, 3]
 
 
 def test_threshold_at_or_above_a_score_clears_the_advice():
+    """VIS-AC9: no frame over the threshold is 不需要."""
     for threshold in (0.06, 0.1):
         p = with_previews()
         p.deflicker.threshold = threshold
@@ -429,6 +517,23 @@ def test_threshold_at_or_above_a_score_clears_the_advice():
     p.workflow.mark_not_needed(6)
     state = build_state(p, CONFIGURED, scores=SCORES, frame_numbers=[0, 1, 2, 3])
     assert state["steps"][5]["state"] == "可用"
+
+
+def test_an_old_not_needed_is_stale_until_step_five_ran_again_and_then_judged_anew():
+    """WF-R5: with the scores of the new previews the window knows the answer itself."""
+    p = with_previews()
+    p.workflow.mark_not_needed(6)
+    p.workflow.set_input(Change.LEVEL, "changed")
+    shown = {"scores": SCORES, "frame_numbers": [0, 1, 2, 3]}
+    step = build_state(p, CONFIGURED, **shown)["steps"][5]
+    assert (step["state"], step["detail"]) == ("过期", "亮度平滑设置有改动")
+    p.workflow.complete(4)
+    p.workflow.complete(5)
+    step = build_state(p, CONFIGURED, **shown)["steps"][5]
+    assert (step["state"], step["detail"], step["suggested"]) == ("可用", "", True)
+    p.deflicker.threshold = 0.1
+    step = build_state(p, CONFIGURED, **shown)["steps"][5]
+    assert (step["state"], step["detail"], step["suggested"]) == ("不需要", "", False)
 
 
 def test_no_advice_without_scores_or_without_step_five_or_after_a_run():
@@ -571,6 +676,7 @@ def opened(*done: int, **fields) -> Project:
 
 
 def test_each_of_the_seven_states_with_lamp_and_small_line():
+    """UI-AC6: the seven states."""
     p = opened(1, 3, 4, 5)
     p.workflow.set_input(Change.KEYFRAMES, ["a"])  # 4 and 5 stale
     p.workflow.mark_not_needed(6)
@@ -592,11 +698,12 @@ def test_each_of_the_seven_states_with_lamp_and_small_line():
     assert [step(unconfigured, n)["state"] for n in (3, 4, 5)] == ["未配置"] * 3
     assert step(unconfigured, 3)["small"] == "未配置" and step(unconfigured, 3)["lamp"] == "off"
     available = build_state(opened(1), CONFIGURED)
-    assert (step(available, 2)["lamp"], step(available, 2)["small"]) == ("off", "可用")
+    assert (step(available, 2)["lamp"], step(available, 2)["small"]) == ("amber", "可用")
     assert step(build_state(opened(1), CONFIGURED, {2}), 2)["small"] == "运行中"
 
 
 def test_unconfigured_steps_name_the_missing_variables():
+    """UI-AC6, UI-AC10, UI-AC17: 未配置 names what to configure and its key is dead."""
     state = build_state(opened(1), UNCONFIGURED)
     for n in (3, 4, 5):
         text = step(state, n)["display"]["text"]
@@ -606,6 +713,7 @@ def test_unconfigured_steps_name_the_missing_variables():
 
 
 def test_cancelled_step_is_unfinished_with_its_progress_except_a_done_step_3():
+    """UI-AC17: a cancelled step is 未完成 with its progress."""
     p = opened(1, keyframes={"a.ARW": {}})
     state = build_state(p, CONFIGURED, cancelled={4: 35, 1: (87, 285)})
     assert (step(state, 4)["state"], step(state, 4)["small"]) == ("未完成", "未完成 35%")
@@ -630,6 +738,7 @@ def test_a_cancelled_rerun_of_a_done_step_marks_later_steps_stale():
 
 
 def test_redoing_an_earlier_step_makes_downstream_steps_stale():
+    """UI-AC6: a change in an earlier step makes the later ones 过期."""
     for change, stale in (
         (Change.KEYFRAMES, (4, 5, 6)),
         (Change.LEVEL, (4, 5, 6)),
@@ -646,6 +755,7 @@ def test_redoing_an_earlier_step_makes_downstream_steps_stale():
 
 
 def test_blocked_flag_follows_whether_a_step_ever_completed():
+    """UI-AC6: the flag 还不能做."""
     no_project = build_state(None, CONFIGURED)
     assert step(no_project, 1)["blocked"] is None
     for n in range(1, 8):
@@ -721,7 +831,7 @@ def test_parameters_show_only_on_steps_4_and_6_and_not_while_running_or_blocked(
         0,
         0,
         0,
-        2,
+        3,
         0,
         3,
         0,
@@ -739,6 +849,7 @@ def execute(state, n) -> tuple:
 
 
 def test_execute_key_table_rows():
+    """UI-AC17: the UI-R15 table."""
     # runnable: 可用 / 过期 / 未完成 / 建议 -> orange "运行步骤 N" or "重跑步骤 N" with the reason
     state = build_state(opened(1, keyframes={"a.ARW": {}}), CONFIGURED)
     assert execute(state, 4) == ("运行步骤 4", "", True, "orange", "run")
@@ -805,7 +916,7 @@ def test_execute_key_table_rows():
     # step 7
     assert execute(build_state(opened(1), CONFIGURED), 7) == (
         "打开导出…",
-        "步骤 7",
+        "",
         True,
         "orange",
         "open_export",
@@ -836,6 +947,18 @@ def test_execute_key_table_rows():
     assert step(standby, 1)["display"]["title"] == "没有载入序列"
     assert step(standby, 1)["display"]["text"] == "在文件夹屏里点一个带数字的文件夹"
     assert execute(standby, 2) == ("—", "", False, "plain", None)
+
+
+def test_while_lightcraft_is_open_steps_3_and_4_say_to_close_it():
+    """UI-R15 (#321): step 3 ends when the user closes LightCraft; its cancel key closes it."""
+    state = build_state(opened(1, keyframes={"a.ARW": {}}), CONFIGURED, {3})
+    text = "正在 LightCraft 中调色，关掉 LightCraft 才能继续"
+    assert step(state, 3)["display"]["text"] == text
+    assert step(state, 4)["display"]["text"] == "关掉 LightCraft 才能继续"  # beside its parameters
+    for n in (3, 4):
+        assert step(state, n)["tip"].splitlines()[1] == text
+    assert execute(state, 3) == ("取消", "会关掉 LightCraft", True, "plain", "cancel")
+    assert step(state, 5)["display"]["text"] == "需要先完成步骤 4 读回并过渡"
 
 
 def test_stale_step_four_after_a_keyframe_change_reads_rerun_with_the_reason():
@@ -879,6 +1002,7 @@ def test_tool_lamps_and_their_hints():
 
 
 def test_state_json_is_valid_stable_and_free_of_banned_words_in_every_situation():
+    """UI-AC10: the text of the state."""
     p = opened(1, 3, 4, 5)
     p.workflow.set_input(Change.KEYFRAMES, ["a"])
     cases = (
@@ -959,8 +1083,8 @@ def test_pinned_font_and_vendor_files_are_checked_out_byte_for_byte():
 def test_front_end_has_no_sliders_cards_or_glass():
     js = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "design-system" / "lapse.css").read_text(encoding="utf-8")
-    # the one slider is the export dialog's quality control (EXP-R2)
-    assert js.count('type="range"') == 1 and "stale_pill" not in js and ".card" not in css
+    # the export dialog's quality control (EXP-R2) and, invisible, what drags its crop frame (#290)
+    assert js.count('type="range"') == 2 and "stale_pill" not in js and ".card" not in css
     assert "backdrop-filter" not in css and "blur(" not in css
 
 
@@ -975,7 +1099,6 @@ def test_a_step_that_completed_before_and_is_not_done_now_is_unfinished_after_re
 
 # The monitor, the sources, the readout and the stepping rules (UI-R5, UI-R22, UI-AC8).
 def monitor_table(count: int = 6, first: int = 0):
-    from datetime import datetime, timedelta
 
     from lapse.ui_state import TableBase, build_table
 
@@ -1087,8 +1210,8 @@ def test_readout_and_monitor_text_come_from_the_table_cells():
     assert info["readout"] == {
         "clock": "00:00:01",
         "clock_dim": False,
-        "frame": "帧 0002 / 0004",
-        "frame_value": "0002 / 0004",
+        "frame": "帧 0002 / 0005",
+        "frame_value": "0002 / 0005",
         "exposure": "曝光 1/250 · f/8 · ISO 100",
         "exposure_value": "1/250 · f/8 · ISO 100",
         "shoot": "拍摄 17:02:07",
@@ -1434,6 +1557,7 @@ def _by_name(rows):
 
 
 def test_list_folders_counts_first_level_arw_and_flags(tmp_path):
+    """SEQ-AC25: the counts, the `.lapse` flag and no dot-named folder."""
     root = _tree(tmp_path)
     rows = _by_name(list_folders(root))
     assert set(rows) == {"a", "b", "empty", "photoless"}  # no .hidden, no files
@@ -1447,6 +1571,7 @@ def test_list_folders_counts_first_level_arw_and_flags(tmp_path):
 
 
 def test_list_folders_dim_rules(tmp_path):
+    """SEQ-AC25: a `.lapse` folder is not listed as a sub-folder."""
     root = tmp_path / "r"
     (root / "only_folders" / "sub").mkdir(parents=True)
     (root / "only_hidden" / ".lapse").mkdir(parents=True)
@@ -1464,6 +1589,7 @@ def test_list_folders_natural_order(tmp_path):
 
 
 def test_list_folders_opens_and_writes_nothing(tmp_path, monkeypatch):
+    """SEQ-AC25: listing opens no file and writes nothing."""
     root = _tree(tmp_path)
     before = sorted(
         (str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file()
@@ -1654,3 +1780,101 @@ def test_the_rate_keys_follow_the_export_fps_and_the_tip_says_when_they_cannot_b
     none = build_state(None, CONFIGURED)
     assert none["project"] is None
     assert none["tips"]["transport"]["speed"]["alert"]
+
+
+# --- step 2 lamp (UI-R2) and keys that cannot be pressed (UI-R19) ---
+
+
+def lamp2(p, *args, **kwargs):
+    entry = step(build_state(p, CONFIGURED, *args, **kwargs), 2)
+    return entry["lamp"], entry["small"], entry["small_amber"], entry["execute"]
+
+
+def test_step_two_lamp_is_amber_with_no_key_frames_and_no_suggestion():
+    lamp, small, small_amber, key = lamp2(opened(1))
+    assert (lamp, small, small_amber) == ("amber", "可用", False)
+    assert (key["label"], key["enabled"], key["style"]) == ("—", False, "plain")
+
+
+def test_step_two_lamp_with_a_suggestion_is_unchanged():
+    lamp, small, small_amber, key = lamp2(opened(1), suggested_keys=3)
+    assert (lamp, small, small_amber) == ("amber", "建议", True)
+    assert (key["label"], key["enabled"], key["style"]) == ("采用建议关键帧", True, "orange")
+
+
+@pytest.mark.parametrize("suggested_keys", [None, 3])
+def test_step_two_lamp_is_off_while_running_browse_only_or_held(suggested_keys):
+    kwargs = {"suggested_keys": suggested_keys}
+    assert lamp2(opened(1), {3}, **kwargs)[0] == "off"
+    assert lamp2(opened(1), browse_only=True, **kwargs)[0] == "off"
+    assert lamp2(opened(1), held=(1, "命令行"), **kwargs)[0] == "off"
+
+
+def test_step_two_lamp_is_not_amber_with_key_frames_or_a_recorded_step_two():
+    keyed = opened(1)
+    keyed.keyframes = {"a.ARW": {}}
+    assert lamp2(keyed)[0] == "off"
+    assert lamp2(opened(1, 2))[0] == "green"
+
+
+def test_the_adopt_keys_key_is_orange_only_when_it_can_be_pressed():
+    key = lamp2(opened(1), suggested_keys=3)[3]
+    assert (key["enabled"], key["style"]) == (True, "orange")
+    for kwargs in ({"browse_only": True}, {"held": (1, "命令行")}):
+        key = lamp2(opened(1), suggested_keys=3, **kwargs)[3]
+        assert (key["enabled"], key["style"]) == (False, "plain")
+    key = lamp2(opened(1), {3}, suggested_keys=3)[3]
+    assert (key["enabled"], key["style"]) == (False, "plain")
+
+
+def test_the_pending_range_key_is_orange_only_when_it_can_be_pressed():
+    def first(chosen, running=(), **kwargs):
+        p = opened(1, clip_range=(0, 9), range_chosen=chosen)
+        state = build_state(p, CONFIGURED, set(running), frame_count=10, suggested=(2, 7), **kwargs)
+        return step(state, 1)["execute"]
+
+    key = first(False)
+    assert (key["label"], key["enabled"], key["style"]) == ("采用建议范围", True, "orange")
+    for kwargs in ({"browse_only": True}, {"held": (1, "命令行")}, {"running": {3}}):
+        key = first(False, **kwargs)
+        assert (key["label"], key["enabled"], key["style"]) == ("采用建议范围", False, "plain")
+    assert first(True)["style"] == "plain"
+
+
+def test_nothing_can_be_started_while_another_step_runs():
+    """UI-R15: a press would be refused, so the key is dead and names the step it waits for."""
+    project = opened(1, 3, 4, 5, keyframes={"a.ARW": {}})
+    state = build_state(project, CONFIGURED, {3})
+    assert execute(state, 3) == ("取消", "会关掉 LightCraft", True, "plain", "cancel")
+    assert execute(state, 4) == ("重跑步骤 4", "先关掉 LightCraft", False, "plain", None)
+    state = build_state(project, CONFIGURED, {5})
+    assert execute(state, 3) == ("在 LightCraft 中打开", "等步骤 5 结束", False, "plain", None)
+    assert execute(state, 7)[2:] == (True, "plain", "open_export")  # the dialog says why not yet
+
+
+def test_a_refusal_during_step_3_says_to_close_lightcraft():
+    """UI-R15: step 3 does not end by itself."""
+    for kind in ("notice.setting_unchanged", "notice.not_loaded", "export.blocker"):
+        assert "关掉 LightCraft" in busy_text(kind, 3)
+        assert "步骤 5 视觉预览 正在运行" in busy_text(kind, 5)
+
+
+def test_no_execute_key_is_orange_unless_it_can_be_pressed():
+    cases = [
+        {},
+        {"suggested_keys": 3},
+        {"suggested_keys": 3, "running": {3}},
+        {"suggested_keys": 3, "browse_only": True},
+        {"suggested_keys": 3, "held": (1, "命令行")},
+        {"suggested": (2, 7), "browse_only": True},
+        {"suggested": (2, 7), "held": (1, "命令行")},
+        {"suggested": (2, 7), "running": {3}},
+        {"suggested": (2, 7)},
+    ]
+    for case in cases:
+        running = case.get("running", set())
+        kwargs = {k: v for k, v in case.items() if k != "running"}
+        state = build_state(opened(1), CONFIGURED, running, frame_count=10, **kwargs)
+        for entry in state["steps"]:
+            key = entry["execute"]
+            assert key["style"] != "orange" or key["enabled"], (case, entry["step"])

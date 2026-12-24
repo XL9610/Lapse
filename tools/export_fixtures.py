@@ -188,6 +188,28 @@ def lightcraft():
 
     save("version.json", {"stdout": run("--version").strip()})
     save("develop_controls.json", lines(run("run", "--demo", "develop.controls"))[0])
+
+    def lens_status(env):
+        r = subprocess.run(
+            [cli, "run", "--demo", "lens.databaseStatus"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        if r.returncode:
+            raise RuntimeError(f"lens.databaseStatus: {r.stderr.strip()}")
+        rec = lines(r.stdout)[0]
+        if rec["result"].get("dir") is not None:  # a local path: never recorded (LC-R16)
+            rec["result"]["dir"] = "<LENSFUN_DIR>"
+        return rec
+
+    save("lens_database_status.json", lens_status(None))
+    with tempfile.TemporaryDirectory() as empty:
+        save(
+            "lens_database_status_empty.json",
+            lens_status({**os.environ, "LIGHTCRAFT_LENSFUN_DIR": empty}),
+        )
     save("factory_defaults.json", lines(run("run", "--demo", "develop.reset", "develop.get"))[-1])
     with tempfile.TemporaryDirectory() as lib:
         subs[lib] = "<LIBRARY>"
@@ -198,7 +220,8 @@ def lightcraft():
                 lib,
                 "library.import",
                 json.dumps({"paths": [asshot, custom], "mode": "add"}),
-                "catalog.query",
+                "catalog.query",  # this recorder runs on the REA prototype, not on `lapse`
+                json.dumps({"filter": {}, "limit": 1_000_000}),  # every photo, the whole view
             )
         )
         save("library_import.json", imported)

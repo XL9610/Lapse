@@ -55,6 +55,7 @@ from lapse.guard import (
     save_npy,
     write_text,
 )
+from lapse.i18n import t
 
 WORKERS = 4
 MIN_DECODED_FOR_ESTIMATE = 10
@@ -100,10 +101,7 @@ class NeedsRemeter(ValueError):
     """A reference region needs the metering grid and the cache has none that matches."""
 
     def __init__(self, reason: str):
-        super().__init__(
-            f"需要先重新测光: {reason}。参考区域要用每帧的测光网格;"
-            "请用 run --remeter 重新测光一次(只重读文件,不会改动其他设置)"
-        )
+        super().__init__(t("cache.needs_remeter", reason=reason))
 
 
 @dataclass
@@ -300,7 +298,7 @@ def _load_part(project_dir: Path) -> dict[str, np.ndarray]:
 def _need_grid(project_dir: Path, names: list[str]) -> np.ndarray:
     grid = _load_grid(project_dir, names)
     if grid is None:
-        raise NeedsRemeter("没有与 cache/frames.csv 对齐的 cache/meter_grid.npy")
+        raise NeedsRemeter(t("cache.grid_missing"))
     return grid
 
 
@@ -357,9 +355,9 @@ def grids_lum(
     try:
         aligned = align_region(region, *shape)
     except ValueError:
-        raise NeedsRemeter("缓存的测光网格放不下参考区域") from None
+        raise NeedsRemeter(t("cache.grid_too_small")) from None
     if not all(math.isclose(a, b, abs_tol=1e-9) for a, b in zip(aligned, region, strict=True)):
-        raise NeedsRemeter("参考区域与缓存的测光网格不对齐")
+        raise NeedsRemeter(t("cache.grid_misaligned"))
     return [
         region_lum(g, aligned) if g is not None and g.shape[1:] == tuple(shape) else math.nan
         for g in grids
@@ -444,10 +442,16 @@ def cached_lums(project_dir: Path, frames: Sequence[FrameMeta]) -> dict[int, flo
     return found
 
 
+def _refuse_cut(path) -> None:
+    """The decoder of a photo that is cut short: LibRaw may open it, with a wrong brightness."""
+    raise ValueError("the file ends before its picture data does")
+
+
 def _is_cached(project_dir: Path, frame: FrameMeta, cached, cached_stamp, stamp) -> bool:
     return (
         cached is not None
         and math.isfinite(cached)
+        and not frame.cut_short
         and same_stamp(cached_stamp, stamp)
         and browse_path(project_dir, frame).is_file()
     )
@@ -465,6 +469,7 @@ def meter_frames(
     store: bool = True,
 ) -> MeterResult:
     """Meter and browse-render ``frames``; return ``lum`` by frame index and the skipped indices.
+    A frame that is cut short is not decoded: its ``lum`` is NaN, like one that cannot be decoded.
 
     ``cancelled`` is checked right before each decode; once true no new frame starts and frames
     in flight finish. ``progress(index, lum)`` is called from a worker thread for each frame done,
@@ -552,7 +557,7 @@ def meter_frames(
                 frames[i].path,
                 browse_path(project_dir, frames[i]),
                 locked_wb,
-                decoder,
+                _refuse_cut if frames[i].cut_short else decoder,
                 write_image=store and not failed and i not in regrid,
             )
         except OSError as error:

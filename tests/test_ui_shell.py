@@ -36,6 +36,13 @@ def wait(app, seconds: float) -> None:
         app.processEvents()
 
 
+def wait_for(app, condition, seconds: float = 5) -> None:
+    """Until ``condition()`` is true; the asserts after it say what is wrong when it never is."""
+    end = time.monotonic() + seconds
+    while not condition() and time.monotonic() < end:
+        wait(app, 0.02)
+
+
 def evaluate(app, window, script: str):
     got: list = []
     window.view.page().runJavaScript(script, got.append)
@@ -124,6 +131,10 @@ ORANGE = (
     "Array.from(document.querySelectorAll('button')).filter(e => e.classList.contains('go')"
     " && e.getBoundingClientRect().width > 0).length"
 )
+DEAD_ORANGE = (
+    "Array.from(document.querySelectorAll('button.go')).filter(e =>"
+    " e.getBoundingClientRect().width > 0 && e.getAttribute('aria-disabled') === 'true').length"
+)
 
 
 def key_state(app, window) -> list[dict]:
@@ -153,6 +164,60 @@ def test_nine_process_keys_differ_and_the_selected_one_is_pressed():
     nine.append(advice)
     marks = {(k["lamp"], k["small"], k["smallColor"], k["name"]) for k in nine}
     assert len(nine) == 9 and len(marks) == 9
+    # UI-AC1 concrete values: 运行中 is the only white lamp; the small line is amber for 过期,
+    # 未完成 and 建议; the name is lighter for 未配置 and 还不能做 only
+    white = [k["state"] for k in nine if k["lamp"] == "rgb(255, 255, 255)"]
+    assert white == ["运行中"]
+    amber_small = "rgb(178, 86, 0)"
+    assert [i for i, k in enumerate(nine) if k["smallColor"] == amber_small] == [2, 3, 8]
+    light = "rgb(169, 168, 160)"
+    assert [i for i, k in enumerate(nine) if k["name"] == light] == [5, 6]
+    assert len({k["name"] for i, k in enumerate(nine) if i not in (5, 6)}) == 1
+    window.close()
+
+
+def test_each_key_shows_the_lamp_small_line_and_name_of_its_state():
+    """UI-AC1: the rows of the UI-R2 table, from the state to the drawn key."""
+    off, white = "rgb(170, 169, 161)", "rgb(255, 255, 255)"
+    green, amber = "rgb(47, 200, 120)", "rgb(255, 154, 31)"
+    p = project(1, 3, 4, 5)
+    p.workflow.set_input(Change.KEYFRAMES, ["a"])  # 4 and 5 stale
+    p.workflow.mark_not_needed(6)
+    app, window = open_window(build_state(None, CONFIGURED, **TOOLS))
+
+    def drawn(state):  # small line, lamp, small line amber, name faded
+        push(app, window, state)
+        return {
+            k["step"]: (
+                k["small"],
+                k["lamp"],
+                k["smallColor"] == "rgb(178, 86, 0)",
+                k["name"] == "rgb(169, 168, 160)",
+            )
+            for k in key_state(app, window)
+        }
+
+    assert drawn(state_of(p, {2}, progress={2: 35}, cancelled={7: 12})) == {
+        1: ("已完成", green, False, False),
+        2: ("运行中 35%", white, False, False),
+        3: ("已完成", green, False, False),
+        4: ("过期", amber, True, False),
+        5: ("过期", amber, True, False),
+        6: ("不需要", off, False, False),
+        7: ("未完成 12%", amber, True, False),
+    }
+    unconfigured = LightCraftConfig(None, None, ("VAR_A", "VAR_B"))
+    keys = drawn(build_state(project(1), unconfigured, **TOOLS))
+    assert keys[3] == ("未配置", off, False, True)
+    keys = drawn(state_of(project(1)))
+    assert keys[2] == ("可用", amber, False, False)  # no key frames yet: the next thing to do
+    assert keys[5] == ("", off, False, True)  # 还不能做
+    scores = {"scores": [0.01, 0.09], "frame_numbers": [0, 1]}
+    assert drawn(state_of(project(1, 3, 4, 5), **scores))[6] == ("建议", amber, True, False)
+    keys = drawn(state_of(project(), {1}, metering=(87, 285, None)))
+    assert keys[1] == ("87 / 285", white, False, False)
+    keys = drawn(state_of(project(), cancelled={1: (87, 285)}))
+    assert keys[1] == ("未完成 87 / 285", amber, True, False)
     window.close()
 
 
@@ -207,7 +272,8 @@ def test_execute_key_calls_the_matching_bridge_method():
     window.close()
 
 
-def test_no_project_draws_every_section_dark_and_without_data():
+def test_no_project_draws_every_section_dark_and_without_data(tmp_path):
+    """UI-AC17: the path screen reads 没有选择文件夹 (the text is the page's own)."""
     app, window = open_window(build_state(None, CONFIGURED, **TOOLS))
     calls: list = []
     window.run_step = lambda step: calls.append(step)
@@ -296,6 +362,28 @@ def test_no_project_draws_every_section_dark_and_without_data():
     evaluate(app, window, "document.querySelector('[data-execute]').click()")
     wait(app, 0.5)
     assert calls == []
+    # UI-AC12: the folder screen stays usable on standby: it shows the folder rows
+    from lapse.ui_state import list_folders
+
+    root = folder_tree(tmp_path)
+    push(
+        app,
+        window,
+        build_state(
+            None,
+            CONFIGURED,
+            folder_root=str(root),
+            folder_rows={str(root): list_folders(root)},
+            **TOOLS,
+        ),
+    )
+    assert evaluate(app, window, "document.querySelector('[data-section=folders]') !== null")
+    assert evaluate(
+        app,
+        window,
+        "document.querySelector('[data-section=folders]').getBoundingClientRect().width > 0",
+    )
+    assert evaluate(app, window, "document.querySelectorAll('[data-folder]').length") >= 1
     window.close()
 
 
@@ -317,6 +405,21 @@ def test_at_most_one_orange_key_per_screen_in_every_state():
             evaluate(app, window, f"document.querySelector('[data-step=\"{step}\"]').click()")
             wait(app, 0.1)
             assert js_json(app, window, ORANGE) <= 1, (step, state["status_line"])
+    # UI-R19: a key that cannot be pressed is never orange: no visible `button.go` is disabled
+    held = (1, "命令行")
+    dead = [
+        state_of(project(1), {3}, suggested_keys=3),
+        state_of(project(1), browse_only=True, suggested_keys=3),
+        state_of(project(1), held=held, suggested_keys=3),
+        state_of(project(1), browse_only=True, suggested=(20, 900)),
+    ]
+    for state in dead:
+        push(app, window, state)
+        for step in range(1, 8):
+            evaluate(app, window, f"document.querySelector('[data-step=\"{step}\"]').click()")
+            wait(app, 0.1)
+            assert js_json(app, window, ORANGE) <= 1, (step, state["status_line"])
+            assert js_json(app, window, DEAD_ORANGE) == 0, (step, state["status_line"])
     window.close()
 
 
@@ -365,7 +468,16 @@ def viewport_or_skip(app, window, size: tuple[int, int]) -> tuple[int, int]:
 
 
 @pytest.mark.parametrize(
-    ("size", "scale"), [((1440, 900), 0.9), ((1600, 1000), 1), ((2560, 1440), 1)]
+    ("size", "scale"),
+    [
+        ((1440, 900), 0.9),
+        ((1600, 1000), 1),
+        ((1920, 1040), 1),
+        ((2560, 1440), 1),
+        # 1920x1080 at 125 %, without the task bar and the title bar: the height decides
+        ((1536, 780), 780 / 860),
+        ((1280, 688), 0.8),
+    ],
 )
 def test_layout_scale_and_fixed_sizes(size, scale):
     app, window = open_window(state_of(project(1)), size)
@@ -423,6 +535,15 @@ def test_a_window_below_1280_px_keeps_scale_point_eight_and_scrolls():
     got = layout(app, window)
     assert got["scale"] == pytest.approx(0.8)
     assert got["hscroll"]
+    window.resize(1280, 640)  # 1920x1080 at 150 %: the status line is reached by scrolling
+    wait(app, 0.4)
+    got = layout(app, window)
+    assert got["scale"] == pytest.approx(0.8)
+    assert got["vscroll"]
+    # the scroll bar covers only the empty edge of the panel
+    right = "document.querySelector('.viewport').clientWidth"
+    edge = evaluate(app, window, right) / 0.8
+    assert max(b["x"] + b["w"] for b in got["sections"].values()) <= edge
     window.close()
 
 
@@ -449,7 +570,7 @@ def test_step_4_read_back_line_keeps_the_chip_and_keys_inside_the_display_row():
         " keys: Array.from(document.querySelectorAll('.adjust')).map(box)}; })()",
     )
     assert info["text_value"] == "已完成 · 读回 3 个关键帧有改动"
-    assert len(info["chips"]) == 2 and len(info["keys"]) == 2
+    assert len(info["chips"]) == 3 and len(info["keys"]) == 2
     row = info["row"]
     for box in info["chips"] + info["keys"]:
         assert row["l"] <= box["l"] + EDGE and box["r"] <= row["r"] + EDGE
@@ -479,7 +600,7 @@ def test_parameters_and_adjust_keys_send_the_states_values():
         "Array.from(document.querySelectorAll('.fld'))"
         ".map(e => [e.textContent, e.getAttribute('aria-pressed')])",
     )
-    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"]]
+    assert fields == [["平滑曝光 开", "true"], ["强度 100%", "false"], ["过渡 直线", "false"]]
     evaluate(app, window, click % '[data-adjust="minus"]')
     evaluate(app, window, click % '[data-param="level_strength"]')
     evaluate(app, window, click % '[data-adjust="minus"]')
@@ -594,7 +715,10 @@ def test_no_project_concept_in_the_top_bar_and_no_dialog_entry():
     assert not hasattr(window, "new_project") and not hasattr(window, "open_project")
     top = evaluate(app, window, "document.querySelector('.topbar').innerText")
     assert "新建项目" not in top and "打开项目" not in top
-    assert evaluate(app, window, "document.querySelectorAll('.topbar button').length") == 0
+    # the one key there is the settings key (UI-R26)
+    assert js_json(
+        app, window, "Array.from(document.querySelectorAll('.topbar button')).map(e => e.innerText)"
+    ) == ["设置"]
     evaluate(
         app,
         window,
@@ -797,7 +921,9 @@ def test_log_rows_click_to_set_the_frame_and_show_missing_flags_and_amber():
     assert got["current"] == "rgb(201, 247, 214)" and got["currentText"] == "rgb(10, 13, 11)"
     assert got["flag"] == "rgb(10, 13, 11)"  # row 3 is the current row: dark flag
     assert got["over"] == "rgb(255, 184, 77)" and got["weight"] in ("600", "bold")
-    assert got["nil"] == "·" and got["key0"] == "◆"
+    assert got["nil"] == "·"
+    # UI-R24 item 6: row 0 is a key frame outside the clip range (`inside` starts at row 2): hollow
+    assert got["key0"] == "◇"
     assert got["dim"] == "rgb(85, 112, 95)"  # row 1 is outside the clip range
     push(app, window, log_state(10))
     flag = evaluate(
@@ -807,6 +933,15 @@ def test_log_rows_click_to_set_the_frame_and_show_missing_flags_and_amber():
         "'.lrow[data-frame=\"3\"] [data-col=flags]')).color",
     )
     assert flag == "rgb(255, 154, 122)"
+    push(app, window, log_state(50))  # row 50 is a key frame inside the clip: it stays solid
+    assert (
+        evaluate(
+            app,
+            window,
+            "document.querySelector('.lrow[data-frame=\"50\"] [data-col=key]').textContent",
+        )
+        == "◆"
+    )
     window.close()
 
 
@@ -960,7 +1095,7 @@ def test_scope_draws_the_curves_diamonds_hatching_stripes_and_ticks():
     assert hatch["right"] == pytest.approx(20 / (SCOPE_COUNT - 1), abs=0.003)
     assert info["stripes"] == 2  # rows 50-52 and 120
     assert 5 <= len(info["ticks"]) <= 7 and info["ticks"][0] == "10:00"
-    assert info["axis"] == ["12 EV", "6", "0"]
+    assert info["axis"] == ["11 EV", "5.5", "0"]
     assert info["playhead"] == pytest.approx(30 / (SCOPE_COUNT - 1), abs=0.003)
     over = scope_state(30)["project"]["scope"]["over"]
     assert over and info["over"] == 0
@@ -1016,6 +1151,8 @@ def test_scope_drag_follows_live_and_asks_set_frame_for_the_newest_frame():
     for row in (60, 90, 120):
         x, y = scope_x(info, row)
         pointer(app, window, "move", x, y)
+        wait_for(app, lambda row=row: calls[-1] == row)
+        wait_for(app, lambda row=row: scope_info(app, window)["current"] == str(row))
         now = scope_info(app, window)
         assert now["current"] == str(row)  # the log row follows
         assert now["follow"] == "on"
@@ -1050,6 +1187,19 @@ def test_scope_legend_hides_and_shows_a_curve_and_fades_its_item():
     wait(app, 0.3)
     info = scope_info(app, window)
     assert info["keys"] == [] and info["stripes"] == 0 and calls == []
+    window.close()
+
+
+def test_scope_axis_is_fitted_to_a_dark_sequence_of_less_than_one_ev():
+    app, window = open_window(scope_state(30), (1600, 1000))
+    state = scope_state(30)
+    scope = state["project"]["scope"]
+    for name in ("raw", "target", "rendered", "deflick"):
+        scope[name] = [
+            None if v is None else -5.76 + 0.85 * i / 120 for i, v in enumerate(scope[name])
+        ]
+    push(app, window, state)
+    assert scope_info(app, window)["axis"] == ["-4 EV", "-5", "-6"]
     window.close()
 
 
@@ -1234,6 +1384,8 @@ def monitor_state(
     from lapse.ui_state import MonitorInput, TableBase, build_table
 
     p = Project(footage=Path("footage"), clip_range=(1, 4))
+    for name, value in extra.pop("export", {}).items():
+        setattr(p.export, name, value)
     for step in steps:
         p.workflow.complete(step)
     count = 6
@@ -1330,10 +1482,18 @@ def test_the_monitor_overlays_the_source_frame_exposure_and_the_stale_line(tmp_p
 
 
 def test_the_output_range_is_two_amber_lines_and_a_label_only_when_the_ratio_differs(tmp_path):
-    cases = [((300, 200), "16:9 输出", "y"), ((200, 300), "9:16 输出", "x")]
-    for size, label, axis in cases:
+    cases = [
+        ((300, 200), ("auto", 0.5), "16:9 输出", "y"),
+        ((200, 300), ("auto", 0.5), "9:16 输出", "x"),
+        *(((300, 200), ("9:16", position), "9:16 输出", "x") for position in (0, 1)),  # at an end
+        *(((200, 300), ("1:1", position), "1:1 输出", "y") for position in (0, 1)),
+    ]
+    for size, (aspect, position), label, axis in cases:
         photo = write_photo(tmp_path / "a.jpg", size)
-        app, window = open_window(monitor_state(tmp_path, image=photo, size=size), (1600, 1000))
+        state = monitor_state(
+            tmp_path, image=photo, size=size, export={"aspect": aspect, "crop_position": position}
+        )
+        app, window = open_window(state, (1600, 1000))
         info = monitor_info(app, window)
         assert info["output"] == label and len(info["crops"]) == 2
         px0, py0, px1, py1 = info["photo"]
@@ -1417,7 +1577,7 @@ def test_the_readout_and_the_transport_follow_the_state(tmp_path):
         window,
         "Array.from(document.querySelectorAll('[data-readout]')).map(e => e.textContent)",
     )
-    assert lines == ["0002 / 0004", "1/250 · f/8 · ISO 100", "17:02:07"]
+    assert lines == ["0002 / 0005", "1/250 · f/8 · ISO 100", "17:02:07"]
     frame = evaluate(app, window, "document.querySelector('.readout').innerText")
     assert "帧" in frame and "曝光" in frame
     keys = js_json(
@@ -1486,7 +1646,7 @@ def test_the_clock_shows_the_film_time_dim_outside_the_range_and_the_shooting_ro
         del older["project"]["readout"][key]
     app, window = open_window(older, (1600, 1000))
     got = js_json(app, window, CLOCK_INFO)
-    assert got["frame"] == "0002 / 0004" and got["exposure"] == "1/250 · f/8 · ISO 100"
+    assert got["frame"] == "0002 / 0005" and got["exposure"] == "1/250 · f/8 · ISO 100"
     assert got["shoot"] == "--"
     window.close()
 
@@ -1840,7 +2000,8 @@ def tip_after(app, window, selector: str):
     """Hover ``selector`` with the real mouse: nothing before 500 ms, the tip's facts after."""
     move_to(app, window, selector)  # two moves of 150 ms: the pointer entered 300 ms ago
     assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
-    wait(app, 0.4)
+    wait_for(app, lambda: evaluate(app, window, "document.querySelectorAll('.tip').length") == 1)
+    wait(app, 0.2)  # the fade-in
     return js_json(app, window, TIP_INFO)
 
 
@@ -1894,9 +2055,20 @@ def test_a_log_column_head_and_a_legend_item_tip_have_the_thin_ring(tmp_path, se
     window.close()
 
 
+def test_a_source_key_tip_is_a_free_floating_box_and_leaves_with_the_pointer(tmp_path):
+    app, window = open_window(monitor_state(tmp_path))
+    shown = tip_after(app, window, "[data-source=visual]")
+    assert shown["count"] == 1 and shown["inLayer"] and not shown["inSection"]
+    assert shown["what"] and shown["state"]
+    leave(app, window)
+    assert evaluate(app, window, "document.querySelectorAll('.tip').length") == 0
+    window.close()
+
+
 def test_the_tip_stays_inside_the_window_and_flips_above_with_the_pointer_on_the_bottom_edge():
     app, window = open_window(state_of(project(1)), (1600, 1000))
-    window.resize(1600, 560)
+    window.setMinimumSize(1, 1)  # lower than a user can make it: puts the key on the edge
+    window.resize(1600, 420)
     wait(app, 0.6)
     evaluate(
         app,
@@ -2064,10 +2236,10 @@ def test_a_mouse_click_on_a_source_or_rate_key_leaves_no_focus_and_space_plays(t
         assert evaluate(app, window, "document.activeElement === document.body")
         was = window.session.playing
         key(window, Qt.Key.Key_Space)
-        wait(app, 0.4)
+        wait_for(app, lambda was=was: window.session.playing is not was)
         assert window.session.playing is (not was)
         key(window, Qt.Key.Key_Space)
-        wait(app, 0.4)
+        wait_for(app, lambda was=was: window.session.playing is was)
         assert window.session.playing is was
     # reach a source key with Tab: Space presses that key and does not play
     window.session.set_source("browse")
@@ -2548,7 +2720,7 @@ def test_export_slider_arrows_set_the_crf_from_the_state(tmp_path, monkeypatch):
 
     app, window = export_window(tmp_path, monkeypatch)
     open_export(app, window)
-    evaluate(app, window, "document.querySelector('[role=dialog] input[type=range]').focus()")
+    evaluate(app, window, "document.querySelector('[role=dialog] .quality input').focus()")
     wait(app, 0.2)
     key(window, Qt.Key.Key_Right)  # towards 高: a smaller CRF
     wait(app, 0.5)
@@ -2556,6 +2728,98 @@ def test_export_slider_arrows_set_the_crf_from_the_state(tmp_path, monkeypatch):
     assert evaluate(app, window, "document.querySelector('[data-crf-text]').textContent") == (
         "CRF 17"
     )
+    window.close()
+
+
+CROP_INFO = (
+    "(() => { const box = (s) => { const r = document.querySelector(s).getBoundingClientRect();"
+    " return [r.left, r.top, r.right, r.bottom]; };"
+    " const c = document.querySelector('[data-crop-position]');"
+    " return { picture: box('[data-crop-picture]'), keep: box('[data-keep]'),"
+    " focused: document.activeElement === c, disabled: c.disabled,"
+    " text: document.querySelector('[data-crop-text]').textContent }; })()"
+)
+
+
+@pytest.mark.parametrize(
+    ("aspect", "axis", "kept", "keys"),
+    [("1:1", 0, 2 / 3, ("Key_Left", "Key_Right")), ("16:9", 1, 27 / 32, ("Key_Up", "Key_Down"))],
+)
+def test_export_crop_frame_follows_the_mouse_and_the_arrow_keys(
+    tmp_path, monkeypatch, aspect, axis, kept, keys
+):
+    """#290: the frame lies where the film's crop is; it is dragged along the side that is cut."""
+    from PySide6.QtCore import Qt
+
+    app, window = export_window(tmp_path, monkeypatch)
+    window.session.set_export_aspect(aspect)
+    window.refresh()
+    open_export(app, window)
+
+    def shown() -> dict:
+        info = js_json(app, window, CROP_INFO)
+        low, high = info["picture"][axis], info["picture"][axis + 2]
+        length = high - low
+        value = window.session.project.export.crop_position
+        assert info["keep"][axis] == pytest.approx(low + length * (1 - kept) * value, abs=1)
+        assert info["keep"][axis + 2] - info["keep"][axis] == pytest.approx(length * kept, abs=1)
+        assert info["keep"][1 - axis] == pytest.approx(info["picture"][1 - axis], abs=1)
+        assert info["text"] == f"{value:.2f}"
+        return {**info, "value": value, "free": length * (1 - kept)}
+
+    start = shown()
+    assert start["value"] == 0.5
+    x, y = start["keep"][0] + 8, start["keep"][1] + 8  # near the corner: the frame must not jump
+    pointer(app, window, "press", x, y)
+    for part in (0.1, 0.2, 0.3):  # of the way the frame can go
+        way = start["free"] * part
+        pointer(app, window, "move", x + (way if axis == 0 else 0), y + (way if axis else 0))
+    pointer(app, window, "release", x + (way if axis == 0 else 0), y + (way if axis else 0))
+    wait(app, 0.5)
+    dragged = shown()["value"]
+    assert dragged == pytest.approx(0.8, abs=0.03) and shown()["focused"]
+    pointer(app, window, "move", x, y)  # let go: the frame stays
+    wait(app, 0.4)
+    assert shown()["value"] == dragged
+    for which, step in ((keys[1], 0.01), (keys[0], -0.01), (keys[0], -0.01)):
+        dragged += step
+        key(window, getattr(Qt.Key, which))
+        wait(app, 0.4)
+        assert shown()["value"] == pytest.approx(dragged, abs=1e-6)
+    evaluate(  # faster than the state comes back: no step is lost
+        app,
+        window,
+        "for (let i = 0; i < 20; i++) document.activeElement.dispatchEvent("
+        f"new KeyboardEvent('keydown', {{ key: 'Arrow{keys[0][4:]}', bubbles: true }}))",
+    )
+    wait(app, 0.6)
+    assert shown()["value"] == pytest.approx(dragged - 0.2, abs=1e-6)
+    window.session.set_export_crop_position(1)
+    window.refresh()
+    wait(app, 0.4)
+    key(window, getattr(Qt.Key, keys[1]))  # already at the end
+    wait(app, 0.4)
+    assert shown()["value"] == 1
+    window.close()
+
+
+def test_export_crop_is_shown_on_the_preview_while_the_monitor_shows_the_browse_image(
+    tmp_path, monkeypatch
+):
+    """#290: the film is made from what the preview shows, a LightCraft crop included."""
+    app, window = export_window(tmp_path, monkeypatch)
+    preview = window.session.project_dir / "preview"
+    preview.mkdir()
+    write_photo(preview / "F0.jpg", (200, 200))
+    open_export(app, window)
+    info = js_json(app, window, CROP_INFO)
+    box = info["picture"]
+    assert box[2] - box[0] == pytest.approx(box[3] - box[1], abs=1)
+    for selector, folder in (
+        ("[data-crop-picture] img", "/preview/"),
+        ("[data-image]", "/browse/"),
+    ):
+        assert folder in evaluate(app, window, f"document.querySelector('{selector}').src")
     window.close()
 
 
@@ -2579,6 +2843,12 @@ def test_export_output_chooser_refused_path_and_the_primary_key(tmp_path, monkey
     assert asked[1] == inside  # the chooser starts at the current output
     info = dialog_info(app, window)
     assert info["outputReason"] is None and info["primaryDisabled"] == "false"
+    replaces = "document.querySelector('[data-replaces]')"
+    assert evaluate(app, window, f"{replaces} === null")
+    (tmp_path / "out" / "f.mp4").write_bytes(b"a film")
+    window.refresh()
+    wait(app, 0.3)
+    assert evaluate(app, window, f"{replaces}.textContent") == "这个文件已经存在，导出会替换它。"
     click_on(app, window, "[data-primary]")
     assert starts == [1] and window.session.export_open
     window.export_chooser = lambda start: ""  # cancelled: nothing changes
@@ -2660,7 +2930,7 @@ EXPORT_STATE = (
     " const t = c.querySelector('[data-condition-text]');"
     " const off = (sel) => Array.from(d.querySelectorAll(sel)).map(e =>"
     " e.getAttribute('aria-disabled') === 'true' && e.classList.contains('off'));"
-    " const crf = d.querySelector('input[type=range]');"
+    " const crf = d.querySelector('.quality input');"
     " const bar = c.querySelector('[data-bar] span');"
     " const cancel = d.querySelector('[data-cancel]');"
     " const primary = d.querySelector('[data-primary]');"
@@ -2712,6 +2982,7 @@ def exporting_window(tmp_path, monkeypatch, size):
     task = ExportTask()
     session.work = task
     path = tmp_path / "out" / ("a" * 200 + "film.mp4")
+    path.parent.mkdir()
     assert session.set_export_output(str(path))
     window.refresh()
     open_export(app, window)
@@ -2763,6 +3034,28 @@ def test_export_runs_from_the_dialog_and_every_state_stays_inside_the_plate(
     window.close()
 
 
+@pytest.mark.parametrize("size", [(1536, 780), (1024, 688)])
+def test_the_export_keys_can_be_reached_after_a_long_error_on_a_low_window(
+    tmp_path, monkeypatch, size
+):
+    app, window, _, _ = exporting_window(tmp_path, monkeypatch, size)
+    session = window.session
+    (tmp_path / "film.mp4").write_bytes(b"x")  # the line that it will be replaced
+    session.set_export_output(str(tmp_path / "film.mp4"))
+    session.set_export_aspect("9:16")
+    line = "[concat @ 000001] Impossible to open 'DSC00006.jpg': Invalid data found\n"
+    session.export_result = {"kind": "failed", "text": line * 6}
+    window.refresh()
+    wait(app, 0.4)
+    bottom = (
+        "(() => { const box = document.querySelector('[data-export]'); box.scrollTop = 9999;"
+        " const key = box.querySelector('[data-primary]').getBoundingClientRect();"
+        " return key.bottom - innerHeight })()"
+    )
+    assert js_json(app, window, bottom) <= 0
+    window.close()
+
+
 @pytest.mark.parametrize("size", [(1600, 1000), (1440, 900)])
 def test_export_cancel_and_failure_states_stay_inside_the_plate(tmp_path, monkeypatch, size):
     app, window, task, path = exporting_window(tmp_path, monkeypatch, size)
@@ -2776,9 +3069,12 @@ def test_export_cancel_and_failure_states_stay_inside_the_plate(tmp_path, monkey
     assert shown["text"] == "没有生成文件。已渲染的中间帧保留，下次导出不用重新渲染。"
     assert shown["cancel"] == "关闭" and not shown["ringed"] and not any(shown["options"])
     assert window.session.export_open
+    diagnostics = "document.querySelector('[data-export] [data-export-diagnostics]') !== null"
+    assert not evaluate(app, window, diagnostics)  # a cancel is not a failure (DIAG-AC4)
     click_on(app, window, "[data-cancel]")  # 关闭
     assert not dialog_info(app, window)["dialog"]
     open_export(app, window)
+    assert not evaluate(app, window, diagnostics)
     task.fail = "编码失败，没有生成视频"
     task.started.clear()
     click_on(app, window, "[data-primary]")
@@ -2789,6 +3085,9 @@ def test_export_cancel_and_failure_states_stay_inside_the_plate(tmp_path, monkey
     assert shown["title"] == "导出没有完成" and shown["text"] == "编码失败，没有生成视频"
     assert shown["tone"] == "amber" and shown["outside"] == [] and not shown["ringed"]
     assert shown["cancel"] == "关闭" and not any(shown["options"])
+    click_on(app, window, "[data-export] [data-export-diagnostics]")
+    listed = "document.querySelector('[data-diagnostics] [data-files]').textContent"
+    assert "about.txt" in evaluate(app, window, listed)
     window.close()
 
 
@@ -2798,6 +3097,7 @@ def test_export_settings_work_again_after_a_result(tmp_path, monkeypatch):
     click_on(app, window, "[data-primary]")
     wait(app, 0.8)
     assert export_state(app, window)["title"] == "导出完成"
+    assert not evaluate(app, window, "document.querySelector('[data-export-diagnostics]') !== null")
     click_on(app, window, '[data-option=size][data-value="4K"]')
     assert window.session.project.export.size == (3840, 2160)
     assert dialog_info(app, window)["dialog"] and export_state(app, window)["title"] != "导出完成"
@@ -2893,6 +3193,24 @@ def test_export_chain_states_stay_inside_the_plate_and_the_settings_stay_dead(
         == "停在步骤 4 读回并过渡：运行出错，可以再运行一次。已完成的步骤保留，没有导出。"
     )
     assert shown["tone"] == "amber" and shown["outside"] == [] and not shown["ringed"]
+    window.close()
+
+
+def test_the_whole_export_dialog_shows_on_a_low_window(tmp_path, monkeypatch):
+    app, window, _, _ = exporting_window(tmp_path, monkeypatch, (1536, 780))
+    old = tmp_path / "film.mp4"
+    old.write_bytes(b"made before")  # one more line under the output file
+    assert window.session.set_export_output(str(old))
+    window.session.set_export_aspect("9:16")
+    window.refresh()
+    wait(app, 0.3)
+    box = "document.querySelector('[data-export]').getBoundingClientRect()"
+    assert evaluate(app, window, f"{box}.height") > 600
+    assert evaluate(app, window, f"{box}.top") >= 8
+    assert evaluate(app, window, f"{box}.bottom") <= 780 - 8
+    assert (
+        evaluate(app, window, "document.querySelector('[data-panel]').parentElement.offsetTop") == 0
+    )
     window.close()
 
 
@@ -3198,7 +3516,7 @@ def test_noselect_scope_drag_and_slider_still_work_with_the_real_mouse(tmp_path,
     left, top, width, height = js_json(
         app,
         window,
-        "(() => { const r = document.querySelector('[role=dialog] input[type=range]')"
+        "(() => { const r = document.querySelector('[role=dialog] .quality input')"
         ".getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()",
     )
     before = window.session.project.export.crf

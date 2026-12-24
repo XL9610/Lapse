@@ -60,11 +60,12 @@ def test_base_written_and_call_order(setup):
         "library.xmpPreferences",
         "library.import",
         "develop.reset",
+        "photo.rate",  # the rating an `.xmp` brought is cleared again
         "develop.get",
     ]
     for args, kwargs in runner.calls:
         assert [str(a) for a in args[1:4]] == ["run", "--library", library]
-        writing = args[4] in ("library.import", "develop.reset") or (
+        writing = args[4] in ("library.import", "develop.reset", "photo.rate") or (
             args[4] == "library.xmpPreferences" and len(args) > 5
         )
         assert [str(o) for o in kwargs["outputs"]] == ([library] if writing else [])
@@ -82,6 +83,15 @@ def test_written_once(setup):
     assert ensure_base(project_dir, frame, runner=runner) == first
     assert len(runner.calls) == count
     assert (project_dir / "base.json").read_bytes() == data
+
+
+@pytest.mark.parametrize("damage", [b"", bytes(400), b'{"light": {"exp', b"\xff\xfe"])
+def test_an_unreadable_file_is_made_again(setup, damage):
+    """A power cut can leave it empty, full of zeros or cut off: it counts as missing."""
+    project_dir, frame = setup
+    (project_dir / "base.json").write_bytes(damage)
+    assert ensure_base(project_dir, frame, runner=Runner()) == RESULT
+    assert read_base(project_dir) == RESULT
 
 
 @pytest.mark.parametrize("n", [0, 5, 119])

@@ -1,39 +1,44 @@
-"""MP4 export (spec 15): orientation-following centre crop (EXP-R4), H.264 encode (EXP-R5), atomic
-publish (EXP-R6), cleaning the project's render/ folder of intermediate frames (EXP-R7) and
+"""MP4 export (spec 15): aspect ratio and crop (EXP-R4, `lapse.core.crop`), H.264 encode (EXP-R5),
+atomic publish (EXP-R6), cleaning the project's render/ folder of intermediate frames (EXP-R7) and
 finding ffmpeg (EXP-R9). `encode_comparison` writes the side-by-side review videos of spec 00 §6
 rule 9 (full, crop and slow-motion).
 The one module that calls ffmpeg (OV-R3).
 
-The output is landscape when the first frame is at least as wide as it is tall, otherwise portrait
-with the preset's width and height swapped (`output_size`); every frame is scaled to cover that
-size and cropped from the centre.
+By default the output is landscape 16:9 when the first frame is at least as wide as it is tall,
+else portrait 9:16 (`output_size`); every frame is scaled to cover the output size and cropped to
+it, from the centre unless another crop position is given.
 
-The frames are staged as `000001.jpg`, `000002.jpg`, ... in a staging folder next to the target,
-so gaps in the source numbering don't matter. ffmpeg writes a temporary file next to the target,
-which is renamed onto the target only when ffmpeg succeeded and nobody cancelled. Every exit path
-removes the staged frames, the staging folder and the temporary file. Every filesystem change and
-the ffmpeg start go through `lapse.guard`.
+ffmpeg reads the frames where they are, from a list of their names in their folder, and stops at a
+frame it cannot read. It writes a temporary file next to the target, which is renamed onto the
+target only when ffmpeg succeeded and nobody cancelled. Every exit path removes the list and the
+temporary file; one that a killed run left goes at the next export to that target. Every
+filesystem change and the ffmpeg start go through `lapse.guard`.
 
 The output path (EXP-R2): `default_file_name` and `default_output_dir` give the default, the last
 used folder is stored per user in `~/.lapse/export.json` (`load_last_dir`, `save_last_dir`, the
-latter only through `lapse.guard`), and `check_output` refuses a path inside the photo folder. The
-space check (EXP-R3): `estimate_render_bytes` guesses the size of the intermediate frames and
-`check_render_space` raises `InsufficientSpaceError` naming the drive, how much is needed and how
-much is missing.
+latter only through `lapse.guard`), and `check_output` refuses a path the film cannot be written
+to. The space check (EXP-R3): `estimate_render_bytes` guesses the size of the intermediate frames
+and `check_render_space` raises `InsufficientSpaceError` naming the drive, how much is needed and
+how much is missing.
 """
 
+import contextlib
 import functools
 import json
 import math
 import os
+import re
 import secrets
 import shutil
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+from lapse.core.crop import film_size
+from lapse.env import setting
 from lapse.guard import (
     PathArg,
     RunCancelled,
@@ -48,9 +53,12 @@ from lapse.guard import (
     write_text,
 )
 from lapse.guard import _within as _inside
+from lapse.i18n import t
 
 SIZES = ((1920, 1080), (3840, 2160))
-_ACCEPTED = SIZES + tuple((h, w) for w, h in SIZES)
+# The scaler's own default (`bicubic`, what ffmpeg uses for this filter when no flags are given)
+# with accurate rounding: without it the film is 2 to 4 levels (of 255) darker than the frames.
+SCALE_FLAGS = "bicubic+accurate_rnd+full_chroma_int"
 
 
 def default_export_file() -> Path:
@@ -62,14 +70,14 @@ def default_export_file() -> Path:
 JPEG_Q95_BYTES_PER_PIXEL = 1.0
 GB = 1024**3
 MB = 1024**2
-OUTPUT_IN_PHOTO_FOLDER = "不能导出到照片文件夹里面，请另选一个位置"
 
 
-def output_size(first_frame: PathArg, size: tuple[int, int]) -> tuple[int, int]:
-    """The landscape preset `size` when the frame is at least as wide as tall, else swapped."""
+def output_size(
+    first_frame: PathArg, size: tuple[int, int], aspect: str = "auto"
+) -> tuple[int, int]:
+    """The film's pixel size (`film_size`) for the landscape preset `size` and that first frame."""
     with Image.open(fp=first_frame) as image:
-        width, height = image.size
-    return size if width >= height else (size[1], size[0])
+        return film_size(image.size, size, aspect)
 
 
 def default_file_name(folder_name: str, size: tuple[int, int], fps: int) -> str:
@@ -83,7 +91,7 @@ def videos_dir() -> Path:
 
 
 def _usable(folder: Path) -> bool:
-    return folder.is_dir() and os.access(folder, os.W_OK)
+    return os.path.isdir(folder) and os.access(folder, os.W_OK)
 
 
 def default_output_dir(photo_folder: Path, last_used: Path | None, videos: Path) -> Path:
@@ -121,10 +129,15 @@ def save_last_dir(file: Path, folder: Path) -> None:
 
 
 def check_output(output: PathArg, photo_folder: PathArg) -> str | None:
-    """None when `output` may be written, else the reason: its folder is in the photo folder."""
+    """None when `output` may be written, else the reason: its folder is in the photo folder or does
+    not exist, or `output` is a folder."""
     folder = Path(output).parent.resolve()
     if _inside(folder, Path(photo_folder).resolve()):
-        return OUTPUT_IN_PHOTO_FOLDER
+        return t("export.output_in_photo_folder")
+    if not folder.is_dir():
+        return t("export.output_folder_missing", folder=folder)
+    if Path(output).is_dir():
+        return t("export.output_is_folder", output=output)
     return None
 
 
@@ -147,11 +160,11 @@ def drive_label(path: PathArg) -> str:
     """`F: 盘` for a path with a Windows drive, else its mount point (or top folder) and ` 盘`."""
     path = Path(path).absolute()
     if path.drive:
-        return f"{path.drive} 盘"
+        return t("export.drive", drive=path.drive)
     top = path
     while not top.is_mount() and top != top.parent:
         top = top.parent
-    return f"{top} 盘"
+    return t("export.drive", drive=top)
 
 
 def _size_text(count: int) -> str:
@@ -174,7 +187,7 @@ def check_render_space(
     drive = drive_label(project_dir)
     missing = needed - free
     raise InsufficientSpaceError(
-        f"{drive}空间不够：中间帧大约需要 {_size_text(needed)}，还差 {_size_text(missing)}",
+        t("export.no_space", drive=drive, needed=_size_text(needed), missing=_size_text(missing)),
         drive,
         needed,
         missing,
@@ -194,32 +207,58 @@ class ExportError(RuntimeError):
         self.stderr_tail = stderr_tail
 
 
+def _tail(stderr: bytes) -> str:
+    """The end of ffmpeg's error output, at most 500 characters, cut where a line starts: half a
+    path could hold half a user name, which the diagnostics package would not find (DIAG-R3)."""
+    text = stderr.decode("utf-8", "replace").strip()
+    if len(text) <= 500:
+        return text
+    return text[-500:].partition("\n")[2] or text.splitlines()[-1][:500]
+
+
 class ExportCancelled(Exception):
     """The export was cancelled; the target is left as it was."""
 
 
 def find_ffmpeg() -> Path:
-    """The ffmpeg named by `LAPSE_FFMPEG` when set, otherwise the one on PATH (spec 92 §1)."""
-    configured = os.environ.get("LAPSE_FFMPEG", "")
+    """The ffmpeg of `LAPSE_FFMPEG` or the user's settings (`lapse.env.setting`), else the one
+    the installer put at `ffmpeg/ffmpeg.exe` beside the running program, else the one on PATH."""
+    configured, _ = setting("LAPSE_FFMPEG")
     if configured:
         if Path(configured).is_file():
             return Path(configured)
-        raise FfmpegNotFoundError(
-            f"找不到 ffmpeg:环境变量 LAPSE_FFMPEG 指向的文件 {configured} 不存在。"
-            "请把 LAPSE_FFMPEG 改为 ffmpeg 的路径,或删掉它并把 ffmpeg 加入 PATH。"
-        )
-    found = shutil.which("ffmpeg")
-    if found is None:
-        raise FfmpegNotFoundError(
-            "找不到 ffmpeg:环境变量 LAPSE_FFMPEG 未设置,PATH 中也没有 ffmpeg。"
-            "请安装 ffmpeg 并加入 PATH,或把 LAPSE_FFMPEG 设为 ffmpeg 的路径。"
-        )
-    return Path(found)
+        raise FfmpegNotFoundError(t("export.ffmpeg_file_missing", file=configured))
+    bundled = Path(sys.executable).parent / "ffmpeg" / "ffmpeg.exe"
+    if bundled.is_file():
+        return bundled
+    # not `which("ffmpeg")`: on Windows it looks in the current folder first, which may be anybody's
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        if os.path.isabs(folder) and (found := shutil.which(os.path.join(folder, "ffmpeg"))):
+            return Path(found)
+    raise FfmpegNotFoundError(t("export.ffmpeg_not_found"))
+
+
+def ffmpeg_version(program: PathArg, cwd: PathArg, *, runner: Callable[..., Any] = run) -> str:
+    """The version `ffmpeg -version` prints first, or "" when `program` is not a working ffmpeg."""
+    try:
+        result = runner([program, "-version"], outputs=[], cwd=cwd)
+    except (OSError, RunCancelled):
+        return ""
+    match = re.match(r"ffmpeg version (\S+)", result.stdout.decode("utf-8", errors="replace"))
+    return match.group(1) if match else ""
 
 
 def _raise_if_cancelled(cancelled: Callable[[], bool] | None, when: str) -> None:
     if cancelled is not None and cancelled():
         raise ExportCancelled(f"export cancelled {when}")
+
+
+def _list_entry(name: str) -> str:
+    """The line of `name` in a file list of ffmpeg's concat reader. Without the `./` a name that
+    starts with `#` would be read as a fragment of the list's own name."""
+    quoted = name.replace("'", "'\\''")
+    # an ffmpeg before 5.0 does not know `option`: only for the names that need it
+    return f"file './{quoted}'\n" + ("option pattern_type none\n" if "%" in name else "")
 
 
 def encode_mp4(
@@ -230,22 +269,24 @@ def encode_mp4(
     height: int,
     fps: int,
     crf: int,
+    position: float = 0.5,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
-    """Encode the JPEG `frames`, in list order, to an H.264 MP4 at `target` and return it.
+    """Encode the JPEG `frames` of one folder, in list order, to an H.264 MP4 at `target` and
+    return it.
 
-    `width`x`height` is a preset from `SIZES` in either orientation; the caller picks it with
-    `output_size`. Each frame is scaled to cover it and cropped to it from the centre, so it is
-    never stretched. Raises `ExportCancelled` when `cancelled` turns true and `ExportError` when
+    `width`x`height` comes from `output_size`: it fills a preset of `SIZES` in either orientation.
+    Each frame is scaled to cover it and cropped to it at `position` (`crop_rect`), so it is never
+    stretched. Raises `ExportCancelled` when `cancelled` turns true and `ExportError` when
     ffmpeg fails; either way the target is left as it was.
     """
     frames = [Path(frame) for frame in frames]
-    if not frames:
-        raise ValueError("encode_mp4 needs at least one frame")
-    if (width, height) not in _ACCEPTED:
+    if len({frame.parent for frame in frames}) != 1:
+        raise ValueError("encode_mp4 needs at least one frame, all in one folder")
+    if all(film_size((width, height), size, "original") != (width, height) for size in SIZES):
         raise ValueError(
-            f"unsupported resolution {width}x{height}; use 1920x1080, 1080x1920, "
-            "3840x2160 or 2160x3840"
+            f"unsupported resolution {width}x{height}; it must fill 1920x1080 or 3840x2160, "
+            "upright or not"
         )
     target = Path(target).resolve()
     if not target.parent.is_dir():
@@ -255,19 +296,24 @@ def encode_mp4(
     ffmpeg = find_ffmpeg()
 
     token = secrets.token_hex(8)
-    staging = target.parent / f".{target.name}.{token}.staging"
+    folder = frames[0].parent.resolve()
+    names = folder / f"{token}.frames.txt"
     part = target.parent / f".{target.name}.{token}.part"
-    make_dir(staging)
+    _raise_if_cancelled(cancelled, "before starting ffmpeg")
+    leftover = re.compile(re.escape(f".{target.name}.") + r"[0-9a-f]{16}\.part")
+    with contextlib.suppress(OSError):  # one that another run is still writing stays
+        for old in list(target.parent.iterdir()):
+            if leftover.fullmatch(old.name) and not _is_link(old):
+                delete(old)
     try:
-        for number, frame in enumerate(frames, start=1):
-            _raise_if_cancelled(cancelled, "while staging frames")
-            write_bytes(staging / f"{number:06d}.jpg", frame.read_bytes())
-        _raise_if_cancelled(cancelled, "before starting ffmpeg")
+        write_text(names, "".join(_list_entry(frame.name) for frame in frames))
         # Newer ffmpeg takes the stream's colour tags from the frames, so setparams tags them too.
         video_filter = (
             f"scale={width}:{height}:force_original_aspect_ratio=increase"
-            ":out_color_matrix=bt709:out_range=tv,"
-            f"crop={width}:{height},setsar=1,"
+            f":out_color_matrix=bt709:out_range=tv:flags={SCALE_FLAGS},"
+            # `crop_rect` in ffmpeg's terms, worked out for every frame: a crop made in LightCraft
+            # that changes between key frames gives frames of different sizes.
+            f"crop={width}:{height}:(iw-ow)*{position}:(ih-oh)*{position},setsar=1,"
             "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
         )
         args = [
@@ -275,11 +321,20 @@ def encode_mp4(
             "-nostdin",
             "-loglevel",
             "error",
-            "-framerate",
+            "-xerror",  # else a frame it cannot read ends the film early, with exit code 0
+            "-err_detect",
+            "explode",  # else half a frame is encoded as it is
+            "-format_whitelist",
+            "concat,image2,jpeg_pipe",  # else a frame that is a playlist opens what it names
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-r",
             str(fps),
             "-i",
-            # Relative to cwd=staging: ffmpeg reads every % in the input as pattern syntax.
-            "%06d.jpg",
+            # A bare name, so are the entries: ffmpeg reads a % in a path as pattern syntax.
+            names.name,
             "-frames:v",
             str(len(frames)),
             "-vf",
@@ -303,20 +358,17 @@ def encode_mp4(
             part,
         ]
         try:
-            result = run(args, outputs=[part, staging], cwd=staging, cancelled=cancelled)
+            result = run(args, outputs=[part], cwd=folder, cancelled=cancelled)
         except RunCancelled as cancel:
             raise ExportCancelled("export cancelled while encoding") from cancel
         if result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip()[-500:]
-            raise ExportError(result.returncode, tail)
+            raise ExportError(result.returncode, _tail(result.stderr))
         _raise_if_cancelled(cancelled, "before publishing")
         return replace(part, target)
     finally:
-        for staged in staging.iterdir():
-            delete(staged)
-        remove_dir(staging)
-        if part.exists():
-            delete(part)
+        for left in (names, part):
+            if left.exists():
+                delete(left)
 
 
 def _is_link(entry: os.DirEntry[str] | Path) -> bool:
@@ -430,7 +482,7 @@ def _compose(
 
 def _comparison_args(ffmpeg: Path, rate: str, count: int, part: Path) -> list:
     video_filter = (
-        "scale=iw:ih:out_color_matrix=bt709:out_range=tv,"
+        f"scale=iw:ih:out_color_matrix=bt709:out_range=tv:flags={SCALE_FLAGS},"
         "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
     )
     return [
@@ -469,9 +521,7 @@ def _comparison_args(ffmpeg: Path, rate: str, count: int, part: Path) -> list:
 def _run_ffmpeg(ffmpeg: Path, rate: str, count: int, staging: Path, part: Path) -> None:
     result = run(_comparison_args(ffmpeg, rate, count, part), outputs=[part, staging], cwd=staging)
     if result.returncode != 0:
-        raise ExportError(
-            result.returncode, result.stderr.decode("utf-8", "replace").strip()[-500:]
-        )
+        raise ExportError(result.returncode, _tail(result.stderr))
 
 
 def _stage_comparison(
@@ -580,3 +630,10 @@ def encode_comparison(
         for part in parts.values():
             if part.exists():
                 delete(part)
+
+
+def __getattr__(name: str) -> str:
+    """`OUTPUT_IN_PHOTO_FOLDER`: the reason text in the current language, read at access time."""
+    if name == "OUTPUT_IN_PHOTO_FOLDER":
+        return t("export.output_in_photo_folder")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

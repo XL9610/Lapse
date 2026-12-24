@@ -29,6 +29,7 @@ from lapse.sequence_cache import CacheDiff, NeedsRemeter, compare_cache, effecti
 from lapse.step1 import detect_step1, run_step1
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
 from lapse.ui_session import Session, changed_notice, unwritable
+from tests.test_frames import tiny_arw
 from tests.test_sequence_cache import Stub, make_frames
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -128,6 +129,27 @@ def test_load_starts_metering_by_itself(rig, tmp_path):
     assert [(e["path"], e["count"]) for e in session.recent] == [(str(folder.resolve()), 5)]
     session.close()
     assert not (folder / ".lapse" / lock.LOCK_FILE).exists()
+
+
+def test_a_downloaded_lapse_cannot_send_the_window_to_another_folder(rig, tmp_path):
+    """PRJ-AC11: the `footage` key in a photo folder's own `.lapse` is ignored: the window works on
+    the folder the user opened, and its photos stay write-protected."""
+    downloaded, victim = (make_folder(tmp_path, name, 3) for name in ("downloaded", "victim"))
+    guard.init([downloaded])
+    save(downloaded / ".lapse", Project(footage=downloaded))
+    path = downloaded / ".lapse" / PROJECT_FILE
+    data = json.loads(path.read_text(encoding="utf-8")) | {"footage": str(victim)}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    opened = []
+    real = rig.session.decoder
+    rig.session.decoder = lambda p: (opened.append(Path(p).parent.name), real(p))[1]
+    assert rig.session.load_folder(downloaded)
+    rig.settle()
+    assert rig.session.project.footage == downloaded.resolve()
+    assert read_project(downloaded / ".lapse").footage == downloaded.resolve()
+    assert set(opened) == {"downloaded"} and tree(victim) == ["F000.ARW", "F001.ARW", "F002.ARW"]
+    with pytest.raises(guard.FootageWriteError):
+        guard.check_write(downloaded / "F000.ARW")
 
 
 def test_refuses_a_folder_without_arw_files(rig, tmp_path):
@@ -277,6 +299,29 @@ def test_resume_decodes_only_the_missing_frames(rig, tmp_path):
     rig.settle()
     assert rig.decoder.calls == 5 - done
     assert read_project(folder / ".lapse").workflow.status(1) is Status.DONE
+
+
+@pytest.mark.xfail(
+    strict=True, raises=FileNotFoundError, reason="project.json is written only when step 1 ends"
+)
+def test_a_stopped_first_metering_leaves_a_project_file(tmp_path):
+    """PRJ-AC11: `.lapse` has `project.json` once the first metered frame is saved."""
+    stub, reached, hold = held_after(1)
+    rig = Rig(tmp_path, decoder=stub)
+    folder = make_folder(tmp_path, "a", 30)
+    try:
+        assert rig.session.load_folder(folder)
+        assert reached.wait(10)
+        assert rig.session.cancel_step(1)
+        hold.set()
+        rig.settle()
+        assert load_cache(folder / ".lapse")
+        text = (folder / ".lapse" / PROJECT_FILE).read_text(encoding="utf-8")
+        assert "footage" not in json.loads(text)
+    finally:
+        hold.set()
+        rig.session.close()
+        rig.scheduler.shutdown()
 
 
 def test_a_done_folder_starts_no_task(rig, tmp_path):
@@ -699,6 +744,7 @@ def stat_listing(folder):
 
 
 def test_read_only_folder_is_metered_in_memory(rig, tmp_path, monkeypatch):
+    """PRJ-AC11: a folder that cannot be written is metered, with nothing new on disk."""
     folder = make_folder(tmp_path, "a", 4)
     calls = []
     refuse(monkeypatch, calls, all_modules())
@@ -797,6 +843,7 @@ def test_a_writable_folder_makes_no_probe_write(rig, tmp_path, monkeypatch):
 
 
 def test_browse_only_refuses_every_change(rig, tmp_path, monkeypatch):
+    """PRJ-AC11: key frames, settings and every step are refused."""
     folder = make_folder(tmp_path, "a", 4)
     calls = []
     refuse(monkeypatch, calls, all_modules())
@@ -830,6 +877,7 @@ def test_browse_only_refuses_every_change(rig, tmp_path, monkeypatch):
 
 
 def test_browse_only_state(rig, tmp_path, monkeypatch):
+    """PRJ-AC11: steps 2 to 7 and the keys say why they are dead."""
     folder = make_folder(tmp_path, "a", 4)
     refuse(monkeypatch, [], all_modules())
     assert rig.session.load_folder(folder)
@@ -1424,6 +1472,7 @@ def test_the_project_data_notice_goes_when_the_final_save_works(rig, tmp_path, m
 
 
 def test_click_recent_loads_the_folder_through_load_folder(tmp_path, rig):
+    """PRJ-AC12: a click on a missing folder keeps the open one."""
     folder = make_folder(tmp_path, "shoot", 3)
     rig.release.set()
     assert rig.session.click_recent(str(folder)) is True
@@ -1589,3 +1638,70 @@ def test_progress_a_finished_folder_never_shows_a_running_display(tmp_path):
     finally:
         rig.session.close()
         rig.scheduler.shutdown()
+
+
+SORTED = {
+    "title": "按文件名排序",
+    "text": "有 1 张照片没有拍摄时间，因此全部按文件名排序，请检查顺序。",
+}
+
+
+def without_time(*indices):
+    """The stand-in reader where the photos ``indices`` have no shooting time."""
+
+    def read(path):
+        tags = reader(path)
+        if int(Path(path).stem[1:]) in indices:
+            del tags["EXIF DateTimeOriginal"]
+        return tags
+
+    return read
+
+
+def test_seq_ac27_a_photo_without_a_time_is_told_after_step_1(rig, tmp_path):
+    session = rig.session
+    assert session.load_folder(make_folder(tmp_path, "sunset", 4))
+    rig.settle()
+    assert session.notice is None  # an ordinary folder says nothing new
+    session.reader = without_time(2)
+    folder = make_folder(tmp_path, "dawn", 4)
+    assert session.load_folder(folder)
+    rig.settle()
+    assert session.state(CONFIG)["notice"] == SORTED
+    session.close()
+    assert session.load_folder(folder)  # nothing to meter: not said again
+    assert session.running is None and session.notice is None
+
+
+def test_seq_ac27_the_sort_line_goes_under_the_changed_photos_notice(rig, tmp_path):
+    folder = done_folder(rig, tmp_path, range(4))
+    put(folder, 4)
+    rig.session.reader = without_time(4)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    notice = rig.session.notice
+    first, second = notice["text"].splitlines()
+    assert notice["title"] == "照片有变化" and "多了 1 张" in first and second == SORTED["text"]
+
+
+def test_seq_ac27_browse_only_keeps_its_own_notice(rig, tmp_path, monkeypatch):
+    folder = make_folder(tmp_path, "moonset", 4)
+    refuse(monkeypatch, [], all_modules())
+    rig.session.reader = without_time(2)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    assert rig.session.notice == BROWSE_NOTICE
+
+
+def test_seq_r1_a_damaged_photo_is_named_before_the_sort_line(rig, tmp_path):
+    folder = make_folder(tmp_path, "sunset", 4)
+    (folder / "F002.ARW").write_bytes(tiny_arw()[:-1])
+    rig.session.reader = without_time(2)
+    assert rig.session.load_folder(folder)
+    rig.settle()
+    notice = rig.session.state(CONFIG)["notice"]
+    first, second = notice["text"].splitlines()
+    assert notice["title"] == "照片可能损坏"
+    assert first.startswith("有 1 张照片不完整，或读不出亮度：第 2 帧 F002.ARW。")
+    assert second == SORTED["text"]
+    assert rig.session.project.workflow.status(1) is Status.DONE  # a warning: the work goes on

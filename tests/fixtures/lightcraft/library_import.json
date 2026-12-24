@@ -1,6 +1,6 @@
 {
  "command": "library.import",
- "ms": 191.6,
+ "ms": 272.9,
  "ok": true,
  "result": {
   "duplicates": [],
@@ -10,6 +10,10 @@
    2
   ],
   "scanned": 2,
-  "sidecars": 2
+  "sidecars": 2,
+  "skipped": {
+   "unreadable": 0,
+   "unsupported": 0
+  }
  }
 }

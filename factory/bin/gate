@@ -10,13 +10,20 @@ The gate runs the main checkout's factory/checks.sh inside the job's worktree,
 so a branch can't change the checks it is judged by. It also fails when the
 branch modifies or deletes a file matching config.json `protected_paths`
 (fnmatch patterns, where `*` also matches `/`). Adding new files is fine.
+
+checks.md also carries two things a reader used to have to find by hand:
+  OWNER: <reasons>|none        why the owner has to see this job before it merges; `job advance`
+                               refuses to merge while it isn't none
+  ## Test changes to check     lines of existing tests that may weaken them; a reviewer judges each
 """
 
 import fnmatch
 import json
+import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -32,7 +39,7 @@ def die(msg):
 
 
 def git(worktree, *args):
-    res = subprocess.run(["git", *args], cwd=worktree, capture_output=True, text=True)
+    res = subprocess.run(["git", *args], cwd=worktree, capture_output=True, encoding="utf-8")
     if res.returncode != 0:
         die(f"`git {' '.join(args)}` failed: {res.stderr.strip()}")
     return res.stdout
@@ -52,6 +59,69 @@ def protected_changes(worktree):
     return hits
 
 
+# CI, the dependencies and the shared test set-up: allowed, but never without the owner.
+OWNER_PATHS = [".github/workflows/*", "tests/conftest.py"]
+# Acceptance items these tests cannot check on the factory machine (spec 00 §3.2, §6 rule 6).
+OWNER_TAGS = re.compile(r"\[(?:人工|界面|所有者|footage|lightcraft)|`gui`")
+SCOPE = re.compile(r"([A-Z][A-Z0-9]{1,3})-(R|AC)(\d+)(?:\s*[–-]\s*(?:\1-)?(?:\2)?(\d+))?")
+WEAKER = re.compile(r"\b(skip|skipif|skipTest|xfail|importorskip)\b"
+                    r"|\bmark\.(footage|lightcraft|gui)\b|(approx|allclose|isclose|almost_equal)\("
+                    r"|\b(abs|rel|[ar]tol|abs_tol|rel_tol)\s*=")
+
+
+def scope_items(issue_text, spec_text=""):
+    """The job's acceptance ids, ranges written out: from the issue's `Spec: ...；范围 ...` lines, else
+    from anywhere in the issue, else from the job's spec.md."""
+    scope = "\n".join(line for line in issue_text.splitlines() if "范围" in line)
+    found = []
+    for text in (scope, issue_text, spec_text):
+        for prefix, kind, first, last in SCOPE.findall(text):
+            if kind == "AC":
+                found += [f"{prefix}-AC{n}" for n in range(int(first), int(last or first) + 1)]
+        if found:
+            break
+    return list(dict.fromkeys(found))
+
+
+def owner_reasons(worktree, issue_text, spec_text=""):
+    base = f"origin/{CONFIG['base_branch']}"
+    changed = git(worktree, "diff", "--name-only", f"{base}...HEAD").splitlines()
+    reasons = [f"{p} changed" for p in changed if any(fnmatch.fnmatch(p, o) for o in OWNER_PATHS)]
+    if "pyproject.toml" in changed:
+        fork = git(worktree, "merge-base", base, "HEAD").strip()
+        old, new = (tomllib.loads(git(worktree, "show", f"{ref}:pyproject.toml")) for ref in (fork, "HEAD"))
+        if any(old.get(k) != new.get(k) for k in ("dependency-groups", "build-system")) or (
+                old["project"].get("dependencies") != new["project"].get("dependencies")):
+            reasons.append("dependencies changed")
+    spec = "\n".join(p.read_text(encoding="utf-8") for p in sorted((Path(worktree) / "spec").glob("*.md")))
+    for item in scope_items(issue_text, spec_text):
+        lines = re.findall(rf"^- \*\*{item}\*\*.*", spec, re.M)
+        if any(OWNER_TAGS.search(line) for line in lines):
+            reasons.append(f"{item} is checked on the owner's machine")
+    return reasons
+
+
+def test_changes(worktree):
+    """Lines in tests that existed before: a new skip, marker or tolerance, or a removed assertion;
+    and test files that are gone (a renamed one counts as gone)."""
+    diff = ["diff", "--no-renames", f"origin/{CONFIG['base_branch']}...HEAD"]
+    gone = git(worktree, *diff, "--diff-filter=D", "--name-only", "--", "tests").splitlines()
+    hits, path, line = [f"{p} deleted" for p in gone], "", 0
+    diff = git(worktree, *diff, "-U0", "--diff-filter=M", "--", "tests")
+    for text in diff.splitlines():
+        if text.startswith("+++ "):
+            path = text[6:]
+        elif text.startswith("@@"):
+            line = int(re.search(r"\+(\d+)", text).group(1))
+        elif text.startswith("+"):
+            if WEAKER.search(text):
+                hits.append(f"{path}:{line} added: {text[1:].strip()}")
+            line += 1
+        elif text.startswith("-") and not text.startswith("---") and re.search(r"\bassert|\braises\b", text):
+            hits.append(f"{path}:{line} removed: {text[1:].strip()}")
+    return hits
+
+
 def run_checks(worktree):
     start = time.monotonic()
     res = subprocess.run(["bash", str(CHECKS)], cwd=worktree, capture_output=True, text=True)
@@ -66,6 +136,9 @@ def gate(job_id, merge):
     round_dir = FACTORY / "jobs" / job_id / f"round-{job['round']}"
     commit = git(worktree, "rev-parse", "HEAD").strip()
     protected = protected_changes(worktree)
+    texts = (FACTORY / "jobs" / job_id / name for name in ("issue.md", "spec.md"))
+    owner = owner_reasons(worktree, *(p.read_text(encoding="utf-8") if p.exists() else "" for p in texts))
+    weaker = test_changes(worktree)
     code, log, seconds = run_checks(worktree)
     verdict = "PASS" if code == 0 and not protected else "FAIL"
     name = "merge-checks" if merge else "checks"
@@ -77,10 +150,12 @@ def gate(job_id, merge):
         f"Commit {commit[:7]}" + (", synced with the latest main before merging" if merge else ""),
     ]
     (round_dir / f"{name}.md").write_text(
-        f"GATE: {verdict}\nCOMMIT: {commit}\n\n"
+        f"GATE: {verdict}\nCOMMIT: {commit}\nOWNER: {'; '.join(owner) or 'none'}\n\n"
         "## Summary\n" + "\n".join(f"- {s}" for s in summary) + "\n\n"
         "## Protected paths\n"
         + ("\n".join(f"- {p}" for p in protected) if protected else "None changed.")
+        + "\n\n## Test changes to check\n"
+        + ("\n".join(f"- {h}" for h in weaker) if weaker else "None.")
         + f"\n\n## checks.sh\nExit {code} in {seconds}s. Last {TAIL} lines of {name}.log:\n\n```\n{tail}\n```\n"
     )
     print(f"GATE: {verdict} ({job_id} round {job['round']}, checks.sh exit {code} in {seconds}s"

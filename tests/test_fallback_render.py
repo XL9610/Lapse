@@ -347,6 +347,17 @@ def test_resume_redoes_only_what_changed(env):
     assert len(size.calls) == 6
 
 
+def test_a_frame_that_is_not_whole_is_rendered_again(env):
+    footage, proj = env
+    project, frames = make(footage, n=3)
+    render_fallback_export_frames(proj, project, frames, decoder=Stand().decoder)
+    whole = proj / "render" / "IMG001.jpg"
+    whole.write_bytes(whole.read_bytes()[:-100])
+    stand = Stand()
+    render_fallback_export_frames(proj, project, frames, decoder=stand.decoder)
+    assert [c[0] for c in stand.calls] == ["IMG001.ARW"]
+
+
 def test_engine_switch_rerenders_every_frame(env, monkeypatch):
     footage, proj = env
     project, frames = make(footage, n=4)
@@ -362,7 +373,7 @@ def test_engine_switch_rerenders_every_frame(env, monkeypatch):
     again = Runner()
     render_export_frames(proj, project, lc_frames, runner=again)
     assert len(again.render_calls()) == 4
-    assert lightcraft_stamp == "size=1920 quality=95"
+    assert lightcraft_stamp.startswith("size=1920 quality=95 settings=")
     assert fallback_stamp.startswith("engine=fallback size=1920 quality=95 corr=")
 
 

@@ -426,6 +426,8 @@ def advance(job, stage):
         require(decision == want, f"intake.md says DECISION: {decision}, not {want}")
         title = f"### Factory intake: {decision}"
         if stage == "spec":
+            missing = {"RISK", "SURFACES", "RESCOPED"} - set(header(d / "intake.md"))
+            require(not missing, f"intake.md has no {', '.join(sorted(missing))} line")
             require(job["agents"], "route the job first: factory/bin/route " + job["id"])
             i = job["intake"]
             title += f" (risk {i['risk']}, surfaces: {', '.join(i['surfaces']) or 'none'})"
@@ -512,6 +514,9 @@ def advance(job, stage):
         want = "APPROVE" if stage == "merging" else "ESCALATE"
         line = first_line(d / "decision.md")
         require(line == want, f"decision.md starts with {line!r}, not {want}")
+        if stage == "merging":
+            owner = header(round_dir(job) / "checks.md").get("OWNER", "none")
+            require(owner == "none", f"the owner has to see this one: {owner}. Write ESCALATE in decision.md")
 
     elif old == "needs-human":
         feedback = sorted(d.glob("feedback-*.md"))

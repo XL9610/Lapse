@@ -5,11 +5,29 @@ import copy
 import json
 
 import pytest
+import test_run
 from mcp import Client
 from test_mcp import bench, call, complete_run, drive  # noqa: F401
-from test_run import BASE, go, rig  # noqa: F401
+from test_run import RECORDED, relative
+from test_run import rig as _rig  # noqa: F401
 
 from lapse.headless import WB_UNRECORDED
+
+# The subject here is the relative white balance scale (LC-R14), where the fixed camera profile
+# cannot be used (LC-R17 item 7): the stand-in reads back a relative scale and the runs switch the
+# profile off.
+BASE = relative(RECORDED)
+
+
+@pytest.fixture
+def rig(_rig):  # noqa: F811
+    _rig.default_grading = BASE
+    return _rig
+
+
+def go(stand_in, tmp_path, *extra, **kwargs):
+    return test_run.go(stand_in, tmp_path, "--no-fixed-look", *extra, **kwargs)
+
 
 CLIP = "4,30"
 JUMP_AT = 20
@@ -32,14 +50,12 @@ def jumpy(stand_in, at, step=None):
 
 def prepare(stand_in, tmp_path, kelvin=False):
     """Step 1 and 2 done, every key frame in the library; the read-back is relative unless
-    ``kelvin``."""
+    ``kelvin``, when it is the real 0.23.0 recording (`scale: kelvin`): LC-R14 checks nothing."""
     assert go(stand_in, tmp_path, "--range", CLIP, "--to", "2") == 0
     names = sorted(json.loads((tmp_path / "proj" / "project.json").read_text("utf-8"))["keyframes"])
     stand_in.catalog = {name: 11 + i for i, name in enumerate(names)}
     if kelvin:
-        scaled = copy.deepcopy(BASE)
-        scaled["wb"]["scale"] = "kelvin"
-        stand_in.gradings = {11 + i: scaled for i in range(len(names))}
+        stand_in.gradings = {11 + i: copy.deepcopy(RECORDED) for i in range(len(names))}
 
 
 def summary_of(capsys):
@@ -57,7 +73,7 @@ def test_relative_read_back_and_a_change_print_the_line(rig, tmp_path, capsys): 
         f"{LINE} 1 处（第 {JUMP_AT} 帧 DSC{JUMP_AT:04d}.ARW），成片在这些位置可能跳色。"
         "LightCraft 对这台相机用的是相对白平衡；拍摄时把白平衡固定可以避免。"
     ]
-    assert out.index("步骤 4/7 过渡: 完成") < out.index(LINE)
+    assert out.index("步骤 4/7 读回并过渡: 完成") < out.index(LINE)
     jumps = rig.result.wb_jumps
     assert [(j["frame"], j["file"]) for j in jumps] == [(JUMP_AT, f"DSC{JUMP_AT:04d}.ARW")]
     assert jumps[0]["delta"] == pytest.approx(0.1)
@@ -66,7 +82,7 @@ def test_relative_read_back_and_a_change_print_the_line(rig, tmp_path, capsys): 
     assert summary_of(capsys)["wb_jumps"] == jumps
 
 
-def test_kelvin_read_back_checks_nothing(rig, tmp_path, capsys):  # noqa: F811
+def test_the_0_23_0_recording_is_kelvin_and_checks_nothing(rig, tmp_path, capsys):  # noqa: F811
     jumpy(rig, JUMP_AT)
     prepare(rig, tmp_path, kelvin=True)
     capsys.readouterr()
@@ -148,7 +164,7 @@ def test_mcp_status_carries_the_same_list(bench):  # noqa: F811
         params = bench.params()
         params.env["RIG_WB_JUMP"] = str(JUMP_AT)
         async with Client(params) as client:
-            status = await complete_run(client, bench, range=[4, 30])
+            status = await complete_run(client, bench, range=[4, 30], fixed_look=False)
             jumps = status["wb_jumps"]
             assert [(j["frame"], j["file"]) for j in jumps] == [(JUMP_AT, f"DSC{JUMP_AT:04d}.ARW")]
             assert jumps[0]["delta"] == pytest.approx(0.1)
@@ -191,9 +207,8 @@ def test_a_fresh_project_with_no_graded_key_frame_reports_the_jumps(rig, tmp_pat
 
 def test_a_kelvin_camera_default_with_no_graded_key_frame_checks_nothing(rig, tmp_path, capsys):  # noqa: F811
     jumpy(rig, JUMP_AT)
-    scaled = copy.deepcopy(BASE)
-    scaled["wb"]["scale"] = "kelvin"
-    rig.gradings = {7: scaled}  # the id the stand-in gives the camera-default import
+    # 7 is the id the stand-in gives the camera-default import
+    rig.gradings = {7: copy.deepcopy(RECORDED)}
     assert go(rig, tmp_path, "--range", CLIP, "--to", "2") == 0
     capsys.readouterr()
     assert go(rig, tmp_path, "--from", "3", "--to", "4") == 0

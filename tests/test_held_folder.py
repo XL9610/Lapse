@@ -160,6 +160,7 @@ class Spies:
 
 
 def test_nothing_is_written_while_held(rig, tmp_path, monkeypatch):
+    """UI-AC17: a held folder can be browsed, is not metered and refuses changes."""
     folder = make_folder(tmp_path, "a", 4)
     put(folder, 0, 1, 2, 3)
     with holder(folder, tmp_path) as pid:
@@ -245,6 +246,7 @@ def test_the_decoder_and_the_metering_are_never_used(rig, tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("opener", ["ui", "cli", "mcp"])
 def test_the_notice_names_the_holder(rig, tmp_path, opener):
+    """UI-AC17: the notice names 界面, 命令行 or MCP 服务."""
     folder = make_folder(tmp_path, "a", 3)
     with holder(folder, tmp_path, opener) as pid:
         assert rig.session.load_folder(folder)

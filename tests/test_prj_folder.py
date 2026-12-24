@@ -3,6 +3,7 @@
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -81,24 +82,11 @@ def files(folder):
     }
 
 
-class Calls:
-    """A stand-in for `guard.run` that records the calls and exits with ``code``."""
-
-    def __init__(self, code=0, error=None):
-        self.calls = []
-        self.code, self.error = code, error
-
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
-        self.calls.append((list(args), [Path(o) for o in outputs], Path(cwd)))
-        if self.error is not None:
-            raise self.error
-        return subprocess.CompletedProcess(args, self.code, b"", b"")
-
-
 # --- AC1: reading writes nothing -------------------------------------------------------------
 
 
 def test_shooting_info_and_quick_preview_write_nothing(footage, monkeypatch):
+    """PRJ-AC11: reading makes no `.lapse`."""
     before = files(footage)
     writes = []
 
@@ -120,6 +108,7 @@ def test_shooting_info_and_quick_preview_write_nothing(footage, monkeypatch):
 
 
 def test_first_cache_write_creates_lapse_and_a_save_has_no_footage_path(footage, tmp_path):
+    """PRJ-AC11: `.lapse` comes with the first write; no absolute path in `project.json`."""
     guard.init([footage])
     data = default_dir(footage)
     assert not data.exists()
@@ -142,6 +131,7 @@ def test_first_cache_write_creates_lapse_and_a_save_has_no_footage_path(footage,
 
 
 def test_rename_the_photo_folder_keeps_the_data_and_decodes_nothing(footage, tmp_path):
+    """PRJ-AC11: a renamed photo folder."""
     guard.init([footage])
     data = default_dir(footage)
     project = create(data, footage)
@@ -171,7 +161,7 @@ def test_external_project_records_the_footage_and_old_forms_still_open(footage, 
     (external / "project.json").write_text(json.dumps(parsed), encoding="utf-8")
     with pytest.raises(ValueError, match="没有素材文件夹"):
         open_project(external)
-    # an old project.json that stores the footage inside a `.lapse` still opens as stored
+    # one that stores the footage inside a `.lapse` opens too
     data = default_dir(footage)
     data.mkdir()
     parsed["footage"] = str(footage.resolve())
@@ -195,50 +185,57 @@ def make_cache(data):
 
 
 @pytest.mark.parametrize("make", [make_lock, make_save, make_cache])
-def test_new_lapse_gets_one_attrib_call_and_an_existing_one_none(footage, monkeypatch, make):
+def test_a_new_lapse_is_hidden_once_and_an_existing_one_is_left_alone(footage, monkeypatch, make):
     guard.init([footage])
-    stand_in = Calls()
+    hidden = []
     monkeypatch.setattr(guard, "WINDOWS", True)
-    monkeypatch.setattr(guard, "run", stand_in)
+    monkeypatch.setattr(guard, "_hide", hidden.append)
     data = default_dir(footage)
     make(data)
     assert data.is_dir()
-    resolved = data.resolve()
-    assert stand_in.calls == [(["attrib", "+h", resolved], [resolved], resolved)]
+    assert hidden == [data.resolve()]
     lock.release(data)
     make_lock(data)
     save(data, Project(footage=footage))
-    assert len(stand_in.calls) == 1
+    assert len(hidden) == 1
 
 
-@pytest.mark.parametrize(
-    "stand_in",
-    [Calls(code=5), Calls(error=OSError("no attrib")), Calls(error=guard.FootageWriteError("no"))],
-)
-def test_a_failing_attrib_is_swallowed(footage, monkeypatch, stand_in):
+def test_a_failure_to_hide_is_swallowed(footage, monkeypatch):
     guard.init([footage])
+    tried = []
+
+    def fail(folder):
+        tried.append(folder)
+        raise OSError("not on this drive")
+
     monkeypatch.setattr(guard, "WINDOWS", True)
-    monkeypatch.setattr(guard, "run", stand_in)
+    monkeypatch.setattr(guard, "_hide", fail)
     data = default_dir(footage)
     lock.acquire(data, "cli")
-    assert (data / lock.LOCK_FILE).is_file() and len(stand_in.calls) == 1
+    assert (data / lock.LOCK_FILE).is_file() and len(tried) == 1
     lock.release(data)
     save(data, Project(footage=footage))
     assert (data / "project.json").is_file()
 
 
-def test_no_program_starts_off_windows_and_an_external_folder_gets_no_call(
-    footage, tmp_path, monkeypatch
-):
+def test_nothing_is_hidden_off_windows_or_in_an_external_folder(footage, tmp_path, monkeypatch):
     guard.init([footage])
-    stand_in = Calls()
+    hidden = []
     monkeypatch.setattr(guard, "WINDOWS", False)
-    monkeypatch.setattr(guard, "run", stand_in)
+    monkeypatch.setattr(guard, "_hide", hidden.append)
     lock.acquire(default_dir(footage), "cli")  # the switch is off on this platform
-    assert stand_in.calls == []
+    assert hidden == []
     monkeypatch.setattr(guard, "WINDOWS", True)
     lock.acquire(tmp_path / "external", "cli")
-    assert stand_in.calls == []
+    assert hidden == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only: the hidden attribute")
+def test_hiding_starts_no_program_so_none_from_the_current_folder(footage, monkeypatch):
+    guard.init([footage])
+    monkeypatch.setattr(guard.subprocess, "run", lambda *a, **k: pytest.fail(f"started {a}"))
+    lock.acquire(default_dir(footage), "cli")
+    assert default_dir(footage).stat().st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
 
 
 # --- AC5, AC6, AC7: `--project` optional -----------------------------------------------------
@@ -249,6 +246,7 @@ def run_args(rig, tmp_path, *extra):
 
 
 def test_run_without_project_writes_the_data_in_dot_lapse(rig, tmp_path):
+    """PRJ-AC11: `lapse run` without `--project`."""
     rig.project_in_lapse = True
     before = set(os.listdir(rig.footage))
     assert entry.main(run_args(rig, tmp_path)) == 0
@@ -256,13 +254,21 @@ def test_run_without_project_writes_the_data_in_dot_lapse(rig, tmp_path):
     assert set(os.listdir(rig.footage)) == before | {".lapse"}
     assert (data / "project.json").is_file() and not (data / lock.LOCK_FILE).exists()
     assert "footage" not in json.loads((data / "project.json").read_text(encoding="utf-8"))
-    libraries = {str(c[0][c[0].index("--library") + 1]) for c in rig.calls if c[0][1] == "run"}
-    assert libraries == {str(data / "lightcraft-library")}
+    libraries = {str(c[0][c[0].index("--library") + 1]) for c in rig.calls if "--library" in c[0]}
+    # the key frame library and the two render libraries in the project's cache (LC-AC11, LC-AC35),
+    # and the temporary one that reads the as-shot white balance of the photos (TR-R3)
+    assert libraries == {
+        str(data / "lightcraft-library"),
+        str(data / "lightcraft-migrate-tmp"),
+        str(data / "cache" / "render-library-0"),
+        str(data / "cache" / "render-library-1"),
+    }
     assert (tmp_path / "out.mp4").is_file()
     assert entry.main(run_args(rig, tmp_path, "--project", str(data), "--to", "3")) == 0
 
 
 def test_run_with_an_external_project_leaves_the_footage_alone(rig, tmp_path):
+    """PRJ-AC11: `--project` outside the footage (the rig compares the footage)."""
     project = tmp_path / "outside"
     assert entry.main(run_args(rig, tmp_path, "--project", str(project), "--to", "1")) == 0
     parsed = json.loads((project / "project.json").read_text(encoding="utf-8"))
@@ -300,6 +306,7 @@ def refused_projects(footage, tmp_path):
 
 
 def test_run_refuses_a_project_inside_the_footage(rig, tmp_path, capsys):
+    """PRJ-AC11: `--project` elsewhere inside the footage."""
     for project in refused_projects(rig.footage, tmp_path):
         before = listing(rig.footage)
         assert entry.main(run_args(rig, tmp_path, "--project", str(project))) == 2
@@ -334,7 +341,7 @@ def test_status_of_the_photo_folder_equals_its_dot_lapse(rig, tmp_path, capsys):
         text = capsys.readouterr().out
         assert entry.main(["status", str(path), "--json"]) == 0
         outputs.append((text, capsys.readouterr().out))
-    assert outputs[0] == outputs[1] and "步骤 3/7 读回: 已完成" in outputs[0][0]
+    assert outputs[0] == outputs[1] and "步骤 3/7 LightCraft 编辑: 已完成" in outputs[0][0]
     assert listing(data) == before and find_project(rig.footage) == data.resolve()
 
 

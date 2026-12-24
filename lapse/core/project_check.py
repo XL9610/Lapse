@@ -11,12 +11,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from lapse.core.crop import ASPECTS
 from lapse.core.export_settings import (
     CRF_HIGH_QUALITY,
     CRF_LOW_QUALITY,
     ENGINES,
     FRAME_RATES,
     RESOLUTIONS,
+    is_crop_position,
 )
 from lapse.core.project import (
     DeflickerSettings,
@@ -25,14 +27,16 @@ from lapse.core.project import (
     Project,
     _decode,
 )
+from lapse.core.text import text as _text
 from lapse.core.visual import RADIUS_MIN, STRENGTH_MAX, STRENGTH_MIN
 
 TEXT_LIMIT = 60
+WHOLE_FILE = "project.json"  # the key of the one item of a file that is no JSON object
 
 _SECTIONS = (
-    ("export", "导出设置", ExportSettings),
-    ("level", "level 设置", LevelSettings),
-    ("deflicker", "去闪参数", DeflickerSettings),
+    ("export", "check.name.export", ExportSettings),
+    ("level", "check.name.level", LevelSettings),
+    ("deflicker", "check.name.deflicker", DeflickerSettings),
 )
 
 
@@ -62,7 +66,9 @@ class InvalidItem:
 
     @property
     def message(self) -> str:
-        return f"项目文件损坏：{self.name}是 {self.value_text}，{self.reason}"
+        if self.key == WHOLE_FILE:
+            return _text("check.message_file", name=self.name, reason=self.reason)
+        return _text("check.message", name=self.name, value=self.value_text, reason=self.reason)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -97,6 +103,11 @@ def _item(key: str, name: str, value: Any, reason: str) -> InvalidItem:
     return InvalidItem(key, name, value, value_text(value), reason)
 
 
+def unreadable_item() -> InvalidItem:
+    """The item of a project.json that is no JSON object, for example empty or all zeros."""
+    return InvalidItem(WHOLE_FILE, WHOLE_FILE, None, "", _text("check.reason.unreadable"))
+
+
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -107,70 +118,100 @@ def _is_number(value: Any) -> bool:
 
 def _or(values: Sequence[Any]) -> str:
     texts = [str(value) for value in values]
-    return "、".join(texts[:-1]) + " 或 " + texts[-1]
+    return _text("check.or", head=_text("check.list_sep").join(texts[:-1]), last=texts[-1])
 
 
-_RESOLUTION_TEXT = _or([f"{w}×{h}" for w, h in RESOLUTIONS])
-_PERCENT = f"只能是 {STRENGTH_MIN} 到 {STRENGTH_MAX} 的数"
+def _resolution_text() -> str:
+    return _or([f"{w}×{h}" for w, h in RESOLUTIONS])
 
 
 def _bool_reason(value: Any) -> str | None:
-    return None if isinstance(value, bool) else "只能是 true 或 false"
+    return None if isinstance(value, bool) else _text("check.reason.bool")
 
 
 def _percent_reason(value: Any) -> str | None:
     ok = _is_number(value) and STRENGTH_MIN <= value <= STRENGTH_MAX
-    return None if ok else _PERCENT
+    return None if ok else _text("check.reason.percent", low=STRENGTH_MIN, high=STRENGTH_MAX)
 
 
-# (section, field, 名称, check returning the reason or None): the table of PRJ-R11, in order
+# (section, field, name id, check returning the reason or None): the table of PRJ-R11, in order
 _FIELDS: tuple[tuple[str, str, str, Any], ...] = (
     (
         "export",
         "size",
-        "导出尺寸",
+        "check.name.export_size",
         lambda v: (
-            None if isinstance(v, tuple) and v in RESOLUTIONS else f"只能是 {_RESOLUTION_TEXT}"
+            None
+            if isinstance(v, tuple) and v in RESOLUTIONS
+            else _text("check.reason.only", choices=_resolution_text())
         ),
     ),
     (
         "export",
         "fps",
-        "导出帧率",
-        lambda v: None if _is_int(v) and v in FRAME_RATES else f"只能是 {_or(FRAME_RATES)}",
+        "check.name.export_fps",
+        lambda v: (
+            None
+            if _is_int(v) and v in FRAME_RATES
+            else _text("check.reason.only", choices=_or(FRAME_RATES))
+        ),
     ),
     (
         "export",
         "crf",
-        "导出 CRF",
+        "check.name.export_crf",
         lambda v: (
             None
             if _is_int(v) and CRF_HIGH_QUALITY <= v <= CRF_LOW_QUALITY
-            else f"只能是 {CRF_HIGH_QUALITY} 到 {CRF_LOW_QUALITY} 的整数"
+            else _text("check.reason.crf", low=CRF_HIGH_QUALITY, high=CRF_LOW_QUALITY)
         ),
     ),
     (
         "export",
         "engine",
-        "导出引擎",
-        lambda v: None if isinstance(v, str) and v in ENGINES else f"只能是 {_or(ENGINES)}",
+        "check.name.export_engine",
+        lambda v: (
+            None
+            if isinstance(v, str) and v in ENGINES
+            else _text("check.reason.only", choices=_or(ENGINES))
+        ),
     ),
-    ("export", "apply_deflicker", "导出去闪开关", _bool_reason),
-    ("level", "enabled", "level 开关", _bool_reason),
-    ("level", "strength", "level 强度", _percent_reason),
+    ("export", "apply_deflicker", "check.name.export_deflicker", _bool_reason),
+    (
+        "export",
+        "aspect",
+        "check.name.export_aspect",
+        lambda v: (
+            None
+            if isinstance(v, str) and v in ASPECTS
+            else _text("check.reason.only", choices=_or(ASPECTS))
+        ),
+    ),
+    (
+        "export",
+        "crop_position",
+        "check.name.export_crop_position",
+        lambda v: None if is_crop_position(v) else _text("check.reason.percent", low=0, high=1),
+    ),
+    ("level", "enabled", "check.name.level_enabled", _bool_reason),
+    ("level", "strength", "check.name.level_strength", _percent_reason),
     (
         "deflicker",
         "threshold",
-        "去闪阈值",
-        lambda v: None if _is_number(v) else "只能是有限的数",
+        "check.name.deflicker_threshold",
+        lambda v: None if _is_number(v) else _text("check.reason.finite"),
     ),
     (
         "deflicker",
         "radius",
-        "去闪窗口半径",
-        lambda v: None if _is_int(v) and v >= RADIUS_MIN else f"只能是不小于 {RADIUS_MIN} 的整数",
+        "check.name.deflicker_radius",
+        lambda v: (
+            None
+            if _is_int(v) and v >= RADIUS_MIN
+            else _text("check.reason.radius", minimum=RADIUS_MIN)
+        ),
     ),
-    ("deflicker", "strength", "去闪强度", _percent_reason),
+    ("deflicker", "strength", "check.name.deflicker_strength", _percent_reason),
 )
 
 
@@ -183,9 +224,9 @@ def _clip_reason(value: Any, count: int | None) -> str | None:
         and all(_is_int(v) for v in value)
         and 0 <= value[0] <= value[1]
     ):
-        return "只能是 null，或两个整数（起点不小于 0，且不大于终点）"
+        return _text("check.reason.clip_range")
     if count is not None and value[1] >= count:
-        return f"终点不能超过最后一帧（共 {count} 帧）"
+        return _text("check.reason.clip_end." + ("one" if count == 1 else "other"), count=count)
     return None
 
 
@@ -199,7 +240,7 @@ def _region_reason(value: Any) -> str | None:
         and value[0] < value[2]
         and value[1] < value[3]
     )
-    return None if ok else "只能是 null，或 x0 < x1、y0 < y1 且都在 0 到 1 之间的四个数"
+    return None if ok else _text("check.reason.region")
 
 
 def _keyframe_entries(
@@ -215,16 +256,16 @@ def _keyframe_entries(
     for name, value in keyframes.items():
         reasons, remove = [], False
         if not isinstance(value, dict):
-            reasons.append("必须是一个对象")
+            reasons.append(_text("check.reason.object"))
             remove = True
         if known is not None and name_key(name) not in known:
-            reasons.append("不是 cache/frames.csv 里的帧")
+            reasons.append(_text("check.reason.not_a_frame"))
             remove = True
         if name in duplicates:
-            reasons.append("在文件里出现了不止一次")
+            reasons.append(_text("check.reason.duplicate"))
         first = owner.setdefault(name_key(name), name)
         if first != name:
-            reasons.append(f"和 {first} 是同一个文件名")
+            reasons.append(_text("check.reason.same_name", first=first))
             remove = True
         if reasons:
             found.append((name, reasons, remove))
@@ -248,35 +289,44 @@ def check_data(
     items = []
     for section, name, _ in _SECTIONS:
         if section in data and not isinstance(data[section], dict):
-            items.append(_item(section, name, data[section], "必须是一个对象"))
+            items.append(_item(section, _text(name), data[section], _text("check.reason.object")))
     for section, field, name, check in _FIELDS:
         values = data.get(section)
         if isinstance(values, dict) and field in values:
             reason = check(values[field])
             if reason is not None:
-                items.append(_item(f"{section}.{field}", name, values[field], reason))
+                items.append(_item(f"{section}.{field}", _text(name), values[field], reason))
     if "clip_range" in data:
         reason = _clip_reason(data["clip_range"], count)
         if reason is not None:
-            items.append(_item("clip_range", "剪辑范围", data["clip_range"], reason))
+            items.append(
+                _item("clip_range", _text("check.name.clip_range"), data["clip_range"], reason)
+            )
     if "keyframes" in data:
         keyframes = data["keyframes"]
         if not isinstance(keyframes, dict):
-            items.append(_item("keyframes", "关键帧", keyframes, "必须是一个对象"))
+            items.append(
+                _item(
+                    "keyframes",
+                    _text("check.name.keyframes"),
+                    keyframes,
+                    _text("check.reason.object"),
+                )
+            )
         else:
             for name, reasons, _ in _keyframe_entries(keyframes, frame_names, duplicate_keyframes):
                 items.append(
                     _item(
                         f"keyframes.{name}",
-                        f"关键帧 {value_text(name)}",
+                        _text("check.name.keyframe", name=value_text(name)),
                         keyframes[name],
-                        "；".join(reasons),
+                        _text("check.reason_sep").join(reasons),
                     )
                 )
     if "region" in data:
         reason = _region_reason(data["region"])
         if reason is not None:
-            items.append(_item("region", "参考区域", data["region"], reason))
+            items.append(_item("region", _text("check.name.region"), data["region"], reason))
     return items
 
 
