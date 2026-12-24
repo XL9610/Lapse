@@ -739,7 +739,9 @@ def test_step_three_notices_rating_failed_and_xmp_ignored_once(
             result = {"photos": [{"id": 1, "fileName": "a.ARW"}]}
         if args[4] == "develop.get":
             result = RECORDED
-        code = 1 if fail and args[4] == "photo.rate" else 0
+        # the rating of the key frames fails, not the clearing of the stars of an import (rating 0)
+        rating4 = args[4] == "photo.rate" and json.loads(args[5])["rating"] == 4
+        code = 1 if fail and rating4 else 0
         out = json.dumps({"ok": True, "result": result}) + "\n"
         return subprocess.CompletedProcess(args, code, out.encode(), b"")
 

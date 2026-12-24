@@ -180,6 +180,7 @@ def test_recovery_reads_defaults_without_touching_the_project_library(setup):
         "xmp-read",
         "library.import",
         "develop.reset",
+        "photo.rate",
         "develop.get",
     ]
     assert listing(footage) == before
@@ -195,6 +196,7 @@ def test_normal_path_is_unchanged_and_uses_no_throwaway(setup):
         "xmp-read",
         "library.import",
         "develop.reset",
+        "photo.rate",
         "develop.get",
     ]
     assert {k for k, _, _ in stand_in.calls} == {"project"}
@@ -217,7 +219,14 @@ def test_import_with_no_duplicates_keeps_the_old_error(setup):
     assert not (project_dir / "lightcraft-base-tmp").exists()
 
 
-COMMANDS = ["xmp-write", "xmp-read", "library.import", "develop.reset", "develop.get"]
+COMMANDS = [
+    "xmp-write",
+    "xmp-read",
+    "library.import",
+    "develop.reset",
+    "photo.rate",
+    "develop.get",
+]
 
 
 @pytest.mark.parametrize("failure", [1, "not-ok"])
