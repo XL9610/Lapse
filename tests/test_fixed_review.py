@@ -227,3 +227,30 @@ def test_the_guard_is_initialised_before_the_recipe_runs_anything_through_it(
     finally:
         guard.reset()
     assert not isinstance(caught.value, guard.GuardNotInitialisedError)
+
+
+def test_the_recipes_run_in_a_project_folder_that_exists(review, tmp_path, monkeypatch):
+    """The real run asks `lightcraft-cli --version` with the project folder as working directory;
+    a program started in a folder that does not exist fails (WinError 267 on Windows), the version
+    is recorded as unknown and a later separate step is refused for the change. The stand-in of
+    the run starts a program in that folder through the guard, as the version check does."""
+    import sys
+
+    from lapse import guard, headless
+
+    seen = []
+
+    def run_headless(options, **kwargs):
+        done = guard.run([sys.executable, "-c", "pass"], outputs=[], cwd=options.project)
+        seen.append(done.returncode)
+        return None
+
+    monkeypatch.setattr(headless, "run_headless", run_headless)
+    guard.init([tmp_path / "footage"])
+    try:
+        project = tmp_path / "work" / "project"
+        (tmp_path / "work").mkdir()
+        review._lc_fixed_run(tmp_path / "footage", project, None, 4, True)
+    finally:
+        guard.reset()
+    assert seen == [0] and project.is_dir()

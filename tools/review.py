@@ -106,6 +106,19 @@ if sys.path[:1] != [ROOT]:
 
 RECIPES: dict[str, Callable[..., Path]] = {}
 
+
+def _run_in_project(options, **kwargs):
+    """`run_headless` with the project folder made first: the run asks LightCraft for its version
+    with the folder as working directory, which fails while it does not exist (a version recorded
+    as unknown, and a later step 5 refused for the change). `lapse run`, the window and MCP take
+    the project lock first, which creates it."""
+    from lapse import guard
+    from lapse.headless import run_headless
+
+    guard.make_dir(options.project, parents=True, exist_ok=True)
+    return run_headless(options, **kwargs)
+
+
 CropRegion = tuple[int, int, int, int]
 DEFAULT_CROP_SIZE = (960, 540)
 
@@ -148,7 +161,7 @@ def tr_ac7(crop: CropRegion | None = None) -> Path:
     from lapse.env import load_env_local
     from lapse.export import encode_comparison
     from lapse.guard import make_dir
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
     from lapse.project import open_project
 
     load_env_local()
@@ -167,7 +180,7 @@ def tr_ac7(crop: CropRegion | None = None) -> Path:
             level=level,
             deflicker="off",
         )
-        run_headless(options)
+        _run_in_project(options)
         fps = open_project(project_dir).project.export.fps
         frames = sorted(
             p for p in (project_dir / "preview").glob("*.jpg") if not p.name.endswith(".part.jpg")
@@ -199,7 +212,7 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
     from lapse.core.workflow import Change, Status
     from lapse.env import load_env_local
     from lapse.export import encode_comparison
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
@@ -226,7 +239,7 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
             for old in (project_dir / "preview").glob("*"):
                 if old.is_file():
                     guard.delete(old)
-            run_headless(
+            _run_in_project(
                 RunOptions(
                     footage=Path(footage).resolve(),
                     project=project_dir,
@@ -329,7 +342,7 @@ def seq_ac19(
     from lapse.core.workflow import Change, Status
     from lapse.env import load_env_local
     from lapse.export import encode_comparison
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
@@ -357,7 +370,7 @@ def seq_ac19(
             for old in (project_dir / "preview").glob("*"):
                 if old.is_file():
                     guard.delete(old)
-            run_headless(
+            _run_in_project(
                 RunOptions(
                     footage=Path(footage).resolve(),
                     project=project_dir,
@@ -561,7 +574,7 @@ def _deflicker_run(name: str, project: Path | None) -> tuple[Path, Path]:
     from lapse import guard
     from lapse import project as project_store
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
@@ -581,7 +594,7 @@ def _deflicker_run(name: str, project: Path | None) -> tuple[Path, Path]:
     guard.init([Path(footage).resolve()])
     guard.make_dir(out_dir, parents=True, exist_ok=True)
     try:
-        run_headless(
+        _run_in_project(
             RunOptions(
                 footage=Path(footage).resolve(),
                 project=project_dir,
@@ -917,7 +930,7 @@ def exp_ac6() -> Path:
     `render/` and the MP4 path (EXP-AC6)."""
     from lapse import guard
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage_text = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
@@ -938,9 +951,9 @@ def exp_ac6() -> Path:
             **more,
         )
 
-    run_headless(options(1, 6), out=lambda line: None)
+    _run_in_project(options(1, 6), out=lambda line: None)
     start = time.perf_counter()
-    run_headless(options(7, 7, resolution="4k"), out=print)
+    _run_in_project(options(7, 7, resolution="4k"), out=print)
     elapsed = time.perf_counter() - start
     size = _folder_size(project_dir / "render") / 1024**3
     print(f"EXP-AC6 render time of step 7: {elapsed:.0f} s ({elapsed / 60:.1f} min)")
@@ -990,7 +1003,7 @@ def exp_ac5() -> Path:
     from lapse import guard
     from lapse.env import load_env_local
     from lapse.export import SIZES
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage_text = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
@@ -1011,8 +1024,8 @@ def exp_ac5() -> Path:
             **more,
         )
 
-    run_headless(options(1, 1, clip_range=(0, 29)), out=lambda line: None)
-    run_headless(options(7, 7, engine="fallback", resolution="1080p"), out=print)
+    _run_in_project(options(1, 1, clip_range=(0, 29)), out=lambda line: None)
+    _run_in_project(options(7, 7, engine="fallback", resolution="1080p"), out=print)
     files = sorted((project_dir / "render").glob("*.jpg"))
     sizes, borders, evs = [], {}, []
     for file in files:
@@ -1823,7 +1836,7 @@ def lc_ac5() -> Path:
 
     from lapse import guard, lightcraft
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
     from lapse.project import open_project
 
     load_env_local()
@@ -1845,7 +1858,7 @@ def lc_ac5() -> Path:
         options = RunOptions(
             footage, folder / "project", folder / "out.mp4", from_step=1, to_step=2
         )
-        run_headless(options, out=lambda line: None)
+        _run_in_project(options, out=lambda line: None)
         names = sorted(open_project(folder / "project").project.keyframes)
         if len(names) < 2:
             raise SystemExit(f"LC-AC5: {label} has fewer than 2 suggested key frames")
@@ -1909,7 +1922,7 @@ def lc_ac18() -> Path:
 
     from lapse import guard, lightcraft
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     if not lightcraft.lightcraft_config().cli:
@@ -1921,7 +1934,7 @@ def lc_ac18() -> Path:
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac18-"))
     guard.init([footage])
     options = RunOptions(footage, work / "project", work / "out.mp4", from_step=1, to_step=4)
-    result = run_headless(options, out=print)
+    result = _run_in_project(options, out=print)
     jumps = result.wb_jumps
     ok = (
         result.suggested_range == LC_AC18_RANGE
@@ -1989,7 +2002,7 @@ def lc_ac21() -> Path:
     from lapse import guard, lightcraft
     from lapse.core.wb_compensation import chroma_difference
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
     from lapse.project import open_project
 
     load_env_local()
@@ -2006,7 +2019,7 @@ def lc_ac21() -> Path:
     options = RunOptions(
         footage, work / "project", work / "out.mp4", from_step=1, to_step=4, wb_compensate=True
     )
-    result = run_headless(options, out=print)
+    result = _run_in_project(options, out=print)
     places = result.wb_compensation
 
     def residual_ok(place):
@@ -2018,7 +2031,7 @@ def lc_ac21() -> Path:
             f"{'PASS' if residual_ok(place) else 'FAIL'}"
         )
     # step 5 on its own, without the option, writes `settings/<stem>.json` (and the previews)
-    run_headless(replace(options, from_step=5, to_step=5, wb_compensate=False), out=print)
+    _run_in_project(replace(options, from_step=5, to_step=5, wb_compensate=False), out=print)
     project = open_project(work / "project").project
     with open(work / "project" / "frames.csv", encoding="utf-8", newline="") as stream:
         file_at = {int(row["position"]): row["file"] for row in csv.DictReader(stream)}
@@ -2063,7 +2076,7 @@ def lc_ac21() -> Path:
             f"following step {steps[-1]['step_after']}: {'PASS' if ok_place else 'FAIL'}"
         )
     # the same project without the option: step 4 again rewrites frames.csv without the compensation
-    run_headless(replace(options, from_step=4, to_step=4, wb_compensate=False), out=print)
+    _run_in_project(replace(options, from_step=4, to_step=4, wb_compensate=False), out=print)
     plain = _lc_ac21_key_rows(csv_path)
     keys_equal = bool(compensated) and compensated == plain
     print(f"LC-AC21 key frames in frames.csv: {len(compensated)} compared, equal {keys_equal}")
@@ -2158,7 +2171,7 @@ def _lc_fixed_run(
     resolution: str | None = None,
 ):
     """Steps ``from_step`` to ``to_step`` of the clip range ``frames`` in a temp project."""
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     options = RunOptions(
         footage,
@@ -2171,7 +2184,7 @@ def _lc_fixed_run(
         wb_compensate=wb_compensate,
         resolution=resolution,
     )
-    return run_headless(options, out=print, phase=phase)
+    return _run_in_project(options, out=print, phase=phase)
 
 
 def _lc_sequence(project: Path) -> dict[int, str]:
