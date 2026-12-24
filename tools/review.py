@@ -284,6 +284,110 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
 RECIPES["TR-AC13"] = tr_ac13
 
 
+def tr_ac17(crop: CropRegion | None = None, project: Path | None = None) -> Path:
+    """Render a graded project with the mask transition off and on and compare them (TR-AC17).
+
+    Same way as TR-AC13: steps 4 and 5 run once per setting, the compared frames are the
+    `preview/` frames each run rendered, copied out before the next run (off on the left, on on
+    the right). Step 7 and `render/` are not touched.
+    """
+    from PIL import Image
+
+    from lapse import guard
+    from lapse import project as project_store
+    from lapse.core.workflow import Change, Status
+    from lapse.env import load_env_local
+    from lapse.export import encode_comparison
+    from lapse.headless import RunOptions, run_headless
+
+    load_env_local()
+    footage = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
+    if not footage:
+        raise SystemExit("TR-AC17 needs LAPSE_FOOTAGE_FUJI_SUNSET (set it in .env.local)")
+    if project is None:
+        raise SystemExit("TR-AC17 needs --project (a graded project with a moving sky gradient)")
+    project_dir = Path(project).resolve()
+    if not (project_dir / "project.json").is_file():
+        raise SystemExit(f"TR-AC17: {project_dir} has no project.json")
+    stored = project_store.open_project(project_dir).project
+    kept = (stored.mask_transition, stored.export.output, stored.export.apply_deflicker)
+    work = Path(tempfile.mkdtemp(prefix="lapse-tr-ac17-"))
+    versions = {}
+    fps = 0
+    # the other setting first, the stored one last: on success the project's files, setting and
+    # recorded inputs agree
+    order = sorted((False, True), key=lambda on: on == kept[0])
+    try:
+        for on in order:
+            name = "开" if on else "关"
+            # a preview frame is skipped as unchanged when its settings and stamp match; clear
+            # them so every frame compared was rendered by this run
+            for old in (project_dir / "preview").glob("*"):
+                if old.is_file():
+                    guard.delete(old)
+            run_headless(
+                RunOptions(
+                    footage=Path(footage).resolve(),
+                    project=project_dir,
+                    output=work / f"{name}.mp4",
+                    mask_transition=on,
+                    deflicker="off",
+                    from_step=4,
+                    to_step=5,
+                )
+            )
+            fps = project_store.open_project(project_dir).project.export.fps
+            copies = []
+            folder = work / ("on" if on else "off")
+            guard.make_dir(folder, parents=True, exist_ok=True)
+            for frame in sorted(
+                p
+                for p in (project_dir / "preview").glob("*.jpg")
+                if not p.name.endswith(".part.jpg")
+            ):
+                guard.write_bytes(folder / frame.name, frame.read_bytes())
+                copies.append(folder / frame.name)
+            if len(copies) < 2:
+                raise SystemExit(f"TR-AC17: the run with the option {name} rendered {len(copies)}")
+            versions[on] = (name, copies)
+    finally:
+        in_flight = sys.exc_info()[0]
+        try:
+            opened = project_store.open_project(project_dir).project
+            opened.mask_transition, opened.export.output, opened.export.apply_deflicker = kept
+            # a failed or cancelled run leaves files of the other setting: the recorded input
+            # then shows steps 4 to 6 stale
+            opened.workflow.set_input(Change.MASK_TRANSITION, kept[0])
+            if in_flight is not None:
+                # the previews may be of the other setting: step 5 goes back to 可用
+                opened.workflow.reset_to_available(5)
+            elif opened.workflow.steps[6].status is Status.DONE:
+                # the deflicker was fitted before these runs rebuilt the previews
+                opened.workflow.steps[6].upstream = (5,)
+            project_store.save(project_dir, opened)
+        except Exception as error:
+            # a failed restore must not hide the error from the run
+            if in_flight is None:
+                raise
+            print(f"TR-AC17 could not put back the project's mask transition: {error}")
+    versions = [versions[False], versions[True]]
+    if crop is None:
+        with Image.open(fp=versions[0][1][0]) as first:
+            crop = _default_crop(first.size)
+    out_dir = work / "comparison" / "tr-ac17"
+    guard.make_dir(out_dir, parents=True, exist_ok=True)
+    try:
+        files = encode_comparison(versions, fps=fps, out_dir=out_dir, crop=crop)
+    except ValueError as error:
+        raise SystemExit(f"TR-AC17: cannot encode the comparison: {error}") from None
+    for key, path in files.items():
+        print(f"TR-AC17 {key}: {path}")
+    return out_dir
+
+
+RECIPES["TR-AC17"] = tr_ac17
+
+
 SEQ_AC19_SKY = (0.0, 0.0, 1.0, 0.5)
 SEQ_AC19_FRAMES = range(1040, 1045)
 
