@@ -582,6 +582,9 @@ def failure_notice(error: BaseException, step: int, reason: str | None) -> Notic
     if found is not None:
         return _notice(*found)
     cause = error.error if isinstance(error, StepFailed) else error
+    if isinstance(cause, NeedsRemeter):  # the window has the key for it (UI-R25 item 4)
+        text = t("notice.step_failed.text", name=name, reason=window_text(cause))
+        return {**remeter_notice(), "text": text}
     return _notice(title, t("notice.step_failed.retry", name=name, cause=window_text(cause)))
 
 

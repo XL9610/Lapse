@@ -168,5 +168,9 @@ def test_the_window_text_of_a_needs_remeter_error_has_no_switch_the_command_line
             assert "--" not in text and t("cache.grid_missing") in text
         notice = failure_notice(StepFailed(1, "x", error), 1, None)
         assert "--remeter" not in notice["text"] and t("cache.grid_missing") in notice["text"]
+        # the window has the key for it (UI-R25 item 4): the same title and key as `remeter_notice`
+        assert notice["title"] == t("region.remeter.title")
+        assert notice["action"] == {"label": t("region.remeter.label"), "key": "remeter"}
+        assert failure_notice(error, 1, None)["action"]["key"] == "remeter"
     finally:
         i18n.reset()
