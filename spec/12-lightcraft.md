@@ -128,7 +128,7 @@
 
   没有 `lightcraft` 标记的测试只使用这些录制数据。升级 LightCraft 时重新录制，并对比差异。
 - **LC-R10　不写素材文件夹。** 所有输出都写进项目目录，并经过 PRJ-R5 的写入检查。
-- **LC-R11　忽略已有的 XMP。** 每次 `library.import` 之后，立即对结果里 `imported` 列出的编号执行 `develop.reset`。`duplicates` 里的照片不 reset，因为它们带着用户已经调好的参数。如果素材文件夹里有 `.xmp` 文件，这个项目第一次做完步骤 3 之后提示一次（2026-12-24，#315）：“素材文件夹里有 N 个 XMP，已忽略。其他软件里的调色不会带进来，请在 LightCraft 里调色。”。界面用提示条（UI-R11，标题“XMP 已忽略”；没做步骤 3 就读回时在步骤 4 之后提示），命令行在步骤 3 之后打印这一行，`--json` 的 summary 带 `xmp_ignored`（这次提示的个数，没有提示时为 0）。提示过没有记在 `project.json` 里，界面和命令行共用，之后不再提示。
+- **LC-R11　忽略已有的 XMP。** 每次 `library.import` 之后，立即对结果里 `imported` 列出的编号执行 `develop.reset`，再对同一批编号执行 `photo.rate {rating: 0}`，把星级清成 0：别的软件写在 `.xmp` 里的星级会被导入读进资料库，`develop.reset` 不清它，而别的软件给的星级不算在 Lapse 里打开过（KF-R6）。`duplicates` 里的照片不 reset、不改星级，因为它们带着用户已经调好的参数。如果素材文件夹里有 `.xmp` 文件，这个项目第一次做完步骤 3 之后提示一次（2026-12-24，#315）：“素材文件夹里有 N 个 XMP，已忽略。其他软件里的调色不会带进来，请在 LightCraft 里调色。”。界面用提示条（UI-R11，标题“XMP 已忽略”；没做步骤 3 就读回时在步骤 4 之后提示），命令行在步骤 3 之后打印这一行，`--json` 的 summary 带 `xmp_ignored`（这次提示的个数，没有提示时为 0）。提示过没有记在 `project.json` 里，界面和命令行共用，之后不再提示。
 - **LC-R12　关闭 XMP 回写。** 新建项目资料库时，执行 `library.xmpPreferences {autoWrite: false}` 并读回确认。如果确认失败，就不使用这个资料库。Lapse 不调用 `photo.saveMetadataToFile`，也不调用其他会写 sidecar 的命令。
 - **LC-R13　关键帧打 4 星。** 步骤 3 把关键帧导入项目资料库之后，对当前剪辑范围内全部关键帧的编号执行一次 `photo.rate {rating: 4}`，`imported` 和 `duplicates` 里的都算（`duplicates` 只打星，不 reset，同 LC-R11）；所有者打开 LightCraft 时关键帧一眼可认。资料库里已有、但现在不再是关键帧的照片（在步骤 2 里被取消的），执行 `photo.rate {rating: 0}` 清零，使带 4 星的恰好是当前的关键帧。星级只存在项目资料库里，不写 XMP（LC-R12），照片文件夹不变。XMP 带进来的旧星级不专门处理：是关键帧的会被改成 4，不是关键帧的照片不会被导入。读回（LC-R5）不读星级。
 - **LC-R16　版本记录和换版本。**（2026-12-23，#283）不同版本的 LightCraft 渲染结果不同（§1.2），同一个项目里不能悄悄混用。
