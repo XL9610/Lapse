@@ -430,3 +430,17 @@ def test_the_first_frame_gets_the_fixed_profile_when_step_3_opens_it_and_a_reset
     library.gradings[first] = copy.deepcopy(BASE)  # LightCraft's Reset: the default profile
     assert go(library, tmp_path, "--from", "3", "--to", "3", project=folder) == 0
     assert FIRST in library.result.look_overridden
+
+
+def test_a_step_that_fails_fails_the_press_with_its_error_unless_the_test_expects_it(
+    library, window, monkeypatch
+):
+    window.press(3)
+
+    def held(*args, **kwargs):
+        raise PermissionError("held by another process")
+
+    monkeypatch.setattr("lapse.headless.build_frames", held)
+    with pytest.raises(AssertionError, match="step 4 failed.*held by another process"):
+        window.press(4)
+    window.press(4, fails=True)

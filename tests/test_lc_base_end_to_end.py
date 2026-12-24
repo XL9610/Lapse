@@ -137,14 +137,31 @@ class UiSession:
             tmp_path / "recent.json", self.scheduler, ui_session.run_job, lambda: config
         )
 
-    def press(self, step):
-        assert self.session.run_step(step)
-        deadline = time.monotonic() + 30
-        while self.session.running is not None and time.monotonic() < deadline:
+    def press(self, step, fails=False):
+        """Press the key of ``step`` and wait. A step that ends failed fails the test at once with
+        the step's own error text (it would otherwise show later, in a stale list); ``fails``
+        says that the test expects the failure."""
+        errors = []
+        real = ui_session.failure_notice
+
+        def noted(error, *args, **kwargs):
+            errors.append(error)
+            return real(error, *args, **kwargs)
+
+        ui_session.failure_notice = noted
+        try:
+            assert self.session.run_step(step)
+            deadline = time.monotonic() + 30
+            while self.session.running is not None and time.monotonic() < deadline:
+                self.dispatcher.drain()
+                time.sleep(0.01)
             self.dispatcher.drain()
-            time.sleep(0.01)
-        self.dispatcher.drain()
+        finally:
+            ui_session.failure_notice = real
         assert self.session.running is None
+        if errors and not fails:
+            raise AssertionError(f"step {step} failed: {errors[0]!r}") from errors[0]
+        assert bool(errors) or not fails, f"step {step} was expected to fail"
 
     def close(self):
         self.session.close()

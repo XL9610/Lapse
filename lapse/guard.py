@@ -261,8 +261,10 @@ def create_text(target: PathArg, text: str, encoding: str = "utf-8") -> Path:
 
 
 def delete(target: PathArg) -> None:
-    """Remove the file `target` after `check_write` approves it."""
-    check_write(target).unlink()
+    """Remove the file `target` after `check_write` approves it. A file another reader holds open
+    (the window showing a preview about to be made again) is retried like `move` (PRJ-R8)."""
+    resolved = check_write(target)
+    _retry_busy(resolved.unlink)
 
 
 def remove_dir(target: PathArg) -> None:

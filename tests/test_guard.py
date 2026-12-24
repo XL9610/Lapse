@@ -1240,11 +1240,14 @@ def _retry_cases(monkeypatch, stub, name):
     if name == "replace":
         monkeypatch.setattr(os, "replace", stub)
         return replace
+    if name == "delete":
+        monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: stub())
+        return lambda src, dst: (delete(dst), Path(dst).resolve())[1]
     monkeypatch.setattr(shutil, "move", stub)
     return move
 
 
-@pytest.mark.parametrize("name", ["replace", "move"])
+@pytest.mark.parametrize("name", ["replace", "move", "delete"])
 def test_retry_succeeds_after_two_permission_errors(ready, monkeypatch, clock, name):
     """PRJ-AC10: two PermissionErrors then success returns the destination."""
     _, project = ready
@@ -1256,7 +1259,7 @@ def test_retry_succeeds_after_two_permission_errors(ready, monkeypatch, clock, n
     assert stub.calls == 3
 
 
-@pytest.mark.parametrize("name", ["replace", "move"])
+@pytest.mark.parametrize("name", ["replace", "move", "delete"])
 def test_retry_gives_up_after_one_second(ready, monkeypatch, clock, name):
     """PRJ-AC10: a persistent PermissionError is re-raised after about 1 s."""
     _, project = ready
@@ -1271,7 +1274,7 @@ def test_retry_gives_up_after_one_second(ready, monkeypatch, clock, name):
     assert clock.now == pytest.approx(1.0, abs=0.06)
 
 
-@pytest.mark.parametrize("name", ["replace", "move"])
+@pytest.mark.parametrize("name", ["replace", "move", "delete"])
 def test_retry_not_called_for_footage_destination(ready, monkeypatch, clock, name):
     """PRJ-AC10: a refused destination never reaches the underlying call."""
     footage, project = ready
@@ -1283,7 +1286,7 @@ def test_retry_not_called_for_footage_destination(ready, monkeypatch, clock, nam
     assert stub.calls == 0
 
 
-@pytest.mark.parametrize("name", ["replace", "move"])
+@pytest.mark.parametrize("name", ["replace", "move", "delete"])
 def test_retry_ignores_other_errors(ready, monkeypatch, clock, name):
     """PRJ-AC10: an error other than PermissionError is not retried."""
     _, project = ready
@@ -1314,6 +1317,32 @@ def test_replace_puts_the_data_on_the_disk_before_the_rename(ready, monkeypatch,
     monkeypatch.setattr(os, "replace", lambda *a: (steps.append("rename"), rename(*a)))
     replace(source, target)
     assert steps == ["data", "rename"] and target.read_bytes() == b"new"
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows-only: only Windows refuses to delete a file another handle holds open",
+)
+def test_delete_waits_for_open_handle(ready):
+    """PRJ-AC10: delete of a file held open for 0.2 s succeeds once it is closed."""
+    _, project = ready
+    target = project / "target.bin"
+    target.write_bytes(b"old")
+    opened = threading.Event()
+
+    def hold():
+        with open(target, "rb"):
+            opened.set()
+            time.sleep(0.2)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    opened.wait()
+    try:
+        delete(project / "target.bin")
+    finally:
+        thread.join()
+    assert not target.exists()
 
 
 @pytest.mark.skipif(
