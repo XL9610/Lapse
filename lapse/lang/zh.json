@@ -391,6 +391,7 @@
   "lc.xmp_notice.other": "素材文件夹里有 {count} 个 XMP，已忽略。其他软件里的调色不会带进来，请在 LightCraft 里调色。",
   "lock.held": "该项目正被 {opener} 使用（进程 {pid}）",
   "lock.unreadable": "该项目的锁文件读不出来，可能正被另一个程序使用",
+  "look.dark_line": "{model}：照片太暗，颜色拟合不完整，只用了 {file} 一张的颜色矩阵，没有色相饱和度表。",
   "look.hint": "可以加 --no-fixed-look 按逐张拟合继续，画面可能闪动或跳色。",
   "look.import_failed": "profile.import: 配置文件 {file} 没有导入",
   "look.no_curve": "固定相机配置：机型 {model}：样本里读不到一条影调曲线（没有内嵌 JPEG）。可以加 --no-fixed-look 按逐张拟合继续，画面可能闪动或跳色。",

@@ -403,6 +403,7 @@ class LookPrograms:
         self.without_jpeg: set[str] = set()
         self.fit_text: Callable[[str], str] | None = None  # what the fit prints instead
         self.dng_fails = False
+        self.map_only_if_complete = False  # a DNG of a partial photo lacks the hue/sat map tags
         self.dng_tags = dng_tags()
         self.calibrated_models: set[str] | None = None  # None: every model with >= 5 photos
         self.renders: list[dict[str, Any]] = []  # file, out, env of each probe or DNG render
@@ -421,7 +422,11 @@ class LookPrograms:
                 return subprocess.CompletedProcess(args, 1, b"", b"boom")
             from lapse import dng
 
-            out.write_bytes(dng.assemble(self.dng_tags, b"II*\x00"))
+            tags = dict(self.dng_tags)
+            if self.map_only_if_complete and file in self.partial:
+                for tag in dng.HUE_SAT_TAGS:
+                    del tags[tag]
+            out.write_bytes(dng.assemble(tags, b"II*\x00"))
             return subprocess.CompletedProcess(args, 0, b"", b"")
         self.make_image(out, file, 960, 90)
         text = ""

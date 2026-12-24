@@ -1194,8 +1194,7 @@ class _Run:
             on_graded=graded_count,
         )
         self.base = prep.base
-        self.adopt_look(prep.look)
-        self.notes += prep.result.notes
+        self.adopt_look(prep.look)  # its notes are the look's lines, already in `self.notes`
         if prep.old_base is not None:  # the base was made again: a key frame that still holds the
             for name, params in project.keyframes.items():  # old one never was graded (KF-R6)
                 if params == prep.old_base:
