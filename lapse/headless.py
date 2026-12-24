@@ -1062,8 +1062,9 @@ class _Run:
     def restore(self) -> None:
         """Rebuild what the steps before `from_step` left in memory, from the project folder.
 
-        Nothing is recorded in the project; the files rewritten are the ones a full run would
-        rewrite with the same content.
+        The files rewritten are the ones a full run would rewrite with the same content. The one
+        thing recorded is the as-shot white balance a step 4 made without them needs: it is read,
+        step 4 is marked stale and the run is refused, naming step 4.
         """
         first = self.options.from_step
         self.open_existing()
@@ -1077,9 +1078,12 @@ class _Run:
             self.ensure_look()
         if first >= 5:
             if self.ensure_own_white_balance():
-                # step 4 was made without them (before they were kept): its frames are out of date
+                # step 4 was made without them (before they were kept): its frames are out of
+                # date; the run starts after it, so it is refused like a stale profile is
+                # (`mark_look_stale`)
                 self.project.workflow.mark_stale_from(4)
                 self.store()
+                raise BadArgs(4, t("run.step_stale", step=4, name=step_name(4)), "stale_step")
             self.frames = build_frames(
                 self.folder,
                 self.project,
@@ -1255,8 +1259,7 @@ class _Run:
         elif not taking:
             wanted = [self.names[self.first_last[0]]]
         else:
-            changed = {n for n, params in project.keyframes.items() if params and params != base}
-            graded = changed | self.opened_keys  # as `graded_keys`, with the base just made sure of
+            graded = self.graded_keys(base)
             wanted = [name for name in taking if name not in graded]
         missing = [name for name in wanted if name not in project.own_wb]
         read: dict[str, list[float]] = {}
@@ -1277,10 +1280,10 @@ class _Run:
         # first photo itself)
         return any(pair != [base["wb"]["temp"], base["wb"]["tint"]] for pair in read.values())
 
-    def graded_keys(self) -> set[str]:
+    def graded_keys(self, base: Mapping | None = None) -> set[str]:
         """The key frames the user graded: opened by step 3 of the window, also when they were left
         as they are, or with a grading that is not the camera default."""
-        base = read_base(self.folder)
+        base = read_base(self.folder) if base is None else base
         changed = {n for n, params in self.project.keyframes.items() if params and params != base}
         return changed | self.opened_keys
 

@@ -28,6 +28,7 @@ from lapse.lightcraft import (
     VERSION_CHARS,
     Grading,
     LightCraftFormatError,
+    LightCraftNotConfigured,
     _call,
     _parse_develop,
     check_library_busy,
@@ -216,7 +217,10 @@ def probe_photos(
 ) -> dict[str, Grading]:
     """The names imported into a new library inside the project folder and read; removed again.
     This is how a photo looks when this LightCraft imports it (`process`, as-shot white balance)."""
-    cli = lightcraft_config().cli
+    config = lightcraft_config()
+    if config.cli is None:  # as `ensure_base` and `build_frames`: say so, do not blame a photo
+        raise LightCraftNotConfigured(config.status)
+    cli = config.cli
     temp = project_dir / TEMP_LIBRARY
     if temp.exists():
         remove_tree(temp, project_dir)
