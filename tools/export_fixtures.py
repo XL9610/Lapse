@@ -220,7 +220,8 @@ def lightcraft():
                 lib,
                 "library.import",
                 json.dumps({"paths": [asshot, custom], "mode": "add"}),
-                "catalog.query",
+                "catalog.query",  # this recorder runs on the REA prototype, not on `lapse`
+                json.dumps({"filter": {}, "limit": 1_000_000}),  # every photo, the whole view
             )
         )
         save("library_import.json", imported)
