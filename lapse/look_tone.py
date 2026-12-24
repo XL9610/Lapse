@@ -4,6 +4,9 @@ LightCraft's per-photo fit gives each photo a `CameraTone` curve of knots `(x, y
 turns many of them into one curve of 129 points: for each of 128 values `x = 2^t` (`t` from -12
 to 0) the median of `log2(y)` of the curves that are valid there (`first knot <= x <= last
 knot`; when none is, of all of them), cut at 0.9995, made non-decreasing, with `(0, 0)` in front.
+Where fewer than half of the curves reach, the median would jump with every curve that ends, and
+past the last one nothing is measured: from there a power curve leads to white at `x = 1`, so
+only what is clipped in the RAW becomes white.
 """
 
 import math
@@ -48,7 +51,12 @@ def merge_curves(curves: Sequence[Knots]) -> list[tuple[float, float]]:
         raise ValueError("no tone curve to merge")
     merged: list[tuple[float, float]] = [(0.0, 0.0)]
     ceiling = 0.0
+    end = sorted(c[-1][0] for c in curves)[len(curves) // 2]  # half of the curves reach this far
     for x in grid():
+        last_x, last_y = merged[-1]
+        if x > end and last_x > 0:
+            merged.append((x, min(last_y ** (math.log(x) / math.log(last_x)), CEILING)))
+            continue
         valid = [c for c in curves if c[0][0] <= x <= c[-1][0]] or curves
         logs = sorted(math.log2(max(evaluate(c, x), 1e-12)) for c in valid)
         middle = len(logs) // 2

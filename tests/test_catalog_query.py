@@ -62,7 +62,12 @@ def test_a_total_that_is_not_the_number_of_photos_is_an_error(answer):
 
 def test_the_name_of_the_command_is_written_in_one_place():
     found = []
-    for path in sorted((ROOT / "lapse").rglob("*.py")):
+    # tools/export_fixtures.py records raw answers with the REA prototype, not with `lapse`: it
+    # sends the same filter and limit but cannot use `lapse.lightcraft`
+    recorders = {"export_fixtures.py"}
+    for path in [*sorted((ROOT / "lapse").rglob("*.py")), *sorted((ROOT / "tools").rglob("*.py"))]:
+        if path.name in recorders:
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         docs = {
             id(node.body[0].value)
@@ -81,6 +86,30 @@ def test_the_name_of_the_command_is_written_in_one_place():
         ]
     assert found == ["lightcraft.py"]  # `CATALOG_COMMAND`; every other call goes through it
     assert lightcraft.CATALOG_COMMAND == "catalog.query"
+
+
+def test_the_recipes_list_a_library_through_query_catalog_and_fail_loudly_on_a_cut_answer():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("review", ROOT / "tools" / "review.py")
+    review = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(review)
+    sent = []
+
+    def runner(answer):
+        def run(args, **kwargs):
+            sent.append(json.loads(args[5]))
+            out = json.dumps({"ok": True, "result": answer}) + "\n"
+            return subprocess.CompletedProcess(args, 0, out.encode(), b"")
+
+        return run
+
+    cut = {"photos": photos(200), "total": 523}
+    with pytest.raises(LightCraftFormatError, match="只返回了"):
+        review._lc_catalog(Path("lib"), Path("."), runner(cut))
+    whole = {"photos": photos(523), "total": 523}
+    assert len(review._lc_catalog(Path("lib"), Path("."), runner(whole))) == 523
+    assert sent[-1] == {"filter": {}, "limit": 1_000_000}
 
 
 @pytest.fixture

@@ -23,7 +23,8 @@ def test_three_equal_curves_give_the_curve():
     merged = merge_curves([CURVE, CURVE, CURVE])
     assert len(merged) == 129 and merged[0] == (0.0, 0.0)
     for x, y in merged[1:]:
-        assert y == pytest.approx(min(evaluate(CURVE, x), CEILING), abs=1e-6)
+        if x <= 0.9:  # the last knot; above it nothing is measured
+            assert y == pytest.approx(min(evaluate(CURVE, x), CEILING), abs=1e-6)
 
 
 def test_the_grid_is_128_points_of_two_to_the_t():
@@ -50,6 +51,37 @@ def test_where_no_curve_is_valid_all_of_them_are_used():
     x = grid()[0]  # below both curves' first knots
     expected = 2 ** ((math.log2(evaluate(low, x)) + math.log2(evaluate(high, x))) / 2)
     assert merged[x] == pytest.approx(expected)
+
+
+def _photo(gain: float, end: float) -> list[tuple[float, float]]:
+    """A curve like the ones fitted to one clip: the same shape, another brightness, 32 knots up to
+    the brightest part of that photo."""
+    xs = [0.002 * (end / 0.002) ** (i / 31) for i in range(32)]
+    return [(x, gain * (1 - math.exp(-3 * x))) for x in xs]
+
+
+def test_a_curve_that_ends_makes_no_step():
+    # as in the Dawn clip: eight photos before sunrise and two darker ones with the sun, which
+    # reach further; the merged curve stood still at the end of the eight and then jumped
+    ends = [0.24, 0.26, 0.28, 0.30, 0.31, 0.33, 0.34, 0.345]
+    merged = merge_curves([_photo(1.0, e) for e in ends] + [_photo(0.85, e) for e in (0.335, 0.36)])
+    slopes = [
+        math.log(y1 / y0) / math.log(x1 / x0)
+        for (x0, y0), (x1, y1) in zip(merged[1:], merged[2:], strict=False)
+        if x0 > 0.1
+    ]
+    assert min(slopes) > 0.2  # nowhere flat
+    assert max(slopes) < 1.0  # nowhere steeper than the photos' own curves
+
+
+def test_above_the_photos_only_the_brightest_becomes_white():
+    ends = [0.13, 0.14, 0.15]
+    merged = merge_curves([_photo(1.0, e) for e in ends])
+    x0, y0 = next(point for point in reversed(merged) if point[0] <= 0.14)
+    for x, y in merged:
+        if x > 0.14:  # half of the curves have ended: a power curve from there to (1, 1)
+            assert y == pytest.approx(min(x ** (math.log(y0) / math.log(x0)), CEILING))
+    assert merged[-1] == (1.0, CEILING)
 
 
 def test_the_result_never_falls_stays_under_the_ceiling_and_has_129_points():

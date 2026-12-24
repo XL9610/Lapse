@@ -381,7 +381,7 @@
   "lc.version_exit": "lightcraft-cli --version exited with code {code}",
   "lc.version_found": "The version found is {version}. ",
   "lc.version_newer": "LightCraft {version} was found. Lapse has only been tested with {expected}; the results of a newer version may differ.",
-  "lc.version_other": "LightCraft {version} is installed; Lapse is only tested with {expected}. You can go on, but steps 3 to 7 may fail and the colours may differ.",
+  "lc.version_other": "LightCraft {version} is installed; Lapse is only tested with {expected}. You can go on, but steps 3 to 7 may fail and the colors may differ.",
   "lc.version_too_old": "LightCraft {version} was found. Lapse needs {expected} or a newer version; please upgrade LightCraft.",
   "lc.version_unreadable": "cannot recognise the output of lightcraft-cli --version {output}",
   "lc.version_warning": "LightCraft version check: {reason}. {found}Lapse needs lightcraft-cli {expected}. Lapse can still be used, but LightCraft steps may fail.",
