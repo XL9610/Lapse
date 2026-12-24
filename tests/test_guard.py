@@ -1296,6 +1296,26 @@ def test_retry_ignores_other_errors(ready, monkeypatch, clock, name):
     assert clock.now == 0.0
 
 
+@pytest.mark.parametrize("error", [None, OSError("this drive cannot flush")])
+def test_replace_puts_the_data_on_the_disk_before_the_rename(ready, monkeypatch, error):
+    """PRJ-AC3: a file renamed before its data is written holds zeros after a power cut."""
+    _, project = ready
+    source, target = project / "new.tmp", project / "project.json"
+    source.write_bytes(b"new")
+    steps = []
+    rename = os.replace
+
+    def flush(number):
+        steps.append("data" if os.path.samestat(os.fstat(number), source.stat()) else "other")
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(os, "fsync", flush)
+    monkeypatch.setattr(os, "replace", lambda *a: (steps.append("rename"), rename(*a)))
+    replace(source, target)
+    assert steps == ["data", "rename"] and target.read_bytes() == b"new"
+
+
 @pytest.mark.skipif(
     sys.platform != "win32",
     reason="Windows-only: only Windows refuses to replace a file another handle holds open",

@@ -1000,6 +1000,10 @@ def test_a_record_with_temp_and_tint_is_applied_by_its_ratio_alone(rig, tmp_path
     record.write_text(json.dumps(data), "utf-8")
     for p in (folder / "settings").glob("DSC*.json"):
         p.unlink()
+    # a whole picture with its stamp is not rendered again whatever `settings/` holds (LC-R7), so
+    # the previews go too: step 5 writes every frame's parameters again
+    for p in (folder / "preview").glob("DSC*.*"):
+        p.unlink()
     rig.calls.clear()
     capsys.readouterr()
     assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0

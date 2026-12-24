@@ -130,6 +130,8 @@ def test_deflicker_reasons_when_it_cannot_be_applied():
     }
     p.workflow.mark_not_needed(6)
     assert dialog(p)["deflicker"]["reason"] == "步骤 6 当前不需要，没有可套用的结果"
+    p.workflow.set_input(Change.LEVEL, "changed")
+    assert dialog(p)["deflicker"]["reason"] == "步骤 6 还没有跑，没有可套用的结果"
 
 
 def test_ffmpeg_missing_explains_and_disables_the_primary():

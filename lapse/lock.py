@@ -3,10 +3,11 @@
 The UI, `lapse run` and the MCP `run` take the lock while they use a project. The file is JSON
 with the process id (`pid`) and the opener (`ui`, `cli` or `mcp`). A project held by another live
 process is refused with `ProjectLocked` (UI-R11 text: `refusal_message`); a lock whose process no
-longer exists is stale and is cleared by `acquire`. A lock file that cannot be read is held, not
-stale: it is read again every 50 ms for up to 1 s, then counts as held by an unknown holder
-(`UNKNOWN_PID`, `UNKNOWN_OPENER`) and `acquire` leaves it alone. Content that stays invalid for
-1 s counts as no lock. `acquire` publishes the file complete and exclusively through
+longer exists, or started after the lock was written (another program got its number), is stale and
+is cleared by `acquire`. A lock file that cannot be read is held, not stale: it is read again every
+50 ms for up to 1 s, then counts as held by an unknown holder (`UNKNOWN_PID`, `UNKNOWN_OPENER`) and
+`acquire` leaves it alone. Content that stays invalid for 1 s counts as no lock. `acquire`
+publishes the file complete and exclusively through
 `guard.create_text`: it writes a temp file and publishes it by an atomic exclusive rename
 (Windows) or hard link (elsewhere), so a reader never sees it empty and of two simultaneous
 callers exactly one wins. On a POSIX filesystem without hard links (exFAT, FAT) it falls back
@@ -38,6 +39,10 @@ UNKNOWN_OPENER = "unknown"
 RETRY_INTERVAL = 0.05  # seconds between two reads of an unreadable or invalid lock
 RETRY_TOTAL = 1.0  # seconds after which such a lock stops being waited for
 ACQUIRE_ATTEMPTS = 3
+# ponytail: seconds the lock file's time may be behind the clock of the processes: FAT keeps it to
+# 2 s and a NAS writes its own. One that is further behind makes the lock of a running Lapse stale;
+# store the start time in the lock then.
+CLOCK_SLACK = 60
 
 _sleep = time.sleep
 _now = time.monotonic
@@ -62,7 +67,8 @@ def refusal_message(pid: int, opener: str) -> str:
     return t("lock.held", opener=opener, pid=pid)
 
 
-def _alive_windows(pid: int) -> bool:
+def _query_windows(pid: int) -> tuple[bool, float]:
+    """Whether the process exists, and `_started`."""
     import ctypes
     from ctypes import wintypes
 
@@ -70,16 +76,22 @@ def _alive_windows(pid: int) -> bool:
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    times = [wintypes.FILETIME() for _ in range(4)]  # created, exited, kernel, user
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = kernel.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         # Access denied means the process exists; any other failure means it does not.
-        return ctypes.get_last_error() == 5
+        return ctypes.get_last_error() == 5, 0.0
     try:
+        started = 0.0
+        if kernel.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            ticks = times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+            started = ticks / 1e7 - 11_644_473_600  # 100 ns since 1601
         code = wintypes.DWORD()
         if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
-            return True
-        return code.value == _STILL_ACTIVE
+            return True, started
+        return code.value == _STILL_ACTIVE, started
     finally:
         kernel.CloseHandle(handle)
 
@@ -91,7 +103,7 @@ def process_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if sys.platform == "win32":
-        return _alive_windows(pid)
+        return _query_windows(pid)[0]
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -99,6 +111,27 @@ def process_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _started(pid: int) -> float:
+    """When the process started, in seconds since 1970; 0 when that cannot be read."""
+    if sys.platform == "win32":
+        return _query_windows(pid)[1]
+    try:
+        # field 22 of proc(5), counted from the end of the name: clock ticks since the start-up
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()
+        up = time.clock_gettime(time.CLOCK_BOOTTIME)
+        return time.time() - up + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def _number_reused(pid: int, lock_file: Path) -> bool:
+    """Whether the process started after the lock file was written, so it cannot be its owner."""
+    try:
+        return _started(pid) > lock_file.stat().st_mtime + CLOCK_SLACK
+    except OSError:
+        return False
 
 
 def _read_text(path: Path) -> str:
@@ -143,7 +176,7 @@ def _judge(project_dir: Path) -> tuple[tuple[int, str] | None, str | None]:
         return (UNKNOWN_PID, UNKNOWN_OPENER), None
     if kind == "valid":
         assert held is not None
-        if process_alive(held[0]):
+        if process_alive(held[0]) and not _number_reused(held[0], Path(project_dir) / LOCK_FILE):
             return held, None
         return None, text
     if kind == "invalid":

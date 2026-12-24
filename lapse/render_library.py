@@ -36,17 +36,18 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from lapse import guard
 from lapse.export import InsufficientSpaceError, estimate_render_bytes
 from lapse.fixed_look import ensure_profiles
 from lapse.guard import PathArg, delete, make_dir, write_text
-from lapse.i18n import t
+from lapse.i18n import t, tn
 from lapse.lightcraft import (
     LightCraftNotConfigured,
     LightCraftRenderError,
+    PhotoNotImported,
     _call,
     _parse_catalog,
     _parse_import,
@@ -312,14 +313,20 @@ class RenderBatch:
         ]
         lines = self.script_lines(number, commands)
         imported: list[int] = []
+        failed: list[str] = []
         for line in lines:
-            imported += _parse_import(line.get("result"))[0]
+            parsed = _parse_import(line.get("result"))
+            imported += parsed[0]
+            failed += parsed[3]
         resets = [
             {"command": "develop.reset", "params": {"ids": imported[i : i + RESET_CHUNK]}}
             for i in range(0, len(imported), RESET_CHUNK)
         ]
         if resets:
             self.script_lines(number, resets)
+        if failed:  # after the reset, as `lightcraft.import_frames` does: the others are duplicates
+            names = t("lc.list_sep").join(PureWindowsPath(path).name for path in failed)
+            raise PhotoNotImported(tn("lc.not_imported", len(failed), names=names))
 
     def catalog(self, library: Path) -> dict[str, int]:
         result = _call(self.runner, self.cli, library, self.project_dir, "catalog.query")

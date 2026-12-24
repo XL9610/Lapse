@@ -55,12 +55,26 @@ def window_bounds(i: int, n: int, radius: int) -> tuple[int, int]:
     return lo, min(n, lo + 2 * radius + 1)
 
 
+def _stack(window: Sequence[np.ndarray], k: int) -> np.ndarray:
+    """The pictures of ``window`` as one array at the size of ``window[k]``. Only a picture of
+    another size is resized: a crop that changes between key frames gives such pictures."""
+    height, width = window[k].shape[:2]
+    return np.stack(
+        [
+            p
+            if p.shape[:2] == (height, width)
+            else np.asarray(Image.fromarray(p).resize((width, height), Image.Resampling.BILINEAR))
+            for p in window
+        ]
+    )
+
+
 def band_residuals(window: Sequence[np.ndarray], k: int) -> np.ndarray:
     """The 7 band residuals (bands 1 to 7; skipped bands NaN) of ``window[k]`` against the window.
 
     ``window`` is the ``luma`` of the frames ``window_bounds`` gives for the frame.
     """
-    y = np.stack(window)
+    y = _stack(window, k)
     ref = np.median(y, axis=0)
     band = np.minimum((ref // BAND_WIDTH).astype(int), BANDS - 1)
     row = np.full(BANDS - 1, np.nan)
@@ -183,7 +197,7 @@ def fit_lut(window: Sequence[np.ndarray], k: int, strength: float = DEFAULT_STRE
     regression (the correction of levels without pixels is interpolated and held flat past
     the outermost ones). Levels 0 and 255 copy the corrections of levels 1 and 254.
     """
-    stack = np.stack([np.asarray(f, np.uint8) for f in window])
+    stack = _stack([np.asarray(f, np.uint8) for f in window], k)
     if stack.ndim != 4 or stack.shape[3] != 3:
         raise ValueError("frames must be HxWx3 RGB arrays")
     ref = np.median(stack, axis=0)

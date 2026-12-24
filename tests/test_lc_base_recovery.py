@@ -15,7 +15,9 @@ from lapse.lightcraft import (
     LightCraftCommandError,
     LightCraftConfig,
     LightCraftFormatError,
+    PhotoNotImported,
 )
+from lapse.preview import TurnedPhotos
 from lapse.project import create, ensure_base
 from lapse.ui_session import failure_notice
 from tests.lc_info import info_reply, no_profile
@@ -342,6 +344,7 @@ def test_not_configured_calls_nothing(setup, monkeypatch):
 
 def run_step3(setup, monkeypatch, stand_in, keys=NAMES):
     footage, project_dir = setup
+    create(project_dir, footage)
     frames = [type("M", (), {"path": footage / n, "camera_model": "ILCE"}) for n in NAMES]
     monkeypatch.setattr(ui_session, "load_folder", lambda *a: type("F", (), {"frames": frames})())
     monkeypatch.setattr(ui_session.guard, "run", lambda args, **kw: stand_in(args, **kw))
@@ -481,6 +484,12 @@ def test_the_retry_sentence_only_where_a_rerun_helps():
         notice = failure_notice(error, 4, ui_session.known_reason(error, None, False))
         assert ("可以再运行一次" in notice["text"]) == (title in RETRY_TITLES or "boom" in text)
         assert not any(w in notice["text"] for w in ("步骤 3", "步骤 4", "library.", "develop."))
+
+
+def test_an_error_that_names_a_photo_is_shown_as_it_is():
+    for error in (PhotoNotImported("DSC1.ARW empty"), TurnedPhotos("DSC1.ARW turned")):
+        notice = failure_notice(error, 4, ui_session.known_reason(error, None, False))
+        assert notice["text"] == f"读回并过渡没有完成：{error}"
 
 
 def test_a_stepfailed_is_unwrapped_to_its_cause():

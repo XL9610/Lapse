@@ -61,10 +61,11 @@ def test_grade_summary():
     )
     text = grade_summary([big, two, one])
     assert (
-        text == "DSC0001的自然饱和度、去朦胧、对比度等 2 项，DSC0010的对比度，共 3 个关键帧有改动"
+        text == "DSC0001的自然饱和度、去朦胧、对比度和另外 2 项，"
+        "DSC0010的对比度，共 3 个关键帧有改动"
     )
     assert grade_summary([big, two, one], frames=1, labels=2) == (
-        "DSC0001的自然饱和度、去朦胧等 3 项，共 3 个关键帧有改动"
+        "DSC0001的自然饱和度、去朦胧和另外 3 项，共 3 个关键帧有改动"
     )
     dup = GradeChange("DSC0002.ARW", ("curve.red", "curve.blue"))
     assert grade_summary([dup]) == "DSC0002的曲线"

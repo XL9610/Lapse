@@ -94,7 +94,7 @@ def test_a_failure_notice_leads_to_the_saved_package(tmp_path, caplog):
     window.session = session
     key = "document.querySelector('[data-export-diagnostics]') !== null"
     assert not evaluate(app, window, key)
-    assert not session.load_folder(data.parent)
+    assert session.load_folder(data.parent)  # shown as damaged (PRJ-R11)
     window.refresh()
     wait(app, 0.4)
     click_on(app, window, "[data-export-diagnostics]")

@@ -528,7 +528,10 @@
         ? html`<span class="fchip mono">${row.count}</span>`
         : null;
     const mark = (text, cls) => html`<span class=${'fmark mono' + (cls ? ' ' + cls : '')}>${text}</span>`;
-    const name = html`<span class="fname">${row.name}</span>${chip}`;
+    // the root's name is a whole path: cut short at its start, so the folder's own name stays
+    const name = level === 0 && !recent
+      ? html`<span class="fname tail">${'\u200e' + row.name + '\u200e'}</span>${chip}`
+      : html`<span class="fname">${row.name}</span>${chip}`;
     const clickable = recent ? !missing && !row.current : whole || (photos && !row.dim && !row.current);
     return html`<div class="frow" data-folder=${row.path} data-level=${level}
       data-current=${row.current ? 'true' : 'false'} data-dim=${dim ? 'true' : 'false'}
@@ -877,8 +880,8 @@
             ? html`<div class="gridlines"></div>
                 <div class="standby">
                   <span class="tag">STANDBY</span>
-                  <span class="title">${S('web.standby.title')}</span>
-                  <span class="hint">${S('web.standby.hint')}</span>
+                  <span class="title">${S(state.folders.empty ? 'web.standby.empty_title' : 'web.standby.title')}</span>
+                  <span class="hint wrap">${S(state.folders.empty ? 'web.standby.empty_hint' : 'web.standby.hint')}</span>
                 </div>`
             : monitor.image === null
               ? html`<div class="nosignal" data-missing="">
@@ -941,6 +944,17 @@
     const execute = step.execute;
     const parameters = display.parameters;
     const index = Math.min(param, Math.max(parameters.length - 1, 0));
+    // a parameter's tip: what it is, then its value, or why none of them can change now
+    const locked = typeof display.locked === 'string' ? display.locked : null;
+    const paramTip = (p) => (locked === null
+      ? { text: typeof p.tip === 'string' ? p.tip : p.label + '\n' + p.label + ' ' + p.text, alert: p.tip_alert === true }
+      : { text: (typeof p.tip === 'string' ? p.tip.split('\n')[0] : p.label) + '\n' + locked, alert: true });
+    // the tip of - and + ends with the highlighted parameter: its value, or why it cannot change
+    const adjustTip = (tip) => {
+      const p = parameters[index];
+      return { text: tip.text.split('\n')[0] + '\n' + paramTip(p).text.split('\n')[1], alert: p.enabled === false };
+    };
+    const canAdjust = parameters.length > 0 && parameters[index].enabled !== false;
     const adjust = (direction) => {
       const p = parameters[index];
       const target = direction < 0 ? p.minus : p.plus;
@@ -979,7 +993,7 @@
     const fields = parameters.map(
       (p, i) => html`<button class=${p.enabled === false ? 'fld off' : 'fld'} key=${p.key} data-param=${p.key}
         aria-pressed=${i === index} aria-disabled=${p.enabled === false ? 'true' : 'false'}
-        ...${typeof p.tip === 'string' ? tipOf({ text: p.tip, alert: p.tip_alert }, true) : {}}
+        ...${typeof p.tip === 'string' ? tipOf(paramTip(p), true) : {}}
         onClick=${() => p.enabled !== false && setParam(i)}>${p.label} ${p.text}</button>`
     );
     const executeClass = execute.style === 'orange' ? 'key execute go' : execute.enabled ? 'key execute' : 'key execute off';
@@ -1027,10 +1041,12 @@
               ? html`<button class="key adjust use" data-use-current="" ...${tipOf({ text: S('web.range.use_current_about'), alert: false }, false)}
                   onClick=${useCurrent}>${S('web.range.use_current')}</button>`
               : null}
-            <button class="key adjust" aria-label=${S('web.adjust.minus')} data-adjust="minus"
-              ...${tipOf(state.tips.controls.decrease, false)} onClick=${() => adjust(-1)}>−</button>
-            <button class="key adjust" aria-label=${S('web.adjust.plus')} data-adjust="plus"
-              ...${tipOf(state.tips.controls.increase, false)} onClick=${() => adjust(1)}>+</button>`}
+            <button class=${canAdjust ? 'key adjust' : 'key adjust off'} aria-label=${S('web.adjust.minus')} data-adjust="minus"
+              aria-disabled=${canAdjust ? 'false' : 'true'}
+              ...${tipOf(adjustTip(state.tips.controls.decrease), false)} onClick=${() => adjust(-1)}>−</button>
+            <button class=${canAdjust ? 'key adjust' : 'key adjust off'} aria-label=${S('web.adjust.plus')} data-adjust="plus"
+              aria-disabled=${canAdjust ? 'false' : 'true'}
+              ...${tipOf(adjustTip(state.tips.controls.increase), false)} onClick=${() => adjust(1)}>+</button>`}
       </div>
     <//>`;
   }
@@ -1138,7 +1154,8 @@
   }
 
   const evText = (x) => String(Math.round(x * 10) / 10);
-  const clockText = (iso) => Number(iso.slice(11, 13)) + ':' + iso.slice(14, 16);
+  // a shooting time on the scope's scale; with seconds when the labels would else repeat
+  const clockText = (iso, seconds) => Number(iso.slice(11, 13)) + ':' + iso.slice(14, seconds ? 19 : 16);
 
   // consecutive rows as [first, last] runs
   function runs(rows) {
@@ -1299,15 +1316,16 @@
       }
       setDrag({ frame: lastFrame.current, released: true });
     };
-    const ticks = [];
-    if (n > 0) {
-      for (let k = 0; k <= 6; k++) {
-        const i = Math.round(((n - 1) * k) / 6);
-        if (scope.time[i] !== null) {
-          ticks.push([i, clockText(scope.time[i])]);
-        }
+    // up to 7 labels, one per frame at most (a short sequence has fewer frames than labels)
+    const marks = [];
+    for (let k = 0; n > 0 && k <= 6; k++) {
+      const i = Math.round(((n - 1) * k) / 6);
+      if (scope.time[i] !== null && !marks.includes(i)) {
+        marks.push(i);
       }
     }
+    const minutes = new Set(marks.map((i) => clockText(scope.time[i], false)));
+    const ticks = marks.map((i) => [i, clockText(scope.time[i], minutes.size < marks.length)]);
     // how far the metering has come (a number once 10 frames are measured; older states lack it)
     const front = n > 0 && typeof scope.front === 'number' && scope.front < n ? scope.front : null;
     const shown = (id) => !hidden[id];
@@ -1588,8 +1606,8 @@
                 ...${tipOf(tips.choose, false)}
                 onClick=${() => !locked && call('choose_export_output')}>${S('web.export.choose')}</button>
             </div>
-            ${output.reason === null ? null : html`<span class="warn" data-output-reason="">${output.reason}</span>`}
-            ${dialog.replaces === null ? null : html`<span class="warn" data-replaces="">${dialog.replaces}</span>`}
+            ${output.reason === null ? null : html`<span class="warn wrap" data-output-reason="">${output.reason}</span>`}
+            ${dialog.replaces === null ? null : html`<span class="warn wrap" data-replaces="">${dialog.replaces}</span>`}
           </div>
         </div>
         ${dialog.clean === null || dialog.clean.kind !== 'offer' || dialog.clean.text === '' ? null
@@ -1673,7 +1691,7 @@
                 class=${(page[id].enabled ? 'key' : 'key off') + (o.selected ? ' on' : '')}
                 aria-pressed=${o.selected} aria-disabled=${page[id].enabled ? 'false' : 'true'}
                 onClick=${() => page[id].enabled && call(slot, o.value)}>${o.label}</button>`)}
-              <span class="wrap reason">${page[id].note}</span>
+              <span class="wrap reason" data-alert=${page[id].restart === true ? 'true' : 'false'}>${page[id].note}</span>
             </div>
           <//>`)}
         </div>

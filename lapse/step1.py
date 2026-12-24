@@ -6,6 +6,7 @@ Qt-free. The callbacks are plain functions; a task binds them to ``ctx.publish``
 `meter_frames` writes, nothing with ``store`` false.
 """
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,13 +36,22 @@ class Step1Result:
     gaps: list = field(default_factory=list)
     stray: list = field(default_factory=list)
     suggested: tuple[int, int] | None = None
-    # False when a frame lacks time or exposure data: no detection, suggested is all frames
+    # False when a frame lacks its shooting time: no detection, suggested is all frames
     complete_data: bool = True
+
+    @property
+    def damaged(self) -> list[dict]:
+        """The photos that are cut short or whose brightness could not be read (SEQ-R1)."""
+        return [
+            {"frame": i, "file": f.path.name}
+            for i, f in enumerate(self.loaded.frames)
+            if not math.isfinite(self.metered.lum.get(i, math.nan))
+        ]
 
 
 def detect_step1(metas: list[FrameMeta]) -> tuple[list, list, tuple[int, int] | None, bool]:
     """Gaps, stray frames, suggested range and whether all frames had the data to detect."""
-    if any(None in (m.capture_time, m.shutter_s, m.aperture, m.iso) for m in metas):
+    if any(m.capture_time is None for m in metas):  # the detection uses nothing else
         return [], [], (0, len(metas) - 1) if metas else None, False
     report = detect_gaps(
         [FrameExposure(m.capture_time, m.shutter_s, m.aperture, m.iso) for m in metas]

@@ -3,6 +3,7 @@
 import csv
 import math
 import os
+import struct
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 from lapse.core.frames import (
     FrameMeta,
     camera_exposure,
+    is_cut_short,
     list_arw,
     load_folder,
     natural_key,
@@ -71,6 +73,55 @@ def _exposure(shutter, iso, aperture):
     missing = None in (shutter, iso, aperture)
     when = datetime(2026, 1, 1)
     return FrameMeta(Path("x.ARW"), when, shutter, aperture, iso, "M", "ILCE", missing, math.nan)
+
+
+def tiny_arw(order="<", tiles=True):
+    """A TIFF laid out like an ARW: the picture data, 100 bytes in two tiles or one strip, belongs
+    to the SubIFD and ends the file."""
+    sub = 8 + 2 + 12 + 4
+    arrays = sub + 2 + 2 * 12 + 4
+    data = arrays + 16
+    values = [(data + 40, data), (60, 40)] if tiles else [(data,), (100,)]
+    tags = (0x0144, 0x0145) if tiles else (0x0111, 0x0117)
+
+    def entry(tag, *value, at=0):
+        inline = value[0] if len(value) == 1 else at
+        return struct.pack(order + "HHLL", tag, 4, len(value), inline)
+
+    return b"".join(
+        [
+            b"II*\0" if order == "<" else b"MM\0*",
+            struct.pack(order + "LH", 8, 1) + entry(0x014A, sub) + bytes(4),
+            struct.pack(order + "H", 2),
+            entry(tags[0], *values[0], at=arrays) + entry(tags[1], *values[1], at=arrays + 8),
+            bytes(4),
+            struct.pack(order + "4L", *values[0], *values[1]) if tiles else bytes(16),
+            b"x" * 100,
+        ]
+    )
+
+
+@pytest.mark.parametrize("order", ["<", ">"])
+@pytest.mark.parametrize("tiles", [True, False])
+def test_seq_r1_a_photo_is_cut_short_when_its_data_ends_past_the_file(tmp_path, order, tiles):
+    whole = tiny_arw(order, tiles)
+    file = tmp_path / "DSC1.ARW"
+    file.write_bytes(whole)
+    assert not is_cut_short(file)
+    assert not load_folder(tmp_path).frames[0].cut_short
+    file.write_bytes(whole[:-1])
+    assert is_cut_short(file)
+    assert load_folder(tmp_path).frames[0].cut_short
+
+
+@pytest.mark.parametrize(
+    "content", [b"", b"raw 1", b"II*\0", tiny_arw()[:40], b"II*\0" + b"\xff" * 90]
+)
+def test_a_file_without_readable_directories_is_left_to_the_decoder(tmp_path, content):
+    file = tmp_path / "DSC1.ARW"
+    file.write_bytes(content)
+    assert not is_cut_short(file)
+    assert not is_cut_short(tmp_path / "gone.ARW")
 
 
 def test_seq_ac4_sort_by_capture_time(tmp_path):
@@ -233,6 +284,18 @@ def test_camera_exposure_non_finite_or_raising_frame_is_nan():
     assert math.isnan(e[0])
     assert math.isnan(e[1])
     assert e[2] == 0.0
+
+
+def test_seq_r2_without_any_aperture_shutter_and_iso_give_the_exposure():
+    """SEQ-R2: a lens without contacts records no aperture; a step of the shutter is still seen."""
+    lens = [
+        _exposure(1 / 100, 100, None),
+        _exposure(1 / 50, 100, None),
+        _exposure(1 / 50, 400, None),
+    ]
+    assert camera_exposure(lens) == pytest.approx([0.0, 1.0, 3.0], abs=1e-9)
+    assert math.isnan(camera_exposure([*lens, _exposure(1 / 100, 100, 8)])[0])  # only some lack it
+    assert all(math.isnan(e) for e in camera_exposure([_exposure(None, 100, None)] * 2))
 
 
 def test_camera_exposure_reference_needs_only_shutter_aperture_iso():

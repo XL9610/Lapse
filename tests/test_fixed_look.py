@@ -518,7 +518,7 @@ def test_every_frame_has_the_profile_a_custom_white_balance_and_its_hash_in_the_
             assert settings["profile"] == {"id": ids[profile.file], "amount": 100.0}
             assert (settings["wb"]["mode"], settings["wb"]["scale"]) == ("custom", "kelvin")
     for stamp in (tmp_path / "proj" / "render").glob("*.stamp"):
-        assert stamp.read_text("utf-8").endswith(f"profile={profile.sha256}")
+        assert f" profile={profile.sha256} settings=" in stamp.read_text("utf-8")
     assert rig.render_libraries.environments  # the export pass ran with the fit printed
 
 

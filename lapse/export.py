@@ -11,7 +11,8 @@ it, from the centre unless another crop position is given.
 ffmpeg reads the frames where they are, from a list of their names in their folder, and stops at a
 frame it cannot read. It writes a temporary file next to the target, which is renamed onto the
 target only when ffmpeg succeeded and nobody cancelled. Every exit path removes the list and the
-temporary file. Every filesystem change and the ffmpeg start go through `lapse.guard`.
+temporary file; one that a killed run left goes at the next export to that target. Every
+filesystem change and the ffmpeg start go through `lapse.guard`.
 
 The output path (EXP-R2): `default_file_name` and `default_output_dir` give the default, the last
 used folder is stored per user in `~/.lapse/export.json` (`load_last_dir`, `save_last_dir`, the
@@ -21,6 +22,7 @@ and `check_render_space` raises `InsufficientSpaceError` naming the drive, how m
 how much is missing.
 """
 
+import contextlib
 import functools
 import json
 import math
@@ -226,10 +228,11 @@ def find_ffmpeg() -> Path:
     bundled = Path(sys.executable).parent / "ffmpeg" / "ffmpeg.exe"
     if bundled.is_file():
         return bundled
-    found = shutil.which("ffmpeg")
-    if found is None:
-        raise FfmpegNotFoundError(t("export.ffmpeg_not_found"))
-    return Path(found)
+    # not `which("ffmpeg")`: on Windows it looks in the current folder first, which may be anybody's
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        if os.path.isabs(folder) and (found := shutil.which(os.path.join(folder, "ffmpeg"))):
+            return Path(found)
+    raise FfmpegNotFoundError(t("export.ffmpeg_not_found"))
 
 
 def ffmpeg_version(program: PathArg, cwd: PathArg, *, runner: Callable[..., Any] = run) -> str:
@@ -248,10 +251,11 @@ def _raise_if_cancelled(cancelled: Callable[[], bool] | None, when: str) -> None
 
 
 def _list_entry(name: str) -> str:
-    """The line of `name` in a file list of ffmpeg's concat reader."""
+    """The line of `name` in a file list of ffmpeg's concat reader. Without the `./` a name that
+    starts with `#` would be read as a fragment of the list's own name."""
     quoted = name.replace("'", "'\\''")
     # an ffmpeg before 5.0 does not know `option`: only for the names that need it
-    return f"file '{quoted}'\n" + ("option pattern_type none\n" if "%" in name else "")
+    return f"file './{quoted}'\n" + ("option pattern_type none\n" if "%" in name else "")
 
 
 def encode_mp4(
@@ -293,6 +297,11 @@ def encode_mp4(
     names = folder / f"{token}.frames.txt"
     part = target.parent / f".{target.name}.{token}.part"
     _raise_if_cancelled(cancelled, "before starting ffmpeg")
+    leftover = re.compile(re.escape(f".{target.name}.") + r"[0-9a-f]{16}\.part")
+    with contextlib.suppress(OSError):  # one that another run is still writing stays
+        for old in list(target.parent.iterdir()):
+            if leftover.fullmatch(old.name) and not _is_link(old):
+                delete(old)
     try:
         write_text(names, "".join(_list_entry(frame.name) for frame in frames))
         # Newer ffmpeg takes the stream's colour tags from the frames, so setparams tags them too.
@@ -310,6 +319,10 @@ def encode_mp4(
             "-loglevel",
             "error",
             "-xerror",  # else a frame it cannot read ends the film early, with exit code 0
+            "-err_detect",
+            "explode",  # else half a frame is encoded as it is
+            "-format_whitelist",
+            "concat,image2,jpeg_pipe",  # else a frame that is a playlist opens what it names
             "-f",
             "concat",
             "-safe",

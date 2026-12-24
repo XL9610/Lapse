@@ -87,6 +87,7 @@ class Libraries:
         self.extra_line: dict | None = None  # one more result line after the first export
         self.reported_path: Callable[[Path], str] = str  # the path an export's result line names
         self.bad_script = False  # every script is refused as the program refuses a bad line
+        self.unreadable: set[str] = set()  # photos `library.import` reports as failed
         self.drop_profiles = False  # `profile.import` imports nothing (LC-R20 item 1)
 
     def state(self, library: str) -> dict[str, Any]:
@@ -123,15 +124,18 @@ class Libraries:
             photos = sorted(state["photos"].items())
             return {"photos": [{"id": i, "fileName": n} for i, n in photos]}
         if name == "library.import":
-            imported = []
+            imported, failed = [], []
             for path in params["paths"]:
+                if Path(path).name in self.unreadable:  # LightCraft cannot open the photo
+                    failed.append([path, "the file is cut short"])
+                    continue
                 number = len(state["photos"]) + 1
                 state["photos"][number] = Path(path).name
                 imported.append(number)
             return {
                 "imported": imported,
                 "duplicates": [],
-                "failed": [],
+                "failed": failed,
                 "scanned": len(imported),
                 "sidecars": 0,
             }
@@ -266,7 +270,7 @@ class LibraryRunner:
         self.libraries = Libraries(footage, self.make_image, self.record)
         self.libraries.fail_export = lambda out: self.exit_code != 0
         self.libraries.hold = self.hold
-        self.image = b"jpg"
+        self.image = b"jpg\xff\xd9"  # ends as a JPEG does (`is_current`)
 
     @property
     def peak(self) -> int:

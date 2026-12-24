@@ -632,3 +632,19 @@ def test_a_full_disk_at_the_look_stamps_is_a_disk_full_error(env, monkeypatch): 
             proj, project, frames, size=960, quality=90, runner=LibraryRunner(), look=look
         )
     assert not list((proj / "render").glob("*.jpg"))  # nothing is left that counts as rendered
+
+
+def test_a_photo_the_render_library_cannot_import_is_named(env):  # noqa: F811
+    """`library.import` lists the photos it could not open in `failed`: the batch stops with
+    `PhotoNotImported` naming them, as the key frame library's import does."""
+    from lapse.lightcraft import PhotoNotImported
+
+    _, proj = env
+    project, frames = build(env, n=N)
+    runner = LibraryRunner()
+    runner.libraries.unreadable = {Path(frames[1].file).name, Path(frames[3].file).name}
+    with pytest.raises(PhotoNotImported) as raised:
+        render_frames(proj, project, frames, size=960, quality=90, runner=runner)
+    text = str(raised.value)
+    assert Path(frames[1].file).name in text or Path(frames[3].file).name in text
+    assert not list((proj / "render").glob("*.jpg"))

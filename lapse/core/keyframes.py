@@ -106,11 +106,12 @@ def resolve_keyframes(
 def transition_keys(
     keyframes: Mapping[str, Mapping], names: Sequence[str], first: int, last: int
 ) -> list[tuple[int, Mapping]]:
-    """``(position, params)`` of the in-range keyframes, ascending, as ``interpolate`` takes."""
+    """``(position, params)`` of the in-range keyframes, ascending, as ``interpolate`` takes.
+    One with empty params was never graded and takes no part (KF-R6)."""
     return [
         (k.position, keyframes[k.name])
         for k in resolve_keyframes(keyframes, names, first, last)
-        if k.in_range
+        if k.in_range and keyframes[k.name]
     ]
 
 
@@ -122,7 +123,7 @@ def frame_params(
     base: Mapping,
     curve: str = "linear",
 ) -> list[dict]:
-    """Params of frames ``first..last``; ``base`` everywhere when no keyframe is in range."""
+    """Params of frames ``first..last``; ``base`` everywhere when no keyframe takes part."""
     keys = transition_keys(keyframes, names, first, last)
     if not keys:
         return [copy.deepcopy(dict(base)) for _ in range(first, last + 1)]

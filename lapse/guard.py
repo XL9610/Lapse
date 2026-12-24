@@ -13,8 +13,8 @@ itself without following it, after checking both the link's target and the link'
 entering no link and refusing footage, project data, drive roots and home folders. `run` is the
 only way to start an external program: it checks every declared output path and the working
 directory first, takes the arguments as a list and never uses a shell.
-`make_project_dir` makes a project folder and, on Windows, hides a newly made first-level `.lapse`
-with `attrib +h` through `run`; a failure to hide it is ignored.
+`make_project_dir` makes a project folder and, on Windows, hides a newly made first-level `.lapse`;
+a failure to hide it is ignored. `replace` puts the new file's data on the disk before the rename.
 Given a `cancelled` check, `run` polls it while the program runs and on cancel terminates the
 program, kills it if it outlives a bounded wait, reaps it and raises `RunCancelled`. `run` logs
 every program with its arguments, exit code and duration (DIAG-R2).
@@ -25,6 +25,8 @@ installed copy's own folders are taken out of the environment the program gets.
 user chose.
 """
 
+import contextlib
+import ctypes
 import errno
 import io
 import logging
@@ -387,18 +389,20 @@ def make_project_dir(folder: PathArg) -> Path:
     """Create the project folder `folder` with its parents; hide it when it is new (PRJ-R6).
 
     Only a newly created first-level `.lapse` of a footage folder on Windows gets the hidden
-    attribute, set by `attrib +h` through `run` with the folder itself as output and cwd. A
-    failure to set it is not an error. A folder that already exists is left alone.
+    attribute. A failure to set it is not an error. A folder that already exists is left alone.
     """
     resolved = check_write(folder)
     existed = resolved.is_dir()
     make_dir(resolved, parents=True, exist_ok=True)
     if not existed and WINDOWS and is_data_dir(resolved):
-        try:
-            run(["attrib", "+h", resolved], outputs=[resolved], cwd=resolved)
-        except Exception:
-            pass
+        with contextlib.suppress(Exception):
+            _hide(resolved)
     return resolved
+
+
+def _hide(folder: Path) -> None:
+    hidden = folder.stat().st_file_attributes | stat.FILE_ATTRIBUTE_HIDDEN
+    ctypes.WinDLL("kernel32").SetFileAttributesW(str(folder), hidden)
 
 
 def _retry_busy[T](operation: Callable[[], T]) -> T:
@@ -423,10 +427,21 @@ def move(src: PathArg, dst: PathArg) -> Path:
     return dst_resolved
 
 
+def _flush(path: Path) -> None:
+    """Put the data of `path` on the disk (PRJ-R3)."""
+    with open(path, "r+b") as file:
+        os.fsync(file.fileno())
+
+
 def replace(src: PathArg, dst: PathArg) -> Path:
-    """Rename `src` to `dst`, overwriting it atomically, after both are checked."""
+    """Rename `src` to `dst`, overwriting it atomically, after both are checked.
+
+    The data goes to the disk first: after a power cut a file renamed before that holds zeros.
+    """
     src_resolved = _check_source(src)
     dst_resolved = check_write(dst)
+    with contextlib.suppress(OSError):  # a drive that cannot do it is still written to
+        _retry_busy(lambda: _flush(src_resolved))
     _retry_busy(lambda: os.replace(src_resolved, dst_resolved))
     return dst_resolved
 

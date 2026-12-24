@@ -294,8 +294,8 @@ def windowed(tmp_path):
 
 def test_score_previews_equals_band_scores(windowed):
     proj, frames = windowed
-    expected = band_scores(load_previews(proj, frames), RADIUS).score
-    assert np.array_equal(score_previews(proj, frames, RADIUS), expected)
+    expected = band_scores(load_previews(proj, frames)).score
+    assert np.array_equal(score_previews(proj, frames), expected)
 
 
 def test_fit_and_recheck_equals_fit_luts_and_recheck(windowed):
@@ -310,10 +310,14 @@ def test_fit_and_recheck_equals_fit_luts_and_recheck(windowed):
 
 
 def test_fit_and_recheck_with_a_short_radius_and_strength(windowed):
+    """VIS-R3, VIS-R8: the radius is the one of the fit; the scores always use 15 frames."""
     proj, frames = windowed
+    for i, frame in enumerate(frames):  # a steady ramp, which scores higher in a wider window
+        gray = np.full((240, 320, 3), 60 + 3 * i, np.uint8)
+        Image.fromarray(gray).save(proj / "preview" / f"{Path(frame.file).stem}.jpg", quality=95)
     images = load_previews(proj, frames)
     luts = fit_luts(images, RADIUS, 80)
-    after = band_scores([apply_lut(f, lut) for f, lut in zip(images, luts, strict=True)], RADIUS)
+    after = band_scores([apply_lut(f, lut) for f, lut in zip(images, luts, strict=True)])
     got = fit_and_recheck(proj, frames, proj / "deflicker", RADIUS, 80)
     assert np.array_equal(got, after.score)
 
@@ -327,7 +331,8 @@ def _peak(work):
         tracemalloc.stop()
 
 
-def test_windowed_pass_peaks_below_half_of_the_whole_set(windowed):
+def test_windowed_pass_does_not_hold_the_whole_set(windowed):
+    """Not half: these previews are as small as their lumas, which are all kept."""
     proj, frames = windowed
 
     def whole():
@@ -337,7 +342,7 @@ def test_windowed_pass_peaks_below_half_of_the_whole_set(windowed):
     whole_peak = _peak(whole)
     windowed_peak = _peak(lambda: fit_and_recheck(proj, frames, proj / "deflicker", RADIUS))
     print(windowed_peak, whole_peak)
-    assert windowed_peak < whole_peak / 2
+    assert windowed_peak < whole_peak * 2 / 3
 
 
 def test_fit_and_recheck_rejects_no_frames(windowed):
@@ -357,3 +362,13 @@ def test_preview_curve_region_takes_the_rectangle(env):
     top = preview_curve(proj, frames, (0.0, 0.0, 1.0, 0.5))
     assert top == pytest.approx([math.log2(linear(200))] * 2, abs=1e-4)
     assert np.array_equal(preview_curve(proj, frames), preview_curve(proj, frames, None))
+
+
+def test_a_picture_that_lies_the_other_way_round_is_named(windowed):
+    """KI-18: a wrong orientation mark would put a turned picture into the film."""
+    proj, frames = windowed
+    file = proj / "preview" / "IMG 004.jpg"
+    with Image.open(file) as image:
+        image.transpose(Image.Transpose.ROTATE_90).save(file, quality=95)
+    with pytest.raises(ValueError, match=r"IMG 004\.ARW 的横竖方向"):
+        score_previews(proj, frames)

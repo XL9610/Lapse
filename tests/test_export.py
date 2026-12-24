@@ -9,7 +9,6 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -439,7 +438,18 @@ def test_encode_replaces_existing_target(project, tmp_path):
     assert sorted(p.name for p in project.iterdir()) == ["out.mp4"]
 
 
-def test_percent_in_target_and_folder_names(tmp_path):
+def test_what_a_killed_run_left_for_this_target_goes(project, tmp_path):
+    """EXP-R6: only this target's temporary files, by their exact name."""
+    frames = _gradient_frames(tmp_path / "frames", 2)
+    token = "0123456789abcdef"
+    kept = {f".other.mp4.{token}.part", ".out.mp4.mine.part", f"out.mp4.{token}.part", "a.part"}
+    for name in kept | {f".out.mp4.{token}.part"}:
+        (project / name).write_bytes(b"half a film")
+    encode_mp4(frames, project / "out.mp4", width=1920, height=1080, fps=25, crf=18)
+    assert {p.name for p in project.iterdir()} == kept | {"out.mp4"}
+
+
+def test_odd_characters_in_target_folder_and_frame_names(tmp_path):
     footage = tmp_path / "footage"
     project = tmp_path / "50% project %d"
     footage.mkdir()
@@ -447,6 +457,7 @@ def test_percent_in_target_and_folder_names(tmp_path):
     guard.init([footage])
     frames = _gradient_frames(tmp_path / "it's 100% 山 %d", 3)
     frames[0] = frames[0].rename(frames[0].with_name("it's 5% 山 %d.jpg"))
+    frames[1] = frames[1].rename(frames[1].with_name("#SC0004.jpg"))
     kept = _snapshot(frames[0].parent)
     target = project / "100% a%%b%d.mp4"
     encode_mp4(frames, target, width=1920, height=1080, fps=25, crf=18)
@@ -455,11 +466,27 @@ def test_percent_in_target_and_folder_names(tmp_path):
     assert _snapshot(frames[0].parent) == kept
 
 
-@pytest.mark.parametrize("content", [None, b"", b"not a jpeg"])
+@pytest.mark.parametrize("content", [None, b"", b"not a jpeg", "half"])
 def test_a_frame_that_cannot_be_read_is_an_error_not_a_shorter_film(project, tmp_path, content):
-    """EXP-R5: ffmpeg itself ends the film there and reports success."""
+    """EXP-R5: ffmpeg itself ends the film there, or encodes half a frame as it is, and reports
+    success."""
     frames = _gradient_frames(tmp_path / "frames", 6)
+    if content == "half":
+        content = frames[3].read_bytes()[: frames[3].stat().st_size // 2]
     frames[3].unlink() if content is None else frames[3].write_bytes(content)
+    with pytest.raises(ExportError):
+        encode_mp4(frames, project / "out.mp4", width=1920, height=1080, fps=25, crf=18)
+    assert _snapshot(project) == {}
+
+
+def test_frames_that_are_not_jpegs_are_refused(project, tmp_path):
+    """EXP-R5: ffmpeg must not guess the format from the content: a playlist among the frames of a
+    downloaded project would make it open the files it names."""
+    frames = _gradient_frames(tmp_path / "frames", 2)
+    for frame in frames:
+        with Image.open(frame) as image:
+            image.load()
+            image.save(frame, "PNG")
     with pytest.raises(ExportError):
         encode_mp4(frames, project / "out.mp4", width=1920, height=1080, fps=25, crf=18)
     assert _snapshot(project) == {}
@@ -530,10 +557,23 @@ def test_find_ffmpeg_reports_nothing_on_path(monkeypatch, value):
     assert "PATH" in str(error.value)
 
 
-def test_find_ffmpeg_uses_path(monkeypatch):
+def test_find_ffmpeg_uses_path_and_never_the_current_folder(tmp_path, monkeypatch):
+    """A program that lies in the current folder may have come with downloaded photos."""
     monkeypatch.delenv("LAPSE_FFMPEG", raising=False)
-    monkeypatch.setattr(export.shutil, "which", lambda name: f"/opt/bin/{name}")
-    assert find_ffmpeg() == Path("/opt/bin/ffmpeg")
+    # with it Windows leaves the current folder out by itself; users do not have it
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    downloaded, installed = tmp_path / "downloaded", tmp_path / "installed"
+    for folder in (downloaded, installed):
+        folder.mkdir()
+        (folder / name).write_bytes(b"program")
+        (folder / name).chmod(0o755)
+    monkeypatch.chdir(downloaded)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", str(installed)]))
+    assert os.path.normcase(find_ffmpeg()) == os.path.normcase(installed / name)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", "."]))
+    with pytest.raises(FfmpegNotFoundError):
+        find_ffmpeg()
 
 
 def test_encode_refuses_bad_arguments(project, tmp_path, no_launch):

@@ -3,8 +3,6 @@ photos have gone since the last run (the UI's SEQ-R12 reconcile rule applies to 
 
 import json
 
-import pytest
-
 import lapse.__main__ as entry
 from lapse.project import PROJECT_FILE, check_project, read_project
 from tests.test_fallback_run import _reset_guard, bench  # noqa: F401
@@ -63,24 +61,16 @@ def test_a_keyframe_name_with_a_line_break_stays_on_one_line(bench, capsys):  # 
     assert len(capsys.readouterr().err.splitlines()) == 1
 
 
-def test_a_top_level_that_is_not_an_object_is_unreadable_everywhere(bench, capsys):  # noqa: F811
+def test_a_run_works_again_after_the_repair_of_an_unreadable_file(bench, capsys):  # noqa: F811
     footage, tmp = bench
     project = tmp / "proj"
     assert run(bench) == 0
-    argvs = (
-        ["status", str(project)],
-        ["repair", str(footage), "--project", str(project)],
-        ["run", str(footage), "--project", str(project), "-o", str(tmp / "o.mp4"), "--to", "1"],
-    )
-    codes = []
-    for text in ("{oops", "[]"):
-        (project / PROJECT_FILE).write_text(text, encoding="utf-8")
-        capsys.readouterr()
-        codes.append([entry.main(argv) for argv in argvs])
-        assert "Traceback" not in capsys.readouterr().err
-    assert codes[0] == codes[1] and 0 not in codes[1]
-    with pytest.raises(ValueError):
-        read_project(project)
+    path = project / PROJECT_FILE
+    path.write_bytes(bytes(path.stat().st_size))
+    assert run(bench) == 2
+    assert entry.main(["repair", str(footage), "--project", str(project)]) == 0
+    assert run(bench) == 0
+    assert read_project(project).footage == footage.resolve()
 
 
 def snapshot(folder):

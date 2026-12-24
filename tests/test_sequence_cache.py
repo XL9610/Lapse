@@ -177,6 +177,18 @@ def test_decode_failure_retried(proj):
     assert stub.calls == 3
 
 
+def test_seq_r1_a_photo_cut_short_is_not_decoded_and_its_cached_value_not_used(proj):
+    """LibRaw opens some cut files: the value it gives is wrong, so it counts as missing."""
+    frames = make_frames(3)
+    meter_frames(proj[0], frames, decoder=Stub())  # as an older version cached it
+    frames[1] = replace(frames[1], cut_short=True)
+    stub = Stub()
+    result = meter_frames(proj[0], frames, decoder=stub)
+    assert stub.calls == 0
+    assert math.isnan(result.lum[1]) and math.isfinite(result.lum[0])
+    assert math.isnan(load_cache(proj[0])["F001.ARW"])
+
+
 def test_progress_callback(proj):
     seen = []
     meter_frames(proj[0], make_frames(5), decoder=Stub(), progress=lambda i, v: seen.append(i))

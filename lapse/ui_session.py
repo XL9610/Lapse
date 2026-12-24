@@ -97,11 +97,11 @@ gets the notice 需要重新测光 with the key 重新测光 (`remeter`, step 1 
 
 Advice (VIS-R4): with step 5 done, the VIS-R3 scores of the clip-range frames, in the order of
 step 4's `frames.csv` (the project's frame order, one small file, no footage scan), are computed by
-`score_fn(project_dir, files, radius)` (None when previews are missing) when a project opens, a
-task ends or the radius changes: on the scheduler's latest-only preview lane, or at once without a
-scheduler. A result for another project or radius is dropped. `state` passes `scores` on. A radius
-change keeps the colours and the rendered brightness (neither depends on it) and measures only the
-scores and, while step 6 is done, the deflickered brightness again.
+`score_fn(project_dir, files)` (None when previews are missing) when a project opens or a task
+ends: on the scheduler's latest-only preview lane, or at once without a scheduler. A result for
+another project is dropped. With step 6 done `deflick_fn` gives the scores of the corrected
+previews too (VIS-R8, `corrected`), also while step 6 is stale: a setting put back makes it current
+again. `state` passes both on. No setting changes either, so none measures them again.
 
 The per-frame table (UI-R3): `read_table` reads `cache/frames.csv` and `frames.csv` into a
 `TableBase` of all cached frames (the 乱帧? and 断档 flags by `detect_gaps` over the cached
@@ -220,7 +220,7 @@ from lapse import (
     updates,
 )
 from lapse.core.clip import set_clip_range
-from lapse.core.crop import ASPECTS
+from lapse.core.crop import ASPECTS, crop_rect, film_size
 from lapse.core.export_settings import (
     CRF_HIGH_QUALITY,
     CRF_LOW_QUALITY,
@@ -246,7 +246,7 @@ from lapse.core.project_check import InvalidItem, ProjectDamaged
 from lapse.core.sequence import FrameExposure, detect_gaps
 from lapse.core.transition import CURVES
 from lapse.core.transition_frames import FrameResult
-from lapse.core.visual import apply_lut, mean_log_brightness
+from lapse.core.visual import apply_lut, luma, luma_scores, mean_log_brightness
 from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut, lut_path
 from lapse.export import (
@@ -270,6 +270,7 @@ from lapse.headless import (
     StepFailed,
     check_options,
     check_ready,
+    damaged_line,
     run_headless,
     sort_line,
 )
@@ -283,10 +284,11 @@ from lapse.lightcraft import (
     LightCraftConfig,
     LightCraftFormatError,
     LightCraftUnsupported,
+    PhotoNotImported,
     edit_in_lightcraft,
     lightcraft_config,
 )
-from lapse.preview import preview_curve, score_previews
+from lapse.preview import PreviewError, TurnedPhotos, preview_curve, score_previews
 from lapse.project import (
     PROJECT_FILE,
     create,
@@ -507,12 +509,13 @@ EXPORT_ESTIMATE_AFTER = 3  # frames finished before a remaining time is shown
 
 
 def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> str | None:
-    """The Chinese reason of a failure the user can act on (a full disk; the configured LightCraft
-    program missing, only when ``lightcraft``: the failing phase or step runs it), else None. The
-    program is checked as a file, not through the error's `filename`, which Windows may leave
-    empty. The guard's own refusals are not a missing program."""
+    """The reason of a failure the user can act on (a full disk; a damaged preview; a photo that
+    LightCraft cannot open or that lies on its side; the configured LightCraft program missing,
+    only when ``lightcraft``: the failing phase or step runs it), else None. The program is checked
+    as a file, not through the error's `filename`, which Windows may leave empty. The guard's own
+    refusals are not a missing program."""
     cause = error.error if isinstance(error, StepFailed) else error
-    if isinstance(cause, InsufficientSpaceError):
+    if isinstance(cause, InsufficientSpaceError | PhotoNotImported | PreviewError | TurnedPhotos):
         return str(cause)
     refused = isinstance(cause, guard.FootageWriteError | guard.GuardNotInitialisedError)
     if (
@@ -602,6 +605,17 @@ def sort_notice(loaded: LoadSummary) -> Notice | None:
     return _notice(t("notice.sort.title"), line) if line else None
 
 
+def broken_notice(damaged: list[dict[str, Any]]) -> Notice | None:
+    """SEQ-R1: the photos that are cut short or have no readable brightness, by name."""
+    line = damaged_line(damaged)
+    return _notice(t("notice.damaged_photos.title"), line) if line else None
+
+
+def photos_notice(damaged: list[dict[str, Any]], loaded: LoadSummary) -> Notice | None:
+    """What step 1 says about the photos (SEQ-R1): the damaged ones, then the sort order."""
+    return joined_notice(broken_notice(damaged), sort_notice(loaded))
+
+
 def joined_notice(*notices: Notice | None) -> Notice | None:
     """One notice for several: the first one's title, each text on its own line (UI-R11)."""
     given = [notice for notice in notices if notice is not None]
@@ -613,7 +627,8 @@ def joined_notice(*notices: Notice | None) -> Notice | None:
 def export_job(job: StepJob, context: TaskContext) -> None:
     """Step 7 (EXP-R3 to R5, WF-R6): `run_headless` from step 7, which runs `export_sequence`.
 
-    Publishes `("export", phase, done, total, remaining seconds or None)`. Raises
+    Publishes `("export", phase, done, total, remaining seconds or None)` and, while the project is
+    read again before the first frame is rendered, `("export_stage", stage, done, total)`. Raises
     `RunCancelledError` on a cancel, else a `RuntimeError` whose text is the reason shown in the
     dialog: the exception's own text for a full disk, else the phase and that it failed.
     """
@@ -637,11 +652,19 @@ def export_job(job: StepJob, context: TaskContext) -> None:
             remaining = (time.monotonic() - began) / done * (total - done)
         context.publish(("export", name, done, total, remaining))
 
+    def stage(name: str, done: int, total: int | None) -> None:
+        if phase is None:  # what the export does before its first frame (the restore pass)
+            context.publish(("export_stage", name, done, total))
+
     try:
         check_options(options)
         check_ready(options)
-        run_headless(
-            options, out=lambda line: None, cancelled=context.cancelled, export_progress=report
+        result = run_headless(
+            options,
+            out=lambda line: None,
+            cancelled=context.cancelled,
+            export_progress=report,
+            phase=stage,
         )
     except RunCancelledError:
         raise
@@ -653,6 +676,8 @@ def export_job(job: StepJob, context: TaskContext) -> None:
             raise RuntimeError(reason) from error
         what = t("export.label") if phase is None else export_phase(phase)
         raise RuntimeError(t("export.failed", what=what)) from error
+    if notice := broken_notice(result.damaged_in_range):  # the film is there, not all of it is good
+        context.publish(("notice", notice))
 
 
 STEP4_STAGES = (
@@ -759,6 +784,14 @@ class StepProgress:
         return f"{label} {min(done + 1, total)} / {total}"
 
 
+def outdate_read_back(project_dir: Path) -> None:
+    """LightCraft is about to open: steps 4 to 7 are stale until it is read back (WF-R3). Saved
+    before, so an edit is not missed when the window or LightCraft is stopped."""
+    project = open_project(project_dir).project
+    project.workflow.outdate_after(3)
+    save(project_dir, project)
+
+
 def run_job(job: StepJob, context: TaskContext) -> None:
     """The task body: raises `RunCancelledError` or the step's own error."""
     if job.step == 7:
@@ -780,6 +813,7 @@ def run_job(job: StepJob, context: TaskContext) -> None:
 
         prepared = None
         if lightcraft_config().configured:
+            outdate_read_back(job.project_dir)  # before anything of the library is touched
             prepared = prepare_step3(
                 job.project_dir,
                 job.footage,
@@ -851,17 +885,19 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         phase=phase,
         render_key_frames=job.key_frames,
     )
-    if job.step == 1 and (notice := sort_notice(result.loaded)):
+    if job.step == 1 and (notice := photos_notice(result.damaged, result.loaded)):
         context.publish(("notice", notice))
     if job.step == 4:
-        failure = jumps = xmp = None
+        failure = keys = jumps = xmp = None
         if result.key_frame_failure is not None:
             failure = key_frames_notice(result.key_frame_failure, lightcraft_config().cli)
+        if result.keyframes_note:
+            keys = _notice(t("notice.keys_ungraded.title"), result.keyframes_note)
         if result.wb_jumps:
             jumps = wb_jumps_notice(result.wb_jumps)
         if result.xmp_ignored:  # step 3 was never run in the window: the read-back came first
             xmp = _notice(t("notice.xmp.title"), tn("lc.xmp_notice", result.xmp_ignored))
-        notice = joined_notice(failure, jumps, xmp)
+        notice = joined_notice(failure, keys, jumps, xmp)
         if notice is not None:
             kind = "notice" if result.key_frame_failure is None else "failure"
             context.publish((kind, notice))
@@ -871,13 +907,13 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         context.publish(("grades", result.grade_changes))
 
 
-def score_job(project_dir: Path, files: list[str], radius: int) -> list[float] | None:
+def score_job(project_dir: Path, files: list[str]) -> list[float] | None:
     """The VIS-R3 scores of the previews of ``files``; None when any preview is missing."""
     if not all((project_dir / "preview" / f"{Path(name).stem}.jpg").is_file() for name in files):
         return None
     frames = [FrameResult(i, name, 0.0, 0.0, {}, False) for i, name in enumerate(files)]
     try:
-        return [float(score) for score in score_previews(project_dir, frames, radius)]
+        return [float(score) for score in score_previews(project_dir, frames)]
     except (OSError, ValueError):
         return None
 
@@ -914,18 +950,25 @@ def colors_job(project_dir: Path, files: list[str]) -> list[tuple[int, int, int]
     return colors
 
 
-def deflick_job(project_dir: Path, files: list[str], positions: list[int]) -> list[float]:
-    """The brightness of each preview with its stored LUT applied (NaN when either is missing)."""
-    values = []
+def deflick_job(
+    project_dir: Path, files: list[str], positions: list[int]
+) -> tuple[list[float], list[float] | None]:
+    """The brightness of each preview with its stored LUT applied (NaN when either is missing) and
+    the VIS-R8 scores of these corrected previews (None when any is missing)."""
+    values, lumas = [], []
     for name, position in zip(files, positions, strict=True):
         try:
             with Image.open(fp=project_dir / "preview" / f"{Path(name).stem}.jpg") as image:
                 rgb = np.asarray(image.convert("RGB"), np.uint8)
-            lut = load_lut(project_dir / "deflicker", position)
-            values.append(float(mean_log_brightness(apply_lut(rgb, lut))))
+            rgb = apply_lut(rgb, load_lut(project_dir / "deflicker", position))
         except (OSError, ValueError):
             values.append(math.nan)
-    return values
+            continue
+        values.append(float(mean_log_brightness(rgb)))
+        lumas.append(luma(rgb))
+    if not lumas or len(lumas) < len(files):
+        return values, None
+    return values, [float(score) for score in luma_scores(lumas).score]
 
 
 def _previews(folder: Path) -> list[Path]:
@@ -1174,10 +1217,12 @@ class Session:
         scheduler: TaskScheduler | None = None,
         work: Callable[[StepJob, TaskContext], Any] = run_job,
         lightcraft: Callable[[], LightCraftConfig] = lightcraft_config,
-        score_fn: Callable[[Path, list[str], int], list[float] | None] = score_job,
+        score_fn: Callable[[Path, list[str]], list[float] | None] = score_job,
         rendered_fn: Callable[[Path, list[str]], list[float]] = rendered_job,
         colors_fn: Callable[[Path, list[str]], list] = colors_job,
-        deflick_fn: Callable[[Path, list[str], list[int]], list[float]] = deflick_job,
+        deflick_fn: Callable[
+            [Path, list[str], list[int]], tuple[list[float], list[float] | None]
+        ] = deflick_job,
         export_file: Path | None = None,
         reader: Callable[[Path], Any] = read_tags,
         decoder: Callable[[Path], Any] = decode_frame,
@@ -1193,6 +1238,7 @@ class Session:
         self.colors_fn = colors_fn
         self.deflick_fn = deflick_fn
         self.scores: list[float] | None = None
+        self.corrected: list[float] | None = None  # the scores after step 6 (VIS-R8)
         self.rendered: dict[int, float] | None = None
         self.colors: list | None = None
         self.deflick: dict[int, float] | None = None
@@ -1691,16 +1737,7 @@ class Session:
             else:
                 count = len(result.loaded.frames)
                 set_clip_range(project, project.clip_range or (0, count - 1), count)
-                stale = [
-                    s
-                    for s in (4, 5, 6)
-                    if project.workflow.status(s) is Status.DONE
-                    and 1 in project.workflow.steps[s].upstream
-                ]
                 project.workflow.complete(1)
-                for s in stale:  # the reconcile's marks stay until steps 4-6 run again
-                    record = project.workflow.steps[s]
-                    record.upstream = (*record.upstream, 1)
                 if not self.browse_only:
                     try:
                         save(job.project_dir, project)
@@ -1709,10 +1746,11 @@ class Session:
                         if not not_writable(error, notice):
                             not_done = error
                     else:
-                        # the data is saved now: the notice names the change, and the sort order
-                        guessed = sort_notice(result.loaded.summary)
-                        if unsaved_change or guessed:
-                            notice = joined_notice(*unsaved_change, *shown_change, guessed)
+                        # the data is saved now: the notice names the change, the damaged photos
+                        # and the sort order
+                        found = photos_notice(result.damaged, result.loaded.summary)
+                        if unsaved_change or found:
+                            notice = joined_notice(*unsaved_change, *shown_change, found)
                             context.publish(("notice", notice))
             if self.browse_only and result.loaded.frames:
                 context.publish(("memory", self._memory_of(result)))
@@ -1870,16 +1908,17 @@ class Session:
         return True
 
     def _keys_ready(self, steps: Sequence[int]) -> bool:
-        """WF-R6a, before step 3 or 4 starts (``steps`` lists the ones about to): no key frames
-        refuses with a notice and writes nothing; else the lock is taken (False when refused) and
-        key frames with step 2 never recorded record it (the old windows never did). Never
-        suggests. True when nothing about key frames stops the start."""
+        """WF-R6a, before step 3 or 4 starts (``steps`` lists the ones about to): no key frame in
+        the clip range (KF-R3) refuses with a notice and writes nothing; else the lock is taken
+        (False when refused) and key frames with step 2 never recorded record it (the old windows
+        never did). Never suggests. True when nothing about key frames stops the start."""
         project = self.project
         assert project is not None
         workflow = project.workflow
         if workflow.status(1) is Status.DONE and any(step in (3, 4) for step in steps):
-            if not project.keyframes:
-                self._settle(False, _notice(t("notice.no_keys.title"), t("notice.no_keys.text")))
+            if not self._keys_in_range():
+                text = "notice.no_keys.outside" if project.keyframes else "notice.no_keys.text"
+                self._settle(False, _notice(t("notice.no_keys.title"), t(text)))
                 return False
             if not self._ensure_lock():
                 return False
@@ -1897,6 +1936,13 @@ class Session:
                 self.project = copied
             return True
         return self._ensure_lock()
+
+    def _keys_in_range(self) -> bool:
+        """KF-R3, UI-R24 item 6: a key frame known to be out of the clip range does not count."""
+        assert self.project is not None
+        clip = self._clip()
+        outside = [f for f in self._keyframe_frames() if clip and not clip[0] <= f <= clip[1]]
+        return len(self.project.keyframes) > len(outside)
 
     def _export_running(self) -> bool:
         return self._chain is not None or (self.running == 7 and self.export_run is not None)
@@ -2040,6 +2086,9 @@ class Session:
         elif partial[0] == "export":
             _, phase, done, total, remaining = partial
             self.export_run = {"phase": phase, "done": done, "total": total, "remaining": remaining}
+        elif partial[0] == "export_stage":
+            if self.export_run is not None and self.export_run["total"] is None:
+                self.export_run = {**self.export_run, "stage": tuple(partial[1:])}
         elif partial[0] == "memory":
             self._memory = partial[1]
         elif partial[0] == "cancelled" and self.running == 7:
@@ -2177,13 +2226,15 @@ class Session:
             self.export_result = {"kind": "failed", "text": chain_failed_reason(), "step": step}
         if self.export_result is not None:
             return False
+        notice = self.notice
         if not rerun:
             self._chain = None
             self._launch_export()
-            return True
-        done = chain["position"]
-        self._chain = {"position": done + 1, "total": done + len(rerun)}
-        self._launch(self._step_job(rerun[0]))
+        else:
+            done = chain["position"]
+            self._chain = {"position": done + 1, "total": done + len(rerun)}
+            self._launch(self._step_job(rerun[0]))
+        self.notice = notice  # what a step had to tell outlives the tasks after it
         return True
 
     def _reread(self) -> None:
@@ -2230,7 +2281,7 @@ class Session:
         self.cancelled, self.stopped_phase = {}, {}
         self._run_id += 1
         self._score_id += 1
-        self.scores = self.frame_numbers = self.rendered = None
+        self.scores = self.corrected = self.frame_numbers = self.rendered = None
         self.colors = self.deflick = None
         self._base = self._table = self._scope = None
         self.browse_only, self._memory = False, None
@@ -2333,22 +2384,20 @@ class Session:
             return None
         return max(self.fill)
 
-    def _refresh_scores(self, keep: bool = False) -> None:
-        """Compute the scores for the advice (VIS-R4), the rendered brightness of the table, and the
-        colours and deflickered brightness of the curve screen; a result for an older request is
-        dropped. With ``keep`` (the visual de-flicker radius changed, which none of the colours or
-        the rendered brightness depend on) those two are kept and not measured again."""
+    def _refresh_scores(self) -> None:
+        """Compute the scores for the advice (VIS-R4) and after step 6 (VIS-R8), the rendered
+        brightness of the table, and the colours and deflickered brightness of the curve screen; a
+        result for an older request is dropped."""
         if self.held is not None:  # no scores, no advice: the colours the load read stay
             self._score_id += 1
             return
-        kept_colors, kept_rendered = (self.colors, self.rendered) if keep else (None, None)
         # the refine token belongs to the load's own refresh: a later one (an edit), a task or a
         # folder change drops it
         refine = (self._focus_token, self._run_id) if self._refine_pending else None
         self._refine_pending = False
         self._score_id += 1
-        self.scores = self.frame_numbers = self.deflick = None
-        self.colors, self.rendered = kept_colors, kept_rendered
+        self.scores = self.corrected = self.frame_numbers = self.deflick = None
+        self.colors = self.rendered = None
         self._table = None
         project, project_dir = self.project, self.project_dir
         if project is None or project_dir is None or self.browse_only:
@@ -2366,37 +2415,33 @@ class Session:
                 self.frame_numbers = numbers
         if files is None and names is None:
             return
-        workflow = project.workflow
-        # a radius change makes step 6 stale, and its curve is measured again anyway (the curve
-        # screen hides it until step 6 is run again)
-        deflicked = workflow.status(6) is Status.DONE and (keep or not workflow.is_stale(6))
-        radius = project.deflicker.radius
+        # also while step 6 is stale (nothing shows it then): a setting put back makes it current
+        deflicked = project.workflow.status(6) is Status.DONE
         score_id = self._score_id
         numbers = self.frame_numbers
 
         def measure() -> tuple:
-            colors = kept_colors
-            if files is not None and colors is None:
-                colors = self.colors_fn(project_dir, files)
+            colors = None if files is None else self.colors_fn(project_dir, files)
             if names is None:
-                return None, None, colors, None
-            found = kept_rendered
-            if found is None:
-                brightness = self.rendered_fn(project_dir, names)
-                found = {n: v for n, v in zip(numbers, brightness, strict=True) if math.isfinite(v)}
-            deflick = None
+                return None, None, None, colors, None
+            brightness = self.rendered_fn(project_dir, names)
+            found = {n: v for n, v in zip(numbers, brightness, strict=True) if math.isfinite(v)}
+            deflick = corrected = None
             if deflicked:
-                values = self.deflick_fn(project_dir, names, numbers)
+                values, corrected = self.deflick_fn(project_dir, names, numbers)
                 deflick = {n: v for n, v in zip(numbers, values, strict=True) if math.isfinite(v)}
-            return self.score_fn(project_dir, names, radius), found, colors, deflick
+            return self.score_fn(project_dir, names), corrected, found, colors, deflick
+
+        def take(result: tuple) -> None:
+            self.scores, self.corrected, self.rendered, self.colors, self.deflick = result
 
         if self.scheduler is None:
-            self.scores, self.rendered, self.colors, self.deflick = measure()
+            take(measure())
             return
 
         def commit(result: tuple) -> None:
             if score_id == self._score_id:
-                self.scores, self.rendered, self.colors, self.deflick = result
+                take(result)
                 self._table = None
                 if refine == (self._focus_token, self._run_id):  # the advice of step 6 is known now
                     self._focus_token += 1
@@ -2584,7 +2629,7 @@ class Session:
             reason = t("range.edit_not_done")
         return {"can_edit": reason is None, "reason": reason}
 
-    def set_clip_ends(self, first: Any, last: Any) -> bool:
+    def set_clip_ends(self, first: Any, last: Any, moved: str = "in") -> bool:
         """UI-R24: the clip range becomes ``first``..``last`` (frame numbers, inclusive), stored as
         `lapse run --range` stores it and counted as chosen (SEQ-R11). The single entry point of
         the grips, I / O and the step 1 parameters. Step 1 not done, values that are not whole
@@ -2610,8 +2655,8 @@ class Session:
                     setting=t("setting.name.clip_range"),
                     allowed=t("setting.allowed.clip_ends"),
                 )
-            elif first > last:
-                why = t("notice.setting_unchanged.range_order")
+            elif first > last:  # the refusal names the end that was moved ("in" or "out")
+                why = t("notice.setting_unchanged.range_order" + ("_out" if moved == "out" else ""))
             elif first < 0 or not count or last >= count:
                 why = t("notice.setting_unchanged.range_outside")
             elif last - first + 1 < MIN_CLIP_FRAMES:
@@ -2654,7 +2699,7 @@ class Session:
     def set_range_out(self, value: Any) -> bool:
         """The step 1 parameter 出点: the out-point becomes ``value``, the in-point stays."""
         clip = self._clip()
-        return clip is not None and self.set_clip_ends(clip[0], value)
+        return clip is not None and self.set_clip_ends(clip[0], value, "out")
 
     def set_range_from_cursor(self, end: Any) -> bool:
         """I, O and 用当前帧: the cursor frame becomes the clip's in-point (``end`` "in") or
@@ -2665,7 +2710,7 @@ class Session:
         first, last = self._clip() or (0, count - 1)
         if end == "in":
             return self.set_clip_ends(self.frame, last)
-        return self.set_clip_ends(first, self.frame)
+        return self.set_clip_ends(first, self.frame, "out")
 
     def key_state(self) -> dict[str, Any]:
         """Whether the keys 加关键帧 and 移除 can be pressed on the cursor frame, and why not."""
@@ -2710,14 +2755,14 @@ class Session:
 
     def suggested_keyframes(self) -> dict[str, dict] | None:
         """The KF-R1 suggestion for the clip range and the region-applied brightness of the open
-        folder, in memory only; None unless step 1 is done, there are no key frames and at least
-        two frames in the range have a brightness. Kept until the table, the range or the region
-        changes (dropped with the folder)."""
+        folder, in memory only; None unless step 1 is done, no key frame is in the range and at
+        least two frames in the range have a brightness. Kept until the table, the range or the
+        region changes (dropped with the folder)."""
         project, base = self.project, self._base
         if (
             project is None
             or base is None
-            or project.keyframes
+            or self._keys_in_range()
             or project.workflow.status(1) is not Status.DONE
             or base.frames != list(range(len(base.frames)))
             or not base.frames
@@ -2734,8 +2779,9 @@ class Session:
         return self._key_suggestion[3]
 
     def adopt_suggested_keyframes(self) -> bool:
-        """采用建议关键帧 (WF-R6a): store the suggestion as the key frames and record step 2;
-        False, with nothing written, when there are key frames, step 1 is not done, the folder is
+        """采用建议关键帧 (WF-R6a): add the suggestion to the key frames (all of them are out of
+        the clip range, and kept) and record step 2; False, with nothing written, when there are key
+        frames in the range, step 1 is not done, the folder is
         browse-only or held, a task runs or there is no suggestion."""
         if (
             self.browse_only
@@ -2747,7 +2793,7 @@ class Session:
         found = self.suggested_keyframes()
         if found is None:
             return False
-        return self._store_keys(copy.deepcopy(found))
+        return self._store_keys(self.project.keyframes | copy.deepcopy(found))
 
     def _change_key(self, add: bool) -> bool:
         if self.key_state()["add" if add else "remove"] is False:
@@ -2755,8 +2801,9 @@ class Session:
         name = self._cursor_file()
         assert self.project is not None and name is not None
         before = self.project.keyframes
-        if add:
-            keys = {**before, name: {}}
+        if add:  # one that was removed since the last read-back comes back with its grading
+            grades = self.project.workflow.inputs[Change.LC_GRADES] or {}
+            keys = {**before, name: copy.deepcopy(grades.get(name, {}))}
         else:
             keys = {k: v for k, v in before.items() if name_key(k) != name_key(name)}
         return self._store_keys(keys)
@@ -2821,17 +2868,14 @@ class Session:
             setattr(project.deflicker, field, value)
             return True
 
-        accepted = self._set(
+        return self._set(
             setting,
             allowed,
             valid,
             apply,
             Change.DEFLICKER_PARAMS,
-            lambda p: (p.deflicker.radius, p.deflicker.strength),
+            lambda p: astuple(p.deflicker),
         )
-        if accepted and field == "radius":
-            self._refresh_scores(keep=True)
-        return accepted
 
     def set_level_enabled(self, value: Any) -> bool:
         return self._set_level(
@@ -3563,6 +3607,7 @@ class Session:
             stopped_phase=self.stopped_phase,
             previews=previews,
             scores=self.scores,
+            corrected=self.corrected,
             frame_numbers=self.frame_numbers,
             frame=self.frame,
             keyframe_frames=self._keyframe_frames(),
@@ -3696,15 +3741,15 @@ class Session:
                 self.on_change()
 
     def _set_export(self, setting: str, allowed: str, valid: bool, **change: Any) -> bool:
-        """One export setting through `_set`: ``change`` is the one field and its new value."""
-        ((field, value),) = change.items()
+        """Export settings through `_set`: ``change`` is the field (with the aspect ratio, also
+        the crop position it resets) and its new value."""
         return self._set(
             setting,
             allowed,
             valid,
             lambda p: (
                 self._export_changed()
-                and getattr(p.export, field) != value
+                and any(getattr(p.export, field) != value for field, value in change.items())
                 and bool(update_export_settings(p, **change))
             ),
             Change.EXPORT_SETTINGS,
@@ -3721,13 +3766,29 @@ class Session:
             size=EXPORT_SIZES.get(size) if valid else None,
         )
 
+    def _crop_axis(self, aspect: str) -> str | None:
+        """Which way the film of ``aspect`` cuts the photo: "x" (left and right), "y" (top and
+        bottom) or None (nothing is cut, or no picture is known yet)."""
+        found, project = self._film_picture(), self.project
+        if found is None or project is None:
+            return None
+        frame = found[1]
+        x0, y0, x1, y1 = crop_rect(frame, film_size(frame, project.export.size, aspect), 0.5)
+        return "x" if x1 - x0 < 1 - 1e-3 else "y" if y1 - y0 < 1 - 1e-3 else None
+
     def set_export_aspect(self, aspect: Any) -> bool:
+        """EXP-R4: the aspect ratio. The crop position is one number for whichever way the film
+        cuts the photo, so a ratio that cuts the other way starts from the middle again."""
         valid = isinstance(aspect, str) and aspect in ASPECTS
+        change: dict[str, Any] = {"aspect": aspect}
+        if valid and self.project is not None:
+            if self._crop_axis(aspect) != self._crop_axis(self.project.export.aspect):
+                change["crop_position"] = 0.5
         return self._set_export(
             t("setting.name.export_aspect"),
             t("setting.allowed.export_aspect", choices=", ".join(ASPECTS)),
             valid,
-            aspect=aspect,
+            **change,
         )
 
     def set_export_crop_position(self, position: Any) -> bool:
@@ -3882,9 +3943,13 @@ class Session:
         if self._table is None:
             self._scope = None
             self._rev = next(_REVISIONS)
-            threshold = 0.0 if self.project is None else self.project.deflicker.threshold
+            threshold, scores = 0.0, self.scores
+            if self.project is not None:
+                threshold, workflow = self.project.deflicker.threshold, self.project.workflow
+                if workflow.status(6) is Status.DONE and not workflow.is_stale(6):
+                    scores = self.corrected  # the film is made with step 6's tables (VIS-R8)
             self._table = build_table(
-                self._base, self.rendered, self.scores, self.frame_numbers, threshold
+                self._base, self.rendered, scores, self.frame_numbers, threshold
             )
         return self._table
 

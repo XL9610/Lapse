@@ -9,7 +9,7 @@ import pytest
 from test_run import BASE, FOLDER_FRAMES, SUGGESTED, Rig, go, listing, load_project, rig  # noqa: F401
 
 from lapse import guard
-from lapse.core.workflow import Status
+from lapse.core.workflow import Change, Status
 from lapse.lc_migrate import (
     check_migrated,
     migration_script,
@@ -48,7 +48,7 @@ def test_import_result_with_skipped_is_accepted():
         "sidecars": 0,
         "skipped": {"unreadable": 0, "unsupported": 0},
     }
-    assert _parse_import(result) == ([3], [], [])
+    assert _parse_import(result) == ([3], [], [], [])
 
 
 @pytest.mark.parametrize(
@@ -262,10 +262,20 @@ def test_a_direct_step_7_refuses_frames_of_two_versions(rig, tmp_path, capsys): 
     assert "不是 0.23.0 渲染的" in err and stamps[0].name.replace(".stamp", ".ARW") in err
 
 
-def test_a_stamp_names_the_version_and_a_stamp_without_one_is_none():
-    assert stamp_text_of(960, 90, "0.23.0") == "size=960 quality=90 version=0.23.0"
-    assert stamp_text_of(960, 90, None) == "size=960 quality=90"
+def test_a_stamp_names_the_version_and_a_stamp_without_one_is_none(tmp_path):
+    from lapse.core.project import Project
+    from lapse.core.transition_frames import FrameResult
+    from lapse.render import made_from, settings_text
+
+    (tmp_path / "A.ARW").write_bytes(b"photo")
+    project = Project(footage=tmp_path)
+    frame = FrameResult(0, "A.ARW", 0.0, 0.0, {"x": 1}, False)
+    source = made_from(tmp_path / "A.ARW", settings_text(frame.params))
+    with_version = stamp_text_of(project, frame, 960, 90, "0.23.0")
+    assert with_version == f"size=960 quality=90 version=0.23.0 {source}"
+    assert stamp_text_of(project, frame, 960, 90, None) == f"size=960 quality=90 {source}"
     assert stamp_version("size=960 quality=90") is None
+    assert stamp_version(with_version) == "0.23.0"
 
 
 @pytest.mark.parametrize("version", ["0.21.1", "0.22.9"])
@@ -795,3 +805,32 @@ def test_a_half_migrated_key_frame_added_later_is_not_hidden_by_the_quick_path(
     assert go(old_library, tmp_path) == 0
     assert len(old_library.scripts) == scripts + 1  # process equal, scale missing: migrated
     assert old_library.result.library_migrated == [extra]
+
+
+def test_a_rebuilt_base_does_not_leave_an_ungraded_key_frame_holding_the_old_one(rig, tmp_path):  # noqa: F811
+    """KF-R6 with LC-R16: no key frame was graded, so each holds the camera default. After a new
+    LightCraft version made the camera defaults again, a key frame that still held the old ones
+    would look graded (it differs from the new base) and the film would use the old defaults."""
+    import copy
+
+    assert go(rig, tmp_path) == 0
+    old = load_project(tmp_path).keyframes
+    assert old and all(params == BASE for params in old.values())
+    new = copy.deepcopy(BASE)
+    new["light"]["exposure"] = 0.35  # what LightCraft 0.24.0 makes of the camera default
+    rig.version, rig.default_grading = "0.24.0", new
+    assert go(rig, tmp_path) == 0
+    assert rig.result.lightcraft_version_changed is True
+    project = load_project(tmp_path)
+    assert all(params == new for params in project.keyframes.values())
+    assert project.workflow.inputs[Change.LC_GRADES] is None  # nothing is graded
+    # and with one key frame graded the others still take no part after the next rebuild
+    names = sorted(project.keyframes)
+    graded = copy.deepcopy(new)
+    graded["light"]["exposure"] = 1.5
+    rig.catalog, rig.gradings = {names[0]: 11}, {11: graded}
+    assert go(rig, tmp_path) == 0
+    rig.version = "0.25.0"
+    assert go(rig, tmp_path) == 0
+    after = load_project(tmp_path).keyframes
+    assert after[names[0]] == graded and all(after[n] == {} for n in names[1:])

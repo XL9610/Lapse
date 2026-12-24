@@ -433,10 +433,10 @@ def test_three_stale_reasons_do_not_widen_the_execute_key_or_cut_a_step_name(lan
     assert got["shown"]["height"] <= 32.5
     if language == "en":
         assert got["shown"]["clamp"] == "2"
-        if size == (1440, 900):
-            assert got["shown"]["over"], got["shown"]["value"]  # the case that was cut mid-sentence
+        # #323: the display names the first reason and how many more, so nothing is cut any more
+        assert not got["shown"]["over"], got["shown"]["value"]
     assert got["lines"] == 1 and got["inside"]
-    assert got["sub"].count("、") + got["sub"].count(",") >= 2  # the three reasons are all there
+    assert got["sub"] in ("3 个原因", "3 reasons")  # their number; the step's tip lists them
 
 
 def test_under_the_settings_page_esc_closes_the_page_and_selection_mode_takes_no_input(tmp_path):

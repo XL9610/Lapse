@@ -254,3 +254,18 @@ def test_a_project_without_a_record_gets_none_from_the_window(rig, tmp_path, mon
     window_step3(rig, tmp_path, monkeypatch, ("DSC0004.ARW", "DSC0033.ARW"))
     data = json.loads((tmp_path / "proj" / "project.json").read_text(encoding="utf-8"))
     assert "lightcraft" not in data
+
+
+def test_the_window_marks_steps_4_to_7_stale_before_anything_of_the_library_is_touched(
+    rig, tmp_path, monkeypatch
+):
+    """WF-R3: LightCraft is about to open (and the library may be migrated first): what the user
+    does there is not read back before step 3 of a run completes, so steps 4 to 7 are stale at
+    once, saved before the preparation, also when it fails."""
+    assert go(rig, tmp_path) == 0
+    status = lambda: load_project(tmp_path).workflow  # noqa: E731
+    assert not any(status().is_stale(n) for n in (4, 5, 6, 7))
+    rig.version = "0.21.1"  # the preparation refuses an older LightCraft
+    with pytest.raises(LightCraftUnsupported):
+        window_step3(rig, tmp_path, monkeypatch, ("DSC0004.ARW",))
+    assert all(status().is_stale(n) for n in (4, 5, 7)) and status().unread_grading()

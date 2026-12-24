@@ -31,9 +31,16 @@ mode prints one line `照片有变化：<notice text>` after step 1 and the summ
 `status`) carries the same text as `photos_changed` (null when the photos did not change).
 When a photo has no shooting time (SEQ-R1) the text mode prints one line after step 1; the `done`
 object of step 1 and the summary (and MCP `status`) have `sort_basis` (`capture_time` or
-`filename`) and `missing_metadata` (photos that lack EXIF data). The first step 3 of a project
+`filename`) and `missing_metadata` (photos that lack EXIF data). A photo whose data ends past the
+end of its file, or whose brightness cannot be read, is named in one line after step 1 and, when
+it is in the clip range, again in the summary; the same two objects have `damaged_photos` (a list
+of `{frame, file}`), and the exit status stays 0. The first step 3 of a project
 with XMP files beside the photos (LC-R11) prints one line; the summary has `xmp_ignored`, their
 number (0 when there are none or it was said before).
+A key frame that was never graded takes no part in the transition while another one is graded, and
+none does outside the clip range (KF-R3, KF-R6): the text mode prints one line after step 4 when
+that drops or replaces grading, or when none was graded yet; the summary has it as
+`keyframes_note` (else null) and the key frames outside the range as `keyframes_outside`.
 After the read-back of step 3 the text mode prints one line when the camera white balance changed
 inside the clip range on a camera with relative white balance (LC-R14), or one line saying the
 project has no `cache/camera_wb.npy` record; the summary (and MCP `status`) has `wb_jumps` (a list
@@ -314,7 +321,7 @@ def _repair(args: argparse.Namespace) -> int:
         print(t("cli.error.no_project_json", project=project), file=sys.stderr)
         return 2
     try:
-        result = repair_project(project, "cli")
+        result = repair_project(project, "cli", footage)
     except ProjectLocked as locked:
         print(locked, file=sys.stderr)
         return 2

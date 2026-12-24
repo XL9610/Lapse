@@ -39,7 +39,7 @@ from lapse.export import (
 )
 from lapse.guard import PathArg, delete, make_dir, replace, save_image, write_text
 from lapse.i18n import t
-from lapse.render import EXPORT_JPEG_QUALITY, _frame_size, export_long_edge
+from lapse.render import EXPORT_JPEG_QUALITY, _frame_size, export_long_edge, is_current
 
 FALLBACK_MAX_PARALLEL = 2
 
@@ -116,15 +116,6 @@ def _stamp_text(
     )
 
 
-def _is_current(render_dir: Path, stem: str, text: str) -> bool:
-    stamp = render_dir / f"{stem}.stamp"
-    return (
-        (render_dir / f"{stem}.jpg").exists()
-        and stamp.exists()
-        and stamp.read_text(encoding="utf-8") == text
-    )
-
-
 def _pending(
     project_dir: Path,
     project: Project,
@@ -136,9 +127,8 @@ def _pending(
     return [
         frame
         for frame in frames
-        if not _is_current(
-            project_dir / "render",
-            Path(frame.file).stem,
+        if not is_current(
+            project_dir / "render" / f"{Path(frame.file).stem}.jpg",
             _stamp_text(project, frame, size, quality, locked_wb),
         )
     ]
@@ -223,7 +213,7 @@ def _render(
         part = render_dir / f"{stem}.part.jpg"
         stamp = render_dir / f"{stem}.stamp"
         text = _stamp_text(project, frame, size, quality, locked_wb)
-        if _is_current(render_dir, stem, text):
+        if is_current(out, text):
             return
         for old in (out, stamp, part):
             if old.exists():

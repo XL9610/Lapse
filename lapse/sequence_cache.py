@@ -442,10 +442,16 @@ def cached_lums(project_dir: Path, frames: Sequence[FrameMeta]) -> dict[int, flo
     return found
 
 
+def _refuse_cut(path) -> None:
+    """The decoder of a photo that is cut short: LibRaw may open it, with a wrong brightness."""
+    raise ValueError("the file ends before its picture data does")
+
+
 def _is_cached(project_dir: Path, frame: FrameMeta, cached, cached_stamp, stamp) -> bool:
     return (
         cached is not None
         and math.isfinite(cached)
+        and not frame.cut_short
         and same_stamp(cached_stamp, stamp)
         and browse_path(project_dir, frame).is_file()
     )
@@ -463,6 +469,7 @@ def meter_frames(
     store: bool = True,
 ) -> MeterResult:
     """Meter and browse-render ``frames``; return ``lum`` by frame index and the skipped indices.
+    A frame that is cut short is not decoded: its ``lum`` is NaN, like one that cannot be decoded.
 
     ``cancelled`` is checked right before each decode; once true no new frame starts and frames
     in flight finish. ``progress(index, lum)`` is called from a worker thread for each frame done,
@@ -550,7 +557,7 @@ def meter_frames(
                 frames[i].path,
                 browse_path(project_dir, frames[i]),
                 locked_wb,
-                decoder,
+                _refuse_cut if frames[i].cut_short else decoder,
                 write_image=store and not failed and i not in regrid,
             )
         except OSError as error:

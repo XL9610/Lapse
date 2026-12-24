@@ -11,6 +11,7 @@ list, `fit_luts`' stacked copies and `recheck`'s corrected list peak at roughly 
 `preview_curve` reads one frame at a time and is not affected.
 """
 
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
@@ -29,6 +30,15 @@ from lapse.core.visual import (
 )
 from lapse.deflicker import load_lut, save_lut
 from lapse.guard import PathArg
+from lapse.i18n import t
+
+
+class TurnedPhotos(ValueError):
+    """Some previews lie the other way round than the rest; the message names their photos."""
+
+
+class PreviewError(FileNotFoundError):
+    """A preview is missing or damaged; the message names the photo and the step that renders it."""
 
 
 def _path(project_dir: PathArg, frame: FrameResult) -> Path:
@@ -63,34 +73,31 @@ def load_previews(project_dir: PathArg, frames: Sequence[FrameResult]) -> list[n
 
     About 1.6 MB per 960x540 frame: 298 frames peak at roughly 1.5 GB together with `fit_luts`
     and `recheck` copies; 1045 frames would be over 5 GB (see the module docstring).
-    Raises `FileNotFoundError` naming the frame when a preview is missing.
+    Raises `PreviewError` naming the frame when a preview is missing or damaged.
     """
-    images = []
-    for frame in frames:
-        path = _path(project_dir, frame)
-        if not path.exists():
-            raise FileNotFoundError(f"preview of {frame.file} is missing: {path}")
-        images.append(_open(path))
-    return images
+    return [_load(project_dir, frame) for frame in frames]
 
 
 def _load(project_dir: PathArg, frame: FrameResult) -> np.ndarray:
-    path = _path(project_dir, frame)
-    if not path.exists():
-        raise FileNotFoundError(f"preview of {frame.file} is missing: {path}")
-    return _open(path)
+    try:
+        return _open(_path(project_dir, frame))
+    except (OSError, ValueError) as error:
+        raise PreviewError(t("preview.unreadable", file=frame.file)) from error
 
 
 def score_previews(
     project_dir: PathArg,
     frames: Sequence[FrameResult],
-    radius: int = RADIUS,
     progress: Callable[[int, int], None] | None = None,
 ) -> np.ndarray:
-    """The VIS-R3 score of each frame, equal to `band_scores` on `load_previews`.
+    """The VIS-R3 score of each frame, equal to `band_scores` on `load_previews`. Its window is
+    the 15 frames of VIS-R3, whatever the project's deflicker radius is.
 
     Reads one preview at a time and keeps only each frame's luma. `progress(done, total)` is
     called with 0 before the first preview and after each one read.
+
+    Raises `TurnedPhotos` for previews with width and height swapped (KI-18): the camera's
+    orientation mark is wrong there, and the film would show those photos lying on their side.
     """
     lumas = []
     if progress:
@@ -99,7 +106,11 @@ def score_previews(
         lumas.append(luma(_load(project_dir, f)))
         if progress:
             progress(len(lumas), len(frames))
-    return luma_scores(lumas, radius).score
+    shape = Counter(y.shape for y in lumas).most_common(1)[0][0] if lumas else ()
+    turned = [f.file for f, y in zip(frames, lumas, strict=True) if y.shape == shape[::-1] != shape]
+    if turned:
+        raise TurnedPhotos(t("preview.turned", names=t("wb.list_sep").join(turned)))
+    return luma_scores(lumas).score
 
 
 def fit_and_recheck(
@@ -110,7 +121,9 @@ def fit_and_recheck(
     strength: float = 100.0,
     progress: Callable[[int, int], None] | None = None,
 ) -> np.ndarray:
-    """Fit each frame's LUT, save it as ``folder/<position>.npy``, and return the scores after it.
+    """Fit each frame's LUT in a window of ``radius``, save it as ``folder/<position>.npy``, and
+    return the VIS-R3 scores after it (VIS-R8; always the 15-frame window, so they compare with
+    `score_previews`).
     `progress(done, total)` is called with 0 before the first frame and after each LUT is saved.
 
     Equal to `fit_luts` then `recheck`'s second scores, but only the current window of previews
@@ -136,19 +149,18 @@ def fit_and_recheck(
         lumas.append(luma(apply_lut(window[i], lut)))
         if progress:
             progress(i + 1, n)
-    return luma_scores(lumas, radius).score
+    return luma_scores(lumas).score
 
 
 def score_with_stored_luts(
     project_dir: PathArg,
     frames: Sequence[FrameResult],
     folder: Path,
-    radius: int = RADIUS,
 ) -> np.ndarray:
     """The VIS-R3 scores after the LUTs already stored in ``folder``; writes nothing.
 
     Equal to the scores `fit_and_recheck` returns for the same LUTs. Reads one preview at a time
-    and raises `FileNotFoundError` when a preview or a LUT is missing.
+    and raises `FileNotFoundError` when a preview (`PreviewError`) or a LUT is missing.
     """
     lumas = [luma(apply_lut(_load(project_dir, f), load_lut(folder, f.position))) for f in frames]
-    return luma_scores(lumas, radius).score
+    return luma_scores(lumas).score

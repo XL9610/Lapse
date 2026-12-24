@@ -23,6 +23,14 @@ def _notice(title: str, text: str) -> Notice:
 KEY_NAMES_SHOWN = 5
 
 
+def key_names(names: Sequence[str]) -> str:
+    """The file names of key frames in a sentence: the first 5, and how many there are."""
+    shown = t("reconcile.name_sep").join(names[:KEY_NAMES_SHOWN])
+    if len(names) <= KEY_NAMES_SHOWN:
+        return shown
+    return t("reconcile.names_many", names=shown, count=len(names))
+
+
 def changed_notice(
     diff: CacheDiff,
     new_range: tuple[int, int] | None,
@@ -37,16 +45,11 @@ def changed_notice(
     if new_range is not None:
         sentences.append(t("reconcile.range_replaced", first=new_range[0], last=new_range[1]))
     if dropped:
-        sep = t("reconcile.name_sep")
+        names = key_names(dropped)
         if len(dropped) > KEY_NAMES_SHOWN:
-            names = t(
-                "reconcile.names_many",
-                names=sep.join(dropped[:KEY_NAMES_SHOWN]),
-                count=len(dropped),
-            )
             sentences.append(t("reconcile.dropped_many", names=names))
         else:
-            sentences.append(tn("reconcile.dropped", len(dropped), names=sep.join(dropped)))
+            sentences.append(tn("reconcile.dropped", len(dropped), names=names))
     return _notice(
         t("reconcile.title"), t("reconcile.sentence_sep").join(sentences) + t("reconcile.end")
     )

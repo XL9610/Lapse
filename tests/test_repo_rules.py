@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,6 +64,14 @@ def test_the_command_line_and_the_headless_modules_load_without_qt():
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "False"
+
+
+def test_the_build_tools_have_fixed_versions():
+    """INS-R9: hatchling runs in the release build and `uv.lock` does not pin it by itself."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pinned = project["tool"]["uv"]["build-constraint-dependencies"]
+    assert all(re.fullmatch(r"[\w.-]+==[\w.]+", item) for item in pinned)
+    assert set(project["build-system"]["requires"]) <= {item.split("==")[0] for item in pinned}
 
 
 def test_nothing_imports_the_prototype_or_the_design_canvas():

@@ -91,7 +91,7 @@ def _edited(base: Project) -> Project:
 def test_ac2_save_and_reopen_keeps_state(footage, project_dir):
     p = _edited(create(project_dir, footage))
     stale, causes = p.workflow.stale_steps(), {n: p.workflow.stale_causes(n) for n in range(1, 8)}
-    assert stale == {4, 5}
+    assert stale == {4, 5, 6}
     save(project_dir, p)
     guard.reset()
 
@@ -336,6 +336,11 @@ def test_relocate_takes_more_photos_and_refuses_without_a_readable_cache(tmp_pat
     cache.write_bytes(f"index,file,size,mtime_ns\n{row}\n".encode() + b"\xff")
     before = (project_dir / PROJECT_FILE).read_bytes()
     with pytest.raises(ValueError):
+        relocate_footage(project_dir, project, new)
+    assert (project_dir / PROJECT_FILE).read_bytes() == before
+    cache.unlink()  # metered once, the record is gone
+    project.workflow.complete(1)
+    with pytest.raises(ValueError, match="cache/frames.csv"):
         relocate_footage(project_dir, project, new)
     assert (project_dir / PROJECT_FILE).read_bytes() == before
     cache.write_text(f"index,file,size,mtime_ns\n{row}\n", encoding="utf-8")

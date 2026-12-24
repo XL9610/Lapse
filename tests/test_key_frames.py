@@ -70,6 +70,7 @@ def test_the_stage_renders_exactly_the_key_frames(staged):
     for stem in stems:
         stamp = (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8")
         assert stamp.startswith(STAMP + " profile=")  # and the SHA-256 of the profile file
+        assert " settings=" in stamp and " photo=" in stamp  # and what it was made from
         assert (project / "settings" / f"{stem}.json").is_file()
     assert sorted(p.stem for p in (project / "settings").glob("*.json")) == stems
 
@@ -313,6 +314,7 @@ class KeyRig:
             write_preview(self.project_dir, name)
         return SimpleNamespace(
             grade_changes=[],
+            keyframes_note=None,
             key_frame_failure=self.failure,
             wb_jumps=self.wb_jumps,
             xmp_ignored=self.xmp_ignored,

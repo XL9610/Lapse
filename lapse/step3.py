@@ -50,7 +50,7 @@ from lapse.lightcraft import (
     lightcraft_config,
     read_back,
 )
-from lapse.project import BASE_FILE, ensure_base, read_project, save
+from lapse.project import BASE_FILE, ensure_base, read_base, read_project, save
 from lapse.sequence_cache import name_key
 
 
@@ -110,6 +110,8 @@ class Step3Prep:
     gradings: Mapping[str, Grading]  # their `develop.get`, after the migration
     migration: Migration | None
     base: dict[str, Any]
+    catalog: Mapping[str, bool]  # `name_key` of each photo in the library -> whether it has a star
+    old_base: dict[str, Any] | None  # the camera defaults a rebuild replaced, else None
     look: PreparedLook | None
     after_import: Callable[[Any], None] | None  # for `edit_in_lightcraft`
 
@@ -252,9 +254,11 @@ def prepare_step3(
     def make() -> dict:
         return ensure_base(project_dir, footage / names[0], runner=runner)
 
+    old_base = read_base(project_dir) if rebuilding else None
     base = rebuilt_base(project_dir, make) if rebuilding else make()
+    catalog = in_library
     if rebuilding or not base_exists:  # `ensure_base` imported the first frame: read it back too
-        now = catalog_names(library, project_dir, runner=runner)
+        now = catalog = catalog_names(library, project_dir, runner=runner)
         more = [n for n in keyframes if name_key(n) in now and n not in graded]
         if more:
             gradings.update(read_back(library, more, project_dir, runner=reader).gradings)
@@ -308,7 +312,9 @@ def prepare_step3(
         look_overridden=tuple(lost),
         notes=tuple(prepared.lines) if prepared else (),
     )
-    return Step3Prep(result, info, library, graded, gradings, migration, base, prepared, after)
+    return Step3Prep(
+        result, info, library, graded, gradings, migration, base, catalog, old_base, prepared, after
+    )
 
 
 __all__ = [

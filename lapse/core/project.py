@@ -131,8 +131,9 @@ def _decode_changes(data: dict[str, Any]) -> dict[Change, Any]:
 
 def _unrecorded(step: int, status: Status, basis: dict[Change, Any]) -> dict[Change, Any]:
     """A finished step of a project saved before a setting existed has no basis for it: record it
-    as `None` (never recorded), which `Workflow.adopt_unrecorded` fills in on the first change."""
-    if status is not Status.DONE:
+    as `None` (never recorded), which `Workflow.adopt_unrecorded` fills in on the first change. An
+    old 不需要 has no basis at all: it is stale and judged again once."""
+    if status is Status.NOT_DONE:
         return basis
     return dict.fromkeys(dependencies(step)) | basis
 
@@ -197,16 +198,18 @@ def check_schema(data: dict) -> None:
 def from_dict(data: dict, footage: Path | None = None) -> Project:
     """The Project stored in ``data``; refuses a schema newer than ``SCHEMA_VERSION``.
 
-    The footage folder is ``data["footage"]`` when present, else ``footage``; with neither the
+    The footage folder is ``footage`` when given, else ``data["footage"]``; with neither the
     data is refused with `ValueError`.
     """
     check_schema(data)
-    if "footage" not in data and footage is None:
-        raise ValueError("project.json has no footage folder and none was given")
+    if footage is None:
+        if "footage" not in data:
+            raise ValueError("project.json has no footage folder and none was given")
+        footage = data["footage"]
     workflow = data["workflow"]
     record = data.get("lightcraft")
     return Project(
-        footage=Path(data["footage"]) if "footage" in data else Path(footage),
+        footage=Path(footage),
         clip_range=_decode(data["clip_range"]),
         xmp_told=data.get("xmp_told", False),
         keyframes=_decode(data["keyframes"]),

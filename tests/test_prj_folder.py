@@ -3,6 +3,7 @@
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -79,20 +80,6 @@ def files(folder):
         p.relative_to(folder).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
         for p in sorted(folder.rglob("*"))
     }
-
-
-class Calls:
-    """A stand-in for `guard.run` that records the calls and exits with ``code``."""
-
-    def __init__(self, code=0, error=None):
-        self.calls = []
-        self.code, self.error = code, error
-
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
-        self.calls.append((list(args), [Path(o) for o in outputs], Path(cwd)))
-        if self.error is not None:
-            raise self.error
-        return subprocess.CompletedProcess(args, self.code, b"", b"")
 
 
 # --- AC1: reading writes nothing -------------------------------------------------------------
@@ -174,7 +161,7 @@ def test_external_project_records_the_footage_and_old_forms_still_open(footage, 
     (external / "project.json").write_text(json.dumps(parsed), encoding="utf-8")
     with pytest.raises(ValueError, match="没有素材文件夹"):
         open_project(external)
-    # an old project.json that stores the footage inside a `.lapse` still opens as stored
+    # one that stores the footage inside a `.lapse` opens too
     data = default_dir(footage)
     data.mkdir()
     parsed["footage"] = str(footage.resolve())
@@ -198,50 +185,57 @@ def make_cache(data):
 
 
 @pytest.mark.parametrize("make", [make_lock, make_save, make_cache])
-def test_new_lapse_gets_one_attrib_call_and_an_existing_one_none(footage, monkeypatch, make):
+def test_a_new_lapse_is_hidden_once_and_an_existing_one_is_left_alone(footage, monkeypatch, make):
     guard.init([footage])
-    stand_in = Calls()
+    hidden = []
     monkeypatch.setattr(guard, "WINDOWS", True)
-    monkeypatch.setattr(guard, "run", stand_in)
+    monkeypatch.setattr(guard, "_hide", hidden.append)
     data = default_dir(footage)
     make(data)
     assert data.is_dir()
-    resolved = data.resolve()
-    assert stand_in.calls == [(["attrib", "+h", resolved], [resolved], resolved)]
+    assert hidden == [data.resolve()]
     lock.release(data)
     make_lock(data)
     save(data, Project(footage=footage))
-    assert len(stand_in.calls) == 1
+    assert len(hidden) == 1
 
 
-@pytest.mark.parametrize(
-    "stand_in",
-    [Calls(code=5), Calls(error=OSError("no attrib")), Calls(error=guard.FootageWriteError("no"))],
-)
-def test_a_failing_attrib_is_swallowed(footage, monkeypatch, stand_in):
+def test_a_failure_to_hide_is_swallowed(footage, monkeypatch):
     guard.init([footage])
+    tried = []
+
+    def fail(folder):
+        tried.append(folder)
+        raise OSError("not on this drive")
+
     monkeypatch.setattr(guard, "WINDOWS", True)
-    monkeypatch.setattr(guard, "run", stand_in)
+    monkeypatch.setattr(guard, "_hide", fail)
     data = default_dir(footage)
     lock.acquire(data, "cli")
-    assert (data / lock.LOCK_FILE).is_file() and len(stand_in.calls) == 1
+    assert (data / lock.LOCK_FILE).is_file() and len(tried) == 1
     lock.release(data)
     save(data, Project(footage=footage))
     assert (data / "project.json").is_file()
 
 
-def test_no_program_starts_off_windows_and_an_external_folder_gets_no_call(
-    footage, tmp_path, monkeypatch
-):
+def test_nothing_is_hidden_off_windows_or_in_an_external_folder(footage, tmp_path, monkeypatch):
     guard.init([footage])
-    stand_in = Calls()
+    hidden = []
     monkeypatch.setattr(guard, "WINDOWS", False)
-    monkeypatch.setattr(guard, "run", stand_in)
+    monkeypatch.setattr(guard, "_hide", hidden.append)
     lock.acquire(default_dir(footage), "cli")  # the switch is off on this platform
-    assert stand_in.calls == []
+    assert hidden == []
     monkeypatch.setattr(guard, "WINDOWS", True)
     lock.acquire(tmp_path / "external", "cli")
-    assert stand_in.calls == []
+    assert hidden == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only: the hidden attribute")
+def test_hiding_starts_no_program_so_none_from_the_current_folder(footage, monkeypatch):
+    guard.init([footage])
+    monkeypatch.setattr(guard.subprocess, "run", lambda *a, **k: pytest.fail(f"started {a}"))
+    lock.acquire(default_dir(footage), "cli")
+    assert default_dir(footage).stat().st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
 
 
 # --- AC5, AC6, AC7: `--project` optional -----------------------------------------------------

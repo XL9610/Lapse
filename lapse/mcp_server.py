@@ -248,14 +248,13 @@ def _scores(project_dir: str) -> dict[str, Any]:
     folder = _resolve(project_dir)
     project = _read_project(folder, project_dir)
     frames = _clip_frames(folder, project)
-    radius = project.deflicker.radius
     try:
-        before = score_previews(folder, frames, radius)
+        before = score_previews(folder, frames)
         luts = folder / "deflicker"
         applied = project.workflow.status(6) is Status.DONE and all(
             (luts / f"{f.position:06d}.npy").exists() for f in frames
         )
-        after = score_with_stored_luts(folder, frames, luts, radius) if applied else before
+        after = score_with_stored_luts(folder, frames, luts) if applied else before
     except FileNotFoundError as error:
         raise _error("not_run", t("mcp.no_preview", error=error)) from None
     assert project.clip_range is not None

@@ -5,9 +5,11 @@ that, each in-range "asShot" keyframe becomes a custom white balance with the te
 own read-back (LC-R6); nothing is rendered or cached for it.
 `render_frames` writes `settings/<stem>.json` and renders the frames from the render libraries
 (`lapse.render_library`, two processes, LC-R19), not with `lightcraft-cli render` (only the trial
-renders of LC-R15 still use it). A frame is up to date when its image exists, its settings file is
-byte-identical to the new parameters and `render/<stem>.stamp` records the same size, quality and
-LightCraft version. `write_frames_csv` writes `frames.csv`.
+renders of LC-R15 and the probe renders of the fixed profile still use it). A frame is up to date
+when its image is whole and its own `render/<stem>.stamp` records the same size, quality,
+LightCraft version, profile, parameters and photo (`made_from`, `is_current`); `settings/` is shared
+by `preview/` and `render/`, so it does not tell what either image was made from.
+`write_frames_csv` writes `frames.csv`.
 `render_preview` is the VIS-R1 preview: the same render at long edge 960, quality 90, into
 `preview/`.
 `render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3), larger for a film
@@ -19,7 +21,9 @@ The fallback engine's frames (EXP-R8) are written by `lapse.fallback_render` wit
 Every write goes through `lapse.guard`.
 """
 
+import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -47,9 +51,9 @@ from lapse.lightcraft import (
     LightCraftNotConfigured,
     lightcraft_config,
 )
-from lapse.project import read_base
+from lapse.project import ensure_base
 from lapse.render_library import Job, RenderBatch
-from lapse.sequence_cache import BROWSE_DIR
+from lapse.sequence_cache import BROWSE_DIR, file_stamp
 
 FRAMES_FILE = "frames.csv"
 PREVIEW_SIZE = 960
@@ -101,7 +105,8 @@ def _resolved_keyframes(
     """
     keyframes = dict(project.keyframes)
     for k in resolve_keyframes(project.keyframes, names, first, last):
-        if k.in_range and project.keyframes[k.name]["wb"]["mode"] == "asShot":
+        params = project.keyframes[k.name]
+        if k.in_range and params and params["wb"]["mode"] == "asShot":
             resolved = json.loads(json.dumps(project.keyframes[k.name]))
             resolved["wb"]["mode"] = "custom"
             keyframes[k.name] = resolved
@@ -134,10 +139,10 @@ def build_frames(
     if project.clip_range is None:
         raise ValueError("the project has no clip range")
     first, last = project.clip_range
-    base = read_base(project_dir)
+    base = ensure_base(project_dir, project.footage / names[0], runner=runner)
     _check_complete(base, "base.json")
     for k in resolve_keyframes(project.keyframes, names, first, last):
-        if k.in_range:
+        if k.in_range and project.keyframes[k.name]:  # an empty one takes no part (KF-R6)
             _check_complete(project.keyframes[k.name], t("render.keyframe_of", name=k.name))
     keyframes = _resolved_keyframes(project, names, first, last, on_phase)
     if on_phase:
@@ -160,23 +165,44 @@ def settings_text(params: Mapping) -> str:
     return json.dumps(params, sort_keys=True, ensure_ascii=False, indent=2)
 
 
-def _up_to_date(out: Path, settings: Path, stamp: Path, text: str, stamp_text: str) -> bool:
-    return (
-        out.exists()
-        and settings.exists()
-        and settings.read_text(encoding="utf-8") == text
-        and stamp.exists()
-        and stamp.read_text(encoding="utf-8") == stamp_text
-    )
+def made_from(photo: Path, settings: str) -> str:
+    """The part of a stamp that says what the image was made from: the settings text and the
+    photo's size and modification time."""
+    digest = hashlib.sha256(settings.encode("utf-8")).hexdigest()
+    return f"settings={digest} photo={file_stamp(photo)}"
 
 
-def stamp_text_of(size: int, quality: int, version: str | None, profile: str | None = None) -> str:
-    """What `render/<stem>.stamp` records; a render made by LightCraft ``version`` names it, so
-    an image made by another version is never reused (LC-R16 item 3). ``profile`` is the SHA-256
-    of the fixed profile's file the frame was rendered with (LC-R19 item 5)."""
+def is_current(image: Path, stamp_text: str) -> bool:
+    """Whether ``image`` was made from what ``stamp_text`` says and is a whole JPEG. One cut short
+    or with zeros for a tail (a power cut) does not end with the JPEG end marker."""
+    try:
+        if image.with_suffix(".stamp").read_bytes() != stamp_text.encode("utf-8"):
+            return False
+        with image.open("rb") as file:
+            file.seek(-2, os.SEEK_END)
+            return file.read() == b"\xff\xd9"
+    except OSError:
+        return False
+
+
+def stamp_text_of(
+    project: Project,
+    frame: FrameResult,
+    size: int,
+    quality: int,
+    version: str | None,
+    look: RenderLook | None = None,
+) -> str:
+    """What `<folder>/<stem>.stamp` records, worked out before the frame is rendered so that a
+    photo that changes meanwhile leaves an image that is not current: the size and quality; the
+    LightCraft ``version`` (and lens count) that made it, so an image made by another one is never
+    reused (LC-R16 item 3); the SHA-256 of the fixed profile's file when ``look`` is on (LC-R19
+    item 5); and what it was made from (`made_from`: the parameters and the photo)."""
     text = f"size={size} quality={quality}"
     text = text if version is None else f"{text} version={version}"
-    return text if profile is None else f"{text} profile={profile}"
+    if look is not None:
+        text = f"{text} profile={look.sha_of(frame.file)}"
+    return f"{text} {made_from(project.footage / frame.file, settings_text(frame.params))}"
 
 
 def render_version(version: str | None, lenses: int | None) -> str | None:
@@ -198,6 +224,7 @@ def stamp_version(text: str) -> str | None:
 
 def _pending(
     project_dir: Path,
+    project: Project,
     frames: Sequence[FrameResult],
     size: int,
     quality: int,
@@ -206,18 +233,14 @@ def _pending(
     look: RenderLook | None = None,
 ) -> list[FrameResult]:
     """The frames that `render_frames` would render: those that are not up to date."""
-    pending = []
-    for frame in frames:
-        stem = Path(frame.file).stem
-        if not _up_to_date(
-            project_dir / folder / f"{stem}.jpg",
-            project_dir / "settings" / f"{stem}.json",
-            project_dir / folder / f"{stem}.stamp",
-            settings_text(frame.params),
-            stamp_text_of(size, quality, version, look.sha_of(frame.file) if look else None),
-        ):
-            pending.append(frame)
-    return pending
+    return [
+        frame
+        for frame in frames
+        if not is_current(
+            project_dir / folder / f"{Path(frame.file).stem}.jpg",
+            stamp_text_of(project, frame, size, quality, version, look),
+        )
+    ]
 
 
 def _frame_size(size: int) -> tuple[int, int]:
@@ -245,9 +268,9 @@ def render_frames(
     The frames are rendered from the render libraries of `lapse.render_library`, two passes (write
     and check, then export), not by `render`. `version` is what the stamp records: images made by
     another LightCraft version (or lens count) are rendered again (LC-R16 item 3); None keeps the
-    stamp without a version. A frame is up to date when its image exists, its settings file is
-    byte-identical to the new parameters and `<folder>/<stem>.stamp` records the same size, quality
-    and version.
+    stamp without a version. A frame is up to date when `<folder>/<stem>.stamp` is the full stamp
+    text (`stamp_text_of`: size, quality, version, profile, parameters and photo) and the image
+    ends with the JPEG end marker (`is_current`); `settings/` is not read for that.
 
     ``look`` is the fixed camera profile (LC-R17): each frame is rendered with its camera model's
     profile and the stamp records the profile file's SHA-256, so another profile renders it again.
@@ -277,7 +300,7 @@ def render_frames(
     make_dir(project_dir / "cache", parents=True, exist_ok=True)
     if project.clip_range is None:
         raise ValueError("the project has no clip range")
-    pending = _pending(project_dir, frames, size, quality, folder, version, look)
+    pending = _pending(project_dir, project, frames, size, quality, folder, version, look)
     if progress is not None:
         progress(0, len(pending))
     if not pending:
@@ -285,12 +308,13 @@ def render_frames(
     jobs = []
     for frame in pending:
         stem = Path(frame.file).stem
+        # before the render: a photo that changes meanwhile leaves an image that is not current
         jobs.append(
             Job(
                 frame,
                 render_dir / f"{stem}.jpg",
                 render_dir / f"{stem}.stamp",
-                stamp_text_of(size, quality, version, look.sha_of(frame.file) if look else None),
+                stamp_text_of(project, frame, size, quality, version, look),
                 settings_dir / f"{stem}.json",
                 settings_text(frame.params),
                 look.model_of(frame.file) if look else None,
@@ -351,6 +375,7 @@ def render_preview(
 
 def delete_old_key_images(
     project_dir: PathArg,
+    project: Project,
     frames: Sequence[FrameResult],
     size: int,
     quality: int,
@@ -365,7 +390,7 @@ def delete_old_key_images(
     """
     project_dir = Path(project_dir).absolute()
     keys = [f for f in frames if f.is_keyframe]
-    for frame in _pending(project_dir, keys, size, quality, folder, version, look):
+    for frame in _pending(project_dir, project, keys, size, quality, folder, version, look):
         stem = Path(frame.file).stem
         for suffix in (".jpg", ".stamp", ".part.jpg"):
             old = project_dir / folder / f"{stem}{suffix}"
@@ -390,7 +415,7 @@ def render_key_frames(
     the render stops early.
     """
     delete_old_key_images(
-        project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview", version, look
+        project_dir, project, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview", version, look
     )
     render_preview(
         project_dir,
@@ -456,7 +481,9 @@ def render_export_frames(
     validate_export_settings(project.export, project.workflow)
     project_dir = Path(project_dir).absolute()
     size = export_long_edge(project_dir, project, frames)
-    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render", version, look)
+    pending = _pending(
+        project_dir, project, frames, size, EXPORT_JPEG_QUALITY, "render", version, look
+    )
     check_render_space(
         project_dir,
         estimate_render_bytes(len(pending), _frame_size(size)) + extra_bytes,
