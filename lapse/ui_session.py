@@ -1917,7 +1917,7 @@ class Session:
             or self.damaged is not None
             or step not in RUNNABLE_STEPS
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
-            or (step in LIGHTCRAFT_STEPS and self.too_old())
+            or (step in LIGHTCRAFT_STEPS and self.unusable())
         ):
             return False
         if not self._keys_ready((step,)):
@@ -3583,11 +3583,16 @@ class Session:
             self.root, self.root_row = photos_root(), None
             self.list_folders(self.root)
 
-    def too_old(self) -> str:
-        """The LC-R1 sentence when the LightCraft that is set up is older than the supported one
-        (its steps are as when it is not set up), else ""."""
+    def unusable(self) -> str:
+        """Why the LightCraft that is set up cannot be used, in one sentence, else "": it is older
+        than the supported one (LC-R1 case 3), or a file an environment variable names for it is
+        not there. Its steps are then as when it is not set up."""
         found = self.programs
-        if found is None or not found.confirmed or found.check is None:
+        if found is None or not found.confirmed:
+            return ""
+        if found.gone:
+            return found.alert
+        if found.check is None:
             return ""
         return found.check.message if found.check.state == "unsupported" else ""
 
@@ -3673,9 +3678,13 @@ class Session:
             lightcraft_version=None if programs is None else programs.version,
             lightcraft_alert="" if programs is None else programs.alert,
             lightcraft_works=programs is None
-            or (programs.version is not None and programs.check.state != "unsupported"),
+            or (
+                programs.version is not None
+                and programs.check.state != "unsupported"
+                and not programs.gone
+            ),
             lightcraft_changes=self.lightcraft_changes(programs),
-            lightcraft_too_old=self.too_old(),
+            lightcraft_unusable=self.unusable(),
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
             browse_only=self.browse_only,
@@ -3929,7 +3938,7 @@ class Session:
             ffmpeg=_ffmpeg_found(),
             lightcraft=self.lightcraft(),
             running=(),
-            too_old=self.too_old(),
+            unusable=self.unusable(),
         ):
             return False
         rerun = export_rerun(project.workflow, project.export)

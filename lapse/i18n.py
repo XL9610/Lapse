@@ -200,11 +200,28 @@ def t(id: str, **params: Any) -> str:
         if names != given:
             raise KeyError(f"id {id!r} takes {sorted(names)}, got {sorted(params)}")
     try:
-        return text.format(**params)
+        return text.format(**_one_stop(text, params))
     except (KeyError, IndexError, ValueError):
         if strict():
             raise
         return text
+
+
+STOPS = (chr(0x3002), ".")  # the full stops of the two languages
+
+
+def _one_stop(text: str, params: dict[str, Any]) -> dict[str, Any]:
+    """``params`` for ``text``, without the full stop at the end of a value that ``text`` follows
+    with its own (an error's sentence put before "You can run it again"): one stop, not two. An
+    ellipsis stays."""
+    out = dict(params)
+    for name, value in params.items():
+        shown = str(value) if isinstance(value, BaseException) else value
+        if not isinstance(shown, str) or not shown.endswith(STOPS) or shown.endswith(".."):
+            continue
+        if any("{" + name + "}" + stop in text for stop in STOPS):
+            out[name] = shown[:-1]
+    return out
 
 
 def texts(*prefixes: str) -> dict[str, str]:

@@ -805,6 +805,8 @@
   "settings.lightcraft.filter": "LightCraft (lightcraft.exe lightcraft-cli.exe);;Programs (*.exe)",
   "settings.lightcraft.found": "Found LightCraft {version}",
   "settings.lightcraft.found_text": "Its place is shown below. If it is right, press \"Use this LightCraft\"; if not, choose the file.",
+  "settings.lightcraft.gone": "A LightCraft program is missing",
+  "settings.lightcraft.gone_text": "{file} was not found: the file {variable} names does not exist. Correct it, or remove it and choose LightCraft again in Settings at the top right.",
   "settings.lightcraft.missing": "LightCraft was not found",
   "settings.lightcraft.missing_text": "LightCraft may not be installed. Lapse uses it to grade and render: install it from the download page, then press \"Search again\"; if it is somewhere else, choose the file. Without it you can still load a folder, meter it and look at it.",
   "settings.lightcraft.name": "LightCraft",

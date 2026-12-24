@@ -250,19 +250,19 @@ def test_previews_the_window_rendered_are_not_rendered_again_by_a_later_run(
 OLD_ZH = "检测到 LightCraft 0.21.1。Lapse 需要 0.23.0 或更新的版本，请升级 LightCraft。"
 
 
-def too_old(*done: int, **kwargs) -> dict:
+def unusable(*done: int, **kwargs) -> dict:
     p = Project(footage=Path("footage"), clip_range=(0, 9))
     for step in done:
         p.workflow.complete(step)
     tools = {"lightcraft_version": "0.21.1", "ffmpeg": True, "lightcraft_works": False}
     return build_state(
-        p, CONFIGURED, name="p", frame_count=10, lightcraft_too_old=OLD_ZH, **tools, **kwargs
+        p, CONFIGURED, name="p", frame_count=10, lightcraft_unusable=OLD_ZH, **tools, **kwargs
     )
 
 
 @pytest.mark.parametrize("step", (3, 4, 5))
-def test_a_step_of_a_lightcraft_too_old_reads_not_set_up_and_says_to_upgrade(step):
-    entry = too_old(1, 2, 3, 4)["steps"][step - 1]
+def test_a_step_of_a_lightcraft_unusable_reads_not_set_up_and_says_to_upgrade(step):
+    entry = unusable(1, 2, 3, 4)["steps"][step - 1]
     assert entry["state_code"] == "not_configured" and entry["small"] == "未配置"
     assert entry["display"]["text"] == OLD_ZH and entry["display"]["tone"] == "amber"
     assert "设置" not in entry["display"]["text"]  # it is set up: nothing to choose there
@@ -271,28 +271,28 @@ def test_a_step_of_a_lightcraft_too_old_reads_not_set_up_and_says_to_upgrade(ste
     assert entry["display"]["parameters"] == []
 
 
-def test_the_other_steps_and_the_lamp_with_a_lightcraft_too_old():
-    state = too_old(1, 2)
+def test_the_other_steps_and_the_lamp_with_a_lightcraft_unusable():
+    state = unusable(1, 2)
     assert [s["state_code"] for s in state["steps"]][:2] == ["done", "done"]
     assert state["steps"][5]["state_code"] != "not_configured"
     assert state["tools"]["lightcraft"]["on"] is False
 
 
 def test_an_export_that_needs_lightcraft_waits_and_says_to_upgrade():
-    primary = too_old(1, 2, 3, 4, 5, export_open=True)["project"]["export"]["primary"]
+    primary = unusable(1, 2, 3, 4, 5, export_open=True)["project"]["export"]["primary"]
     assert primary["enabled"] is False and primary["reason"] == OLD_ZH
 
 
-def test_the_session_starts_no_lightcraft_step_with_a_lightcraft_too_old(window, tmp_path):
+def test_the_session_starts_no_lightcraft_step_with_a_lightcraft_unusable(window, tmp_path):
     _, session = loaded(window, tmp_path)
     mark_done(session, 1, 2)
     session.programs = programs("unsupported", "0.21.1", message=OLD_ZH)
-    assert session.too_old() == OLD_ZH
+    assert session.unusable() == OLD_ZH
     state = session.state(CONFIGURED)
     assert [state["steps"][n]["state_code"] for n in (2, 3, 4)] == ["not_configured"] * 3
     assert session.run_step(3) is False and session.running is None
     session.programs = programs()
-    assert session.too_old() == ""
+    assert session.unusable() == ""
     assert session.state(CONFIGURED)["steps"][2]["state_code"] != "not_configured"
 
 
@@ -301,6 +301,48 @@ def test_too_old_reads_in_english(english):
     p = Project(footage=Path("footage"), clip_range=(0, 9))
     p.workflow.complete(1)
     p.workflow.complete(2)
-    state = build_state(p, CONFIGURED, name="p", frame_count=10, lightcraft_too_old=text, **TOOLS)
+    state = build_state(p, CONFIGURED, name="p", frame_count=10, lightcraft_unusable=text, **TOOLS)
     assert state["steps"][2]["display"]["text"] == text
     assert state["steps"][2]["small"] == "Not set up"
+
+
+# --- a LightCraft file that is not there: the same road as too old
+
+GONE = (("lightcraft.exe", "LAPSE_LIGHTCRAFT_APP"),)
+
+
+def test_a_missing_window_program_stops_the_steps_before_anything_is_prepared(window, tmp_path):
+    _, session = loaded(window, tmp_path)
+    mark_done(session, 1, 2)
+    found = programs()
+    session.programs = settings.Programs(**{**found.__dict__, "gone": GONE})
+    sentence = session.unusable()
+    assert "lightcraft.exe" in sentence and "LAPSE_LIGHTCRAFT_APP" in sentence
+    state = session.state(CONFIGURED)
+    assert state["tools"]["lightcraft"]["on"] is False
+    assert state["tools"]["lightcraft"]["tip"].endswith(sentence)
+    for n in (2, 3, 4):
+        entry = state["steps"][n]
+        assert entry["state_code"] == "not_configured"
+        assert entry["display"]["text"] == sentence and entry["tip"].endswith(sentence)
+        assert entry["execute"]["enabled"] is False
+    assert session.run_step(3) is False and session.running is None
+
+
+# --- one full stop where a sentence is put before another
+
+
+def test_a_reason_that_ends_its_sentence_gets_no_second_full_stop():
+    error = OSError("[WinError 2] 系统找不到指定的文件。")
+    text = ui_session.failure_notice(error, 3, None)["text"]
+    assert "。。" not in text and "系统找不到指定的文件。可以再运行一次" in text
+    plain = ui_session.failure_notice(OSError("磁盘不见了"), 3, None)["text"]
+    assert "磁盘不见了。可以再运行一次" in plain
+
+
+def test_one_full_stop_in_english_and_an_ellipsis_stays(english):
+    from lapse.i18n import t
+
+    text = ui_session.failure_notice(OSError("The file was not found."), 3, None)["text"]
+    assert "found.. " not in text and "was not found. You can run it again" in text
+    assert t("notice.step_failed.retry", name="x", cause="waiting...").count("....") == 1

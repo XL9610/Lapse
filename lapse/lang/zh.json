@@ -805,6 +805,8 @@
   "settings.lightcraft.filter": "LightCraft (lightcraft.exe lightcraft-cli.exe);;程序 (*.exe)",
   "settings.lightcraft.found": "找到了 LightCraft {version}",
   "settings.lightcraft.found_text": "位置写在下面。对的话按“使用这个 LightCraft”，不对就自己选文件。",
+  "settings.lightcraft.gone": "找不到 LightCraft 的程序",
+  "settings.lightcraft.gone_text": "找不到 {file}。请改正 {variable}，或去掉它再到“设置”里选。",
   "settings.lightcraft.missing": "没有找到 LightCraft",
   "settings.lightcraft.missing_text": "LightCraft 可能没有安装。Lapse 用它调色和出片：请从下载页安装，装好后按“重新查找”；装在别处的，自己选文件。没有它也能载入文件夹、测光和浏览。",
   "settings.lightcraft.name": "LightCraft",
