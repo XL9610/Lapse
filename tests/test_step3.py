@@ -26,7 +26,7 @@ def _reset_guard():
     guard.reset()
 
 
-def window_step3(rig, tmp_path, monkeypatch, keyframes, project="proj"):
+def window_step3(rig, tmp_path, monkeypatch, keyframes, project="proj", publish=None):
     """The window's step 3 (`ui_session.run_job`) with the stand-in CLI; returns what it saw:
     the calls before LightCraft was launched, the launches, and what existed at the launch."""
     app = tmp_path / "lightcraft-app"
@@ -55,7 +55,7 @@ def window_step3(rig, tmp_path, monkeypatch, keyframes, project="proj"):
 
     monkeypatch.setattr(ui_session.guard, "run", run)
     monkeypatch.setattr(ui_session, "edit_in_lightcraft", edit)
-    context = SimpleNamespace(cancelled=lambda: False, publish=lambda partial: None)
+    context = SimpleNamespace(cancelled=lambda: False, publish=publish or (lambda partial: None))
     job = ui_session.StepJob(3, rig.footage, tmp_path / project, SUGGESTED, tuple(keyframes))
     ui_session.run_job(job, context)
     return seen
@@ -112,7 +112,9 @@ def test_the_window_and_the_headless_run_make_the_same_lightcraft_calls(rig, tmp
     assert go(rig, tmp_path, "--to", "2", project=tmp_path / "headless") == 0
     mark = len(rig.calls)
     assert go(rig, tmp_path, "--from", "3", "--to", "3", project=tmp_path / "headless") == 0
-    headless = names(rig.calls[mark:])
+    # the read-back also reads the as-shot white balance of the key frames that were not graded
+    # (TR-R3): a temporary library the window's step 3 does not need
+    headless = [n for n in names(rig.calls[mark:]) if "lightcraft-migrate-tmp" not in n]
     assert go(rig, tmp_path, "--to", "2", project=tmp_path / "window") == 0
     mark = len(rig.calls)
     seen = window_step3(rig, tmp_path, monkeypatch, keys, project="window")

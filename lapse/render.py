@@ -106,9 +106,13 @@ def _resolved_keyframes(
     keyframes = dict(project.keyframes)
     for k in resolve_keyframes(project.keyframes, names, first, last):
         params = project.keyframes[k.name]
-        if k.in_range and params and params["wb"]["mode"] == "asShot":
+        own = k.in_range and params and k.name in project.own_wb
+        if k.in_range and params and (params["wb"]["mode"] == "asShot" or own):
             resolved = json.loads(json.dumps(project.keyframes[k.name]))
-            resolved["wb"]["mode"] = "custom"
+            if params["wb"]["mode"] == "asShot":
+                resolved["wb"]["mode"] = "custom"
+            if own:  # not graded: its photo's own white balance, not the base's (TR-R3)
+                resolved["wb"]["temp"], resolved["wb"]["tint"] = project.own_wb[k.name]
             keyframes[k.name] = resolved
     if on_phase:
         on_phase("whitebalance", 0, 0)
@@ -145,6 +149,10 @@ def build_frames(
         if k.in_range and project.keyframes[k.name]:  # an empty one takes no part (KF-R6)
             _check_complete(project.keyframes[k.name], t("render.keyframe_of", name=k.name))
     keyframes = _resolved_keyframes(project, names, first, last, on_phase)
+    taking = [k for k in resolve_keyframes(project.keyframes, names, first, last) if k.in_range]
+    if not any(project.keyframes[k.name] for k in taking) and names[first] in project.own_wb:
+        base = json.loads(json.dumps(base))  # no key frame takes part: the first frame's own
+        base["wb"]["temp"], base["wb"]["tint"] = project.own_wb[names[first]]
     if on_phase:
         on_phase("transition", 0, None)
     return transition_frames(

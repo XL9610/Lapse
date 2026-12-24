@@ -88,6 +88,10 @@ class Project:
     # when it was built without; `look_recorded` False: made before the profile existed
     look_basis: list[dict[str, str]] | None = None
     look_recorded: bool = False
+    # TR-R3, KF-R6: the as-shot white balance [temp, tint] (kelvin scale) of the photo of each key
+    # frame that takes part without having been graded, and of the first frame of the clip range
+    # when no key frame does; read once in step 3, written only when there is one
+    own_wb: dict[str, list[float]] = field(default_factory=dict)
 
 
 def _encode(value: Any) -> Any:
@@ -180,6 +184,8 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
         data["lightcraft"] = asdict(project.lightcraft)
     if project.look_recorded:
         data["look_basis"] = project.look_basis
+    if project.own_wb:
+        data["own_wb"] = project.own_wb
     if not with_footage:
         del data["footage"]
     return data
@@ -223,6 +229,7 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
         lightcraft=None if record is None else LightCraftRecord(**record),
         look_basis=data.get("look_basis"),
         look_recorded="look_basis" in data,
+        own_wb={name: list(pair) for name, pair in data.get("own_wb", {}).items()},
         deflicker=DeflickerSettings(**_decode(data["deflicker"])),
         export=ExportSettings(**_decode(data["export"])),
         workflow=Workflow(

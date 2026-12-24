@@ -28,6 +28,7 @@ from lapse.lightcraft import (
     VERSION_CHARS,
     Grading,
     LightCraftFormatError,
+    LightCraftNotConfigured,
     _call,
     _parse_develop,
     check_library_busy,
@@ -207,12 +208,19 @@ def _run_script(
             )
 
 
-def _probe(
-    project_dir: Path, footage: Path, names: Sequence[str], runner: Callable[..., Any]
+def probe_photos(
+    project_dir: Path,
+    footage: Path,
+    names: Sequence[str],
+    runner: Callable[..., Any],
+    failed_text: str = "lc.migration_probe_failed",
 ) -> dict[str, Grading]:
     """The names imported into a new library inside the project folder and read; removed again.
     This is how a photo looks when this LightCraft imports it (`process`, as-shot white balance)."""
-    cli = lightcraft_config().cli
+    config = lightcraft_config()
+    if config.cli is None:  # as `ensure_base` and `build_frames`: say so, do not blame a photo
+        raise LightCraftNotConfigured(config.status)
+    cli = config.cli
     temp = project_dir / TEMP_LIBRARY
     if temp.exists():
         remove_tree(temp, project_dir)
@@ -224,7 +232,7 @@ def _probe(
         ids = {name_key(photo["fileName"]): photo["id"] for photo in catalog}
         for name in names:
             if name_key(name) not in ids:
-                raise LibraryMigrationError(t("lc.migration_probe_failed", file=name))
+                raise LibraryMigrationError(t(failed_text, file=name))
         ids = {name: ids[name_key(name)] for name in names}
         return {
             name: _parse_develop(
@@ -277,7 +285,7 @@ def migrate_keyframe_library(
         )
     ):  # every key frame is as the library was when it was verified: no fresh import needed
         return Migration((), None, before, verified_process, True, verified_scale)
-    fresh = _probe(project_dir, Path(footage), list(names), runner)
+    fresh = probe_photos(project_dir, Path(footage), list(names), runner)
     fresh_process = fresh[names[0]].result["process"]
     fresh_scale = fresh[names[0]].wb.scale or ""
     old = [name for name in names if needs_migration(before[name].result, fresh[name])]

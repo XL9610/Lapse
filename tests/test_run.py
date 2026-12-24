@@ -79,6 +79,13 @@ class Rig:
         )
         self.render_libraries.fail_export = lambda out: self.fail_render_in == out.parent.name
         self.default_grading = BASE  # the camera default and the read-back of an ungraded photo
+        # the as-shot (temp, tint) LightCraft reads from a photo it imports into the temporary
+        # library (kelvin scale); a photo not named here has the camera default's
+        self.as_shot: dict[str, tuple[float, float]] = {}
+        self.probe_relative: set[str] = set()  # photos read back without `scale` (inconsistent)
+        self.probe_fail: set[str] = set()  # photos LightCraft cannot open on that import
+        self.probed: list[list[str]] = []  # the photos of each import into a temporary library
+        self.probe_ids: dict[str, dict[str, int]] = {}  # temporary library -> name -> id
         self.look_programs = LookPrograms(self.write_image)
         self.profiles: dict[str, dict] = {}  # profiles of the other libraries, by library
         self.version = "0.23.0"
@@ -123,6 +130,8 @@ class Rig:
             return libraries
         command = args[4]
         result = {}
+        if Path(str(args[3])).name == "lightcraft-migrate-tmp":
+            return self.temporary_library(args, command)
         if command in ("profile.import", "profiles.camera"):
             params = json.loads(args[5]) if len(args) > 5 else {}
             result = profile_command(self.profiles.setdefault(str(args[3]), {}), command, params)
@@ -136,6 +145,43 @@ class Rig:
             result = catalog_answer(photos, params)  # the window's step 3 opened them (LC-R13)
         elif command == "develop.get":
             result = self.gradings.get(json.loads(args[5])["id"], self.default_grading)
+        stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
+        return subprocess.CompletedProcess(args, 0, stdout, b"")
+
+    def temporary_library(self, args, command):
+        """The library `lc_migrate.probe_photos` makes: what is imported is listed by name and
+        read as `default_grading` with the photo's own as-shot white balance."""
+        held = self.probe_ids.setdefault(str(args[3]), {})
+        result = {}
+        if command == "library.xmpPreferences":
+            result = {"autoWrite": False, "naming": "stem"}
+        elif command == "library.import":
+            paths = json.loads(args[5])["paths"]
+            names = [Path(path).name for path in paths]
+            self.probed.append(names)
+            failed = [
+                [p, "cut short"] for p, n in zip(paths, names, strict=True) if n in self.probe_fail
+            ]
+            names = [name for name in names if name not in self.probe_fail]
+            for name in names:
+                held.setdefault(name, 1000 + len(held))
+            ids = [held[name] for name in names]
+            result = {"imported": ids, "duplicates": [], "failed": failed, "scanned": len(ids)}
+            result["sidecars"] = 0
+        elif command == "catalog.query":
+            photos = [{"id": i, "fileName": n} for n, i in held.items()]
+            result = catalog_answer(photos, json.loads(args[5]) if len(args) > 5 else {})
+        elif command == "develop.get":
+            name = next(n for n, i in held.items() if i == json.loads(args[5])["id"])
+            # as before the probe had a library of its own: a photo that has a grading looks like it
+            camera_default = self.gradings.get(
+                7, self.default_grading
+            )  # 7: the first frame's import
+            result = copy.deepcopy(self.gradings.get(self.catalog.get(name), camera_default))
+            if name in self.as_shot:
+                result["wb"]["temp"], result["wb"]["tint"] = self.as_shot[name]
+            if name in self.probe_relative:
+                result["wb"].pop("scale", None)
         stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
         return subprocess.CompletedProcess(args, 0, stdout, b"")
 

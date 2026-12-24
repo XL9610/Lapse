@@ -48,8 +48,10 @@ def library(lib_rig, monkeypatch):
 
     def call(self, args, *, outputs, cwd, cancelled=None, **extra):
         command = args[4] if args[1] == "run" and len(args) > 4 else None  # not `--demo X`
-        if is_render_library(args):  # the render libraries answer for themselves
-            command = None
+        if command is not None and (
+            is_render_library(args) or Path(str(args[3])).name == "lightcraft-migrate-tmp"
+        ):
+            command = None  # the render libraries and the temporary one answer for themselves
         held = self.libraries.get("project", {})
         if command == "photo.rate":
             asked = json.loads(args[5])
