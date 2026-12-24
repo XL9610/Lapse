@@ -2121,6 +2121,9 @@ LC_FIXED_SETS = {
     "dawn": ("LAPSE_FOOTAGE_SKYTREE_SUNRISE", (268, 297)),
     "moonset": ("LAPSE_FOOTAGE_FUJI_MOONSET", (230, 259)),
 }  # the 30 frame subsets of spec 92 §3
+LC_AC38_SOURCES = {"dawn": "builtin", "sunset": "calibrated", "moonset": "single"}
+# moonset: 30 very dark night frames, no complete fit anywhere and `calibrate` has too few usable
+# photos, so the colours come from one photo's partial fit and the DCP has no hue/sat map
 LC_AC37_LIMIT = 1  # 8 bit
 LC_AC37_SIZE = 512
 LC_AC39_RUNS = {  # clip range (None: the whole sequence) and output size, as FT-AC1 (spec 92)
@@ -2312,13 +2315,16 @@ def lc_ac38(plan: bool = False) -> Path:
     """The fixed profile is really applied (LC-R17, LC-R18, LC-R20, LC-AC38).
 
     For each set: steps 1 to 4 of its 30 frame subset with the defaults, then step 5 alone; prints
-    `look.json` (source and reference frame of each model: Dawn is expected `builtin`, Sunset and
-    Moonset `calibrated`), the time steps 1 to 4 took (the profile is made in step 3), the time
-    of step 5 per frame, and the size of the two render libraries; reads every frame of the render
+    `look.json` (source and reference frame of each model: Dawn is expected `builtin`, Sunset
+    `calibrated`, Moonset, a very dark range, `single`), the time steps 1 to 4 took (the profile is
+    made in step 3), the time of step 5 per frame, and the size of the two render libraries; reads
+    every frame of the render
     libraries back (`develop.get`) and checks that its `profile.id` is one `profiles.camera` lists
     for the project's profile file and that the white balance is `custom` and `kelvin`; the run
-    itself fails when an export prints a `camera look:` line (LC-R20 item 3). Also re-renders the
-    reference frame of Sunset with the fit printed and checks its fit is complete. PASS when all
+    itself fails when an export prints a `camera look:` line (LC-R20 item 3). Also re-renders each
+    set's reference frame with the fit printed, under the colours the generation used (built in:
+    none; calibrated: `calibrate` on the profile's samples; single: none), and checks its fit is
+    complete (single: has a fit line). Every condition is its own line of the report. PASS when all
     that holds and the footage folders are unchanged. Writes `lc-ac38.json` in a temp folder.
     """
     import json
@@ -2330,11 +2336,15 @@ def lc_ac38(plan: bool = False) -> Path:
 
     folders = _lc_fixed_setup("LC-AC38", plan)
     if plan:
-        print("LC-AC38 plan: steps 1-4, step 5 alone (timed), then read the render libraries back")
+        print(
+            "LC-AC38 plan: steps 1-4, step 5 alone (timed), then read the render libraries back; "
+            f"expected sources {LC_AC38_SOURCES}; the reference frame's fit is checked under the "
+            "colours used at generation; one report line per condition"
+        )
         return Path("<temp>") / "lc-ac38.json"
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac38-"))
     cli = lightcraft.lightcraft_config().cli
-    expected = {"dawn": "builtin", "sunset": "calibrated", "moonset": "calibrated"}
+    expected = LC_AC38_SOURCES
     report: dict = {}
     for name, footage in folders.items():
         guard.init([footage])
@@ -2350,8 +2360,8 @@ def lc_ac38(plan: bool = False) -> Path:
         frames = subset[1] - subset[0] + 1
         record = read_look(project)
         sources = {p.model: p.source for p in record.profiles}
-        ok = list(sources.values()) == [expected[name]]
-        checked = 0
+        checks = {"source is " + expected[name]: list(sources.values()) == [expected[name]]}
+        checked, profile_ok, wb_ok = 0, True, True
         for library in sorted((project / "cache").glob("render-library-*")):
             photos = _lc_catalog(library, work)
             listed = _lc_library_query(cli, library, work, "profiles.camera")["profiles"]
@@ -2360,40 +2370,59 @@ def lc_ac38(plan: bool = False) -> Path:
             wanted = {p["id"] for p in listed if p.get("name") in names}
             for photo in photos:
                 settings = _lc_library_query(cli, library, work, "develop.get", {"id": photo["id"]})
-                wb = (settings["wb"]["mode"], settings["wb"]["scale"])
-                ok = ok and settings["profile"]["id"] in wanted and wb == ("custom", "kelvin")
+                profile_ok = profile_ok and settings["profile"]["id"] in wanted
+                wb_ok = wb_ok and (settings["wb"]["mode"], settings["wb"]["scale"]) == (
+                    "custom",
+                    "kelvin",
+                )
                 checked += 1
-        if name == "sunset":
-            probe = work / "reference-probe.jpg"
-            reference = footage / record.profiles[0].reference
-            result = guard.run(
-                [cli, "render", reference, "-o", probe, "--size", "960"],
-                outputs=[probe],
+        checks["every frame has the profile"] = profile_ok
+        checks["every frame has custom kelvin white balance"] = wb_ok
+        checks[f"all {frames} frames read back"] = checked == frames
+        profile = record.profiles[0]
+        if profile.source == "calibrated":
+            # the colours of the generation: `calibrate` on the profile's own samples
+            colours = work / name / "calibrated"
+            guard.make_dir(colours, parents=True, exist_ok=True)
+            guard.run(
+                [cli, "calibrate", "--out", colours, *[footage / n for n in profile.samples]],
+                outputs=[colours],
                 cwd=work,
-                env={
-                    "LIGHTCRAFT_PROFILE": "1",
-                    "LIGHTCRAFT_CAMERA_PROFILES": str(work / "no-profiles"),
-                },
             )  # fmt: skip
-            lines = parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
-            ok = ok and bool(lines) and lines[0].complete
+        else:
+            colours = work / "no-profiles"  # built in, or the photo's own fit (single)
+        probe = work / f"reference-probe-{name}.jpg"
+        result = guard.run(
+            [cli, "render", footage / profile.reference, "-o", probe, "--size", "960"],
+            outputs=[probe],
+            cwd=work,
+            env={"LIGHTCRAFT_PROFILE": "1", "LIGHTCRAFT_CAMERA_PROFILES": str(colours)},
+        )  # fmt: skip
+        fit = parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
+        if profile.source == "single":  # too dark for a complete fit: the reference has a fit line
+            checks["reference has a fit line (single: it may be partial)"] = bool(fit)
+        else:
+            checks["reference fit is complete under the colours used"] = (
+                bool(fit) and fit[0].complete
+            )
         size = sum(
             f.stat().st_size
             for f in (project / "cache").glob("render-library-*/**/*")
             if f.is_file()
         )
-        unchanged = _lc_ac42_listing(footage) == before
-        ok = ok and unchanged and checked == frames
+        checks["footage unchanged"] = _lc_ac42_listing(footage) == before
         report[name] = {
             "sources": sources,
-            "reference": record.profiles[0].reference,
+            "reference": profile.reference,
             "seconds_steps_1_to_4": preparation,
             "seconds_per_frame_step_5": export / frames,
             "libraries_bytes": size,
             "frames_checked": checked,
-            "footage_unchanged": unchanged,
-            "ok": ok,
+            "checks": checks,
+            "ok": all(checks.values()),
         }
+        for check, passed in checks.items():
+            print(f"LC-AC38 {name}: {'ok  ' if passed else 'FAIL'} {check}")
         print(f"LC-AC38 {name}: {report[name]}")
     report["result"] = "PASS" if all(v["ok"] for v in report.values()) else "FAIL"
     path = work / "lc-ac38.json"

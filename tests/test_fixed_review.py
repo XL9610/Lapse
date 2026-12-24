@@ -153,6 +153,10 @@ def test_the_plan_says_what_is_measured_and_what_is_not(review, capsys, monkeypa
     assert "ten luminance bands" in out and "not measured" in out and "233" in out
     assert review.main(["LC-AC37", "--plan"]) == 0
     assert "512" in capsys.readouterr().out
+    assert review.main(["LC-AC38", "--plan"]) == 0
+    out = capsys.readouterr().out
+    assert "'moonset': 'single'" in out and "'sunset': 'calibrated'" in out
+    assert "colours used at generation" in out and "one report line per condition" in out
 
 
 def test_a_frame_missing_inside_the_run_is_an_error_naming_it_not_a_gap(review):
