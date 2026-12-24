@@ -783,3 +783,36 @@ def test_moved_masks_are_written_and_a_read_back_without_them_stops_the_batch(en
     assert str(target.position) in text and target.file in text and "masks" in text
     assert runner.libraries.exports == []
     assert not list((proj / "render").glob("*"))
+
+
+# TR-AC17 recipe: the owner's comparison, off on the left and on on the right
+
+
+@pytest.mark.parametrize("stored", ["off", "on"])
+def test_tr_ac17_leaves_the_project_matching_its_files(rig, tmp_path, monkeypatch, stored):
+    from tests.test_run import _review_module
+
+    _mask_keyframes(rig, tmp_path, LINEAR_B)
+    assert go(rig, tmp_path, "--level", "0", "--mask-transition", stored, "--deflicker", "on") == 0
+    review = _review_module()
+    monkeypatch.setattr(review.tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    monkeypatch.setenv("LAPSE_FOOTAGE_FUJI_SUNSET", str(rig.footage))
+    real = headless.run_headless
+    runs = []
+
+    def staged(options, **kwargs):
+        runs.append(options.mask_transition)
+        return real(options, reader=rig.reader, decoder=rig.decoder, runner=rig, **kwargs)
+
+    monkeypatch.setattr(headless, "run_headless", staged)
+    assert "TR-AC17" in review.RECIPES
+    review.tr_ac17(project=tmp_path / "proj")
+    assert runs == [stored == "off", stored == "on"]
+    project = load_project(tmp_path)
+    assert project.mask_transition is (stored == "on")
+    assert project.workflow.inputs[Change.MASK_TRANSITION] is (stored == "on")
+    assert not project.workflow.stale_causes(4) and not project.workflow.stale_causes(5)
+    exposures = [_settings(tmp_path, i)["masks"][0]["adjust"]["exposure"] for i in (8, 12)]
+    assert (exposures[0] != exposures[1]) is (stored == "on")
