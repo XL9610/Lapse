@@ -243,3 +243,64 @@ def test_previews_the_window_rendered_are_not_rendered_again_by_a_later_run(
     assert made == SUGGESTED[1] - SUGGESTED[0] + 1
     assert go(rig, tmp_path, "--from", "5", "--to", "5") == 0
     assert len(rig.render_names("preview")) == made
+
+
+# --- a LightCraft that is too old: its steps are as when it is not set up (LC-R1 case 3)
+
+OLD_ZH = "检测到 LightCraft 0.21.1。Lapse 需要 0.23.0 或更新的版本，请升级 LightCraft。"
+
+
+def too_old(*done: int, **kwargs) -> dict:
+    p = Project(footage=Path("footage"), clip_range=(0, 9))
+    for step in done:
+        p.workflow.complete(step)
+    tools = {"lightcraft_version": "0.21.1", "ffmpeg": True, "lightcraft_works": False}
+    return build_state(
+        p, CONFIGURED, name="p", frame_count=10, lightcraft_too_old=OLD_ZH, **tools, **kwargs
+    )
+
+
+@pytest.mark.parametrize("step", (3, 4, 5))
+def test_a_step_of_a_lightcraft_too_old_reads_not_set_up_and_says_to_upgrade(step):
+    entry = too_old(1, 2, 3, 4)["steps"][step - 1]
+    assert entry["state_code"] == "not_configured" and entry["small"] == "未配置"
+    assert entry["display"]["text"] == OLD_ZH and entry["display"]["tone"] == "amber"
+    assert "设置" not in entry["display"]["text"]  # it is set up: nothing to choose there
+    assert entry["tip"].endswith(OLD_ZH) and entry["tip_alert"]
+    assert entry["execute"]["enabled"] is False and entry["execute"]["action"] is None
+    assert entry["display"]["parameters"] == []
+
+
+def test_the_other_steps_and_the_lamp_with_a_lightcraft_too_old():
+    state = too_old(1, 2)
+    assert [s["state_code"] for s in state["steps"]][:2] == ["done", "done"]
+    assert state["steps"][5]["state_code"] != "not_configured"
+    assert state["tools"]["lightcraft"]["on"] is False
+
+
+def test_an_export_that_needs_lightcraft_waits_and_says_to_upgrade():
+    primary = too_old(1, 2, 3, 4, 5, export_open=True)["project"]["export"]["primary"]
+    assert primary["enabled"] is False and primary["reason"] == OLD_ZH
+
+
+def test_the_session_starts_no_lightcraft_step_with_a_lightcraft_too_old(window, tmp_path):
+    _, session = loaded(window, tmp_path)
+    mark_done(session, 1, 2)
+    session.programs = programs("unsupported", "0.21.1", message=OLD_ZH)
+    assert session.too_old() == OLD_ZH
+    state = session.state(CONFIGURED)
+    assert [state["steps"][n]["state_code"] for n in (2, 3, 4)] == ["not_configured"] * 3
+    assert session.run_step(3) is False and session.running is None
+    session.programs = programs()
+    assert session.too_old() == ""
+    assert session.state(CONFIGURED)["steps"][2]["state_code"] != "not_configured"
+
+
+def test_too_old_reads_in_english(english):
+    text = "LightCraft 0.21.1 was found. Please upgrade LightCraft."
+    p = Project(footage=Path("footage"), clip_range=(0, 9))
+    p.workflow.complete(1)
+    p.workflow.complete(2)
+    state = build_state(p, CONFIGURED, name="p", frame_count=10, lightcraft_too_old=text, **TOOLS)
+    assert state["steps"][2]["display"]["text"] == text
+    assert state["steps"][2]["small"] == "Not set up"

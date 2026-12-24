@@ -381,10 +381,15 @@ def _step_state(
     running: Collection[int],
     cancelled: Mapping[int, Any],
     changed: Sequence[str] = (),
+    too_old: str = "",
 ) -> tuple[str, str]:
-    """The state code (`STATE_CODES`) of a step and its detail text."""
+    """The state code (`STATE_CODES`) of a step and its detail text. ``too_old`` is the sentence
+    of a LightCraft older than the supported one: its steps are as when it is not set up
+    (LC-R1 case 3)."""
     if step in running:
         return "running", ""
+    if step in LIGHTCRAFT_STEPS and too_old and lightcraft.configured:
+        return "not_configured", too_old
     if step in LIGHTCRAFT_STEPS and not lightcraft.configured:
         return "not_configured", _list(lightcraft.missing)
     if workflow.status(step) is Status.NOT_DONE and (
@@ -976,6 +981,7 @@ def _display(
     stopped_phase: str | None = None,
     *,
     no_project: bool,
+    too_old: bool = False,
 ) -> dict[str, Any]:
     title = f"{step} " + t(f"step.title.{step}")
     bar = None
@@ -996,6 +1002,8 @@ def _display(
         text, tone = t("display.blocked", step=blocker, name=step_name(blocker)), "muted"
     elif state == "not_configured":
         text, tone = t("display.not_configured", detail=detail), "amber"
+        if too_old:  # it is set up, only too old: the sentence says what to do
+            text = detail
     elif state == "cancelled" and step == 1 and isinstance(cancelled, tuple):
         text, tone = t("display.resume", done=cancelled[0], total=cancelled[1]), "amber"
     elif state == "cancelled":
@@ -1804,6 +1812,7 @@ def export_blocker(
     ffmpeg: bool,
     lightcraft: LightCraftConfig,
     running: Collection[int],
+    too_old: str = "",
 ) -> str | None:
     """Why the export cannot start now, None when it can (steps to re-run are not a reason here):
     the one rule of the primary key and of `Session.start_export`."""
@@ -1817,7 +1826,7 @@ def export_blocker(
         return t("export.blocker.fallback_deflicker") if project.export.apply_deflicker else None
     if not lightcraft.configured:
         return lightcraft.status
-    return None
+    return too_old or None
 
 
 def _time_text(seconds: float) -> str:
@@ -2005,6 +2014,7 @@ def build_export_dialog(
     clean: Mapping[str, Any] | None = None,
     stopped: Collection[int] = (),
     changed: Sequence[str] = (),
+    too_old: str = "",
 ) -> dict[str, Any]:
     """EXP-R2, EXP-AC9: everything the export dialog draws, from the settings, the workflow and
     the output (`build_export_output`). `film_frame` is the size of the film's first frame, which
@@ -2136,7 +2146,9 @@ def build_export_dialog(
     )
     tips["path"] = _tip_of(t("export.path_about"), output["path"])
     rerun = export_rerun(workflow, settings)
-    why = export_blocker(project, output, ffmpeg=ffmpeg, lightcraft=lightcraft, running=running)
+    why = export_blocker(
+        project, output, ffmpeg=ffmpeg, lightcraft=lightcraft, running=running, too_old=too_old
+    )
     steps = _steps_list(str(s) for s in rerun)
     word = workflow.run_word(rerun)
     label = tn(f"export.{word}_label", len(rerun), steps=steps) if rerun else t("export.label")
@@ -2282,6 +2294,7 @@ def build_state(
     lightcraft_alert: str = "",
     lightcraft_works: bool = True,
     lightcraft_changes: Sequence[str] = (),
+    lightcraft_too_old: str = "",
     ffmpeg: bool = False,
     monitor: MonitorInput | None = None,
     rev: int = 0,
@@ -2341,6 +2354,8 @@ def build_state(
     is wrong with the configured LightCraft (its version, or it does not run: then
     `lightcraft_works` is False and its lamp is off). `lightcraft_changes` (`LIGHTCRAFT_CHANGES`)
     is why a finished step 4 is out of date by LightCraft itself: the reason the stale steps give.
+    `lightcraft_too_old` is the LC-R1 sentence of a LightCraft older than the supported one: the
+    lamp is off, steps 3 to 5 are as when it is not set up and an export that needs it waits.
     `monitor` is what `Session` found for the cursor's frame (default: 浏览图 without an image,
     not playing); `rev` is the revision of `table` and `scope`.
     `grade_changes` is the last step 4 read-back (`Session.grade_changes`, None when none was seen):
@@ -2373,7 +2388,7 @@ def build_state(
     step 4 parameter 过渡; without it the region cannot be set.
     """
     workflow = Workflow() if project is None else project.workflow
-    changed = tuple(lightcraft_changes)
+    changed, too_old = tuple(lightcraft_changes), lightcraft_too_old
     level = LevelSettings() if project is None else project.level
     deflicker = DeflickerSettings() if project is None else project.deflicker
     export_settings = ExportSettings() if project is None else project.export
@@ -2393,7 +2408,9 @@ def build_state(
     inside_keys = 0 if project is None else max(len(project.keyframes) - len(outside), 0)
     steps = []
     for step in range(1, 8):
-        state, detail = _step_state(workflow, step, lightcraft, running, cancelled, changed)
+        state, detail = _step_state(
+            workflow, step, lightcraft, running, cancelled, changed, too_old
+        )
         refused = damaged is not None or ((browse_only or held is not None) and step > 1)
         if refused:
             state, detail = "blocked", why
@@ -2481,6 +2498,7 @@ def build_state(
                     if stopped_phase is None or state != "cancelled"
                     else stopped_phase.get(step),
                     no_project=no_project,
+                    too_old=bool(too_old) and lightcraft.configured,
                 ),
                 "execute": _execute(
                     step,
@@ -2619,6 +2637,7 @@ def build_state(
             is_open=export_open,
             task=export_task,
             changed=changed,
+            too_old=too_old,
             result=export_result,
             clean=export_clean,
             stopped=stopped_steps,
@@ -2737,7 +2756,7 @@ def build_state(
         "tips": _fixed_tips(steps, info, speed_reason, len(outside)),
         "tools": {
             "lightcraft": {
-                "on": lightcraft.configured and lightcraft_works,
+                "on": lightcraft.configured and lightcraft_works and not too_old,
                 "label": "LIGHTCRAFT"
                 + ("" if lightcraft_version is None else f" {lightcraft_version}"),
                 "tip_alert": not lightcraft.configured or lightcraft_alert != "",

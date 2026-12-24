@@ -1917,6 +1917,7 @@ class Session:
             or self.damaged is not None
             or step not in RUNNABLE_STEPS
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
+            or (step in LIGHTCRAFT_STEPS and self.too_old())
         ):
             return False
         if not self._keys_ready((step,)):
@@ -3582,6 +3583,14 @@ class Session:
             self.root, self.root_row = photos_root(), None
             self.list_folders(self.root)
 
+    def too_old(self) -> str:
+        """The LC-R1 sentence when the LightCraft that is set up is older than the supported one
+        (its steps are as when it is not set up), else ""."""
+        found = self.programs
+        if found is None or not found.confirmed or found.check is None:
+            return ""
+        return found.check.message if found.check.state == "unsupported" else ""
+
     def lightcraft_changes(self, programs: settings.Programs | None) -> tuple[str, ...]:
         """Why the finished step 4 of the project is out of date by LightCraft itself (LC-R16
         item 2, LC-R21): of "version", "lenses" (the lens database) and "look" (the fixed camera
@@ -3666,6 +3675,7 @@ class Session:
             lightcraft_works=programs is None
             or (programs.version is not None and programs.check.state != "unsupported"),
             lightcraft_changes=self.lightcraft_changes(programs),
+            lightcraft_too_old=self.too_old(),
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
             browse_only=self.browse_only,
@@ -3914,7 +3924,12 @@ class Session:
             return False
         output = build_export_output(project, self._export_dir())
         if export_blocker(
-            project, output, ffmpeg=_ffmpeg_found(), lightcraft=self.lightcraft(), running=()
+            project,
+            output,
+            ffmpeg=_ffmpeg_found(),
+            lightcraft=self.lightcraft(),
+            running=(),
+            too_old=self.too_old(),
         ):
             return False
         rerun = export_rerun(project.workflow, project.export)
