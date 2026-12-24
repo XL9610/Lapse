@@ -60,11 +60,12 @@ def test_base_written_and_call_order(setup):
         "library.xmpPreferences",
         "library.import",
         "develop.reset",
+        "photo.rate",  # the rating an `.xmp` brought is cleared again
         "develop.get",
     ]
     for args, kwargs in runner.calls:
         assert [str(a) for a in args[1:4]] == ["run", "--library", library]
-        writing = args[4] in ("library.import", "develop.reset") or (
+        writing = args[4] in ("library.import", "develop.reset", "photo.rate") or (
             args[4] == "library.xmpPreferences" and len(args) > 5
         )
         assert [str(o) for o in kwargs["outputs"]] == ([library] if writing else [])

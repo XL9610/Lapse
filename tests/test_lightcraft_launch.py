@@ -75,7 +75,8 @@ def test_order_autowrite_import_reset_launch(cli, tmp_path):
         "library.xmpPreferences",
         "library.import",
         "develop.reset",
-        "photo.rate",
+        "photo.rate",  # the stars an `.xmp` brought are cleared (rating 0 for what was imported)
+        "photo.rate",  # then the key frames get theirs (LC-R13)
         "catalog.query",
         "app",
     ]

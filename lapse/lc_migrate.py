@@ -29,11 +29,11 @@ from lapse.lightcraft import (
     Grading,
     LightCraftFormatError,
     _call,
-    _parse_catalog,
     _parse_develop,
     check_library_busy,
     import_frames,
     lightcraft_config,
+    query_catalog,
     read_back,
     set_autowrite_off,
 )
@@ -220,8 +220,8 @@ def _probe(
         make_dir(temp)
         set_autowrite_off(temp, project_dir, runner=runner)
         import_frames(temp, [footage / name for name in names], project_dir, runner=runner)
-        catalog = _parse_catalog(_call(runner, cli, temp, project_dir, "catalog.query"))
-        ids = {name_key(name): photo_id for photo_id, name in catalog}
+        catalog = query_catalog(runner, cli, temp, project_dir)
+        ids = {name_key(photo["fileName"]): photo["id"] for photo in catalog}
         for name in names:
             if name_key(name) not in ids:
                 raise LibraryMigrationError(t("lc.migration_probe_failed", file=name))

@@ -40,8 +40,8 @@ from lapse.lightcraft import (
     LightCraftFormatError,
     LightCraftNotConfigured,
     _call,
-    _parse_catalog,
     lightcraft_config,
+    query_catalog,
 )
 from lapse.look_stderr import LookLine, parse_profile_stderr
 from lapse.look_tone import merge_curves
@@ -389,8 +389,7 @@ def keyframe_applier(
     def apply(imported: Any) -> None:
         cli = lightcraft_config().cli
         assert cli is not None
-        catalog = _call(runner, cli, library, cwd, "catalog.query")
-        photos = {photo_id: name for photo_id, name in _parse_catalog(catalog)}
+        photos = {p["id"]: p["fileName"] for p in query_catalog(runner, cli, library, cwd)}
         again = {name_key(name) for name in reapply}
         ids = [i for i in imported.imported if i in photos] + [
             i

@@ -62,7 +62,7 @@ else:
     result = {{"library.xmpPreferences": {{"autoWrite": False, "naming": "stem"}},
         "library.import": {{"imported": [7], "duplicates": [], "failed": [], "scanned": 1,
             "sidecars": 0}},
-        "catalog.query": {{"photos": []}},
+        "catalog.query": {{"photos": [], "total": 0}},
         "develop.get": json.loads(Path({base!r}).read_text(encoding="utf-8"))["result"]}}
     print(json.dumps({{"ok": True, "result": result.get(args[3], {{}})}}))
 """

@@ -197,6 +197,7 @@ def _renamed(envs, *file_names):
     """The catalog with its photos named `file_names` in order, the develop results kept by id."""
     catalog, custom, asshot = copy.deepcopy(envs)
     catalog["result"]["photos"] = catalog["result"]["photos"][: len(file_names)]
+    catalog["result"]["total"] = len(file_names)  # the real command says how many there are
     for photo, name in zip(catalog["result"]["photos"], file_names, strict=True):
         photo["fileName"] = name
     return catalog, {1: custom, 2: asshot}

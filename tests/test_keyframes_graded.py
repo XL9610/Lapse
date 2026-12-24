@@ -19,7 +19,7 @@ from lapse.core.project import Project
 from lapse.core.workflow import Change, Status, Workflow
 from lapse.i18n import t
 from lapse.project import open_project
-from tests.lc_libraries import is_render_library
+from tests.lc_libraries import catalog_answer, is_render_library
 from tests.test_lc_base_end_to_end import (  # noqa: F401
     FIRST,
     LibraryRig,
@@ -42,7 +42,9 @@ def name(frame):
 @pytest.fixture
 def library(lib_rig, monkeypatch):
     """`lib_rig` with stars and gradings by file name; `edit` maps a file name to its exposure."""
-    lib_rig.stars, lib_rig.edit, plain, run = {}, {}, LibraryRig.__call__, guard.run
+    lib_rig.stars, lib_rig.edit, lib_rig.xmp_rated = {}, {}, set()
+    lib_rig.view = "all"  # `library.source` of the user in LightCraft
+    plain, run = LibraryRig.__call__, guard.run
 
     def call(self, args, *, outputs, cwd, cancelled=None, **extra):
         command = args[4] if args[1] == "run" and len(args) > 4 else None  # not `--demo X`
@@ -57,9 +59,23 @@ def library(lib_rig, monkeypatch):
                 {"id": i, "fileName": n, "rating": self.stars.get(i, 0)}
                 for n, (i, _) in held.items()
             ]
-            out = json.dumps({"ok": True, "result": {"photos": photos}}) + "\n"
+            params = json.loads(args[5]) if len(args) > 5 else {}
+            answer = catalog_answer(photos, params, lib_rig.view)
+            out = json.dumps({"ok": True, "result": answer}) + "\n"
             return subprocess.CompletedProcess(args, 0, out.encode(), b"")
-        return plain(self, args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
+        answered = plain(self, args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
+        if (
+            command == "library.import"
+            and self.kind(args[3]) == "project"
+            and not answered.returncode
+        ):
+            # an `.xmp` next to the photo has `xmp:Rating="4"` from other software: the import reads
+            # it into the library, `develop.reset` does not clear it, `photo.rate` does
+            held = self.libraries.get("project", {})  # as the import left it
+            wanted = {held_id for file, (held_id, _) in held.items() if file in lib_rig.xmp_rated}
+            imported = json.loads(answered.stdout.decode())["result"]["imported"]
+            lib_rig.stars |= dict.fromkeys(wanted & set(imported), 4)
+        return answered
 
     def opened(args, **kwargs):
         if Path(args[0]).name == "lightcraft-app":
@@ -356,3 +372,59 @@ def test_status_after_step_three_says_stale(library, window, capsys):
     assert entry.main(["status", str(library.footage), "--json"]) == 0
     states = [s["state_code"] for s in json.loads(capsys.readouterr().out)["steps"]]
     assert states == ["done", "done", "done", "stale", "stale", "not_run", "not_run"]
+
+
+# --- a star rating the import read from the photo's `.xmp` is not "opened in step 3" -------------
+
+
+def test_a_rating_in_the_xmp_of_the_first_frame_does_not_make_it_graded(library, tmp_path, capsys):
+    """KF-AC8, KF-R6, LC-R11: new project, nothing graded, the first photo's `.xmp` has 4 stars.
+    `develop.reset` leaves the rating, so the import clears it (`photo.rate` 0): the first frame
+    is not "opened", is not reported as having lost the profile, and every frame is the default."""
+    library.xmp_rated = {FIRST}
+    folder = tmp_path / "proj"
+    assert go(library, tmp_path, "--range", f"0,{LAST}", "--to", "4", "--level", "0") == 0
+    out = capsys.readouterr().out
+    assert library.result.look_overridden == []
+    assert "不是 Lapse 的固定配置" not in out and "没有参与过渡" not in out
+    assert library.result.keyframes_note == t("run.keys_none_graded")
+    project = open_project(folder).project
+    assert FIRST in project.keyframes and len(project.keyframes) > 1
+    assert all(params == BASE for params in project.keyframes.values())
+    assert set(exposures(folder)) == {BASE["light"]["exposure"]}
+    first = library.libraries["project"][FIRST][0]
+    assert library.stars.get(first, 0) == 0
+
+
+def test_a_rated_first_frame_is_left_out_when_only_a_later_key_frame_is_graded(library, tmp_path):
+    library.xmp_rated = {FIRST}
+    folder = tmp_path / "proj"
+    assert go(library, tmp_path, "--range", f"0,{LAST}", "--to", "3") == 0
+    grade(library, name(LAST), 2.0)
+    library.stars[library.libraries["project"][name(LAST)][0]] = 4  # step 3 of the window rates it
+    assert go(library, tmp_path, "--to", "4", "--level", "0") == 0
+    assert open_project(folder).project.keyframes[FIRST] == {}
+    assert set(exposures(folder)) == {2.0}
+    assert FIRST in library.result.keyframes_note
+    assert FIRST not in library.result.look_overridden  # it never had the profile taken away
+
+
+def test_the_first_frame_gets_the_fixed_profile_when_step_3_opens_it_and_a_reset_is_reported(
+    library, window, tmp_path
+):
+    """LC-R18: the window's step 3 opens the first photo as a key frame: it is a duplicate of the
+    import that made the camera defaults, and still gets the profile (`reapply`). A Reset in
+    LightCraft afterwards is reported, as now: by then it has a star."""
+    session, folder = window.session, library.project_dir
+    first = library.libraries["project"][FIRST][0]
+    assert library.stars[first] == 4  # rated when it was opened
+    merges = [(a, c) for a, c in library.calls if len(a) > 5 and a[4] == "develop.merge"]
+    profiled = [a for a, _ in merges if "profile" in json.loads(a[5])["settings"]]
+    selects = [
+        json.loads(a[5])["ids"] for a, _ in library.calls if len(a) > 5 and a[4] == "library.select"
+    ]
+    assert profiled and [first] in selects
+    session.close()
+    library.gradings[first] = copy.deepcopy(BASE)  # LightCraft's Reset: the default profile
+    assert go(library, tmp_path, "--from", "3", "--to", "3", project=folder) == 0
+    assert FIRST in library.result.look_overridden

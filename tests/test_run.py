@@ -30,7 +30,13 @@ from lapse.deflicker import load_lut
 from lapse.i18n import t
 from lapse.project import create, save
 from tests.lc_info import info_reply
-from tests.lc_libraries import Libraries, LookPrograms, is_render_library, profile_command
+from tests.lc_libraries import (
+    Libraries,
+    LookPrograms,
+    catalog_answer,
+    is_render_library,
+    profile_command,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
 RECORDED = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]  # 0.23.0: `scale: kelvin`
@@ -126,7 +132,8 @@ class Rig:
             result = {"imported": [7], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
         elif command == "catalog.query":
             photos = [{"id": i, "fileName": n, "rating": 4} for n, i in self.catalog.items()]
-            result = {"photos": photos}  # the window's step 3 opened them (LC-R13)
+            params = json.loads(args[5]) if len(args) > 5 else {}
+            result = catalog_answer(photos, params)  # the window's step 3 opened them (LC-R13)
         elif command == "develop.get":
             result = self.gradings.get(json.loads(args[5])["id"], self.default_grading)
         stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
@@ -1947,7 +1954,7 @@ def test_seq_ac27_a_photo_without_a_time_is_told_after_step_1(rig, tmp_path, cap
 
 
 def test_seq_r1_damaged_photos_are_named_after_step_1_and_with_the_film(rig, tmp_path, capsys):
-    """SEQ-R1: a cut photo LibRaw would still open, and one that does not decode. The run goes on;
+    """SEQ-AC28: a cut photo LibRaw would still open, and one that does not decode. The run goes on;
     the one outside the clip range (4 to 33) is not in the film, so the summary leaves it out."""
     from tests.test_frames import tiny_arw  # `mcp_rig` imports this module without the repo root
 
@@ -1983,7 +1990,7 @@ def test_seq_r1_damaged_photos_are_named_after_step_1_and_with_the_film(rig, tmp
 def test_tr_r7_photos_without_an_aperture_or_any_exposure_reach_the_levelling(
     rig, tmp_path, capsys
 ):
-    """SEQ-R2, TR-R7: a lens without contacts, then photos that say nothing about the exposure."""
+    """TR-AC18: a lens without contacts, then photos that say nothing about the exposure."""
     plain = rig.reader
     for gone in (("EXIF FNumber",), ("EXIF FNumber", "EXIF ExposureTime", "EXIF ISOSpeedRatings")):
         rig.reader = lambda path, gone=gone: {
@@ -2173,3 +2180,20 @@ def test_relocate_without_a_project_makes_none(rig, tmp_path, capsys):
     """A mistyped --project must not start a new project."""
     assert go(rig, tmp_path, "--relocate") == 2
     assert "project.json" in capsys.readouterr().err and not (tmp_path / "proj").exists()
+
+
+def test_nothing_graded_is_recorded_as_no_grades_so_a_second_read_back_stales_nothing(
+    rig, tmp_path
+):
+    """KF-R6, WF-R2: every key frame holds the camera default (nothing was graded): LC_GRADES is
+    recorded as None, not as the key frames' copies of the default, so reading back again does not
+    make steps 4 to 6 stale by itself (it fails when the grades are recorded instead of None)."""
+    assert go(rig, tmp_path) == 0
+    project = load_project(tmp_path)
+    assert project.workflow.inputs[Change.LC_GRADES] is None
+    assert not any(project.workflow.is_stale(step) for step in (4, 5, 6))
+    assert go(rig, tmp_path, "--from", "3", "--to", "3") == 0
+    project = load_project(tmp_path)
+    assert project.workflow.inputs[Change.LC_GRADES] is None
+    assert not any(project.workflow.is_stale(step) for step in (4, 5, 6))
+    assert project.workflow.status(5) is Status.DONE

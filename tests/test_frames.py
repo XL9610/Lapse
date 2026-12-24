@@ -287,7 +287,7 @@ def test_camera_exposure_non_finite_or_raising_frame_is_nan():
 
 
 def test_seq_r2_without_any_aperture_shutter_and_iso_give_the_exposure():
-    """SEQ-R2: a lens without contacts records no aperture; a step of the shutter is still seen."""
+    """SEQ-AC28: a lens without contacts records no aperture; a shutter step is still seen."""
     lens = [
         _exposure(1 / 100, 100, None),
         _exposure(1 / 50, 100, None),

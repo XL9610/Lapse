@@ -120,9 +120,13 @@ class Libraries:
             if "autoWrite" in params:
                 state["autowrite"] = params["autoWrite"]
             return {"autoWrite": state["autowrite"], "naming": "stem"}
+        if name == "library.source":  # what the user switched to in LightCraft: kept by the library
+            state["view"] = params["kind"]
+            return {"source": params}
         if name == "catalog.query":
             photos = sorted(state["photos"].items())
-            return {"photos": [{"id": i, "fileName": n} for i, n in photos]}
+            listed = [{"id": i, "fileName": n} for i, n in photos]
+            return catalog_answer(listed, params, state.get("view", "all"))
         if name == "library.import":
             imported, failed = [], []
             for path in params["paths"]:
@@ -350,6 +354,18 @@ def recorded_lines(name: str, start: str) -> list[str]:
     ``start``: information lines as the real program prints them around the fit line."""
     text = (LOOK_FIXTURES / name).read_text(encoding="utf-8")
     return [line + "\n" for line in text.splitlines() if line.startswith(start)]
+
+
+CATALOG_DEFAULT_LIMIT = 200  # photos `catalog.query` returns without `limit` (0.23.0)
+
+
+def catalog_answer(photos: list[dict], params: dict, view: str = "all") -> dict:
+    """What the real `catalog.query` answers (spec 12 §1.3): without `filter` only the library's
+    "current view" (``view``, changed by `library.source`, kept in `view.json`: "all" or e.g.
+    "picks", which holds none of these photos), without `limit` only 200 photos, and `total` is
+    how many photos matched."""
+    shown = photos if "filter" in params or view == "all" else []
+    return {"photos": shown[: params.get("limit", CATALOG_DEFAULT_LIMIT)], "total": len(shown)}
 
 
 def fit_line(seed: int, available: bool = False, complete: bool = True) -> str:

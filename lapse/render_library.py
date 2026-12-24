@@ -48,11 +48,10 @@ from lapse.lightcraft import (
     LightCraftNotConfigured,
     LightCraftRenderError,
     PhotoNotImported,
-    _call,
-    _parse_catalog,
     _parse_import,
     check_library_busy,
     lightcraft_config,
+    query_catalog,
     set_autowrite_off,
 )
 from lapse.sequence_cache import name_key
@@ -329,8 +328,8 @@ class RenderBatch:
             raise PhotoNotImported(tn("lc.not_imported", len(failed), names=names))
 
     def catalog(self, library: Path) -> dict[str, int]:
-        result = _call(self.runner, self.cli, library, self.project_dir, "catalog.query")
-        return {name_key(name): photo_id for photo_id, name in _parse_catalog(result)}
+        photos = query_catalog(self.runner, self.cli, library, self.project_dir)
+        return {name_key(photo["fileName"]): photo["id"] for photo in photos}
 
     def script_run(
         self,

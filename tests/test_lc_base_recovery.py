@@ -21,6 +21,7 @@ from lapse.preview import TurnedPhotos
 from lapse.project import create, ensure_base
 from lapse.ui_session import failure_notice
 from tests.lc_info import info_reply, no_profile
+from tests.lc_libraries import catalog_answer
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "camera_defaults_fuji_sunset.json"
 RESULT = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
@@ -114,7 +115,8 @@ class StandIn:
         elif command == "develop.get":
             result = copy.deepcopy(RESULT)
         elif command == "catalog.query":
-            result = {"photos": [{"id": i, "fileName": n} for n, (i, _) in lib["photos"].items()]}
+            listed = [{"id": i, "fileName": n} for n, (i, _) in lib["photos"].items()]
+            result = catalog_answer(listed, payload or {})
         out = json.dumps({"ok": True, "result": result}) + "\n"
         return subprocess.CompletedProcess(args, 0, out.encode(), b"")
 
@@ -180,6 +182,7 @@ def test_recovery_reads_defaults_without_touching_the_project_library(setup):
         "xmp-read",
         "library.import",
         "develop.reset",
+        "photo.rate",
         "develop.get",
     ]
     assert listing(footage) == before
@@ -195,6 +198,7 @@ def test_normal_path_is_unchanged_and_uses_no_throwaway(setup):
         "xmp-read",
         "library.import",
         "develop.reset",
+        "photo.rate",
         "develop.get",
     ]
     assert {k for k, _, _ in stand_in.calls} == {"project"}
@@ -217,7 +221,14 @@ def test_import_with_no_duplicates_keeps_the_old_error(setup):
     assert not (project_dir / "lightcraft-base-tmp").exists()
 
 
-COMMANDS = ["xmp-write", "xmp-read", "library.import", "develop.reset", "develop.get"]
+COMMANDS = [
+    "xmp-write",
+    "xmp-read",
+    "library.import",
+    "develop.reset",
+    "photo.rate",
+    "develop.get",
+]
 
 
 @pytest.mark.parametrize("failure", [1, "not-ok"])
