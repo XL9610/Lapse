@@ -715,6 +715,17 @@ def import_frames(
             json.dumps({"ids": imported}),
             outputs=[library],
         )
+        # the reset keeps a star rating the import read from a photo's XMP; a star means "opened
+        # in step 3" (KF-R6, LC-R13), so the newly imported ones start with none
+        _call(
+            runner,
+            config.cli,
+            library,
+            cwd,
+            "photo.rate",
+            json.dumps({"rating": 0, "ids": imported}),
+            outputs=[library],
+        )
     if failed:  # after the reset: the next import finds the others as duplicates
         names = t("lc.list_sep").join(PureWindowsPath(path).name for path in failed)
         raise PhotoNotImported(tn("lc.not_imported", len(failed), names=names))

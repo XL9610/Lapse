@@ -279,16 +279,20 @@ def prepare_step3(
             rebuild=rebuild_look,
         )
     lost: list[str] = []
+    reapply: list[str] = []
     if prepared is not None and graded:
         by_key = {name_key(file): model for file, model in prepared.look.models.items()}
         wanted = {by_key[name_key(n)]: prepared.look.files[by_key[name_key(n)]] for n in graded}
         ids = ensure_profiles(runner, config.cli, library, project_dir, wanted, cancelled)
         expected = {n: ids[by_key[name_key(n)]] for n in graded}
         got = {n: gradings[n].result["profile"].get("id") for n in graded}
-        lost = overridden(got, expected)
+        reapply = overridden(got, expected)
+        # only a key frame that was opened in step 3 (it has a star) can have lost the profile
+        # (Reset, a changed profile); the first frame `ensure_base` imported never had one
+        lost = [n for n in reapply if catalog.get(name_key(n))]
     after = None
     if prepared is not None:
-        after = keyframe_applier(runner, library, project_dir, prepared.look, reapply=lost)
+        after = keyframe_applier(runner, library, project_dir, prepared.look, reapply=reapply)
     warning = info.message if info.code in ("newer", "unreadable") else None
     result = Step3Result(
         version_state=info.code,
