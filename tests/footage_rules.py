@@ -22,3 +22,14 @@ def deflicker_problems(before: float, after: float, ran: bool, not_needed: bool,
     if after != before:
         problems.append(f"the score changed ({before:.4f} to {after:.4f}) with no deflicker")
     return problems
+
+
+def vis_ac6_problems(before_max: float, after_max: float, still_above: list, threshold: float):
+    """VIS-AC6 item 2: after deflicker no frame is above the default threshold; and when the top
+    score before is at least twice the threshold, the top score after is no more than half of it."""
+    problems = []
+    if still_above:
+        problems.append(f"frames still above {threshold} after deflicker: {still_above}")
+    if before_max >= 2 * threshold and after_max > before_max / 2:
+        problems.append(f"top score {after_max:.4f} after is more than half of {before_max:.4f}")
+    return problems

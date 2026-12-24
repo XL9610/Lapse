@@ -26,6 +26,7 @@ from lapse.core.visual import (
 from lapse.deflicker import load_lut
 from lapse.preview import fit_and_recheck, load_previews, preview_curve, score_previews
 from lapse.render import build_frames, render_preview
+from tests.footage_rules import vis_ac6_problems
 from tests.test_render import BASE, Runner, make_params, make_project
 
 THRESHOLD = 0.04
@@ -262,7 +263,7 @@ def test_vis_ac6_skytree_sunrise_deflicker(tmp_path, fixtures_dir):
     print("\n" + report)
     assert len(images) == 298 and len(curve) == 298, report
     assert all(a[i] < THRESHOLD for i in range(292, 296)), report
-    assert a[ia] <= b[ib] / 2, report
+    assert vis_ac6_problems(float(b[ib]), float(a[ia]), still, THRESHOLD) == [], report
     assert blue_after <= blue_before + 0.01, report
 
 
