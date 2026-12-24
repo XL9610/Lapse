@@ -18,10 +18,10 @@ from lapse.lc_migrate import (
 from lapse.lc_version import lightcraft_staleness
 from lapse.lightcraft import (
     LightCraftFormatError,
-    _parse_catalog,
     _parse_develop,
     _parse_import,
     parse_lens_database,
+    query_catalog,
 )
 from lapse.render import stamp_text_of, stamp_version
 from tests.lc_libraries import catalog_answer, is_render_library
@@ -73,11 +73,21 @@ def test_import_result_with_a_bad_skipped_names_the_field(skipped):
         _parse_import(result)
 
 
+def catalog_listing(result):
+    """What `query_catalog` makes of the answer `result`."""
+
+    def runner(args, **kwargs):
+        out = json.dumps({"ok": True, "result": result}) + "\n"
+        return subprocess.CompletedProcess(args, 0, out.encode(), b"")
+
+    return query_catalog(runner, Path("cli"), Path("lib"), Path("."))
+
+
 def test_catalog_photos_may_carry_a_path_which_is_not_kept():
     result = {"photos": [{"id": 1, "fileName": "A.ARW", "path": "/x/A.ARW"}], "total": 1}
-    assert _parse_catalog(result) == [(1, "A.ARW")]
+    assert [(p["id"], p["fileName"]) for p in catalog_listing(result)] == [(1, "A.ARW")]
     with pytest.raises(LightCraftFormatError, match=r"photos\[0\]\.path"):
-        _parse_catalog({"photos": [{"id": 1, "fileName": "A.ARW", "path": 3}]})
+        catalog_listing({"photos": [{"id": 1, "fileName": "A.ARW", "path": 3}], "total": 1})
 
 
 def test_develop_get_with_a_kelvin_scale_and_process_19_is_accepted():

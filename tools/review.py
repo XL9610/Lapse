@@ -1507,13 +1507,18 @@ def lc_ac42(after: bool = False) -> Path:
 RECIPES["LC-AC42"] = lc_ac42
 
 
-def _lc_ac15_ratings(library: Path, cwd: Path) -> dict[int, object]:
-    """The `rating` of every photo of the library, by id, from `catalog.query`."""
+def _lc_catalog(library: Path, cwd: Path, runner=None) -> list[dict]:
+    """Every photo of ``library`` as `lightcraft.query_catalog` lists them: all of them, or a clear
+    error when LightCraft says there are more (a bare `catalog.query` returns 200)."""
     from lapse import guard, lightcraft
 
-    config = lightcraft.lightcraft_config()
-    result = lightcraft._call(guard.run, config.cli, library, cwd, "catalog.query")
-    return {photo["id"]: photo.get("rating") for photo in result["photos"]}
+    cli = lightcraft.lightcraft_config().cli
+    return lightcraft.query_catalog(runner or guard.run, cli, library, cwd)
+
+
+def _lc_ac15_ratings(library: Path, cwd: Path) -> dict[int, object]:
+    """The `rating` of every photo of the library, by id, from the catalog."""
+    return {photo["id"]: photo.get("rating") for photo in _lc_catalog(library, cwd)}
 
 
 def lc_ac15() -> Path:
@@ -2328,7 +2333,7 @@ def lc_ac38(plan: bool = False) -> Path:
         ok = list(sources.values()) == [expected[name]]
         checked = 0
         for library in sorted((project / "cache").glob("render-library-*")):
-            photos = _lc_library_query(cli, library, work, "catalog.query")["photos"]
+            photos = _lc_catalog(library, work)
             listed = _lc_library_query(cli, library, work, "profiles.camera")["profiles"]
             # LightCraft renames the file on import: the profile is found by its name
             names = {profile_name(p.model, p.file.removeprefix("lapse-")) for p in record.profiles}

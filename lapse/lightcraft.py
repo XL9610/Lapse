@@ -482,10 +482,6 @@ def query_catalog(
     return _catalog_photos(_call(runner, cli, library, cwd, CATALOG_COMMAND, arg))
 
 
-def _parse_catalog(result: Any) -> list[tuple[int, str]]:
-    return [(photo["id"], photo["fileName"]) for photo in _catalog_photos(result)]
-
-
 def _parse_develop(result: Any, photo_id: int, file_name: str) -> Grading:
     command = "develop.get"
     _expect(command, "result", result, dict)
