@@ -2141,6 +2141,8 @@ LC_AC39_NEW_EV = 0.002
 LC_AC39_NEW_UV = 0.0002
 LC_AC39_HARD_JUMP = 3.0  # CIE76 between neighbours: the largest §1.3 found with the profile on
 LC_AC39_BANDS = 10
+LC_AC39_SHRINK = 480  # every picture is averaged down to about this long edge before measuring
+LC_AC39_FLOOR = 0.0005  # pixels at or below this (median) luminance are in no band
 
 
 def _lc_fixed_setup(key: str, plan: bool) -> dict[str, Path]:
@@ -2466,8 +2468,10 @@ def _lc_library_query(cli: Path, library: Path, work: Path, command: str, params
 RECIPES["LC-AC38"] = lc_ac38
 
 
-# The measures of LC-AC39 (§1.3's table): `lc_ac39_series` makes them from pictures, the rest is
-# arithmetic on numbers so that it can be tried on synthetic frames.
+# The measures of LC-AC39 (§1.3's table: "每帧减去前后两帧的平均，亮度取十个亮度段里最差的一段"):
+# `lc_ac39_series` makes them from pictures shrunk to about `LC_AC39_SHRINK` pixels, with the bands
+# taken from the median picture of the window p-3..p+3 and the comparison with the frames p-1 and
+# p+1 only; the rest is arithmetic on numbers so that it can be tried on synthetic frames.
 
 
 def _lc_linear(rgb):
@@ -2503,19 +2507,47 @@ def _lc_lab(rgb) -> tuple[float, float, float]:
     return 116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])
 
 
-def _lc_band_labels(luma):
-    """For every pixel of ``luma`` which of the ten luminance bands (deciles) it is in."""
+def _lc_shrink(linear):
+    """``linear`` (height, width, 3) averaged in linear light by blocks of the integer factor
+    that brings its long edge to about `LC_AC39_SHRINK` (at least 1; the remainder is cropped)."""
     import numpy as np
 
-    edges = np.quantile(luma, np.linspace(0, 1, LC_AC39_BANDS + 1)[1:-1])
-    return np.digitize(luma, edges)
+    height, width = linear.shape[:2]
+    factor = max(1, round(max(height, width) / LC_AC39_SHRINK))
+    if factor == 1:
+        return np.asarray(linear, np.float32)
+    height, width = height // factor * factor, width // factor * factor
+    blocks = np.asarray(linear[:height, :width], np.float32).reshape(
+        height // factor, factor, width // factor, factor, 3
+    )
+    return blocks.mean(axis=(1, 3))
 
 
-def _lc_band_evs(luma, labels) -> list[float]:
-    """EV of the mean luminance of each band of ``labels``."""
+def _lc_flicker_ev(window) -> float:
+    """The worst of the ten luminance bands of how far the EV of the middle picture of ``window``
+    (luminance pictures p-n..p+n, shrunk) is from the mean of the EV of the pictures before and
+    after it. The bands are the deciles of the median picture of the window, over the pixels whose
+    median is above `LC_AC39_FLOOR`; the same pixels are looked at in all three pictures."""
     import numpy as np
 
-    return [float(np.log2(max(luma[labels == b].mean(), 1e-9))) for b in range(LC_AC39_BANDS)]
+    middle = len(window) // 2
+    median = np.median(np.stack(window), axis=0)
+    inside = median > LC_AC39_FLOOR
+    if not inside.any():
+        return 0.0
+    edges = np.quantile(median[inside], np.linspace(0, 1, LC_AC39_BANDS + 1)[1:-1])
+    labels = np.digitize(median, edges)
+    worst = 0.0
+    for band in range(LC_AC39_BANDS):
+        pixels = inside & (labels == band)
+        if not pixels.any():
+            continue
+        ev = [
+            float(np.log2(max(window[q][pixels].mean(), 1e-9)))
+            for q in (middle - 1, middle, middle + 1)
+        ]
+        worst = max(worst, abs(ev[1] - (ev[0] + ev[2]) / 2))
+    return worst
 
 
 def _lc_measures(linear) -> tuple:
@@ -2542,50 +2574,47 @@ def _lc_loaded(load, position: int, where: str):
 def lc_ac39_series(
     source, positions=None, where: str = "the run"
 ) -> dict[int, tuple[float, float]]:
-    """For each of ``positions``: (the worst of the ten luminance bands of how far its EV is from
-    the mean of its `LC_AC39_NEIGHBOURS` frames before and after, how far its u'v' is from the
-    mean of theirs). The bands are the deciles of the frame's own luminance; the same pixels are
-    looked at in the neighbours.
+    """For each of ``positions``: (EV deviation, u'v' deviation), measured as the table of spec 12
+    §1.3 does, on pictures averaged down to a long edge of about `LC_AC39_SHRINK` pixels in linear
+    light. EV: the median picture (per pixel, of luminance) of the frames p-3..p+3
+    (`LC_AC39_NEIGHBOURS`) gives the bands, the deciles of its luminance over the pixels above
+    `LC_AC39_FLOOR`; per band the EV of frame p is compared with the mean of the EV of frames p-1
+    and p+1 on the same pixels, and the worst band is the frame's value. u'v': that of the mean
+    colour of frame p against the mean of the u'v' of frames p-1 and p+1.
 
     ``source`` is a function position -> linear picture, or a dict of them (then ``positions``
-    defaults to those that have all their neighbours in it). A neighbour that cannot be loaded is
-    an error naming the frame, never skipped; only a few pictures are kept at a time."""
+    defaults to those that have all of p-3..p+3 in it). A frame of the window that cannot be loaded
+    is an error naming it, never skipped; only the shrunk pictures of one window are kept."""
     import math
 
+    import numpy as np
+
+    n = LC_AC39_NEIGHBOURS
     if isinstance(source, dict):
         have = source
         if positions is None:
-            n = LC_AC39_NEIGHBOURS
             positions = [p for p in sorted(have) if all(q in have for q in range(p - n, p + n + 1))]
         source = have.__getitem__
     kept: dict[int, tuple] = {}
 
     def get(position: int) -> tuple:
         if position not in kept:
-            kept[position] = _lc_measures(_lc_loaded(source, position, where))
+            small = _lc_shrink(_lc_loaded(source, position, where))
+            kept[position] = (
+                _lc_luma(small).astype(np.float32),
+                np.asarray(small.reshape(-1, 3).mean(axis=0), float),
+            )
         return kept[position]
 
     results = {}
-    n = LC_AC39_NEIGHBOURS
     for position in sorted(positions):
         for old in [q for q in kept if q < position - n]:
             del kept[old]
-        luma, rgb = get(position)
-        near = [get(q) for q in range(position - n, position + n + 1) if q != position]
-        labels = _lc_band_labels(luma)
-        mid = _lc_band_evs(luma, labels)
-        around = [_lc_band_evs(other, labels) for other, _ in near]
-        ev = max(
-            abs(mid[b] - sum(a[b] for a in around) / len(around)) for b in range(LC_AC39_BANDS)
-        )
-        u, v = _lc_uv(rgb)
-        uvs = [_lc_uv(color) for _, color in near]
-        results[position] = (
-            ev,
-            math.hypot(
-                u - sum(x for x, _ in uvs) / len(uvs), v - sum(y for _, y in uvs) / len(uvs)
-            ),
-        )
+        window = [get(q) for q in range(position - n, position + n + 1)]
+        ev = _lc_flicker_ev([luma for luma, _ in window])
+        u, v = _lc_uv(window[n][1])
+        (u0, v0), (u1, v1) = _lc_uv(window[n - 1][1]), _lc_uv(window[n + 1][1])
+        results[position] = (ev, math.hypot(u - (u0 + u1) / 2, v - (v0 + v1) / 2))
     return results
 
 
@@ -2609,8 +2638,10 @@ def lc_ac39_verdicts(name: str, on: dict, off: dict, raw: dict) -> dict:
         ev_ok = ev <= LC_AC39_EV or (raw_ev is not None and ev <= raw_ev + LC_AC39_RAW_MARGIN)
         ok = ev_ok if name != "moonset" else duv <= LC_AC39_UV
         out["frames"][frame] = {"ev": ev, "duv": duv, "raw_ev": raw_ev, "ok": ok}
-    inside = sorted(on)  # the whole run of FT-AC1, every frame with its neighbours
-    lc_ac39_require(off, inside, f"{name} (profile off)")
+    lc_ac39_require(off, sorted(on), f"{name} (profile off)")
+    # the rest of the clip: the whole run of FT-AC1 without the problem frames, the same positions
+    # for the profile on and off
+    inside = [p for p in sorted(on) if p not in problems]
     out["jitter_on"] = (max(on[p][0] for p in inside), max(on[p][1] for p in inside))
     out["jitter_off"] = (max(off[p][0] for p in inside), max(off[p][1] for p in inside))
     out["no_new_flicker"] = (
@@ -2670,17 +2701,24 @@ def lc_ac39(plan: bool = False) -> Path:
     Range and size as FT-AC1: Sunset the whole sequence at 4K, Dawn 0-297 and Moonset 244-521 at
     1080p, steps 1 to 7 with default grading, with the profile on and with `--no-fixed-look`;
     everything is measured on step 7's `render/` frames (the output size), frames being sequence
-    positions. Per frame: the worst of ten luminance bands (deciles of the frame) of how far the EV
-    is from the mean of the 3 frames before and the 3 after, and the same for the u'v' of the
-    mean colour; the RAW's own value the same way on the decoded RAW at the same positions. PASS
+    positions. Every picture is first averaged in linear light down to a long edge of about
+    `LC_AC39_SHRINK` pixels. Per frame p: the bands are the deciles of the median picture of the
+    frames p-3..p+3 (`LC_AC39_NEIGHBOURS`; only pixels whose median is above `LC_AC39_FLOOR`); per
+    band the EV of frame p minus the mean of the EV of frames p-1 and p+1 on the same pixels, the
+    worst band being the frame's value; the u'v' of its mean colour against the mean of the u'v' of
+    frames p-1 and p+1; the RAW's own value the same way on the decoded RAW at the same
+    positions. PASS
     needs: each problem frame's EV deviation at most `LC_AC39_EV` or the RAW's plus
     `LC_AC39_RAW_MARGIN` (Dawn 233, 234, 292, 293; Sunset 605), Moonset 261's u'v' at most
     `LC_AC39_UV`; Moonset is run with `--wb-compensate` off and on and both numbers are printed
-    (the verdict is on the run without it); the whole run's largest EV and u'v' jitter with the
-    profile on at most the off value plus `LC_AC39_NEW_EV` and `LC_AC39_NEW_UV`; and no hard jump
+    (the verdict is on the run without it); the largest EV and u'v' jitter of the rest of the run
+    (every measured frame except the problem frames, the same positions with the profile on and
+    off) with the profile on at most the off value plus `LC_AC39_NEW_EV` and `LC_AC39_NEW_UV`;
+    and no hard jump
     in Sunset 348-377 and 551-580 (neighbouring frames at most `LC_AC39_HARD_JUMP` apart in
     CIE76). A frame that cannot be loaded is an error naming it. Not measured: a separate
-    cloud-edge strip of Sunset 605 (its worst luminance band is what is looked at). Prints whether
+    cloud-edge strip of Sunset 605 (its worst luminance band, of the shrunk picture, is what is
+    looked at). Prints whether
     the lens database was there. Writes `lc-ac39.json`.
     """
     import json
@@ -2696,11 +2734,13 @@ def lc_ac39(plan: bool = False) -> Path:
                 f"{LC_AC39_HARD_JUMPS.get(name, 'none')}"
             )
         print(
-            "LC-AC39 plan: measured on step 7's frames at the output size; EV = the worst of "
-            f"ten luminance bands (deciles) against the mean of {LC_AC39_NEIGHBOURS} frames "
-            "before and after, u'v' of the mean colour likewise, the RAW measured the same way; "
-            "Moonset 261 with --wb-compensate off and on; not measured: a separate cloud-edge "
-            "strip of Sunset 605"
+            "LC-AC39 plan: measured on step 7's frames averaged in linear light down to a long "
+            f"edge of about {LC_AC39_SHRINK} px; EV = the worst of ten luminance bands (deciles of "
+            f"the median picture of frames p-{LC_AC39_NEIGHBOURS}..p+{LC_AC39_NEIGHBOURS}, pixels "
+            f"above {LC_AC39_FLOOR} only) of frame p against the mean of frames p-1 and p+1, "
+            "u'v' of the mean colour likewise, the RAW measured the same way; the rest-of-clip "
+            "jitter leaves out the problem frames; Moonset 261 with --wb-compensate off and on; "
+            "not measured: a separate cloud-edge strip of Sunset 605"
         )
         return Path("<temp>") / "lc-ac39.json"
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac39-"))
