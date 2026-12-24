@@ -50,6 +50,8 @@ class LibraryRig(Rig):
             return info_reply(args)
         if is_render_library(args):  # the render libraries are the base `Rig`'s
             return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
+        if args[1] == "run" and Path(str(args[3])).name == "lightcraft-migrate-tmp":
+            return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
         if args[1] == "run":
             kind = self.kind(args[3])
             command = args[4]

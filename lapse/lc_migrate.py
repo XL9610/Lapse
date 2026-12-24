@@ -207,7 +207,7 @@ def _run_script(
             )
 
 
-def _probe(
+def probe_photos(
     project_dir: Path, footage: Path, names: Sequence[str], runner: Callable[..., Any]
 ) -> dict[str, Grading]:
     """The names imported into a new library inside the project folder and read; removed again.
@@ -277,7 +277,7 @@ def migrate_keyframe_library(
         )
     ):  # every key frame is as the library was when it was verified: no fresh import needed
         return Migration((), None, before, verified_process, True, verified_scale)
-    fresh = _probe(project_dir, Path(footage), list(names), runner)
+    fresh = probe_photos(project_dir, Path(footage), list(names), runner)
     fresh_process = fresh[names[0]].result["process"]
     fresh_scale = fresh[names[0]].wb.scale or ""
     old = [name for name in names if needs_migration(before[name].result, fresh[name])]
