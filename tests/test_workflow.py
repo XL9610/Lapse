@@ -391,3 +391,16 @@ def test_no_export_record_leaves_step_7_alone():
     fresh.complete(5)
     fresh.reset_to_available(5)
     assert not fresh.is_stale(7)
+
+
+def test_mark_stale_from_marks_a_step_6_judged_not_needed_too():
+    """LC-R16 item 2 with WF-R5: LightCraft changed, so step 4 and everything after it is stale,
+    also a step 6 that was judged 不需要 on the old pictures; completing step 4 clears it."""
+    wf = all_done()
+    wf.mark_not_needed(6)
+    assert not wf.is_stale(6)
+    wf.mark_stale_from(4)
+    assert wf.status(6) is Status.NOT_NEEDED and wf.is_stale(6)
+    assert all(wf.is_stale(step) for step in (4, 5, 7))
+    wf.complete(4)
+    assert not wf.is_stale(4) and not wf.is_stale(6)

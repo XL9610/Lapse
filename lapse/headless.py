@@ -1189,11 +1189,8 @@ class _Run:
             for name, params in project.keyframes.items():  # old one never was graded (KF-R6)
                 if params == prep.old_base:
                     project.keyframes[name] = {}
-        filled = [name for name, params in project.keyframes.items() if not params]
-        for name in filled:
-            project.keyframes[name] = copy.deepcopy(self.base)
-        if filled:
-            project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
+        for name, params in project.keyframes.items():
+            project.keyframes[name] = params or copy.deepcopy(self.base)
         graded = prep.graded
         self.library_migrated = list(prep.result.library_migrated)
         self.library_backup = prep.result.backup

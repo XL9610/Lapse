@@ -2173,3 +2173,20 @@ def test_relocate_without_a_project_makes_none(rig, tmp_path, capsys):
     """A mistyped --project must not start a new project."""
     assert go(rig, tmp_path, "--relocate") == 2
     assert "project.json" in capsys.readouterr().err and not (tmp_path / "proj").exists()
+
+
+def test_nothing_graded_is_recorded_as_no_grades_so_a_second_read_back_stales_nothing(
+    rig, tmp_path
+):
+    """KF-R6, WF-R2: every key frame holds the camera default (nothing was graded): LC_GRADES is
+    recorded as None, not as the key frames' copies of the default, so reading back again does not
+    make steps 4 to 6 stale by itself (it fails when the grades are recorded instead of None)."""
+    assert go(rig, tmp_path) == 0
+    project = load_project(tmp_path)
+    assert project.workflow.inputs[Change.LC_GRADES] is None
+    assert not any(project.workflow.is_stale(step) for step in (4, 5, 6))
+    assert go(rig, tmp_path, "--from", "3", "--to", "3") == 0
+    project = load_project(tmp_path)
+    assert project.workflow.inputs[Change.LC_GRADES] is None
+    assert not any(project.workflow.is_stale(step) for step in (4, 5, 6))
+    assert project.workflow.status(5) is Status.DONE
