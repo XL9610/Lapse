@@ -56,6 +56,9 @@ from lapse.guard import _within as _inside
 from lapse.i18n import t
 
 SIZES = ((1920, 1080), (3840, 2160))
+# The scaler's own default (`bicubic`, what ffmpeg uses for this filter when no flags are given)
+# with accurate rounding: without it the film is 2 to 4 levels (of 255) darker than the frames.
+SCALE_FLAGS = "bicubic+accurate_rnd+full_chroma_int"
 
 
 def default_export_file() -> Path:
@@ -307,7 +310,7 @@ def encode_mp4(
         # Newer ffmpeg takes the stream's colour tags from the frames, so setparams tags them too.
         video_filter = (
             f"scale={width}:{height}:force_original_aspect_ratio=increase"
-            ":out_color_matrix=bt709:out_range=tv,"
+            f":out_color_matrix=bt709:out_range=tv:flags={SCALE_FLAGS},"
             # `crop_rect` in ffmpeg's terms, worked out for every frame: a crop made in LightCraft
             # that changes between key frames gives frames of different sizes.
             f"crop={width}:{height}:(iw-ow)*{position}:(ih-oh)*{position},setsar=1,"
@@ -479,7 +482,7 @@ def _compose(
 
 def _comparison_args(ffmpeg: Path, rate: str, count: int, part: Path) -> list:
     video_filter = (
-        "scale=iw:ih:out_color_matrix=bt709:out_range=tv,"
+        f"scale=iw:ih:out_color_matrix=bt709:out_range=tv:flags={SCALE_FLAGS},"
         "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
     )
     return [
