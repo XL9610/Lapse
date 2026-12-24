@@ -157,6 +157,7 @@ def test_the_plan_says_what_is_measured_and_what_is_not(review, capsys, monkeypa
     out = capsys.readouterr().out
     assert "'moonset': 'single'" in out and "'sunset': 'calibrated'" in out
     assert "colours used at generation" in out and "one report line per condition" in out
+    assert "none of the hue/sat tags" in out
 
 
 def test_a_frame_missing_inside_the_run_is_an_error_naming_it_not_a_gap(review):

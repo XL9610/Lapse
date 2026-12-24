@@ -266,7 +266,9 @@ def test_a_profile_without_the_hue_sat_map_is_used_and_not_made_again(rig, tmp_p
     assert go(rig, tmp_path) == 0
     assert read_look(tmp_path / "proj") == first and len(rig.look_programs.renders) == renders
     assert not read_look(tmp_path / "proj").profiles[0].file.endswith(".part")
-    assert "look_overridden" not in capsys.readouterr().err
+    # a key frame whose profile LightCraft changed would be named in a line of the text output
+    out = capsys.readouterr()
+    assert "不是 Lapse 的固定配置" not in out.out + out.err
 
 
 def test_photos_too_dark_with_no_fit_line_at_all_fail_as_before(rig, tmp_path, capsys):
@@ -295,14 +297,18 @@ def test_a_failed_dark_generation_leaves_no_look(rig, tmp_path, capsys, knob):
     assert not (tmp_path / "proj" / "cache" / "look").exists()
 
 
-def test_a_cancel_while_the_dark_profile_is_made_leaves_no_look(rig, tmp_path):
+def test_a_cancel_in_the_dark_branch_leaves_no_look(rig, tmp_path):
+    """The cancel comes at the DNG render of the fallback reference: the first DNG render, which
+    is reached only after the dark branch chose its reference and wrote its notice line."""
     dark(rig, "no_calibration")
     guard.init([rig.footage])
-    seen = []
+    dng_renders = []
 
-    def cancelled():
-        seen.append(1)
-        return len(seen) > 3
+    def runner(args, **kwargs):
+        if any(str(a).endswith(".dng") for a in args):
+            dng_renders.append(args)
+            raise guard.RunCancelled("cancelled")
+        return rig(args, **kwargs)
 
     with pytest.raises(guard.RunCancelled):
         generate_look(
@@ -312,10 +318,11 @@ def test_a_cancel_while_the_dark_profile_is_made_leaves_no_look(rig, tmp_path):
             FIRST,
             LAST,
             version="0.23.0",
-            runner=rig,
-            cancelled=cancelled,
+            runner=runner,
         )
+    assert len(dng_renders) == 1 and "DSC0019.ARW" in str(dng_renders[0][2])
     assert not (tmp_path / "proj" / "look").exists()
+    assert not (tmp_path / "proj" / "cache" / "look").exists()
 
 
 def test_too_few_photos_use_the_one_photo_and_say_so(rig, tmp_path, capsys):

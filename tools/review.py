@@ -2324,13 +2324,15 @@ def lc_ac38(plan: bool = False) -> Path:
     itself fails when an export prints a `camera look:` line (LC-R20 item 3). Also re-renders each
     set's reference frame with the fit printed, under the colours the generation used (built in:
     none; calibrated: `calibrate` on the profile's samples; single: none), and checks its fit is
-    complete (single: has a fit line). Every condition is its own line of the report. PASS when all
-    that holds and the footage folders are unchanged. Writes `lc-ac38.json` in a temp folder.
+    complete (single: has a fit line); for single the DCP has none of the three hue/sat tags when
+    that fit is partial, all three when complete. Every condition is its own line of the report.
+    PASS when all that holds and the footage folders are unchanged. Writes `lc-ac38.json` in a
+    temp folder.
     """
     import json
 
     from lapse import guard, lightcraft
-    from lapse.dng import profile_name
+    from lapse.dng import HUE_SAT_TAGS, profile_name, read_tags
     from lapse.fixed_look import read_look
     from lapse.look_stderr import parse_profile_stderr
 
@@ -2339,7 +2341,9 @@ def lc_ac38(plan: bool = False) -> Path:
         print(
             "LC-AC38 plan: steps 1-4, step 5 alone (timed), then read the render libraries back; "
             f"expected sources {LC_AC38_SOURCES}; the reference frame's fit is checked under the "
-            "colours used at generation; one report line per condition"
+            "colours used at generation; for source single the DCP must have none of the hue/sat "
+            "tags when the reference's fit is partial (all three when it is complete); one report "
+            "line per condition"
         )
         return Path("<temp>") / "lc-ac38.json"
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac38-"))
@@ -2405,6 +2409,19 @@ def lc_ac38(plan: bool = False) -> Path:
             checks["reference fit is complete under the colours used"] = (
                 bool(fit) and fit[0].complete
             )
+        if profile.source == "single":
+            # a partial fit gives a DNG without the hue/sat map, so the DCP has none of the three
+            # tags; the ordinary single photo (complete fit) has all three
+            with open(project / "look" / profile.file, "rb") as handle:
+                present = [tag in read_tags(handle) for tag in HUE_SAT_TAGS]
+            if fit and fit[0].complete:
+                checks["DCP has the three hue/sat tags (the reference's fit is complete)"] = all(
+                    present
+                )
+            else:
+                checks[
+                    "DCP has none of the hue/sat tags (the reference's fit is partial)"
+                ] = not any(present)
         size = sum(
             f.stat().st_size
             for f in (project / "cache").glob("render-library-*/**/*")
