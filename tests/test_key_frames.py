@@ -33,7 +33,7 @@ from tests.test_ui_session import (
     write_preview,
 )
 
-STAMP = "size=960 quality=90"
+STAMP = "size=960 quality=90 version=0.23.0 lenses=0"  # the stand-in CLI answers 0.23.0, 0 lenses
 NO_IMAGE = "这一帧还没有预览图。执行“视觉预览”会渲染整段画面。"
 
 
@@ -68,7 +68,8 @@ def test_the_stage_renders_exactly_the_key_frames(staged):
     project = staged.options.project
     assert preview_files(staged) == sorted(f"{s}{x}" for s in stems for x in (".jpg", ".stamp"))
     for stem in stems:
-        assert (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8") == STAMP
+        stamp = (project / "preview" / f"{stem}.stamp").read_text(encoding="utf-8")
+        assert stamp.startswith(STAMP + " profile=")  # and the SHA-256 of the profile file
         assert (project / "settings" / f"{stem}.json").is_file()
     assert sorted(p.stem for p in (project / "settings").glob("*.json")) == stems
 
@@ -402,7 +403,10 @@ def test_the_notice_names_the_known_reasons():
     missing = ui_session.key_frames_notice(FileNotFoundError("x"), Path("/no/such/cli"))
     assert ui_session.LIGHTCRAFT_MISSING in missing["text"]
     format_error = ui_session.key_frames_notice(lightcraft.LightCraftFormatError("x"), None)
-    assert "LightCraft 的内容不对" not in format_error["text"] and "0.21.1" in format_error["text"]
+    assert (
+        "LightCraft 的内容不对" not in format_error["text"]
+        and lightcraft.EXPECTED_VERSION in format_error["text"]
+    )
 
 
 def test_a_cancel_in_the_stage_keeps_step_4_done_and_records_nothing(key_rig):

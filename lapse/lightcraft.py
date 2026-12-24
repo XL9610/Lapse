@@ -4,8 +4,11 @@ The paths come from `LAPSE_LIGHTCRAFT_CLI` and `LAPSE_LIGHTCRAFT_APP` or the use
 (`lapse.env.setting`); one that is not set is reported as "未配置" with its name (LC-R2), never
 as an error. `find_lightcraft` looks where LightCraft's installer puts it; what it finds is only a
 proposal until the user confirms it on the settings page. `check_version` runs
-`lightcraft-cli --version` through `lapse.guard` and returns ok, warning or not configured as data:
-a different version or a CLI that can't be run gives a warning and Lapse carries on (LC-R1).
+`lightcraft-cli --version` through `lapse.guard` and returns ok, warning, unsupported or not
+configured as data (LC-R1): a newer version or a CLI that can't be run gives a warning and Lapse
+carries on; an older version is "unsupported" (the LightCraft steps are unavailable, as when not
+configured). `lens_database_status` reads `lens.databaseStatus` (LC-R16); `lapse.lc_version` and
+`lapse.lc_migrate` do the rest of LC-R16.
 
 Read-back (LC-R5, LC-R8): `read_back` finds each keyframe's photo id by `fileName` through
 `catalog.query` (file names meet by `sequence_cache.name_key`, SEQ-R12), then reads its grading
@@ -48,12 +51,20 @@ from lapse.sequence_cache import name_key
 
 CLI_VAR = "LAPSE_LIGHTCRAFT_CLI"
 APP_VAR = "LAPSE_LIGHTCRAFT_APP"
-EXPECTED_VERSION = "0.21.1"
-DOWNLOAD_PAGE = "https://getartcraft.com/apps/lightcraft"  # the one LightCraft's README names
+EXPECTED_VERSION = "0.23.0"
+UNKNOWN_VERSION = "unknown"  # recorded in project.json when `--version` could not be read
+DOWNLOAD_PAGE = (
+    f"https://github.com/storytold/lightcraft/releases/tag/v{EXPECTED_VERSION}"  # the supported one
+)
 _SUFFIX = ".exe" if sys.platform == "win32" else ""
 PROGRAM_NAMES = ("lightcraft-cli" + _SUFFIX, "lightcraft" + _SUFFIX)  # command line, window
 
+KEYFRAME_LIBRARY = "lightcraft-library"  # the folder name of the key frame library (LC-R18)
+
+_ALREADY_OPEN = re.compile(r"already open in (.+?)\.? Close it there first", re.S)
 _VERSION_LINE = re.compile(r"lightcraft-cli\s+(\S+)")
+VERSION_CHARS = re.compile(r"[0-9A-Za-z.+-]+")  # a version may only have these (it names a folder)
+_NUMERIC_VERSION = re.compile(r"\d+(?:\.\d+)*")
 
 
 @dataclass(frozen=True)
@@ -82,6 +93,10 @@ class LightCraftCommandError(LightCraftFormatError):
     `ensure_base`'s recovery could not be removed: a re-run may work (the program may be open)."""
 
 
+class LibraryBusyError(LightCraftCommandError):
+    """The library is open in another process (LC-R18 item 5); never retried, never bypassed."""
+
+
 class BaseRecoveryError(LightCraftFormatError):
     """The camera defaults of a first frame already in the project library could not be read
     through the temporary library; the stored grading cannot be kept and re-running won't help."""
@@ -89,9 +104,12 @@ class BaseRecoveryError(LightCraftFormatError):
 
 @dataclass(frozen=True)
 class VersionCheck:
-    state: str  # "ok", "warning" or "not_configured"
+    state: str  # "ok", "warning", "unsupported" (older than expected) or "not_configured"
     version: str | None
     message: str
+    kind: str = (
+        ""  # "ok", "newer", "unreadable", "unsupported" or "not_configured" (a code, no text)
+    )
 
 
 def lightcraft_config() -> LightCraftConfig:
@@ -166,7 +184,27 @@ def _warning(reason: str, version: str | None) -> VersionCheck:
         "warning",
         version,
         t("lc.version_warning", reason=reason, found=found, expected=EXPECTED_VERSION),
+        "unreadable",
     )
+
+
+def parse_version(text: str) -> tuple[int, ...] | None:
+    """The numeric part of a dotted version (`0.24.0-beta.1` gives (0, 24, 0)), else None."""
+    match = _NUMERIC_VERSION.match(text)
+    return tuple(int(part) for part in match.group(0).split(".")) if match else None
+
+
+def compare_versions(version: str, other: str) -> int:
+    """-1, 0 or 1: `version` against `other`, segment by segment as numbers (LC-R1).
+
+    A missing segment counts as 0. Raises `ValueError` for text without a leading number.
+    """
+    left, right = parse_version(version), parse_version(other)
+    if left is None or right is None:
+        raise ValueError(f"not a version: {version!r} or {other!r}")
+    size = max(len(left), len(right))
+    left, right = left + (0,) * (size - len(left)), right + (0,) * (size - len(right))
+    return (left > right) - (left < right)
 
 
 def check_version(
@@ -177,13 +215,14 @@ def check_version(
     The one place that judges a version. `cli` is a program that is not configured yet (the
     settings page); without it the configured one is checked.
 
-    Never raises: a missing CLI path gives "not_configured"; a different version, unreadable
-    output, a non-zero exit or a CLI that can't be started gives "warning".
+    Never raises: a missing CLI path gives "not_configured"; a newer version, unreadable
+    output, a non-zero exit or a CLI that can't be started gives "warning"; an older version
+    gives "unsupported" (the LightCraft steps are unavailable, like "not_configured").
     """
     if cli is None:
         config = lightcraft_config()
         if config.cli is None:
-            return VersionCheck("not_configured", None, config.status)
+            return VersionCheck("not_configured", None, config.status, "not_configured")
         cli = config.cli
     try:
         result = runner([cli, "--version"], outputs=[], cwd=cwd)
@@ -191,15 +230,56 @@ def check_version(
         return _warning(t("lc.cannot_run", cli=cli, error=error), None)
     text = result.stdout.decode("utf-8", errors="replace").strip()
     match = _VERSION_LINE.fullmatch(text)
-    version = match.group(1) if match else None
+    version = None
+    if match and VERSION_CHARS.fullmatch(match.group(1)) and parse_version(match.group(1)):
+        version = match.group(1)
     if result.returncode != 0:
         return _warning(t("lc.version_exit", code=result.returncode), version)
     if version is None:
         return _warning(t("lc.version_unreadable", output=repr(text)), None)
-    if version != EXPECTED_VERSION:
-        text = t("lc.version_other", version=version, expected=EXPECTED_VERSION)
-        return VersionCheck("warning", version, text)
-    return VersionCheck("ok", version, "")
+    order = compare_versions(version, EXPECTED_VERSION)
+    texts = {"version": version, "expected": EXPECTED_VERSION}
+    if order < 0:
+        return VersionCheck("unsupported", version, t("lc.version_too_old", **texts), "unsupported")
+    if order > 0:
+        return VersionCheck("warning", version, t("lc.version_newer", **texts), "newer")
+    return VersionCheck("ok", version, "", "ok")
+
+
+@dataclass(frozen=True)
+class LensDatabase:
+    """`lens.databaseStatus` (LC-R16): `lenses` is the count; `dir` is never kept."""
+
+    lenses: int
+    downloading: bool  # `download.state` is not "idle": the count may still change
+
+
+def parse_lens_database(result: Any) -> LensDatabase:
+    command = "lens.databaseStatus"
+    _expect(command, "result", result, dict)
+    _check_fields(command, "result.", result, {"dir", "download", "lenses"}, set())
+    if result["dir"] is not None:
+        _expect(command, "result.dir", result["dir"], str)
+    download = result["download"]
+    _expect(command, "result.download", download, dict)
+    if "state" not in download:
+        raise LightCraftFormatError(t("lc.missing", command=command, path="result.download.state"))
+    _expect(command, "result.download.state", download["state"], str)
+    _expect(command, "result.lenses", result["lenses"], int)
+    return LensDatabase(result["lenses"], download["state"] != "idle")
+
+
+def lens_database_status(
+    cwd: PathArg, *, runner: Callable[..., Any] = guard.run
+) -> LensDatabase | None:
+    """Run `lightcraft-cli run --demo lens.databaseStatus` (no library). None when the CLI path
+    is not configured; `LightCraftFormatError` for a failed command or an unknown structure."""
+    config = lightcraft_config()
+    if config.cli is None:
+        return None
+    command = "lens.databaseStatus"
+    result = runner([config.cli, "run", "--demo", command], outputs=[], cwd=cwd)
+    return parse_lens_database(_result_of(command, result))
 
 
 @dataclass(frozen=True)
@@ -295,20 +375,28 @@ def _check_fields(
         raise LightCraftFormatError(t("lc.unknown_field", command=command, path=f"{prefix}{name}"))
 
 
-def _call(
-    runner: Callable[..., Any],
-    cli: Path,
-    library: PathArg,
-    cwd: PathArg,
-    *args: str,
-    outputs: list[PathArg] | None = None,
-):
-    """Run one command and return its parsed `result` (the last JSON line of stdout).
+def check_library_busy(result: Any, library: PathArg) -> None:
+    """Raise `LibraryBusyError` when the failed `run` process says the library is already open:
+    the program and process number are those of the original message (LC-R18 item 5)."""
+    if result.returncode == 0:
+        return
+    first = result.stderr.decode("utf-8", errors="replace").splitlines()[
+        :1
+    ]  # a second line follows
+    found = _ALREADY_OPEN.search(first[0]) if first else None
+    if found:
+        key = (
+            "lc.library_busy_keyframes"
+            if Path(library).name == KEYFRAME_LIBRARY
+            else "lc.library_busy"
+        )
+        raise LibraryBusyError(t(key, library=library, holder=found.group(1)))
 
-    Commands that write the library pass `outputs=[library]` so the guard checks it (LC-R10).
-    """
-    command = args[0]
-    result = runner([cli, "run", "--library", library, *args], outputs=outputs or [], cwd=cwd)
+
+def _result_of(command: str, result: Any, library: PathArg | None = None) -> Any:
+    """The `result` of the last JSON line of a finished `run` process (LC-R8)."""
+    if library is not None:
+        check_library_busy(result, library)
     if result.returncode != 0:
         raise LightCraftCommandError(t("lc.exit_code", command=command, code=result.returncode))
     lines = [
@@ -329,6 +417,23 @@ def _call(
     return envelope["result"]
 
 
+def _call(
+    runner: Callable[..., Any],
+    cli: Path,
+    library: PathArg,
+    cwd: PathArg,
+    *args: str,
+    outputs: list[PathArg] | None = None,
+):
+    """Run one command and return its parsed `result` (the last JSON line of stdout).
+
+    Commands that write the library pass `outputs=[library]` so the guard checks it (LC-R10).
+    """
+    command = args[0]
+    result = runner([cli, "run", "--library", library, *args], outputs=outputs or [], cwd=cwd)
+    return _result_of(command, result, library)
+
+
 def _parse_catalog(result: Any) -> list[tuple[int, str]]:
     command = "catalog.query"
     _expect(command, "result", result, dict)
@@ -345,6 +450,8 @@ def _parse_catalog(result: Any) -> list[tuple[int, str]]:
                     t("lc.missing", command=command, path=f"photos[{index}].{name}")
                 )
             _expect(command, f"photos[{index}].{name}", photo[name], kind)
+        if "path" in photo:  # 0.23.0 adds the full path; neither kept nor shown (spec 12 §1.2)
+            _expect(command, f"photos[{index}].path", photo["path"], str)
         parsed.append((photo["id"], photo["fileName"]))
     return parsed
 
@@ -493,9 +600,15 @@ _IMPORT_FIELDS = {
 def _parse_import(result: Any) -> tuple[list[int], list[int], list[dict[str, Any]]]:
     command = "library.import"
     _expect(command, "result", result, dict)
-    _check_fields(command, "result.", result, set(_IMPORT_FIELDS), {"warnings"})
+    _check_fields(command, "result.", result, set(_IMPORT_FIELDS), {"warnings", "skipped"})
     for name, kind in _IMPORT_FIELDS.items():
         _expect(command, f"result.{name}", result[name], kind)
+    if "skipped" in result:  # 0.23.0: {"unreadable": n, "unsupported": n}
+        skipped = result["skipped"]
+        _expect(command, "result.skipped", skipped, dict)
+        _check_fields(command, "result.skipped.", skipped, {"unreadable", "unsupported"}, set())
+        for name in ("unreadable", "unsupported"):
+            _expect(command, f"result.skipped.{name}", skipped[name], int)
     for index, value in enumerate(result["imported"]):
         _expect(command, f"result.imported[{index}]", value, int)
     existing_ids = []
@@ -636,6 +749,7 @@ def edit_in_lightcraft(
     cwd: PathArg,
     *,
     runner: Callable[..., Any] = guard.run,
+    after_import: Callable[[ImportResult], None] | None = None,
 ) -> EditResult:
     """Import `files` and open them in LightCraft (LC-R4). Blocks until LightCraft is closed.
 
@@ -645,7 +759,9 @@ def edit_in_lightcraft(
     further is imported or launched. `guard.run` waits for the program, so the caller runs this
     on a background thread (`lapse.tasks`, not the heavy lane). When it returns, LightCraft has
     closed and "读回并过渡" can be offered. A non-zero exit code is reported, not raised.
-    Raises `LightCraftFormatError`; a program that can't be started raises `OSError`.
+    ``after_import(import result)`` runs after the rating and before LightCraft opens: the fixed
+    profile is applied there (`fixed_look.keyframe_applier`). Raises `LightCraftFormatError`; a
+    program that can't be started raises `OSError`.
     Without both `LAPSE_LIGHTCRAFT_CLI` and `LAPSE_LIGHTCRAFT_APP` it returns "not_configured"
     and calls no program.
     """
@@ -661,6 +777,8 @@ def edit_in_lightcraft(
         rate_keyframes(library, [*imported.imported, *imported.duplicates], cwd, runner=runner)
     except LightCraftFormatError as error:
         rating_error = str(error)
+    if after_import is not None:  # the fixed profile goes on the newly imported key frames (LC-R18)
+        after_import(imported)
     result = runner([config.app, "--library", library, *files], outputs=[library], cwd=cwd)
     return EditResult("ok", "", imported, result.returncode, rating_error)
 
@@ -671,3 +789,7 @@ class LightCraftNotConfigured(RuntimeError):
 
 class LightCraftRenderError(RuntimeError):
     """A render exited with a non-zero code."""
+
+
+class LightCraftUnsupported(LightCraftNotConfigured):
+    """The LightCraft found is older than `EXPECTED_VERSION`: handled like "not configured"."""

@@ -23,6 +23,7 @@ from lapse.project import open_project
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import Session
 from lapse.ui_state import apply_patch, state_payload
+from tests.lc_info import info_reply
 from tests.test_run import FOLDER_FRAMES, SUGGESTED, Rig, probe_frames, probe_size
 
 CONFIG = LightCraftConfig(cli=Path("cli"), app=Path("app"), missing=())
@@ -48,9 +49,11 @@ class Gate(Rig):
         self.release = threading.Event()
         self.started = 0
         self.lock = threading.Lock()
+        self.render_libraries.hold = self.gate
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
-        if args[1] == "render" and Path(args[args.index("-o") + 1]).parent.name == "render":
+    def gate(self, args, cancelled, out):
+        """Before each export: the frames of step 7 (`render/`) may block or run out of space."""
+        if out.parent.name == "render":
             with self.lock:
                 self.started += 1
                 number = self.started
@@ -63,7 +66,6 @@ class Gate(Rig):
                     if cancelled is not None and cancelled():
                         raise guard.RunCancelled("cancelled")
                     time.sleep(0.005)
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
 
 
 class World:
@@ -670,7 +672,9 @@ def test_a_missing_lightcraft_program_has_its_own_reason(world):
     def gone(args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", cli)
 
-    world.stand.render = gone
+    world.stand.render_libraries.hold = lambda args, cancelled, out: gone(
+        args
+    )  # at the first export
     assert world.session.start_export()
     world.settle()
     shown = world.dialog()
@@ -745,13 +749,17 @@ def test_the_summed_space_check_fails_before_any_write(tmp_path, monkeypatch):
         monkeypatch.setitem(
             render.render_export_frames.__kwdefaults__, "disk_usage", lambda path: Usage(1, 0, free)
         )
-        calls = len(made.stand.calls)
+
+        def work():  # the two version questions before step 1 do not count
+            return [a for a, _ in made.stand.calls if info_reply(a) is None]
+
+        calls = len(work())
         assert made.session.start_export()
         made.settle()
         text = made.dialog()["condition"]["text"]
         assert text.startswith(f"{drive_label(made.project_dir)}空间不够：")
         assert export._size_text(2 * each) in text
-        assert len(made.stand.calls) == calls and not (made.project_dir / "render").exists()
+        assert len(work()) == calls and not (made.project_dir / "render").exists()
     finally:
         made.close()
 
@@ -779,7 +787,9 @@ def test_a_missing_program_is_found_by_its_file_not_the_error(world, how):
             raise OSError(5, "Input/output error")
         raise FileNotFoundError(2, "No such file or directory")
 
-    world.stand.render = gone
+    world.stand.render_libraries.hold = lambda args, cancelled, out: gone(
+        args
+    )  # at the first export
     assert world.session.start_export()
     world.settle()
     shown = world.dialog()
@@ -795,7 +805,9 @@ def test_with_the_program_present_a_failure_is_the_usual_one(world):
     def gone(args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory")
 
-    world.stand.render = gone
+    world.stand.render_libraries.hold = lambda args, cancelled, out: gone(
+        args
+    )  # at the first export
     assert world.session.start_export()
     world.settle()
     assert_failed_in_chinese(world, "渲染中间帧失败，没有生成视频")

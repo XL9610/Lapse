@@ -28,6 +28,8 @@ from lapse.project import create, open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
 from lapse.ui_session import OPENER_NAMES, Session, colors_job, deflick_job
 from lapse.ui_state import build_state, list_folders
+from tests.lc_info import info_reply, no_profile
+from tests.test_run import RECORDED
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
 FAILED = {"title": "步骤没有完成", "text": "打开文件夹没有完成：boom。可以再运行一次"}
@@ -653,7 +655,9 @@ def test_step_three_opens_the_same_project_twice(made, tmp_path, monkeypatch):
     cli, app = Path("/opt/lc/cli"), Path("/opt/lc/app")
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(cli))
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(app))
-    frames = [type("M", (), {"path": footage / n}) for n in ("a.ARW", "b.ARW")]
+    frames = [
+        type("M", (), {"path": footage / n, "camera_model": "ILCE"}) for n in ("a.ARW", "b.ARW")
+    ]
     monkeypatch.setattr(ui_session, "load_folder", lambda *a: type("F", (), {"frames": frames})())
     dup = {"existing": 1, "path": "X:\\footage\\A0001.ARW", "reason": "path"}
     imports = [
@@ -669,16 +673,23 @@ def test_step_three_opens_the_same_project_twice(made, tmp_path, monkeypatch):
     calls = []
 
     def fake_run(args, **kwargs):
+        info = info_reply(args)
+        if info is not None:
+            return info
         calls.append(args[0] if args[0] == app else args[4])
         if args[0] == app:
             return subprocess.CompletedProcess(args, 0, b"", b"")
         result = {"autoWrite": False} if args[4] == "library.xmpPreferences" else {}
+        if args[4] == "catalog.query":
+            result = {"photos": []}
         if args[4] == "library.import":
             result = imports.pop(0)
         out = json.dumps({"ok": True, "result": result}) + "\n"
         return subprocess.CompletedProcess(args, 0, out.encode(), b"")
 
     monkeypatch.setattr(ui_session.guard, "run", fake_run)
+    no_profile(monkeypatch)
+    guard.init([footage])
     context = type(
         "Context", (), {"cancelled": lambda self: False, "publish": lambda self, p: None}
     )()
@@ -710,10 +721,15 @@ def test_step_three_notices_rating_failed_and_xmp_ignored_once(
     cli, app = Path("/opt/lc/cli"), Path("/opt/lc/app")
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(cli))
     monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(app))
-    frames = [type("M", (), {"path": footage / n}) for n in ("a.ARW", "b.ARW")]
+    frames = [
+        type("M", (), {"path": footage / n, "camera_model": "ILCE"}) for n in ("a.ARW", "b.ARW")
+    ]
     monkeypatch.setattr(ui_session, "load_folder", lambda *a: type("F", (), {"frames": frames})())
 
     def fake_run(args, **kwargs):
+        info = info_reply(args)
+        if info is not None:
+            return info
         if args[0] == app:
             return subprocess.CompletedProcess(args, 0, b"", b"")
         result = {"autoWrite": False} if args[4] == "library.xmpPreferences" else {}
@@ -721,11 +737,15 @@ def test_step_three_notices_rating_failed_and_xmp_ignored_once(
             result = {"imported": [1], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
         if args[4] == "catalog.query":
             result = {"photos": [{"id": 1, "fileName": "a.ARW"}]}
+        if args[4] == "develop.get":
+            result = RECORDED
         code = 1 if fail and args[4] == "photo.rate" else 0
         out = json.dumps({"ok": True, "result": result}) + "\n"
         return subprocess.CompletedProcess(args, code, out.encode(), b"")
 
     monkeypatch.setattr(ui_session.guard, "run", fake_run)
+    no_profile(monkeypatch)
+    guard.init([footage])
     published = []
     context = type(
         "Context",

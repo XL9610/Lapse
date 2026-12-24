@@ -34,9 +34,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -72,7 +73,10 @@ class GuardNotInitialisedError(PermissionError):
 
 
 class RunCancelled(Exception):
-    """`run` stopped the program, or never started it, because its cancel check turned true."""
+    """`run` stopped the program, or never started it, because its cancel check turned true.
+    `stderr` is what a streaming run had read from the program until then (b"" otherwise)."""
+
+    stderr: bytes = b""
 
 
 def init(footage_dirs: Iterable[PathArg], *, allow_empty: bool = False) -> None:
@@ -465,6 +469,72 @@ def _outside_env() -> dict[str, str] | None:
     return env
 
 
+def _run_streaming(
+    argv: list[str],
+    cwd: Path,
+    environment: dict[str, str] | None,
+    cancelled: Callable[[], bool] | None,
+    on_line: Callable[[str], None],
+) -> subprocess.CompletedProcess[bytes]:
+    """`run` with ``on_line`` for each stdout line while the program runs."""
+    if cancelled is not None and cancelled():
+        raise RunCancelled(f"cancelled before starting {argv[0]}")
+    process = subprocess.Popen(
+        argv,
+        shell=False,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=environment,
+        creationflags=_NO_WINDOW,
+    )
+    chunks: dict[str, list[bytes]] = {"out": [], "err": []}
+    failures: list[BaseException] = []
+
+    def pump(stream, key: str) -> None:
+        for raw in iter(stream.readline, b""):
+            chunks[key].append(raw)
+            if key == "out" and not failures:
+                try:
+                    on_line(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                except BaseException as error:  # shown to the caller after the program ends
+                    failures.append(error)
+
+    readers = [
+        threading.Thread(target=pump, args=(process.stdout, "out"), daemon=True),
+        threading.Thread(target=pump, args=(process.stderr, "err"), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        while process.poll() is None:
+            if cancelled is not None and cancelled():
+                process.terminate()
+                try:
+                    process.wait(timeout=_TERMINATE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                for reader in readers:  # a child that keeps a pipe open must not hang the cancel
+                    reader.join(timeout=_TERMINATE_SECONDS)
+                cancel = RunCancelled(f"cancelled while running {argv[0]}")
+                cancel.stderr = b"".join(chunks["err"])
+                raise cancel
+            time.sleep(_POLL_SECONDS)
+        for reader in readers:
+            reader.join()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            process.wait()
+    if failures:
+        raise failures[0]
+    return subprocess.CompletedProcess(
+        argv, process.returncode, b"".join(chunks["out"]), b"".join(chunks["err"])
+    )
+
+
 def run(
     args: Sequence[PathArg],
     *,
@@ -472,14 +542,19 @@ def run(
     cwd: PathArg,
     shell: bool = False,
     cancelled: Callable[[], bool] | None = None,
+    env: Mapping[str, str] | None = None,
+    on_line: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Start the program `args` in `cwd` after every path in `outputs` and `cwd` are checked.
 
     Never uses a shell. Returns the finished process with its exit code and raw output. With
     `cancelled`, the check is polled while the program runs; once it is true the program is
-    terminated (killed after a bounded wait), reaped, and `RunCancelled` is raised. Every call
-    that gets past the checks is logged once, when the program ended or could not start; a failed
-    one with the end of its output.
+    terminated (killed after a bounded wait), reaped, and `RunCancelled` is raised. `env` adds
+    variables to the environment of the program (on top of `_outside_env()`). `on_line(text)` gets
+    each line of stdout as the program writes it (from a reader thread), so the caller sees
+    progress before the program ends; the returned `CompletedProcess` still holds all of stdout
+    and stderr. Every call that gets past the checks is logged once, when the program ended or
+    could not start; a failed one with the end of its output.
     """
     if shell:
         raise ValueError("guard.run never starts a shell")
@@ -491,9 +566,11 @@ def run(
         check_write(output)
     resolved_cwd = check_write(cwd)
     argv = [os.fspath(arg) for arg in args]
+    base = _outside_env()
+    environment = base if not env else {**(os.environ if base is None else base), **env}
     began = time.monotonic()
     try:
-        result = _finish(argv, resolved_cwd, cancelled)
+        result = _finish(argv, resolved_cwd, cancelled, environment, on_line)
     except Exception as error:
         how = "cancelled" if isinstance(error, RunCancelled) else f"{type(error).__name__}: {error}"
         level = logging.INFO if isinstance(error, RunCancelled) else logging.ERROR
@@ -515,15 +592,21 @@ def _last_lines(output: bytes | None, count: int) -> str:
 
 
 def _finish(
-    argv: list[str], cwd: Path, cancelled: Callable[[], bool] | None
+    argv: list[str],
+    cwd: Path,
+    cancelled: Callable[[], bool] | None,
+    environment: dict[str, str] | None,
+    on_line: Callable[[str], None] | None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Start the checked program and wait for it (`run`)."""
+    if on_line is not None:
+        return _run_streaming(argv, cwd, environment, cancelled, on_line)
     if cancelled is None:
         return subprocess.run(
             argv,
             shell=False,
             cwd=cwd,
-            env=_outside_env(),
+            env=environment,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
@@ -535,7 +618,7 @@ def _finish(
         argv,
         shell=False,
         cwd=cwd,
-        env=_outside_env(),
+        env=environment,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

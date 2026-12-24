@@ -195,6 +195,7 @@ import logging
 import math
 import os
 import queue
+import re
 import threading
 import time
 from bisect import bisect_left
@@ -259,6 +260,7 @@ from lapse.export import (
     save_last_dir,
     videos_dir,
 )
+from lapse.fixed_look import LookError
 from lapse.guard import init
 from lapse.headless import (
     WB_JUMPS_LISTED,
@@ -272,11 +274,15 @@ from lapse.headless import (
     sort_line,
 )
 from lapse.i18n import t, tn
+from lapse.lc_migrate import LibraryMigrationError
 from lapse.lightcraft import (
+    EXPECTED_VERSION,
     BaseRecoveryError,
+    LibraryBusyError,
     LightCraftCommandError,
     LightCraftConfig,
     LightCraftFormatError,
+    LightCraftUnsupported,
     edit_in_lightcraft,
     lightcraft_config,
 )
@@ -284,7 +290,6 @@ from lapse.preview import preview_curve, score_previews
 from lapse.project import (
     PROJECT_FILE,
     create,
-    ensure_base,
     is_default_dir,
     open_project,
     read_project,
@@ -309,6 +314,7 @@ from lapse.sequence_cache import (
 )
 from lapse.sequence_cache import set_region as grid_region
 from lapse.step1 import Step1Result, detect_step1, run_step1
+from lapse.step3 import prepare_step3, record_in_project
 from lapse.tasks import TaskContext, TaskHandle, TaskScheduler, TaskState
 from lapse.ui_state import (
     HEADLESS_STEPS,
@@ -521,6 +527,10 @@ def known_reason(error: BaseException, cli: Path | None, lightcraft: bool) -> st
 
 
 LIGHTCRAFT_FAILURES = (
+    (LightCraftUnsupported, "unsupported"),
+    (LibraryBusyError, "busy"),
+    (LibraryMigrationError, "migration"),
+    (LookError, "look"),
     (BaseRecoveryError, "recovery"),
     (LightCraftCommandError, "command"),
     (LightCraftFormatError, "format"),
@@ -532,7 +542,17 @@ def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
     cause = error.error if isinstance(error, StepFailed) else error
     for kind, code in LIGHTCRAFT_FAILURES:
         if isinstance(cause, kind):
-            return t(f"notice.lightcraft.{code}.title"), t(f"notice.lightcraft.{code}.text")
+            params: dict[str, str] = {}
+            if code == "format":
+                params = {"version": EXPECTED_VERSION}
+            elif code in ("unsupported", "busy", "migration", "look"):
+                shown = cause.without_hint if isinstance(cause, LookError) else str(cause)
+                if code == "busy":
+                    shown = re.sub(r"[.\u3002]+$", "", shown)  # the text adds its own full stop
+                params = {"error": shown}
+            return t(f"notice.lightcraft.{code}.title"), t(
+                f"notice.lightcraft.{code}.text", **params
+            )
     return None
 
 
@@ -672,8 +692,11 @@ def __getattr__(name: str) -> Any:
     if name == "STAGE_TEXTS":
         return {stage: stage_text(stage) for stage in STAGES}
     if name == "LIGHTCRAFT_NOTICES":
+        raw = i18n.texts(
+            "notice.lightcraft."
+        )  # the texts as the table has them: `{error}` unfilled
         return tuple(
-            (kind, t(f"notice.lightcraft.{code}.title"), t(f"notice.lightcraft.{code}.text"))
+            (kind, raw[f"notice.lightcraft.{code}.title"], raw[f"notice.lightcraft.{code}.text"])
             for kind, code in LIGHTCRAFT_FAILURES
         )
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -742,7 +765,8 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         export_job(job, context)
         return
     if job.step == 3:
-        names = [m.path.name for m in load_folder(job.footage, read_tags).frames]
+        frames = load_folder(job.footage, read_tags).frames
+        names = [m.path.name for m in frames]
         first, last = job.clip_range or (0, len(names) - 1)
         files = [
             job.footage / k.name
@@ -751,12 +775,28 @@ def run_job(job: StepJob, context: TaskContext) -> None:
         ]
 
         def runner(args, **kwargs):
-            return guard.run(args, cancelled=context.cancelled, **kwargs)
+            kwargs.setdefault("cancelled", context.cancelled)
+            return guard.run(args, **kwargs)
 
+        prepared = None
         if lightcraft_config().configured:
-            ensure_base(job.project_dir, job.footage / names[0], runner=runner)
+            prepared = prepare_step3(
+                job.project_dir,
+                job.footage,
+                names=names,
+                models=[m.camera_model for m in frames],
+                first=first,
+                last=last,
+                keyframes=[f.name for f in files],
+                cancelled=context.cancelled,
+                runner=runner,
+            )
+            record_in_project(job.project_dir, prepared)
         library = job.project_dir / "lightcraft-library"
-        result = edit_in_lightcraft(library, files, job.project_dir, runner=runner)
+        after = prepared.after_import if prepared else None
+        result = edit_in_lightcraft(
+            library, files, job.project_dir, runner=runner, after_import=after
+        )
         if result.state != "ok":
             raise RuntimeError(result.message)
         rating = xmp = None

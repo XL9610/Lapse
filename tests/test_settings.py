@@ -43,7 +43,7 @@ def machine(tmp_path, monkeypatch):
 def answers(monkeypatch):
     """What each program prints; `ran` records every program started."""
     says = {
-        "--version": b"lightcraft-cli 0.21.1\n",
+        "--version": f"lightcraft-cli {lightcraft.EXPECTED_VERSION}\n".encode(),
         "lenses": 1568,
         "-version": b"ffmpeg version 7.1",
     }
@@ -234,7 +234,7 @@ def test_first_start_finds_confirms_and_stores_outside_the_photo_folder(tmp_path
         "第一次使用",
         "使用这个 LightCraft",
     )
-    assert "0.21.1" in shown["condition"]["title"] and shown["download"] is None
+    assert lightcraft.EXPECTED_VERSION in shown["condition"]["title"] and shown["download"] is None
     assert row(shown, "lightcraft")["paths"] == [str(app), str(cli)]
     assert "1568" in row(shown, "lightcraft")["notes"][0]["text"]
     assert not i18n.settings_file().exists()  # only a proposal until the user confirms
@@ -245,7 +245,7 @@ def test_first_start_finds_confirms_and_stores_outside_the_photo_folder(tmp_path
     state = session.state(lightcraft_config())
     assert state["settings"] is None
     assert state["tools"]["lightcraft"]["on"]
-    assert state["tools"]["lightcraft"]["label"] == "LIGHTCRAFT 0.21.1"
+    assert state["tools"]["lightcraft"]["label"] == f"LIGHTCRAFT {lightcraft.EXPECTED_VERSION}"
     assert stored() == {"lightcraft_cli": str(cli), "lightcraft_app": str(app)}
     assert sorted(p.name for p in photos.iterdir()) == before
 
@@ -281,17 +281,30 @@ def test_without_lightcraft_the_page_closes_and_a_folder_can_be_loaded(tmp_path,
         rig.scheduler.shutdown()
 
 
+def test_an_older_lightcraft_cannot_be_used_and_the_page_offers_the_download(tmp_path, answers):
+    """LC-R1: older than the supported version is not usable, like a program that is not there."""
+    session = Session()
+    session.start_setup()
+    install(tmp_path / "path")
+    answers.says["--version"] = b"lightcraft-cli 0.19.2\n"
+    session.check_programs()
+    shown = page(session)
+    text = shown["condition"]["text"]
+    assert "0.19.2" in text and lightcraft.EXPECTED_VERSION in text
+    assert not shown["use"] and shown["download"] is not None
+
+
 def test_not_installed_wrong_version_and_not_lightcraft_read_differently(tmp_path, answers):
     session = Session()
     session.start_setup()
     missing = page(session)["condition"]
 
     cli, app = install(tmp_path / "path")
-    answers.says["--version"] = b"lightcraft-cli 0.19.2\n"
+    answers.says["--version"] = b"lightcraft-cli 0.30.0\n"  # newer: a warning, it may be used
     session.check_programs()
     shown = page(session)
     wrong = shown["condition"]
-    assert "0.19.2" in wrong["text"] and lightcraft.EXPECTED_VERSION in wrong["text"]
+    assert "0.30.0" in wrong["text"] and lightcraft.EXPECTED_VERSION in wrong["text"]
     assert shown["use"] and shown["download"] == {"label": "打开下载页", "orange": False}
 
     other = tmp_path / "notepad.exe"

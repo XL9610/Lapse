@@ -69,7 +69,7 @@ def test_read_back_values(envs, tmp_path):
     first, second = got.gradings["DSC00180.ARW"], got.gradings["DSC00163.ARW"]
     assert (first.id, second.id) == (1, 2)
     assert (first.exposure, first.contrast) == (-0.4, 0.0)
-    assert (first.wb.mode, first.wb.temp, first.wb.tint) == ("custom", 4800.0, 0.0)
+    assert (first.wb.mode, first.wb.temp, first.wb.tint) == ("custom", 4800.0, 4.0)
     assert second.wb.mode == "asShot"
     assert first.result == envs[1]["result"]
     assert second.result == envs[2]["result"]

@@ -17,6 +17,8 @@ from lapse.lightcraft import LightCraftConfig
 from lapse.project import open_project, save
 from lapse.tasks import QueueDispatcher, TaskScheduler
 from lapse.ui_session import Session
+from tests.lc_info import info_reply
+from tests.lc_libraries import is_render_library
 
 FIRST = "DSC0000.ARW"
 GRADED = "graded"
@@ -41,7 +43,11 @@ class LibraryRig(Rig):
         (library / "library.sqlite").write_bytes(b"db")
         self.libraries["project"] = {FIRST: (1, GRADED)}
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __call__(self, args, *, outputs, cwd, cancelled=None, **extra):
+        if info_reply(args) is not None:
+            return info_reply(args)
+        if is_render_library(args):  # the render libraries are the base `Rig`'s
+            return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
         if args[1] == "run":
             kind = self.kind(args[3])
             command = args[4]
@@ -65,7 +71,7 @@ class LibraryRig(Rig):
                 self.calls.append((list(args), Path(cwd)))
                 stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
                 return subprocess.CompletedProcess(args, 0, stdout, b"")
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
 
 
 @pytest.fixture(autouse=True)
@@ -107,11 +113,11 @@ def lib_rig(tmp_path, monkeypatch):
 
 
 def stand_in_run(stand_in):
-    def run(args, *, outputs=(), cwd=None, cancelled=None):
+    def run(args, *, outputs=(), cwd=None, cancelled=None, **extra):
         if Path(args[0]).name == "lightcraft-app":
             stand_in.cli_calls.append(("app", "launch"))
             return subprocess.CompletedProcess(args, 0, b"", b"")
-        return stand_in(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+        return stand_in(args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
 
     return run
 

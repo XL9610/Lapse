@@ -670,6 +670,78 @@ print(json.dumps([own, *map(os.environ.get, names)]))"""
     assert os.environ["PATH"] == path  # Lapse itself still needs them
 
 
+def test_a_streaming_run_has_no_console_window_and_the_same_empty_standard_input(
+    ready, monkeypatch
+):
+    """INS-AC1 on the route with `on_line` (the render libraries' scripts)."""
+    _, project = ready
+    flags = []
+    real_popen = guard.subprocess.Popen
+
+    class Popen(real_popen):
+        def __init__(self, *args, **kwargs):
+            flags.append(kwargs.get("creationflags", 0))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(guard.subprocess, "Popen", Popen)
+    code = "import sys; print(len(sys.stdin.read()))"
+    lines = []
+    result = run([sys.executable, "-c", code], outputs=[], cwd=project, on_line=lines.append)
+    assert lines == ["0"] and result.stdout.split() == [b"0"]
+    assert flags == [getattr(guard.subprocess, "CREATE_NO_WINDOW", 0)]
+
+
+def test_a_streaming_run_keeps_the_installed_copys_folders_and_adds_env_on_top(
+    ready, tmp_path, monkeypatch
+):
+    """INS-AC1 on the streaming route: `env` is applied on top of the cleaned environment."""
+    _, project = ready
+    own, other = tmp_path / "Lapse" / "_internal", tmp_path / "Lapse" / "ffmpeg"
+    monkeypatch.setattr(sys, "_MEIPASS", str(own), raising=False)
+    path = os.pathsep.join([str(own / "PySide6"), str(own), str(other), os.environ["PATH"]])
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("QT_PLUGIN_PATH", str(own / "PySide6" / "plugins"))
+    code = """import json, os, sys
+own = [name for name, value in os.environ.items() if sys.argv[1] in value]
+print(json.dumps([own, os.environ.get("PATH"), os.environ.get("QT_PLUGIN_PATH"),
+                  os.environ.get("LAPSE_ADDED")]))"""
+    result = run(
+        [sys.executable, "-c", code, str(own)],
+        outputs=[],
+        cwd=project,
+        env={"LAPSE_ADDED": "1"},
+        on_line=lambda text: None,
+    )
+    own_names, path_seen, plugins, added = json.loads(result.stdout)
+    assert own_names == [] and plugins is None and added == "1"
+    assert str(other) in path_seen.split(os.pathsep)
+
+
+def test_a_streaming_run_is_logged_once_with_its_duration(ready, caplog):
+    """DIAG-R2 on the streaming route: one line when the program ended, the end of the output when
+    it failed."""
+    _, project = ready
+    caplog.set_level("INFO", "lapse")
+    run([sys.executable, "-c", "print(1)"], outputs=[], cwd=project, on_line=lambda text: None)
+    code = "import sys; print('lost', file=sys.stderr); sys.exit(3)"
+    run([sys.executable, "-c", code], outputs=[], cwd=project, on_line=lambda text: None)
+    ends = [m for m in caplog.messages if m.startswith("program ")]
+    assert len(ends) == 2
+    assert ends[0].startswith("program exit 0 after ") and " s: " in ends[0]
+    assert ends[1].startswith("program exit 3 after ") and "lost" in ends[1]
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(RunCancelled):
+        run(
+            [sys.executable, "-c", "pass"],
+            outputs=[],
+            cwd=project,
+            on_line=lambda text: None,
+            cancelled=cancelled.is_set,
+        )
+    assert any(m.startswith("program cancelled after ") for m in caplog.messages)
+
+
 # PRJ-AC9: cancellable run
 
 SLEEPER = """import sys
@@ -1665,3 +1737,155 @@ def test_create_text_ignores_a_temp_file_that_cannot_be_removed(ready, monkeypat
     target = project / "new.lock"
     assert guard.create_text(target, "ok") == target.resolve()
     assert target.read_text(encoding="utf-8") == "ok"
+
+
+# --- `run` with `on_line`: the streaming path, on a real small program -----------------------
+
+
+def _python(code, *args):
+    return [sys.executable, "-c", code, *[str(a) for a in args]]
+
+
+def test_streaming_run_gives_each_line_while_the_program_runs_and_all_of_it_after(ready):
+    footage, project = ready
+    code = (
+        "import sys, time\n"
+        "print('{\"n\": 1}', flush=True)\n"
+        "time.sleep(0.3)\n"
+        "print('{\"n\": 2}', flush=True)\n"
+    )
+    seen = []
+    start = time.monotonic()
+
+    def on_line(text):
+        seen.append((text, time.monotonic() - start))
+
+    result = run(_python(code), outputs=[], cwd=project, on_line=on_line)
+    assert [text for text, _ in seen] == ['{"n": 1}', '{"n": 2}']
+    assert seen[0][1] < seen[1][1] - 0.15  # the first line came before the program ended
+    assert result.returncode == 0 and result.stdout.decode().splitlines() == [t for t, _ in seen]
+
+
+def test_streaming_run_does_not_deadlock_on_a_flood_of_stderr(ready):
+    _, project = ready
+    code = "import sys\nsys.stderr.write('e' * 5_000_000)\nsys.stderr.flush()\nprint('done')\n"
+    lines = []
+    result = run(_python(code), outputs=[], cwd=project, on_line=lines.append)
+    assert lines == ["done"] and len(result.stderr) == 5_000_000
+
+
+def test_streaming_run_passes_env_to_the_program(ready, monkeypatch):
+    _, project = ready
+    monkeypatch.delenv("LAPSE_TEST_STREAM", raising=False)
+    code = (
+        "import os\n"
+        "print(os.environ.get('LAPSE_TEST_STREAM'), os.environ.get('PATH') is not None)\n"
+    )
+    lines = []
+    run(
+        _python(code),
+        outputs=[],
+        cwd=project,
+        on_line=lines.append,
+        env={"LAPSE_TEST_STREAM": "yes"},
+    )
+    assert lines == ["yes True"]  # added to the environment, not instead of it
+    plain = []
+    run(_python(code), outputs=[], cwd=project, on_line=plain.append)
+    assert plain == ["None True"]
+
+
+def test_streaming_run_raises_the_error_of_on_line_after_the_program_ended(ready):
+    _, project = ready
+    marker = project / "ended.txt"
+    code = (
+        "import sys, time\nprint('first', flush=True)\ntime.sleep(0.2)\n"
+        "open(sys.argv[1], 'w').write('x')\nprint('last', flush=True)\n"
+    )
+
+    def on_line(text):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        run(_python(code, marker), outputs=[], cwd=project, on_line=on_line)
+    assert marker.exists()  # the program was left to end
+
+
+def test_streaming_run_cancel_returns_in_bounded_time_and_reaps(ready):
+    _, project = ready
+    code = "import time\nprint('started', flush=True)\ntime.sleep(60)\n"
+    started = threading.Event()
+
+    def on_line(text):
+        started.set()
+
+    begin = time.monotonic()
+    with pytest.raises(RunCancelled):
+        run(_python(code), outputs=[], cwd=project, on_line=on_line, cancelled=started.is_set)
+    assert time.monotonic() - begin < 15
+
+
+def test_streaming_run_refuses_an_output_in_the_photo_folder_before_it_starts(ready):
+    footage, project = ready
+    marker = project / "started.txt"
+    code = "import sys\nopen(sys.argv[1], 'w').write('x')\n"
+    with pytest.raises(FootageWriteError):
+        run(_python(code, marker), outputs=[footage / "x.jpg"], cwd=project, on_line=print)
+    assert not marker.exists()
+
+
+def test_streaming_run_cancel_does_not_wait_for_a_grandchild_that_holds_the_pipes(
+    ready, monkeypatch
+):
+    """A helper process that inherits stdout and stderr keeps the pipes open after the program
+    is gone: the cancel must return after the bounded wait, not when that helper ends."""
+    import signal
+
+    _, project = ready
+    monkeypatch.setattr(guard, "_TERMINATE_SECONDS", 1)
+    pid_file = project / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])\n"
+        "open(sys.argv[1], 'w').write(str(child.pid))\n"
+        "print('started', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    started = threading.Event()
+    begin = time.monotonic()
+    try:
+        with pytest.raises(RunCancelled):
+            run(
+                _python(code, pid_file),
+                outputs=[],
+                cwd=project,
+                on_line=lambda text: started.set(),
+                cancelled=started.is_set,
+            )
+        assert time.monotonic() - begin < 10  # the helper sleeps 20 s
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+            except OSError:
+                pass
+
+
+def test_a_streaming_cancel_carries_the_stderr_read_until_then(ready):
+    _, project = ready
+    code = (
+        "import sys, time\n"
+        "print('out', flush=True)\n"
+        "print('[profile] camera look: x', file=sys.stderr, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    seen = threading.Event()
+    with pytest.raises(RunCancelled) as stopped:
+        run(
+            _python(code),
+            outputs=[],
+            cwd=project,
+            on_line=lambda text: seen.set(),
+            cancelled=lambda: seen.is_set() and time.sleep(0.5) is None,
+        )
+    assert b"camera look: x" in stopped.value.stderr

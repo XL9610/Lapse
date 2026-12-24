@@ -18,9 +18,13 @@
 | 路径 | 内容 |
 |---|---|
 | `project.json` | 剪辑范围、关键帧、level 设置、去闪参数、导出设置、各步骤的输入记录（用于判断是否过期），以及 `schema_version` |
-| `lightcraft-library/` | 本项目专用的 LightCraft 资料库（LC-R3） |
+| `lightcraft-library/` | 本项目专用的 LightCraft 资料库（LC-R3），只放关键帧，用户在 LightCraft 里编辑的就是它（LC-R18） |
+| `lightcraft-library.before-<版本号>/` | 换 LightCraft 版本、迁移关键帧资料库之前的整份备份（LC-R16 第 4 点），只在迁移过的项目里有，每次迁移一份，再有时名字后面加 `-2`、`-3`；确认新版本下一切正常后可以手动删掉 |
 | `base.json` | 基础参数（相机默认），建项目时写一次，之后只读（TR-R3） |
 | `lightcraft-base-tmp/` | 临时资料库，只在第一帧已经在项目资料库里而 `base.json` 还没有时出现：把第一帧导进它读出相机默认值，读完就删，不动项目资料库里那张照片的调色。正常情况下看不到它；上次没删干净的会在下次用之前先删掉 |
+| `look/` | 固定相机配置：每个机型一个 DCP 和 `look.json` 记录（LC-R17） |
+| `cache/look/` | 生成固定配置时的临时文件（`calibrate` 的输出、参考帧的 DNG、小图），用完删掉 |
+| `cache/render-library-0/`、`cache/render-library-1/` | 渲染用的两个 LightCraft 资料库（LC-R18），是缓存，删掉可以重建 |
 | `cache/frames.csv` | 每帧的元数据和测光结果（SEQ-R2、SEQ-R3） |
 | `cache/camera_wb.npy` | 每帧的相机白平衡系数（SEQ-R14） |
 | `cache/wb_compensation.json` | 步骤 4 做过的相机白平衡补偿：各处的位置和比值（LC-R15），没有补偿时不存在 |

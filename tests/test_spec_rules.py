@@ -15,13 +15,14 @@ AGENTS = ROOT / ".claude" / "agents"
 ID = r"[A-Z][A-Z0-9]{1,3}-(?:R|AC)\d+[a-z]?"
 ITEM = re.compile(rf"^- \*\*({ID})\b(.*)", re.M)
 
-# LC-AC10 was given to two items (a [人工] and an [自动] one); the owner has to renumber one.
-SHARED_IDS = {"LC-AC10"}
+# an id given to two items; LC-AC10 was one until the [人工] one became LC-AC42 (2026-12-24)
+SHARED_IDS: set[str] = set()
 # checked by CI or the installer build itself, or by operating the app: there is nothing to
 # register or to name
 CI_ITEMS = {"OV-AC1", "OV-AC2", "OV-AC3", "INS-AC4"}
 OPERATED_BY_HAND = {
     *("WF-AC3", "WF-AC4", "LC-AC22", "UI-AC3", "UI-AC4", "UI-AC30", "FT-AC1"),
+    *("LC-AC28", "LC-AC40", "LC-AC41"),  # runs of three sets, comparison films, operating the app
     *("INS-AC5", "INS-AC6", "INS-AC10"),
 }
 # Agent text is loaded on every job. An ablation on 2026-12-24 (two real tasks, three runs each)

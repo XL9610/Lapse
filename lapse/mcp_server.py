@@ -19,7 +19,12 @@ in the middle of a run. `status` has top-level `photos_changed`, `sort_basis` an
 `wb_compensation` (LC-R15, from `run`'s parameter `wb_compensate`, default false); each is the
 active run's, else the last run's of that project, else null. `wb_record_ignored` (a bool, false
 when unknown) says that a run rebuilding the frames did not apply `cache/wb_compensation.json`;
-`wb_compensation` also reports the places whose verification failed.
+`wb_compensation` also reports the places whose verification failed. `status` also has
+`lightcraft_version_changed`, `lens_database_changed` (bools) and `library_migrated` (file names)
+of the last run (LC-R16); false and an empty list while a run is active or when unknown. `look`
+(LC-R21: null, or `{"changed", "profiles": [{"model", "source", "file"}]}`) and `look_overridden`
+(file names) are the last run's too, and `lightcraft_version_state` ("ok", "newer", "unreadable",
+"unsupported", "not_configured" or null when the run did not ask) with `lightcraft_version`.
 """
 
 import asyncio
@@ -329,6 +334,16 @@ def build_server(
             if not mine and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["wb_record_ignored"] = bool(summary.get("wb_record_ignored", False))
+            summary = (result["outcome"] or {}).get("summary") or {} if not mine else {}
+            result["lightcraft_version_changed"] = bool(
+                summary.get("lightcraft_version_changed", False)
+            )
+            result["lens_database_changed"] = bool(summary.get("lens_database_changed", False))
+            result["library_migrated"] = list(summary.get("library_migrated", []))
+            result["lightcraft_version_state"] = summary.get("lightcraft_version_state")
+            result["lightcraft_version"] = summary.get("lightcraft_version")
+            result["look"] = summary.get("look")
+            result["look_overridden"] = list(summary.get("look_overridden", []))
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")
@@ -365,11 +380,14 @@ def build_server(
         crf: int | None = None,
         engine: str | None = None,
         wb_compensate: bool = False,
+        fixed_look: bool = True,
     ) -> dict[str, Any]:
         """Start steps `from_step` to `to_step` (the CLI's --from and --to) in the background and
         return at once; poll `status`. Options are those of `lapse run`; `range` is [FIRST, LAST].
-        `wb_compensate` is `--wb-compensate` (LC-R15). `aspect` is auto, 16:9, 9:16, 1:1 or
-        original; `crop_position` is 0 (left or top) to 1 (right or bottom), 0.5 the centre.
+        `wb_compensate` is `--wb-compensate` (LC-R15); `fixed_look` false is `--no-fixed-look`
+        (LC-R17: every frame uses its own fit again, the picture may flicker or jump in colour).
+        `aspect` is auto, 16:9, 9:16, 1:1 or original; `crop_position` is 0 (left or top) to 1
+        (right or bottom), 0.5 the centre.
         Without `project` the data goes to the `.lapse` folder inside `footage`.
         """
         try:
@@ -412,6 +430,7 @@ def build_server(
             crf=crf,
             engine=engine,
             wb_compensate=wb_compensate,
+            fixed_look=fixed_look,
             from_step=from_step,
             to_step=to_step,
         )

@@ -3,10 +3,11 @@
 `build_frames` computes the complete `develop.get` parameters of every clip-range frame. Before
 that, each in-range "asShot" keyframe becomes a custom white balance with the temp and tint of its
 own read-back (LC-R6); nothing is rendered or cached for it.
-`render_frames` writes `settings/<stem>.json` and runs `lightcraft-cli render` for each frame,
-at most 4 at a time, into `render/<stem>.jpg` through a `<stem>.part.jpg` sibling. A frame is
-up to date when its image exists, its settings file is byte-identical to the new parameters and
-`render/<stem>.stamp` records the same size and quality. `write_frames_csv` writes `frames.csv`.
+`render_frames` writes `settings/<stem>.json` and renders the frames from the render libraries
+(`lapse.render_library`, two processes, LC-R19), not with `lightcraft-cli render` (only the trial
+renders of LC-R15 still use it). A frame is up to date when its image exists, its settings file is
+byte-identical to the new parameters and `render/<stem>.stamp` records the same size, quality and
+LightCraft version. `write_frames_csv` writes `frames.csv`.
 `render_preview` is the VIS-R1 preview: the same render at long edge 960, quality 90, into
 `preview/`.
 `render_export_frames` renders at the export width with JPEG quality 95 (EXP-R3), larger for a film
@@ -18,18 +19,14 @@ The fallback engine's frames (EXP-R8) are written by `lapse.fallback_render` wit
 Every write goes through `lapse.guard`.
 """
 
-import errno
 import json
 import shutil
-import threading
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from PIL import Image
 
-from lapse import guard
 from lapse.core.crop import render_long_edge
 from lapse.core.export_settings import validate_export_settings
 from lapse.core.keyframes import resolve_keyframes
@@ -41,23 +38,46 @@ from lapse.export import (
     drive_label,
     estimate_render_bytes,
 )
-from lapse.guard import PathArg, delete, make_dir, replace, run, write_text
+from lapse.fixed_look import RenderLook
+from lapse.guard import PathArg, delete, make_dir, run, write_text
 from lapse.i18n import t
 from lapse.lightcraft import (
     _DEVELOP_FIELDS,
     LightCraftFormatError,
     LightCraftNotConfigured,
-    LightCraftRenderError,
     lightcraft_config,
 )
 from lapse.project import read_base
+from lapse.render_library import Job, RenderBatch
 from lapse.sequence_cache import BROWSE_DIR
 
 FRAMES_FILE = "frames.csv"
-MAX_PARALLEL = 4
 PREVIEW_SIZE = 960
 PREVIEW_QUALITY = 90
 EXPORT_JPEG_QUALITY = 95
+
+MAX_PARALLEL = 4  # tasks of LightCraft that run at once besides the export (the probe renders)
+
+
+class MixedVersionError(RuntimeError):
+    """The frames step 7 would encode were not all rendered by one LightCraft version."""
+
+
+def check_one_version(
+    project_dir: PathArg, frames: Sequence[FrameResult], folder: str, version: str
+) -> None:
+    """Raise `MixedVersionError` when a frame image in `folder` that exists carries the stamp of
+    another LightCraft version than ``version`` (LC-R16 item 3). Reads only."""
+    other = []
+    for frame in frames:
+        stamp = Path(project_dir) / folder / f"{Path(frame.file).stem}.stamp"
+        if stamp.exists() and stamp_version(stamp.read_text(encoding="utf-8")) != version:
+            other.append(frame.file)
+    if other:
+        key = "render.mixed_versions_more" if len(other) > 5 else "render.mixed_versions"
+        raise MixedVersionError(
+            t(key, count=len(other), files=t("run.steps_sep").join(other[:5]), version=version)
+        )
 
 
 def _check_complete(params: Mapping, where: str) -> None:
@@ -150,11 +170,42 @@ def _up_to_date(out: Path, settings: Path, stamp: Path, text: str, stamp_text: s
     )
 
 
+def stamp_text_of(size: int, quality: int, version: str | None, profile: str | None = None) -> str:
+    """What `render/<stem>.stamp` records; a render made by LightCraft ``version`` names it, so
+    an image made by another version is never reused (LC-R16 item 3). ``profile`` is the SHA-256
+    of the fixed profile's file the frame was rendered with (LC-R19 item 5)."""
+    text = f"size={size} quality={quality}"
+    text = text if version is None else f"{text} version={version}"
+    return text if profile is None else f"{text} profile={profile}"
+
+
+def render_version(version: str | None, lenses: int | None) -> str | None:
+    """The `version=` that render calls are given so the stamps record the LightCraft version and
+    the lens database's lens count (LC-R16 item 3): `"<version> lenses=<n>"`, only the version when
+    the count is not known, None without a version. The window passes this, never its own string."""
+    if version is None:
+        return None
+    return version if lenses is None else f"{version} lenses={lenses}"
+
+
+def stamp_version(text: str) -> str | None:
+    """The LightCraft version a stamp records, None for a stamp without one."""
+    for part in text.split():
+        if part.startswith("version="):
+            return part[len("version=") :]
+    return None
+
+
 def _pending(
-    project_dir: Path, frames: Sequence[FrameResult], size: int, quality: int, folder: str
+    project_dir: Path,
+    frames: Sequence[FrameResult],
+    size: int,
+    quality: int,
+    folder: str,
+    version: str | None = None,
+    look: RenderLook | None = None,
 ) -> list[FrameResult]:
     """The frames that `render_frames` would render: those that are not up to date."""
-    stamp_text = f"size={size} quality={quality}"
     pending = []
     for frame in frames:
         stem = Path(frame.file).stem
@@ -163,7 +214,7 @@ def _pending(
             project_dir / "settings" / f"{stem}.json",
             project_dir / folder / f"{stem}.stamp",
             settings_text(frame.params),
-            stamp_text,
+            stamp_text_of(size, quality, version, look.sha_of(frame.file) if look else None),
         ):
             pending.append(frame)
     return pending
@@ -186,90 +237,65 @@ def render_frames(
     runner: Callable[..., Any] = run,
     disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
     progress: Callable[[int, int], None] | None = None,
+    version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
-    """Write each frame's settings and render the frames that are not up to date (LC-R7).
+    """Write each frame's settings and render the frames that are not up to date (LC-R7, LC-R19).
+
+    The frames are rendered from the render libraries of `lapse.render_library`, two passes (write
+    and check, then export), not by `render`. `version` is what the stamp records: images made by
+    another LightCraft version (or lens count) are rendered again (LC-R16 item 3); None keeps the
+    stamp without a version. A frame is up to date when its image exists, its settings file is
+    byte-identical to the new parameters and `<folder>/<stem>.stamp` records the same size, quality
+    and version.
+
+    ``look`` is the fixed camera profile (LC-R17): each frame is rendered with its camera model's
+    profile and the stamp records the profile file's SHA-256, so another profile renders it again.
+    None renders with the parameters as they are.
 
     `progress(done, total)` is called with 0 before the first render and after each rendered
     frame, `total` being the frames that are not up to date (from any worker thread, never two
     at once).
 
     Raises `LightCraftNotConfigured` before writing anything, `LightCraftRenderError` naming the
-    frame and exit code for a failed render (frames not yet started are then not started), and
-    `guard.RunCancelled` once `cancelled` is true, after every worker has stopped, and
-    `InsufficientSpaceError` when the disk is full (ENOSPC, or a failed render with less free space
-    than one frame needs). The images,
-    `.part.jpg` files and stamps go into the project sub-folder `folder`; `settings/` is shared.
+    frame for a failed export (`ReadBackMismatch` when a frame's settings read back differently:
+    nothing is exported then), `LibraryBusyError` when a library is open in another process, and
+    `guard.RunCancelled` once `cancelled` is true, after every process has stopped, and
+    `InsufficientSpaceError` when the disk is full (ENOSPC, or a failed export with less free space
+    than one frame needs). The images and stamps go into the project sub-folder `folder`;
+    `settings/` is shared. A frame without a success result has no image and no stamp afterwards.
     """
     config = lightcraft_config()
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
-    cli = config.cli
     for frame in frames:
         _check_complete(frame.params, frame.file)
     project_dir = Path(project_dir).absolute()
     settings_dir, render_dir = project_dir / "settings", project_dir / folder
     make_dir(settings_dir, parents=True, exist_ok=True)
     make_dir(render_dir, parents=True, exist_ok=True)
-    stamp_text = f"size={size} quality={quality}"
-    failed = threading.Event()
-    counted = threading.Lock()
-    done = 0
-    total = 0 if progress is None else len(_pending(project_dir, frames, size, quality, folder))
+    make_dir(project_dir / "cache", parents=True, exist_ok=True)
+    if project.clip_range is None:
+        raise ValueError("the project has no clip range")
+    pending = _pending(project_dir, frames, size, quality, folder, version, look)
     if progress is not None:
-        progress(0, total)
-
-    def render_one(frame: FrameResult) -> None:
-        nonlocal done
-        if cancelled():
-            raise guard.RunCancelled("cancelled before starting a render")
-        if failed.is_set():
-            return
+        progress(0, len(pending))
+    if not pending:
+        return
+    jobs = []
+    for frame in pending:
         stem = Path(frame.file).stem
-        settings = settings_dir / f"{stem}.json"
-        out = render_dir / f"{stem}.jpg"
-        part = render_dir / f"{stem}.part.jpg"
-        stamp = render_dir / f"{stem}.stamp"
-        text = settings_text(frame.params)
-        if _up_to_date(out, settings, stamp, text, stamp_text):
-            return
-        for old in (out, stamp, part):
-            if old.exists():
-                delete(old)
-        write_text(settings, text)
-        args: list[PathArg] = [
-            cli,
-            "render",
-            project.footage / frame.file,
-            "-o",
-            part,
-            "--settings",
-            settings,
-            "--size",
-            str(size),
-            "--quality",
-            str(quality),
-        ]
-        try:
-            result = run_one(args, part)
-            if result.returncode != 0:
-                raise LightCraftRenderError(
-                    t("render.exit_code", file=frame.file, code=result.returncode)
-                )
-            if not part.exists():
-                raise LightCraftRenderError(t("render.no_output", file=frame.file))
-            replace(part, out)
-            write_text(stamp, stamp_text)
-            if progress is not None:
-                with counted:
-                    done += 1
-                    progress(done, total)
-        except BaseException:
-            if part.exists():
-                delete(part)
-            raise
-
-    def run_one(args: list[PathArg], part: Path):
-        return runner(args, outputs=[part], cwd=project_dir, cancelled=cancelled)
+        jobs.append(
+            Job(
+                frame,
+                render_dir / f"{stem}.jpg",
+                render_dir / f"{stem}.stamp",
+                stamp_text_of(size, quality, version, look.sha_of(frame.file) if look else None),
+                settings_dir / f"{stem}.json",
+                settings_text(frame.params),
+                look.model_of(frame.file) if look else None,
+            )
+        )
 
     def full(needed: int) -> InsufficientSpaceError:
         drive = drive_label(project_dir)
@@ -278,29 +304,20 @@ def render_frames(
             t("export.disk_full", drive=drive), drive, needed, max(needed - free, 0)
         )
 
-    def job(frame: FrameResult) -> None:
-        try:
-            render_one(frame)
-        except OSError as error:
-            if error.errno != errno.ENOSPC:
-                raise
-            failed.set()
-            raise full(estimate_render_bytes(1, _frame_size(size))) from error
-        except LightCraftRenderError:
-            failed.set()
-            one = estimate_render_bytes(1, _frame_size(size))
-            if disk_usage(project_dir).free < one:
-                raise full(one) from None
-            raise
-
-    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
-        futures = [pool.submit(job, frame) for frame in frames]
-    errors = [e for e in (f.exception() for f in futures) if e is not None]
-    for error in errors:
-        if not isinstance(error, guard.RunCancelled):
-            raise error
-    if errors:
-        raise errors[0]
+    RenderBatch(
+        project_dir,
+        Path(project.footage),
+        project.clip_range[0],
+        jobs,
+        size=size,
+        quality=quality,
+        cancelled=cancelled,
+        runner=runner,
+        disk_usage=disk_usage,
+        progress=progress,
+        full=full,
+        look=look.files if look else None,
+    ).run()
 
 
 def render_preview(
@@ -311,6 +328,8 @@ def render_preview(
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
     progress: Callable[[int, int], None] | None = None,
+    version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Render every frame at long edge 960, quality 90, into `preview/` (VIS-R1).
 
@@ -325,11 +344,19 @@ def render_preview(
         cancelled=cancelled,
         runner=runner,
         progress=progress,
+        version=version,
+        look=look,
     )
 
 
 def delete_old_key_images(
-    project_dir: PathArg, frames: Sequence[FrameResult], size: int, quality: int, folder: str
+    project_dir: PathArg,
+    frames: Sequence[FrameResult],
+    size: int,
+    quality: int,
+    folder: str,
+    version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Delete the image, stamp and `.part.jpg` of each key frame that is not up to date.
 
@@ -338,7 +365,7 @@ def delete_old_key_images(
     """
     project_dir = Path(project_dir).absolute()
     keys = [f for f in frames if f.is_keyframe]
-    for frame in _pending(project_dir, keys, size, quality, folder):
+    for frame in _pending(project_dir, keys, size, quality, folder, version, look):
         stem = Path(frame.file).stem
         for suffix in (".jpg", ".stamp", ".part.jpg"):
             old = project_dir / folder / f"{stem}{suffix}"
@@ -354,13 +381,17 @@ def render_key_frames(
     cancelled: Callable[[], bool] = lambda: False,
     runner: Callable[..., Any] = run,
     progress: Callable[[int, int], None] | None = None,
+    version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Render only the key frames of `frames` like `render_preview` (step 4 task's last stage).
 
     The key frame images that are not up to date are deleted first, so no old picture stays if
     the render stops early.
     """
-    delete_old_key_images(project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview")
+    delete_old_key_images(
+        project_dir, frames, PREVIEW_SIZE, PREVIEW_QUALITY, "preview", version, look
+    )
     render_preview(
         project_dir,
         project,
@@ -368,6 +399,8 @@ def render_key_frames(
         cancelled=cancelled,
         runner=runner,
         progress=progress,
+        version=version,
+        look=look,
     )
 
 
@@ -406,6 +439,8 @@ def render_export_frames(
     disk_usage: Callable[[PathArg], Any] = shutil.disk_usage,
     progress: Callable[[int, int], None] | None = None,
     extra_bytes: int = 0,
+    version: str | None = None,
+    look: RenderLook | None = None,
 ) -> None:
     """Render the frames at the export size, JPEG quality 95 (EXP-R3).
 
@@ -421,7 +456,7 @@ def render_export_frames(
     validate_export_settings(project.export, project.workflow)
     project_dir = Path(project_dir).absolute()
     size = export_long_edge(project_dir, project, frames)
-    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render")
+    pending = _pending(project_dir, frames, size, EXPORT_JPEG_QUALITY, "render", version, look)
     check_render_space(
         project_dir,
         estimate_render_bytes(len(pending), _frame_size(size)) + extra_bytes,
@@ -437,6 +472,8 @@ def render_export_frames(
         runner=runner,
         disk_usage=disk_usage,
         progress=progress,
+        version=version,
+        look=look,
     )
 
 

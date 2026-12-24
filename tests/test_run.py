@@ -29,9 +29,25 @@ from lapse.core.workflow import Change, Status
 from lapse.deflicker import load_lut
 from lapse.i18n import t
 from lapse.project import create
+from tests.lc_info import info_reply
+from tests.lc_libraries import Libraries, LookPrograms, is_render_library, profile_command
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
-BASE = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
+RECORDED = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]  # 0.23.0: `scale: kelvin`
+
+
+def relative(structure, as_shot=False):
+    """A relative-scale read-back (LC-R14, LC-R15 act only on it) made from a recorded one: no
+    `wb.scale`, tint 0 as the 0.21.1 recording had it; with ``as_shot`` the neutral 6500 / 0."""
+    result = copy.deepcopy(structure)
+    del result["wb"]["scale"]
+    result["wb"]["tint"] = 0.0
+    if as_shot:
+        result["wb"].update(mode="asShot", temp=6500.0)
+    return result
+
+
+BASE = RECORDED  # what the stand-in CLI gives as the camera default and read-back (kelvin scale)
 START = datetime(2026, 1, 1, 5, 0, 0)
 # Frames 0-3 and 34-35 are stray runs around the long run 4-33 (30 frames).
 GAPS_AFTER = {3, 33}
@@ -52,6 +68,16 @@ class Rig:
         self.fail_render_in = None
         self.portrait = False
         self.result = None
+        self.render_libraries = Libraries(
+            footage, self.write_image, lambda args, cwd, outputs: self.calls.append((args, cwd))
+        )
+        self.render_libraries.fail_export = lambda out: self.fail_render_in == out.parent.name
+        self.default_grading = BASE  # the camera default and the read-back of an ungraded photo
+        self.look_programs = LookPrograms(self.write_image)
+        self.profiles: dict[str, dict] = {}  # profiles of the other libraries, by library
+        self.version = "0.23.0"
+        self.lenses = 0
+        self.lens_state = "idle"
 
     def times(self, index):
         seconds = 2 * index + 58 * sum(1 for g in GAPS_AFTER if g < index)
@@ -65,7 +91,7 @@ class Rig:
             "EXIF FNumber": "8",
             "EXIF ISOSpeedRatings": "100",
             "EXIF ExposureProgram": "Manual",
-            "Image Model": "ILCE",
+            "Image Model": self.look_programs.model_of(Path(path).name),
         }
 
     def decoder(self, path):
@@ -75,20 +101,33 @@ class Rig:
     def brightness(self, index):
         return 120 + index % 2 + self.jumps.get(index, 0)
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __call__(self, args, *, outputs, cwd, cancelled=None, env=None, on_line=None):
         self.calls.append((list(args), Path(cwd)))
+        info = info_reply(args, self.version, self.lenses, self.lens_state)
+        if info is not None:
+            return info
         if args[1] == "render":
-            return self.render(args)
+            if "--settings" in args:  # a trial render of LC-R15
+                return self.render(args)
+            return self.look_programs.render(args, env)
+        if args[1] == "calibrate":
+            return self.look_programs.calibrate(args)
+        libraries = self.render_libraries.answer(args, on_line, env, cancelled, outputs)
+        if libraries is not None:
+            return libraries
         command = args[4]
         result = {}
-        if command == "library.xmpPreferences":
+        if command in ("profile.import", "profiles.camera"):
+            params = json.loads(args[5]) if len(args) > 5 else {}
+            result = profile_command(self.profiles.setdefault(str(args[3]), {}), command, params)
+        elif command == "library.xmpPreferences":
             result = {"autoWrite": False, "naming": "stem"}
         elif command == "library.import":
             result = {"imported": [7], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
         elif command == "catalog.query":
             result = {"photos": [{"id": i, "fileName": n} for n, i in self.catalog.items()]}
         elif command == "develop.get":
-            result = self.gradings.get(json.loads(args[5])["id"], BASE)
+            result = self.gradings.get(json.loads(args[5])["id"], self.default_grading)
         stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
         return subprocess.CompletedProcess(args, 0, stdout, b"")
 
@@ -96,18 +135,37 @@ class Rig:
         out = Path(args[args.index("-o") + 1])
         if self.fail_render_in == out.parent.name:
             return subprocess.CompletedProcess(args, 1, b"", b"boom")
+        self.write_image(out, Path(args[2]).name, 0, 95)
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    def write_image(self, out, file_name, long_edge, quality):
+        """What `render` (a trial) and `app.export` make for the photo ``file_name``."""
         x = np.linspace(0, 40, 96)[None, :, None]
-        gray = self.brightness(int(Path(args[2]).stem[3:])) + x
+        gray = self.brightness(int(Path(file_name).stem[3:])) + x
         image = np.broadcast_to(gray, (64, 96, 3)).astype(np.uint8)
         if self.portrait:
             image = image.transpose(1, 0, 2)
         Image.fromarray(np.ascontiguousarray(image), "RGB").save(out, quality=95)
-        return subprocess.CompletedProcess(args, 0, b"", b"")
 
     def calls_of(self, command):
+        """The calls of one command. "render" is every frame rendered, as an old `render` call:
+        the trial renders of LC-R15 and each frame an `app.export` made (`args[0]` is "export")."""
+        if command == "look_render":  # the probe renders and the DNG of the fixed profile
+            return [a for a, _ in self.calls if a[1] == "render" and "--settings" not in a]
+        if command == "calibrate":
+            return [a for a, _ in self.calls if a[1] == "calibrate"]
         if command == "render":
-            return [a for a, _ in self.calls if a[1] == "render"]
-        return [a for a, _ in self.calls if a[1] == "run" and a[4] == command]
+            return [a for a, _ in self.calls if a[1] == "render" and "--settings" in a]
+        # the throwaway library of the migration check is not the project's
+        return [
+            a
+            for a, _ in self.calls
+            if a[1] == "run"
+            and len(a) > 4
+            and a[4] == command
+            and Path(a[3]).name != "lightcraft-migrate-tmp"
+            and not is_render_library(a)  # the render libraries are the batch's, see `libraries`
+        ]
 
     def render_names(self, folder):
         return sorted(
@@ -590,7 +648,7 @@ def test_relative_paths(rig, tmp_path, monkeypatch):
     assert (tmp_path / "rel-proj" / "project.json").is_file()
     for args, cwd in rig.calls:
         assert cwd.is_absolute()
-        if args[1] == "run":
+        if args[1] == "run" and args[2] == "--library":
             assert Path(args[3]).is_absolute()
 
 
@@ -915,6 +973,34 @@ def test_a_run_stops_at_once_while_photos_render(rig, tmp_path, key):
     assert code == 130 or key == "close"  # Windows ends a program whose console is closed
     assert not (folder / "lapse.lock").exists()
     assert len(list((folder / "preview").glob("*.jpg"))) == 3
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows console")
+@pytest.mark.parametrize("key", ["ctrl_c", "close"])
+def test_a_run_stops_at_once_while_the_render_libraries_export(rig, tmp_path, key):
+    """INS-AC7 on the render route of 0.23.0: the exports of both render libraries are programs
+    started through the streaming `guard.run` (`on_line`); a real Ctrl+C, and the console window
+    closed: neither waits for them, no program is left and no frame is half made."""
+    folder, hold = tmp_path / "proj", tmp_path / "hold"
+    (folder / "pids").mkdir(parents=True)
+    hold.touch()
+    script = Path(__file__).with_name("console_rig.py")
+    child = subprocess.Popen(
+        [sys.executable, script, f"{key}:export", rig.footage, folder, hold],
+        env=os.environ | {"PYTHONPATH": str(script.parent.parent)},
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+        startupinfo=subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW),
+    )
+    try:
+        code = child.wait(60)
+        pids = [int(file.stem) for file in (folder / "pids").iterdir()]
+        assert len(pids) >= 2 and not [pid for pid in pids if lock.process_alive(pid)]
+    finally:
+        child.kill()
+        hold.unlink()  # ends what is left after a failure
+    assert code == 130 or key == "close"  # Windows ends a program whose console is closed
+    assert not (folder / "lapse.lock").exists()
+    assert not list((folder / "preview").glob("*.stamp"))  # nothing counts as rendered
 
 
 def status_text(capsys, project):
@@ -1271,16 +1357,15 @@ def test_tr_ac13_failure_in_the_second_run_marks_steps_stale(rig, tmp_path, monk
 
 def _graded_render(rig):
     """A render stand-in whose brightness follows the frame's white balance setting."""
-    real = rig.render
+    real = rig.render_libraries.make_image
 
-    def render(args):
-        result = real(args)
-        out = Path(args[args.index("-o") + 1])
-        temp = json.loads(Path(args[args.index("--settings") + 1]).read_text("utf-8"))["wb"]["temp"]
+    def make_image(out, file_name, long_edge, quality):
+        real(out, file_name, long_edge, quality)
+        settings = out.parent.parent / "settings" / f"{Path(file_name).stem}.json"
+        temp = json.loads(settings.read_text("utf-8"))["wb"]["temp"]
         Image.fromarray(np.full((64, 96, 3), int(temp / 30), np.uint8), "RGB").save(out)
-        return result
 
-    rig.render = render
+    rig.render_libraries.make_image = make_image
 
 
 @pytest.mark.parametrize("exported", [True, False])

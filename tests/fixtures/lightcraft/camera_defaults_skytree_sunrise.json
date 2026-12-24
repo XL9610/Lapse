@@ -1,7 +1,7 @@
 {
  "source": "DSC02764.ARW",
  "command": "develop.get",
- "ms": 0.1,
+ "ms": 0.2,
  "ok": true,
  "result": {
   "bw_mix": {
@@ -198,7 +198,7 @@
   },
   "orientation": "Normal",
   "point_colors": [],
-  "process": 8,
+  "process": 19,
   "profile": {
    "amount": 100.0,
    "id": "lc.color"

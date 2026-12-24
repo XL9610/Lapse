@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from test_run import FOLDER_FRAMES, Rig
+from test_run import FOLDER_FRAMES, RECORDED, Rig, relative
 
 from lapse import guard
 from lapse.mcp_server import serve
@@ -29,17 +29,21 @@ SLEEPER = (
 
 
 class HeldRig(Rig):
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
+    def __init__(self, footage):
+        super().__init__(footage)
+        self.render_libraries.hold = self.held
+
+    def held(self, args, cancelled, out):
+        """Before each export of step 7: a sleeper program stands for the running export."""
         hold = os.environ.get("RIG_HOLD")
-        exporting = args[1] == "render" and Path(args[args.index("-o") + 1]).parent.name == "render"
-        if exporting and hold and Path(hold).exists():
+        if out.parent.name == "render" and hold and Path(hold).exists():
+            cwd = out.parent.parent
             guard.run(
                 [sys.executable, "-c", SLEEPER, hold, os.environ["RIG_PIDS"]],
                 outputs=[cwd],
                 cwd=cwd,
                 cancelled=cancelled,
             )
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
 
 
 def main() -> None:
@@ -56,6 +60,7 @@ def main() -> None:
             return image, wb
 
         rig.decoder = decoder
+        rig.default_grading = relative(RECORDED)  # LC-R14, LC-R15: a relative white balance scale
         rig.catalog = {f"DSC{i:04d}.ARW": 100 + i for i in range(FOLDER_FRAMES)}
     if os.environ.get("RIG_NO_TIME"):
         plain_reader, untimed = rig.reader, int(os.environ["RIG_NO_TIME"])

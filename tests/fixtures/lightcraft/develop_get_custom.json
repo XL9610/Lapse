@@ -1,6 +1,6 @@
 {
  "command": "develop.get",
- "ms": 0.1,
+ "ms": 0.4,
  "ok": true,
  "result": {
   "bw_mix": {
@@ -197,7 +197,7 @@
   },
   "orientation": "Normal",
   "point_colors": [],
-  "process": 8,
+  "process": 19,
   "profile": {
    "amount": 100.0,
    "id": "lc.color"
@@ -216,8 +216,9 @@
   },
   "wb": {
    "mode": "custom",
+   "scale": "kelvin",
    "temp": 4800.0,
-   "tint": 0.0
+   "tint": 4.0
   }
  }
 }

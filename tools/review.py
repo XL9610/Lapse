@@ -1,7 +1,7 @@
 """Produce the artifact for one [人工] acceptance item (spec/00-overview.md §6 rule 3).
 
     uv run python tools/review.py <acceptance id> [--crop x,y,w,h] [--project DIR] [--frames a,b]
-        [--region x0,y0,x1,y1] [--after]
+        [--region x0,y0,x1,y1] [--after] [--plan]
 
 e.g. VIS-AC7.
 
@@ -18,12 +18,17 @@ writes the full-clip 整帧 / 参考区域 side-by-side video to `comparison/seq
 Close the project in the Lapse UI first: the recipe runs steps 4 and 5 on it.
 VIS-AC14 reads a finished project (`--project` required) and writes `comparison/vis-ac14.csv`;
 `--frames first,last` is its inclusive position range (default 225,297).
-LC-AC10 prepares the check that LightCraft does not scan the photo folder's `.lapse` (Windows,
+LC-AC37, LC-AC38 and LC-AC39 (Windows, LAPSE_LIGHTCRAFT_CLI and the three footage variables of
+spec 92) measure the fixed camera profile on the 30 frame subsets (LC-AC37: rendering from the
+library equals `render`; LC-AC38: the profile is applied, sources, times, library sizes; LC-AC39:
+the numbers of the problem frames, with the profile on and off). `--plan` prints what each would do
+and writes nothing. They write their JSON into a temp folder, never into a footage folder.
+LC-AC42 prepares the check that LightCraft does not scan the photo folder's `.lapse` (Windows,
 LAPSE_FOOTAGE_SKYTREE_SUNRISE): it lists the footage folder into `before.txt`, creates `.lapse` with
 a few JPEGs and three keyframes inside the clip range, and prints the steps (first
 `lapse run ... --to 2`, then LightCraft); `--after` writes `after.txt` and
 prints the differences outside `.lapse`. It starts no LightCraft.
-LC-AC6 (LAPSE_FOOTAGE_FUJI_SUNSET) and LC-AC9 (LAPSE_FOOTAGE_SKYTREE_SUNRISE) work like LC-AC10:
+LC-AC6 (LAPSE_FOOTAGE_FUJI_SUNSET) and LC-AC9 (LAPSE_FOOTAGE_SKYTREE_SUNRISE) work like LC-AC42:
 without `--after` they list the footage folder into `before.txt`, make `.lapse` with three
 keyframes and print the steps (steps 3 and 4 in the window, LightCraft by hand); `--after` writes
 `after.txt` and prints the differences outside `.lapse` and every `.xmp` there that is new or
@@ -1411,11 +1416,11 @@ def ui_ac28() -> Path:
 RECIPES["UI-AC28"] = ui_ac28
 
 
-LC_AC10_FRAMES = 5
-LC_AC10_FOLDER = "lapse-lc-ac10"
+LC_AC42_FRAMES = 5
+LC_AC42_FOLDER = "lapse-lc-ac42"
 
 
-def _lc_ac10_listing(footage: Path) -> list[str]:
+def _lc_ac42_listing(footage: Path) -> list[str]:
     """`path<TAB>size<TAB>mtime_ns` of every file under ``footage`` outside its `.lapse`."""
     lines = []
     for root, folders, files in os.walk(footage):
@@ -1430,7 +1435,7 @@ def _lc_ac10_listing(footage: Path) -> list[str]:
     return sorted(lines)
 
 
-def lc_ac10(after: bool = False) -> Path:
+def lc_ac42(after: bool = False) -> Path:
     """Prepare (and with ``after`` check) the LightCraft scan of `.lapse` on the sunrise footage.
 
     Without ``after``: write `before.txt`, make `<footage>/.lapse` with a few browse, preview and
@@ -1447,59 +1452,59 @@ def lc_ac10(after: bool = False) -> Path:
     load_env_local()
     footage_text = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
     if not footage_text:
-        raise SystemExit("LC-AC10 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
+        raise SystemExit("LC-AC42 needs LAPSE_FOOTAGE_SKYTREE_SUNRISE (set it in .env.local)")
     footage = Path(footage_text).resolve()
     if not footage.is_dir():
-        raise SystemExit(f"LC-AC10: {footage} is not a folder")
-    work = Path(tempfile.gettempdir()) / LC_AC10_FOLDER
+        raise SystemExit(f"LC-AC42: {footage} is not a folder")
+    work = Path(tempfile.gettempdir()) / LC_AC42_FOLDER
     before_file, after_file = work / "before.txt", work / "after.txt"
     guard.init([footage])
     guard.make_dir(work, parents=True, exist_ok=True)
     if after:
         if not before_file.is_file():
-            raise SystemExit(f"LC-AC10: {before_file} is missing; run without --after first")
+            raise SystemExit(f"LC-AC42: {before_file} is missing; run without --after first")
         old = before_file.read_text(encoding="utf-8").splitlines()
-        new = _lc_ac10_listing(footage)
+        new = _lc_ac42_listing(footage)
         guard.write_text(after_file, "\n".join(new) + "\n", encoding="utf-8")
         diff = [
             line
             for line in difflib.unified_diff(old, new, "before", "after", lineterm="", n=0)
             if not line.startswith(("---", "+++", "@@"))
         ]
-        print("LC-AC10 outside .lapse: " + ("\n".join(diff) if diff else "no difference"))
+        print("LC-AC42 outside .lapse: " + ("\n".join(diff) if diff else "no difference"))
         return after_file
     data_dir = project.default_dir(footage)
     if data_dir.exists():
-        raise SystemExit(f"LC-AC10: {data_dir} already exists; remove it by hand and run again")
-    listing = _lc_ac10_listing(footage)
+        raise SystemExit(f"LC-AC42: {data_dir} already exists; remove it by hand and run again")
+    listing = _lc_ac42_listing(footage)
     guard.write_text(before_file, "\n".join(listing) + "\n", encoding="utf-8")
     frames = load_folder(footage).frames
     if len(frames) < 3:
-        raise SystemExit(f"LC-AC10: {footage} has fewer than 3 ARW files")
+        raise SystemExit(f"LC-AC42: {footage} has fewer than 3 ARW files")
     opened = project.create(data_dir, footage)
-    meter_frames(data_dir, frames[:LC_AC10_FRAMES])
-    for frame in frames[:LC_AC10_FRAMES]:
+    meter_frames(data_dir, frames[:LC_AC42_FRAMES])
+    for frame in frames[:LC_AC42_FRAMES]:
         jpeg = browse_path(data_dir, frame).read_bytes()
         for folder in ("preview", "render"):
             guard.make_dir(data_dir / folder, parents=True, exist_ok=True)
             guard.write_bytes(data_dir / folder / f"{frame.path.stem}.jpg", jpeg)
     # Among the frames made above: the sunrise clip range starts at 0, the stray frames are at
     # the end, so these stay inside the range and LC-R4 imports all three.
-    picked = (frames[0], frames[LC_AC10_FRAMES // 2], frames[LC_AC10_FRAMES - 1])
+    picked = (frames[0], frames[LC_AC42_FRAMES // 2], frames[LC_AC42_FRAMES - 1])
     opened.keyframes = {frame.path.name: {} for frame in picked}
     project.save(data_dir, opened)
-    print(f"LC-AC10: wrote {data_dir} with browse, preview and render JPEGs and 3 keyframes.")
-    print(f"LC-AC10: file list of the footage folder before: {before_file}")
-    print("LC-AC10: steps 3 and 4 stay locked until steps 1 and 2 are done. Run first:")
+    print(f"LC-AC42: wrote {data_dir} with browse, preview and render JPEGs and 3 keyframes.")
+    print(f"LC-AC42: file list of the footage folder before: {before_file}")
+    print("LC-AC42: steps 3 and 4 stay locked until steps 1 and 2 are done. Run first:")
     print(f"  uv run lapse run {footage} -o {work / 'out'} --to 2")
     print("  then open the folder in Lapse (uv run lapse ui <footage folder>), click")
     print("  步骤 3 在 LightCraft 中打开 (the 3 keyframes lie inside the clip range, so LightCraft")
     print("  imports 3), look at the LightCraft library, close LightCraft, then run")
-    print("  uv run python tools/review.py LC-AC10 --after")
+    print("  uv run python tools/review.py LC-AC42 --after")
     return before_file
 
 
-RECIPES["LC-AC10"] = lc_ac10
+RECIPES["LC-AC42"] = lc_ac42
 
 
 def _lc_ac15_ratings(library: Path, cwd: Path) -> dict[int, object]:
@@ -1612,7 +1617,7 @@ def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
         if not before_file.is_file():
             raise SystemExit(f"{ac}: {before_file} is missing; run without --after first")
         old = before_file.read_text(encoding="utf-8").splitlines()
-        new = _lc_ac10_listing(footage)
+        new = _lc_ac42_listing(footage)
         guard.write_text(after_file, "\n".join(new) + "\n", encoding="utf-8")
         diff = [
             line
@@ -1632,7 +1637,7 @@ def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
     )
     if data_dir.exists() and not affected:
         raise SystemExit(f"{ac}: {data_dir} already exists; remove it by hand and run again")
-    listing = _lc_ac10_listing(footage)
+    listing = _lc_ac42_listing(footage)
     guard.write_text(before_file, "\n".join(listing) + "\n", encoding="utf-8")
     if affected:
         print(f"{ac}: {data_dir} holds lightcraft-library and no base.json (the recovery case).")
@@ -1647,13 +1652,13 @@ def _lc_read_back_check(ac: str, env_name: str, after: bool) -> Path:
     if len(frames) < 3:
         raise SystemExit(f"{ac}: {footage} has fewer than 3 ARW files")
     opened = project.create(data_dir, footage)
-    meter_frames(data_dir, frames[:LC_AC10_FRAMES])
-    for frame in frames[:LC_AC10_FRAMES]:
+    meter_frames(data_dir, frames[:LC_AC42_FRAMES])
+    for frame in frames[:LC_AC42_FRAMES]:
         jpeg = browse_path(data_dir, frame).read_bytes()
         for folder in ("preview", "render"):
             guard.make_dir(data_dir / folder, parents=True, exist_ok=True)
             guard.write_bytes(data_dir / folder / f"{frame.path.stem}.jpg", jpeg)
-    picked = (frames[0], frames[LC_AC10_FRAMES // 2], frames[LC_AC10_FRAMES - 1])
+    picked = (frames[0], frames[LC_AC42_FRAMES // 2], frames[LC_AC42_FRAMES - 1])
     opened.keyframes = {frame.path.name: {} for frame in picked}
     project.save(data_dir, opened)
     print(f"{ac}: wrote {data_dir} with 3 keyframes. File list before: {before_file}")
@@ -1987,7 +1992,7 @@ def lc_ac21() -> Path:
     footage = Path(text).resolve()
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac21-"))
     guard.init([footage])
-    before = _lc_ac10_listing(footage)
+    before = _lc_ac42_listing(footage)
     options = RunOptions(
         footage, work / "project", work / "out.mp4", from_step=1, to_step=4, wb_compensate=True
     )
@@ -2054,7 +2059,7 @@ def lc_ac21() -> Path:
     print(f"LC-AC21 key frames in frames.csv: {len(compensated)} compared, equal {keys_equal}")
     for name in sorted(set(compensated) | set(plain)):
         print(f"LC-AC21 key frame {name}: {compensated.get(name)} / {plain.get(name)}")
-    unchanged = _lc_ac10_listing(footage) == before
+    unchanged = _lc_ac42_listing(footage) == before
     ok = (
         places is not None
         and [p["frame"] for p in places] == list(LC_AC21_PLACES)
@@ -2080,6 +2085,613 @@ def lc_ac21() -> Path:
 RECIPES["LC-AC21"] = lc_ac21
 
 
+# --- the fixed camera profile (LC-R17 to LC-R20): LC-AC37, LC-AC38, LC-AC39 ---------------------
+# All three need LightCraft and the footage folders (Windows); with `--plan` they print what they
+# would do and what they measure, and write nothing. Frames are always addressed by their position
+# in the sequence (the number the acceptance items use, the `position` column of `frames.csv`) and
+# photos by the exact file name of that row, never by digits or a glob.
+
+LC_FIXED_SETS = {
+    "sunset": ("LAPSE_FOOTAGE_FUJI_SUNSET", (500, 529)),
+    "dawn": ("LAPSE_FOOTAGE_SKYTREE_SUNRISE", (268, 297)),
+    "moonset": ("LAPSE_FOOTAGE_FUJI_MOONSET", (230, 259)),
+}  # the 30 frame subsets of spec 92 §3
+LC_AC37_LIMIT = 1  # 8 bit
+LC_AC37_SIZE = 512
+LC_AC39_RUNS = {  # clip range (None: the whole sequence) and output size, as FT-AC1 (spec 92)
+    "sunset": (None, "4k"),
+    "dawn": ((0, 297), "1080p"),
+    "moonset": ((244, 521), "1080p"),
+}
+LC_AC39_NEIGHBOURS = 3  # "前后几帧": this many frames each side
+LC_AC39_PROBLEMS = {"dawn": (233, 234, 292, 293), "sunset": (605,), "moonset": (261,)}
+LC_AC39_HARD_JUMPS = {"sunset": ((348, 377), (551, 580))}
+LC_AC39_EV = 0.01
+LC_AC39_RAW_MARGIN = 0.005
+LC_AC39_UV = 0.0005
+LC_AC39_NEW_EV = 0.002
+LC_AC39_NEW_UV = 0.0002
+LC_AC39_HARD_JUMP = 3.0  # CIE76 between neighbours: the largest §1.3 found with the profile on
+LC_AC39_BANDS = 10
+
+
+def _lc_fixed_setup(key: str, plan: bool) -> dict[str, Path]:
+    """The footage folders of the three sets, the CLI check, or the plan text (and no folders)."""
+    from lapse import lightcraft
+    from lapse.env import load_env_local
+
+    load_env_local()
+    for name, (variable, frames) in LC_FIXED_SETS.items():
+        print(f"{key} {name}: {variable}, test subset frames {frames[0]}-{frames[1]}")
+    if plan:
+        return {}
+    if not lightcraft.lightcraft_config().cli:
+        raise SystemExit(f"{key} needs LAPSE_LIGHTCRAFT_CLI (set it in .env.local)")
+    folders = {}
+    for name, (variable, _) in LC_FIXED_SETS.items():
+        text = os.environ.get(variable)
+        if not text:
+            raise SystemExit(f"{key} needs {variable} (set it in .env.local)")
+        folders[name] = Path(text).resolve()
+    return folders
+
+
+def _lc_fixed_run(
+    footage: Path,
+    project: Path,
+    frames: tuple[int, int] | None,
+    to_step: int,
+    fixed_look: bool,
+    phase=None,
+    from_step: int = 1,
+    wb_compensate: bool = False,
+    resolution: str | None = None,
+):
+    """Steps ``from_step`` to ``to_step`` of the clip range ``frames`` in a temp project."""
+    from lapse.headless import RunOptions, run_headless
+
+    options = RunOptions(
+        footage,
+        project,
+        project.parent / "out.mp4",
+        clip_range=frames if from_step == 1 else None,
+        from_step=from_step,
+        to_step=to_step,
+        fixed_look=fixed_look,
+        wb_compensate=wb_compensate,
+        resolution=resolution,
+    )
+    return run_headless(options, out=print, phase=phase)
+
+
+def _lc_sequence(project: Path) -> dict[int, str]:
+    """`frames.csv` of a project: sequence position -> the exact file name of that frame."""
+    import csv
+
+    with open(project / "frames.csv", encoding="utf-8", newline="") as stream:
+        return {int(row["position"]): row["file"] for row in csv.DictReader(stream)}
+
+
+def _lc_photo(footage: Path, rows: dict[int, str], position: int, key: str) -> Path:
+    """The photo of sequence position ``position``: the exact name of its row, which must exist."""
+    name = rows.get(position)
+    if name is None:
+        raise SystemExit(f"{key}: frame {position} is not in the sequence of this run")
+    photo = footage / name
+    if not photo.is_file():
+        raise SystemExit(f"{key}: frame {position}: the photo {photo} does not exist")
+    return photo
+
+
+def lc_ac37(plan: bool = False) -> Path:
+    """Rendering from the library is the same as `render` (LC-R19, LC-AC37).
+
+    For each set: steps 1 to 5 of its 30 frame subset with the profile off (this writes every
+    frame's `settings/<stem>.json`), then those frames rendered at long edge 512, quality 90, from
+    the render libraries (`render_frames`) and again with `render --settings`; the photo of each
+    frame is the file named in the sequence's `frames.csv`, so a sidecar `.xmp` next to it cannot
+    be taken for it. Prints the largest 8 bit pixel difference of each frame and of each set;
+    PASS when every set's largest is at most `LC_AC37_LIMIT` and all 30 frames of each were
+    compared. Writes `lc-ac37.json` in a temp folder, nothing into a footage folder.
+    """
+    import json
+
+    from lapse import guard, lightcraft
+    from lapse.core.transition_frames import FrameResult
+    from lapse.project import open_project
+    from lapse.render import render_frames
+
+    folders = _lc_fixed_setup("LC-AC37", plan)
+    if plan:
+        print(
+            "LC-AC37 plan: per set steps 1-5 with the profile off, then the 30 frames at "
+            f"{LC_AC37_SIZE} px from the render libraries and with `render --settings`, "
+            "the largest 8 bit difference per set must be at most 1"
+        )
+        return Path("<temp>") / "lc-ac37.json"
+    work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac37-"))
+    cli = lightcraft.lightcraft_config().cli
+    report: dict = {}
+    for name, footage in folders.items():
+        guard.init([footage])
+        before = _lc_ac42_listing(footage)
+        project = work / name / "project"
+        _lc_fixed_run(footage, project, LC_FIXED_SETS[name][1], 5, False)
+        rows = _lc_sequence(project)
+        first, last = LC_FIXED_SETS[name][1]
+        wanted = list(range(first, last + 1))
+        photos = {p: _lc_photo(footage, rows, p, "LC-AC37") for p in wanted}
+        frames = []
+        for position in wanted:
+            stem = Path(rows[position]).stem
+            params = json.loads((project / "settings" / f"{stem}.json").read_text("utf-8"))
+            frames.append(FrameResult(position, rows[position], 0.0, 0.0, params, False))
+        render_frames(
+            project,
+            open_project(project).project,
+            frames,
+            size=LC_AC37_SIZE,
+            quality=90,
+            folder="ac37",
+            runner=guard.run,
+        )
+        worst, differences = 0, {}
+        for position in wanted:
+            stem = Path(rows[position]).stem
+            out = work / name / f"{stem}-render.jpg"
+            result = guard.run(
+                [
+                    cli, "render", photos[position], "-o", out,
+                    "--settings", project / "settings" / f"{stem}.json",
+                    "--size", str(LC_AC37_SIZE), "--quality", "90",
+                ],
+                outputs=[out],
+                cwd=work,
+            )  # fmt: skip
+            if result.returncode != 0:
+                raise SystemExit(f"LC-AC37: render of frame {position} exited {result.returncode}")
+            differences[position] = _lc_largest_difference(out, project / "ac37" / f"{stem}.jpg")
+            worst = max(worst, differences[position])
+            print(f"LC-AC37 {name} frame {position}: largest difference {differences[position]}")
+        unchanged = _lc_ac42_listing(footage) == before
+        report[name] = {
+            "frames": len(differences),
+            "largest_difference": worst,
+            "footage_unchanged": unchanged,
+            "ok": len(differences) == len(wanted) and worst <= LC_AC37_LIMIT and unchanged,
+        }
+        print(f"LC-AC37 {name}: largest difference {worst} over {len(differences)} frames")
+    report["result"] = "PASS" if all(v["ok"] for v in report.values()) else "FAIL"
+    path = work / "lc-ac37.json"
+    guard.write_text(path, json.dumps(report, indent=2))
+    print(f"LC-AC37 {report['result']}: {path}")
+    return path
+
+
+def _lc_largest_difference(first: Path, second: Path) -> int:
+    """The largest 8 bit difference of two pictures; they must have the same size."""
+    import numpy as np
+    from PIL import Image
+
+    with Image.open(first) as a, Image.open(second) as b:
+        left, right = np.asarray(a.convert("RGB"), int), np.asarray(b.convert("RGB"), int)
+    if left.shape != right.shape:
+        raise SystemExit(f"LC-AC37: {first.name} and {second.name} differ in size")
+    return int(np.abs(left - right).max())
+
+
+RECIPES["LC-AC37"] = lc_ac37
+
+
+def lc_ac38(plan: bool = False) -> Path:
+    """The fixed profile is really applied (LC-R17, LC-R18, LC-R20, LC-AC38).
+
+    For each set: steps 1 to 4 of its 30 frame subset with the defaults, then step 5 alone; prints
+    `look.json` (source and reference frame of each model: Dawn is expected `builtin`, Sunset and
+    Moonset `calibrated`), the time steps 1 to 4 took (the profile is made in step 3), the time
+    of step 5 per frame, and the size of the two render libraries; reads every frame of the render
+    libraries back (`develop.get`) and checks that its `profile.id` is one `profiles.camera` lists
+    for the project's profile file and that the white balance is `custom` and `kelvin`; the run
+    itself fails when an export prints a `camera look:` line (LC-R20 item 3). Also re-renders the
+    reference frame of Sunset with the fit printed and checks its fit is complete. PASS when all
+    that holds and the footage folders are unchanged. Writes `lc-ac38.json` in a temp folder.
+    """
+    import json
+
+    from lapse import guard, lightcraft
+    from lapse.dng import profile_name
+    from lapse.fixed_look import read_look
+    from lapse.look_stderr import parse_profile_stderr
+
+    folders = _lc_fixed_setup("LC-AC38", plan)
+    if plan:
+        print("LC-AC38 plan: steps 1-4, step 5 alone (timed), then read the render libraries back")
+        return Path("<temp>") / "lc-ac38.json"
+    work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac38-"))
+    cli = lightcraft.lightcraft_config().cli
+    expected = {"dawn": "builtin", "sunset": "calibrated", "moonset": "calibrated"}
+    report: dict = {}
+    for name, footage in folders.items():
+        guard.init([footage])
+        before = _lc_ac42_listing(footage)
+        project = work / name / "project"
+        subset = LC_FIXED_SETS[name][1]
+        started = time.monotonic()
+        _lc_fixed_run(footage, project, subset, 4, True)
+        preparation = time.monotonic() - started
+        started = time.monotonic()
+        _lc_fixed_run(footage, project, None, 5, True, from_step=5)
+        export = time.monotonic() - started
+        frames = subset[1] - subset[0] + 1
+        record = read_look(project)
+        sources = {p.model: p.source for p in record.profiles}
+        ok = list(sources.values()) == [expected[name]]
+        checked = 0
+        for library in sorted((project / "cache").glob("render-library-*")):
+            photos = _lc_library_query(cli, library, work, "catalog.query")["photos"]
+            listed = _lc_library_query(cli, library, work, "profiles.camera")["profiles"]
+            # LightCraft renames the file on import: the profile is found by its name
+            names = {profile_name(p.model, p.file.removeprefix("lapse-")) for p in record.profiles}
+            wanted = {p["id"] for p in listed if p.get("name") in names}
+            for photo in photos:
+                settings = _lc_library_query(cli, library, work, "develop.get", {"id": photo["id"]})
+                wb = (settings["wb"]["mode"], settings["wb"]["scale"])
+                ok = ok and settings["profile"]["id"] in wanted and wb == ("custom", "kelvin")
+                checked += 1
+        if name == "sunset":
+            probe = work / "reference-probe.jpg"
+            reference = footage / record.profiles[0].reference
+            result = guard.run(
+                [cli, "render", reference, "-o", probe, "--size", "960"],
+                outputs=[probe],
+                cwd=work,
+                env={
+                    "LIGHTCRAFT_PROFILE": "1",
+                    "LIGHTCRAFT_CAMERA_PROFILES": str(work / "no-profiles"),
+                },
+            )  # fmt: skip
+            lines = parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
+            ok = ok and bool(lines) and lines[0].complete
+        size = sum(
+            f.stat().st_size
+            for f in (project / "cache").glob("render-library-*/**/*")
+            if f.is_file()
+        )
+        unchanged = _lc_ac42_listing(footage) == before
+        ok = ok and unchanged and checked == frames
+        report[name] = {
+            "sources": sources,
+            "reference": record.profiles[0].reference,
+            "seconds_steps_1_to_4": preparation,
+            "seconds_per_frame_step_5": export / frames,
+            "libraries_bytes": size,
+            "frames_checked": checked,
+            "footage_unchanged": unchanged,
+            "ok": ok,
+        }
+        print(f"LC-AC38 {name}: {report[name]}")
+    report["result"] = "PASS" if all(v["ok"] for v in report.values()) else "FAIL"
+    path = work / "lc-ac38.json"
+    guard.write_text(path, json.dumps(report, indent=2))
+    print(f"LC-AC38 {report['result']}: {path}")
+    return path
+
+
+def _lc_library_query(cli: Path, library: Path, work: Path, command: str, params=None):
+    """The `result` of one `run --library` command."""
+    import json
+
+    from lapse import guard
+
+    args = [cli, "run", "--library", library, command]
+    if params is not None:
+        args.append(json.dumps(params))
+    done = guard.run(args, outputs=[], cwd=work)
+    if done.returncode != 0:
+        raise SystemExit(f"LC-AC38: {command} on {library.name} exited {done.returncode}")
+    return json.loads(done.stdout.decode("utf-8").splitlines()[-1])["result"]
+
+
+RECIPES["LC-AC38"] = lc_ac38
+
+
+# The measures of LC-AC39 (§1.3's table): `lc_ac39_series` makes them from pictures, the rest is
+# arithmetic on numbers so that it can be tried on synthetic frames.
+
+
+def _lc_linear(rgb):
+    """sRGB (0-1) to linear light."""
+    import numpy as np
+
+    return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+
+
+def _lc_luma(linear):
+    return linear[..., 0] * 0.2126 + linear[..., 1] * 0.7152 + linear[..., 2] * 0.0722
+
+
+def _lc_uv(rgb) -> tuple[float, float]:
+    """u', v' of a mean linear colour."""
+    r, g, b = rgb
+    x = 0.4124 * r + 0.3576 * g + 0.1805 * b
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    z = 0.0193 * r + 0.1192 * g + 0.9505 * b
+    denominator = x + 15 * y + 3 * z
+    return 4 * x / denominator, 9 * y / denominator
+
+
+def _lc_lab(rgb) -> tuple[float, float, float]:
+    """CIE L*a*b* of a mean linear colour (D65), for the CIE76 distance."""
+    r, g, b = rgb
+    xyz = (
+        (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047,
+        0.2126 * r + 0.7152 * g + 0.0722 * b,
+        (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883,
+    )
+    f = [v ** (1 / 3) if v > 0.008856 else 7.787 * v + 16 / 116 for v in xyz]
+    return 116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])
+
+
+def _lc_band_labels(luma):
+    """For every pixel of ``luma`` which of the ten luminance bands (deciles) it is in."""
+    import numpy as np
+
+    edges = np.quantile(luma, np.linspace(0, 1, LC_AC39_BANDS + 1)[1:-1])
+    return np.digitize(luma, edges)
+
+
+def _lc_band_evs(luma, labels) -> list[float]:
+    """EV of the mean luminance of each band of ``labels``."""
+    import numpy as np
+
+    return [float(np.log2(max(luma[labels == b].mean(), 1e-9))) for b in range(LC_AC39_BANDS)]
+
+
+def _lc_measures(linear) -> tuple:
+    """What is kept of a picture for the neighbours' comparison: its luminance (float32) and the
+    mean linear colour."""
+    import numpy as np
+
+    return (
+        _lc_luma(linear).astype(np.float32),
+        np.asarray(linear.reshape(-1, 3).mean(axis=0), float),
+    )
+
+
+def _lc_loaded(load, position: int, where: str):
+    """`load(position)`; a frame that cannot be loaded is an error naming it."""
+    try:
+        return load(position)
+    except (KeyError, FileNotFoundError, OSError) as error:
+        raise SystemExit(
+            f"LC-AC39: frame {position} of {where} could not be read ({error})"
+        ) from error
+
+
+def lc_ac39_series(
+    source, positions=None, where: str = "the run"
+) -> dict[int, tuple[float, float]]:
+    """For each of ``positions``: (the worst of the ten luminance bands of how far its EV is from
+    the mean of its `LC_AC39_NEIGHBOURS` frames before and after, how far its u'v' is from the
+    mean of theirs). The bands are the deciles of the frame's own luminance; the same pixels are
+    looked at in the neighbours.
+
+    ``source`` is a function position -> linear picture, or a dict of them (then ``positions``
+    defaults to those that have all their neighbours in it). A neighbour that cannot be loaded is
+    an error naming the frame, never skipped; only a few pictures are kept at a time."""
+    import math
+
+    if isinstance(source, dict):
+        have = source
+        if positions is None:
+            n = LC_AC39_NEIGHBOURS
+            positions = [p for p in sorted(have) if all(q in have for q in range(p - n, p + n + 1))]
+        source = have.__getitem__
+    kept: dict[int, tuple] = {}
+
+    def get(position: int) -> tuple:
+        if position not in kept:
+            kept[position] = _lc_measures(_lc_loaded(source, position, where))
+        return kept[position]
+
+    results = {}
+    n = LC_AC39_NEIGHBOURS
+    for position in sorted(positions):
+        for old in [q for q in kept if q < position - n]:
+            del kept[old]
+        luma, rgb = get(position)
+        near = [get(q) for q in range(position - n, position + n + 1) if q != position]
+        labels = _lc_band_labels(luma)
+        mid = _lc_band_evs(luma, labels)
+        around = [_lc_band_evs(other, labels) for other, _ in near]
+        ev = max(
+            abs(mid[b] - sum(a[b] for a in around) / len(around)) for b in range(LC_AC39_BANDS)
+        )
+        u, v = _lc_uv(rgb)
+        uvs = [_lc_uv(color) for _, color in near]
+        results[position] = (
+            ev,
+            math.hypot(
+                u - sum(x for x, _ in uvs) / len(uvs), v - sum(y for _, y in uvs) / len(uvs)
+            ),
+        )
+    return results
+
+
+def lc_ac39_require(series: dict, positions, where: str) -> None:
+    """Every position in ``positions`` must have been measured: a frame the recipe cannot find or
+    measure is an error naming it, never skipped."""
+    for position in positions:
+        if position not in series:
+            raise SystemExit(f"LC-AC39: frame {position} of {where} could not be measured")
+
+
+def lc_ac39_verdicts(name: str, on: dict, off: dict, raw: dict) -> dict:
+    """The numbers and the verdicts of one set from the measured series (with the profile on, off,
+    and of the RAW's own pictures at the same positions)."""
+    problems = LC_AC39_PROBLEMS[name]
+    lc_ac39_require(on, problems, f"{name} (profile on)")
+    out: dict = {"frames": {}}
+    for frame in problems:
+        ev, duv = on[frame]
+        raw_ev = raw.get(frame, (None, None))[0]
+        ev_ok = ev <= LC_AC39_EV or (raw_ev is not None and ev <= raw_ev + LC_AC39_RAW_MARGIN)
+        ok = ev_ok if name != "moonset" else duv <= LC_AC39_UV
+        out["frames"][frame] = {"ev": ev, "duv": duv, "raw_ev": raw_ev, "ok": ok}
+    inside = sorted(on)  # the whole run of FT-AC1, every frame with its neighbours
+    lc_ac39_require(off, inside, f"{name} (profile off)")
+    out["jitter_on"] = (max(on[p][0] for p in inside), max(on[p][1] for p in inside))
+    out["jitter_off"] = (max(off[p][0] for p in inside), max(off[p][1] for p in inside))
+    out["no_new_flicker"] = (
+        out["jitter_on"][0] <= out["jitter_off"][0] + LC_AC39_NEW_EV
+        and out["jitter_on"][1] <= out["jitter_off"][1] + LC_AC39_NEW_UV
+    )
+    out["ok"] = all(f["ok"] for f in out["frames"].values()) and out["no_new_flicker"]
+    return out
+
+
+def lc_ac39_hard_jump(source, first: int, last: int) -> float:
+    """The largest CIE76 distance between neighbouring frames of ``first``..``last`` (a function
+    position -> linear picture, or a dict); a frame that is not there is an error naming it."""
+    if isinstance(source, dict):
+        lc_ac39_require(source, range(first, last + 1), "a stretch checked for hard jumps")
+        source = source.__getitem__
+    labs = []
+    for p in range(first, last + 1):
+        labs.append(
+            _lc_lab(_lc_measures(_lc_loaded(source, p, "a stretch checked for hard jumps"))[1])
+        )
+    return max(
+        sum((x - y) ** 2 for x, y in zip(a, b, strict=True)) ** 0.5
+        for a, b in zip(labs, labs[1:], strict=False)
+    )
+
+
+def _lc_rendered(project: Path, rows: dict[int, str]):
+    """position -> the linear picture of the project's step 7 frame `render/<stem>.jpg`, at the
+    output size of the export; a missing file is an error naming the frame."""
+    import numpy as np
+    from PIL import Image
+
+    def load(position: int):
+        if position not in rows:
+            raise KeyError("not in the sequence")
+        path = project / "render" / f"{Path(rows[position]).stem}.jpg"
+        with Image.open(path) as image:
+            return _lc_linear(np.asarray(image.convert("RGB"), np.float32) / 255)
+
+    return load
+
+
+def _lc_raw_loader(footage: Path, rows: dict[int, str]):
+    """position -> the RAW's own decoded picture (linear, the metering decode)."""
+    from lapse.core.meter import decode_frame
+
+    def load(position: int):
+        return decode_frame(_lc_photo(footage, rows, position, "LC-AC39"))[0]
+
+    return load
+
+
+def lc_ac39(plan: bool = False) -> Path:
+    """The numbers of the problem frames (LC-AC39; the measure of §1.3's table).
+
+    Range and size as FT-AC1: Sunset the whole sequence at 4K, Dawn 0-297 and Moonset 244-521 at
+    1080p, steps 1 to 7 with default grading, with the profile on and with `--no-fixed-look`;
+    everything is measured on step 7's `render/` frames (the output size), frames being sequence
+    positions. Per frame: the worst of ten luminance bands (deciles of the frame) of how far the EV
+    is from the mean of the 3 frames before and the 3 after, and the same for the u'v' of the
+    mean colour; the RAW's own value the same way on the decoded RAW at the same positions. PASS
+    needs: each problem frame's EV deviation at most `LC_AC39_EV` or the RAW's plus
+    `LC_AC39_RAW_MARGIN` (Dawn 233, 234, 292, 293; Sunset 605), Moonset 261's u'v' at most
+    `LC_AC39_UV`; Moonset is run with `--wb-compensate` off and on and both numbers are printed
+    (the verdict is on the run without it); the whole run's largest EV and u'v' jitter with the
+    profile on at most the off value plus `LC_AC39_NEW_EV` and `LC_AC39_NEW_UV`; and no hard jump
+    in Sunset 348-377 and 551-580 (neighbouring frames at most `LC_AC39_HARD_JUMP` apart in
+    CIE76). A frame that cannot be loaded is an error naming it. Not measured: a separate
+    cloud-edge strip of Sunset 605 (its worst luminance band is what is looked at). Prints whether
+    the lens database was there. Writes `lc-ac39.json`.
+    """
+    import json
+
+    from lapse import guard, lightcraft
+
+    folders = _lc_fixed_setup("LC-AC39", plan)
+    if plan:
+        for name, (clip, size) in LC_AC39_RUNS.items():
+            print(
+                f"LC-AC39 plan {name}: clip {clip or 'whole sequence'} at {size}, steps 1-7, "
+                f"profile on and off; problem frames {LC_AC39_PROBLEMS[name]}; hard jumps "
+                f"{LC_AC39_HARD_JUMPS.get(name, 'none')}"
+            )
+        print(
+            "LC-AC39 plan: measured on step 7's frames at the output size; EV = the worst of "
+            f"ten luminance bands (deciles) against the mean of {LC_AC39_NEIGHBOURS} frames "
+            "before and after, u'v' of the mean colour likewise, the RAW measured the same way; "
+            "Moonset 261 with --wb-compensate off and on; not measured: a separate cloud-edge "
+            "strip of Sunset 605"
+        )
+        return Path("<temp>") / "lc-ac39.json"
+    work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac39-"))
+    status = lightcraft.lens_database_status(work)
+    lenses = None if status is None else status.lenses
+    print(f"LC-AC39 lens database: {lenses} lenses ({'present' if lenses else 'not there'})")
+    report: dict = {"lenses": lenses}
+    n = LC_AC39_NEIGHBOURS
+    for name, footage in folders.items():
+        guard.init([footage])
+        clip, size = LC_AC39_RUNS[name]
+        loaders, rows_of = {}, {}
+        for label, fixed, compensate in (
+            ("on", True, False),
+            ("off", False, False),
+            ("compensated", True, True),
+        ):
+            if label == "compensated" and name != "moonset":
+                continue
+            project = work / name / label / "project"
+            _lc_fixed_run(
+                footage, project, clip, 7, fixed, wb_compensate=compensate, resolution=size
+            )
+            rows_of[label] = _lc_sequence(project)
+            loaders[label] = _lc_rendered(project, rows_of[label])
+        rows = rows_of["on"]
+        measured = sorted(rows)[n : len(rows) - n]
+        series = {
+            label: lc_ac39_series(loaders[label], measured, f"{name} ({label})")
+            for label in ("on", "off")
+        }
+        problems = LC_AC39_PROBLEMS[name]
+        raw = lc_ac39_series(_lc_raw_loader(footage, rows), problems, f"{name} (the RAW)")
+        result = lc_ac39_verdicts(name, series["on"], series["off"], raw)
+        for frame, numbers in result["frames"].items():
+            print(f"LC-AC39 {name} frame {frame}: {numbers}")
+        print(f"LC-AC39 {name} jitter on {result['jitter_on']} off {result['jitter_off']}")
+        for first, last in LC_AC39_HARD_JUMPS.get(name, ()):
+            jump = lc_ac39_hard_jump(loaders["on"], first, last)
+            off_jump = lc_ac39_hard_jump(loaders["off"], first, last)
+            result.setdefault("hard_jumps", {})[f"{first}-{last}"] = {"on": jump, "off": off_jump}
+            result["ok"] = result["ok"] and jump <= LC_AC39_HARD_JUMP
+            print(f"LC-AC39 {name} {first}-{last}: largest step on {jump:.2f}, off {off_jump:.2f}")
+        if name == "moonset":
+            compensated = lc_ac39_series(loaders["compensated"], problems, "moonset (compensated)")
+            result["frame_261"] = {
+                "wb_compensate_off": series["on"][261][1],
+                "wb_compensate_on": compensated[261][1],
+            }
+            print(f"LC-AC39 moonset frame 261 u'v': {result['frame_261']}")
+        report[name] = result
+        print(f"LC-AC39 {name}: {'PASS' if result['ok'] else 'FAIL'}")
+    report["result"] = "PASS" if all(report[n_]["ok"] for n_ in LC_AC39_RUNS) else "FAIL"
+    path = work / "lc-ac39.json"
+    guard.write_text(path, json.dumps(report, indent=2, default=str))
+    print(f"LC-AC39 {report['result']}: {path}")
+    return path
+
+
+RECIPES["LC-AC39"] = lc_ac39
+
+
 def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -2091,6 +2703,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--frames", type=_frames)
     parser.add_argument("--region", type=_region)
     parser.add_argument("--after", action="store_true")
+    parser.add_argument("--plan", action="store_true")
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -2128,6 +2741,11 @@ def main(argv: list[str]) -> int:
             print(f"{key} takes no --after.")
             return 2
         kwargs["after"] = True
+    if args.plan:
+        if "plan" not in inspect.signature(recipe).parameters:
+            print(f"{key} takes no --plan.")
+            return 2
+        kwargs["plan"] = True
     print(f"{key}: {recipe(**kwargs)}")
     return 0
 

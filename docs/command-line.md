@@ -80,6 +80,8 @@ The defaults are those of a new project. A value you give is saved in the projec
 | `--region X0,Y0,X1,Y1\|none` | `none` | Meter only this part of the picture. The numbers are fractions from 0 to 1, from the left and the top |
 | `--remeter` | | Read again the photos whose metering data is missing. Projects made by an older version may need it once, for `--region` or the white balance check |
 | `--wb-compensate` | | Compensate changes of the camera white balance in the sequence. Not saved; give it on every run |
+| `--no-fixed-look` | | Do not use one fixed camera profile for the whole sequence: every frame is fitted by itself again, as LightCraft does on its own. The picture may flicker or jump in colour. Not saved; step 4 is made again when the setting differs from the last run |
+| `--rebuild-look` | | Make the fixed camera profile again, even if one exists |
 | `--deflicker auto\|on\|off` | `auto` | `auto` runs step 6 only when frames flicker, and uses the result in the film |
 | `--resolution 1080p\|4k` | `1080p` | |
 | `--aspect auto\|16:9\|9:16\|1:1\|original` | `auto` | `auto` is 16:9, or 9:16 for upright photos |

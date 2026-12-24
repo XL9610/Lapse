@@ -19,9 +19,10 @@ from urllib.parse import quote
 import pytest
 
 import lapse.__main__ as entry
-from lapse import diagnostics, guard, headless, lock, sequence_cache, ui_session
+from lapse import diagnostics, guard, headless, lightcraft, lock, sequence_cache, ui_session
 from lapse.core.meter import decode_frame
 from lapse.diagnostics import start  # the real one: conftest switches it off for `main`
+from lapse.fixed_look import pick_probes, pick_samples
 from lapse.lightcraft import LightCraftConfig
 from lapse.project import create
 from lapse.tasks import QueueDispatcher, TaskScheduler
@@ -36,15 +37,27 @@ NAME = "Ann Lee's 张三"
 SHORT_NAME = "ANNLEE~1"
 LATITUDE = "[35, 21, 163/5]"
 CLI = """
-import json, sys
+import json, os, sys
 from pathlib import Path
 from PIL import Image
+from tests.lc_libraries import LookPrograms
 args = sys.argv[1:]
-if args[0] == "render":
+
+
+def make_image(out, file, long_edge, quality):
+    Image.new("RGB", (96, 64), (120, 120, 120)).save(out)
+
+
+if args[0] == "--version":
+    print("lightcraft-cli " + {version!r})
+elif args[0] == "render":
     if Path(args[1]).stem in {bad}:
         print("lightcraft-cli: " + args[1] + ": not a readable photo", file=sys.stderr)
         raise SystemExit(1)
-    Image.new("RGB", (96, 64), (120, 120, 120)).save(args[args.index("-o") + 1])
+    done = LookPrograms(make_image).render(["cli", *args], os.environ)
+    sys.stderr.write(done.stderr.decode())
+elif args[0] == "calibrate":
+    LookPrograms(make_image).calibrate(["cli", *args])
 else:
     result = {{"library.xmpPreferences": {{"autoWrite": False, "naming": "stem"}},
         "library.import": {{"imported": [7], "duplicates": [], "failed": [], "scanned": 1,
@@ -169,17 +182,39 @@ class Shoot:
         self.bad = {f"DSC{i:04d}" for i in bad}
         base = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
         script = tmp_path / "cli.py"
-        script.write_text(CLI.format(bad=self.bad or "()", base=str(base)), encoding="utf-8")
+        version = lightcraft.EXPECTED_VERSION
+        script.write_text(
+            CLI.format(bad=self.bad or "()", base=str(base), version=version), encoding="utf-8"
+        )
+        self.script = script
         self.renders = 0
         self.cancel_after = None
         monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(tmp_path / "lightcraft-cli"))
+        monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent.parent))  # for `tests.`
+        # the render libraries of 0.23.0 are answered in this process (their state is in memory);
+        # the version, the probe renders and `calibrate` are real programs, and so is the program
+        # that fails when a photo cannot be rendered
+        self.rig.render_libraries.fail_export = lambda out: out.stem in self.bad
+        self.rig.render_libraries.hold = self.exporting
 
         def runner(args, **kwargs):
-            self.renders += args[1] == "render"
-            return guard.run([sys.executable, script, *args[1:]], **kwargs)
+            if args[1] in ("--version", "calibrate") or (
+                args[1] == "render" and "--settings" not in args
+            ):
+                return guard.run([sys.executable, script, *args[1:]], **kwargs)
+            return self.rig(args, **kwargs)
 
         self.runner = runner
         monkeypatch.setattr(entry, "run_headless", self.run_headless)
+
+    def exporting(self, args, cancelled, out):
+        """Before each export of a render library: counted, and a photo that cannot be rendered is
+        also started as the real program, which fails and says so."""
+        self.renders += 1
+        if out.stem in self.bad:
+            photo = self.folder / f"{out.stem}.ARW"
+            program = [sys.executable, self.script, "render", photo, "-o", out]
+            guard.run(program, outputs=[out.parent], cwd=out.parent.parent)
 
     def reader(self, path):
         return self.rig.reader(path) | {"GPS GPSLatitude": LATITUDE}
@@ -206,7 +241,14 @@ def test_a_run_logs_the_versions_the_steps_and_the_programs(logging_on, tmp_path
     for step in range(1, 6):
         assert re.search(rf"step {step} .+: start\n", text)
         assert re.search(rf"step {step} .+: done after \d+\.\d s\n", text)
-    assert len(re.findall(r"program exit 0 after .*'render', .*DSC\d{4}\.ARW", text)) == 8
+    # the real programs: the version, the probe renders of the fixed profile (twice: plain, then
+    # with the calibrated profile), the reference's DNG and `calibrate`
+    probes = len(pick_probes(pick_samples([(i, f"DSC{i:04d}.ARW") for i in range(4, 12)])))
+    assert len(re.findall(r"program exit 0 after .*'render', .*DSC\d{4}\.ARW", text)) == (
+        2 * probes + 1
+    )
+    assert re.search(r"program exit 0 after .*'--version'", text)
+    assert re.search(r"program exit 0 after .*'calibrate'", text)
     assert "35, 21" not in text and "163/5" not in text and NAME not in text
 
 
@@ -319,12 +361,14 @@ def test_a_wrong_lightcraft_path(logging_on, tmp_path, monkeypatch):
 
 
 def test_a_damaged_photo(logging_on, tmp_path, monkeypatch):
-    shoot = Shoot(tmp_path, monkeypatch, bad=[7])
+    # not one of the probes of the fixed profile (DSC0004, 0007, 0010): a probe that fails ends
+    # step 3 with the profile's own error
+    shoot = Shoot(tmp_path, monkeypatch, bad=[6])
     assert shoot.run(5) == 1
     text = packaged()
-    assert re.search(r"cannot decode .*DSC0007\.ARW: LibRaw", text)
-    assert re.search(r"step 5 \S+: failed after .* LightCraftRenderError: .*DSC0007", text)
-    assert re.search(r"program exit 1 .*\n.*DSC0007\.ARW: not a readable photo", text)
+    assert re.search(r"cannot decode .*DSC0006\.ARW: LibRaw", text)
+    assert re.search(r"step 5 \S+: failed after .* LightCraftRenderError: .*DSC0006", text)
+    assert re.search(r"program exit 1 .*\n.*DSC0006\.ARW: not a readable photo", text)
 
 
 def test_a_full_disk(logging_on, tmp_path, monkeypatch):

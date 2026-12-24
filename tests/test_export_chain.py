@@ -163,7 +163,7 @@ def test_a_base_recovery_failure_shows_its_notice_text_in_the_chain(make):
     chain = make([4])
     chain.fail[4] = BaseRecoveryError("x")
     chain.run()
-    reason = LIGHTCRAFT_NOTICES[0][2]
+    reason = next(text for kind, _, text in LIGHTCRAFT_NOTICES if kind is BaseRecoveryError)
     assert chain.dialog()["condition"]["text"] == (
         f"停在步骤 4 读回并过渡：{reason}。已完成的步骤保留，没有导出。"
     )
