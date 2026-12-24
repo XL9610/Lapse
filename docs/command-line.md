@@ -77,6 +77,7 @@ The defaults are those of a new project. A value you give is saved in the projec
 | `--range FIRST,LAST` | the suggested range | First and last frame of the film. Frames count from 0 in file order |
 | `--level 0-100` | `100` | How strongly jumps in exposure are evened out, in percent (Smoothing in the window). `0` is off |
 | `--curve linear\|smooth` | `linear` | How the settings change between keyframes: in straight lines, or in a smooth curve through all keyframes |
+| `--mask-transition on\|off` | `off` | With `on`, masks that match in two neighbouring keyframes move between them; the masks that cannot are listed after step 4 and in the summary's `mask_notes` (null when off or when step 4 did not run) |
 | `--region X0,Y0,X1,Y1\|none` | `none` | Meter only this part of the picture. The numbers are fractions from 0 to 1, from the left and the top |
 | `--remeter` | | Read again the photos whose metering data is missing. Projects made by an older version may need it once, for `--region` or the white balance check |
 | `--wb-compensate` | | Compensate changes of the camera white balance in the sequence. Not saved; give it on every run |
@@ -92,7 +93,7 @@ The defaults are those of a new project. A value you give is saved in the projec
 | `--from 1-7`, `--to 1-7` | `1`, `7` | Run only these steps |
 | `--json` | | One JSON object per line instead of text |
 
-An option of a step outside `--from` and `--to` is refused: `--range` belongs to step 1; `--level`, `--curve` and `--region` to step 4; `--deflicker` to steps 6 and 7; `--resolution`, `--aspect`, `--crop-position`, `--fps`, `--crf` and `--engine` to step 7.
+An option of a step outside `--from` and `--to` is refused: `--range` belongs to step 1; `--level`, `--curve`, `--mask-transition` and `--region` to step 4; `--deflicker` to steps 6 and 7; `--resolution`, `--aspect`, `--crop-position`, `--fps`, `--crf` and `--engine` to step 7.
 
 `--from` is also refused when an earlier step has not run or is stale, or when the photos in the folder have changed. Run from step 1 then; what is still valid is not made again. After you graded in LightCraft again, `--from 4` and later are refused until step 3 has read the grades back.
 
@@ -159,7 +160,7 @@ Starts an MCP server on standard input and output, for an AI assistant. It opens
 | `scores(project)` | How much each frame flickers, before and after deflickering |
 | `frame(project, index, stage)` | A JPEG of one frame, at most 960 pixels on the long side. `stage` is `preview`, `deflickered` or `final` |
 
-`project` is a photo folder or a project folder. `run` also takes `project`, `from_step`, `to_step`, `range` (as `[FIRST, LAST]`), `level`, `deflicker`, `resolution`, `aspect`, `crop_position`, `fps`, `crf`, `engine` and `wb_compensate`, with the meaning they have for `lapse run`. It has no `curve`, `region` or `remeter`; set these with `lapse run`, and the project keeps the first two.
+`project` is a photo folder or a project folder. `run` also takes `project`, `from_step`, `to_step`, `range` (as `[FIRST, LAST]`), `level`, `deflicker`, `resolution`, `aspect`, `crop_position`, `fps`, `crf`, `engine`, `wb_compensate` and `mask_transition` (`"on"` or `"off"`), with the meaning they have for `lapse run`. It has no `curve`, `region` or `remeter`; set these with `lapse run`, and the project keeps the first two.
 
 One run at a time. Closing the assistant cancels it.
 
