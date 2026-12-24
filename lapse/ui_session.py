@@ -541,6 +541,13 @@ LIGHTCRAFT_FAILURES = (
 )
 
 
+def window_text(error: BaseException) -> str:
+    """The text of ``error`` for the window: the sentence that names `--no-fixed-look`
+    (``look.hint``, the one switch an error text carries on this route) is left out, the command
+    line keeps it. It works through a `StepFailed` too, which has the cause's text in its own."""
+    return str(error).replace(t("look.hint"), "").rstrip()
+
+
 def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
     """The (title, text) of a failure that LightCraft or its library caused, else None."""
     cause = error.error if isinstance(error, StepFailed) else error
@@ -550,7 +557,7 @@ def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
             if code == "format":
                 params = {"version": EXPECTED_VERSION}
             elif code in ("unsupported", "busy", "migration", "look"):
-                shown = cause.without_hint if isinstance(cause, LookError) else str(cause)
+                shown = window_text(cause)
                 if code == "busy":
                     shown = re.sub(r"[.\u3002]+$", "", shown)  # the text adds its own full stop
                 params = {"error": shown}
@@ -1776,7 +1783,7 @@ class Session:
         except (_LoadRefused, _Held) as refusal:
             not_done = refusal
         except Exception as error:
-            context.publish(("failed", str(error), None, failure_notice(error, 1, None)))
+            context.publish(("failed", window_text(error), None, failure_notice(error, 1, None)))
             raise
         finally:
             context.publish(("ended", None))
@@ -2035,7 +2042,7 @@ class Session:
             context.publish(
                 (
                     "failed",
-                    str(error),
+                    window_text(error),
                     reason or (found[1] if found else None),
                     failure_notice(error, job.step, reason),
                 )

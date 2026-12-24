@@ -109,3 +109,43 @@ def test_the_busy_notice_does_not_depend_on_how_the_error_text_ends(text):
     title, shown = lightcraft_failure(LibraryBusyError(text))
     assert shown.count("。") == 1 and shown.endswith("关掉占用它的程序后可以再运行一次")
     assert "。。" not in shown and "。关掉" in shown
+
+
+LOOK_ERRORS = {
+    "look.no_curve": {"model": "ILCE"},
+    "look.no_dng": {"model": "ILCE", "file": "F.ARW"},
+    "look.no_model": {"file": "F.ARW"},
+    "look.no_reference": {"model": "ILCE"},
+    "look.probe_failed": {"model": "ILCE", "file": "F.ARW", "code": 1},
+    "look.probe_format": {"model": "ILCE", "file": "F.ARW", "detail": "x"},
+    "look.tag_missing": {"model": "ILCE", "file": "F.ARW", "detail": "x"},
+    "look.wb_relative": {"file": "F.ARW"},
+}
+
+
+@pytest.mark.parametrize("code", ["zh", "en"])
+def test_the_window_text_of_a_look_error_has_no_command_line_switch_the_command_line_keeps_it(code):
+    """Every text of an error that carries the `--no-fixed-look` sentence (the ids above are
+    all the `look.*` texts that have it, checked against the table), alone and inside the step
+    failure the window gets: the window's text lacks the switch, `str` (the command line) has it."""
+    from lapse import i18n
+    from lapse.ui_session import window_text
+
+    i18n.set_language(code)
+    try:
+        table = {
+            k for k, v in i18n._table(code).items() if k.startswith("look.") and t("look.hint") in v
+        }
+        assert table == set(LOOK_ERRORS) | {"look.hint"}
+        for key, params in LOOK_ERRORS.items():
+            error = LookError(t(key, **params))
+            for shown in (error, StepFailed(3, "x", error)):
+                assert "--no-fixed-look" in str(shown)
+                text = window_text(shown)
+                assert "--" not in text and t("look.hint") not in text
+                assert text.rstrip() == text
+            assert window_text(error) == error.without_hint
+        # nothing else changes
+        assert window_text(ValueError("a b")) == "a b"
+    finally:
+        i18n.reset()
