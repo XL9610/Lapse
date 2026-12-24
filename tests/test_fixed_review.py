@@ -4,6 +4,7 @@ named, and the jitter measure."""
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -188,3 +189,41 @@ def test_the_rendered_frames_are_read_by_their_row_and_a_missing_one_is_named(re
     assert load(5).shape == (8, 8, 3)
     with pytest.raises(SystemExit, match="frame 6"):
         review.lc_ac39_series(load, [6], "a run")
+
+
+def test_the_script_puts_the_repository_root_first_on_the_path(review):
+    assert review.sys.path[0] == str(ROOT)
+
+
+class Reached(Exception):
+    """Raised by the stand-in for the long run: the recipe got that far."""
+
+
+@pytest.mark.parametrize("key", ["LC-AC37", "LC-AC38", "LC-AC39"])
+def test_the_guard_is_initialised_before_the_recipe_runs_anything_through_it(
+    review, key, tmp_path, monkeypatch
+):
+    """The recipes call guarded functions (the lens database check of LC-AC39 was the first one,
+    before any `guard.init`). A plan never reaches them, so it cannot show the gap; this runs the
+    recipe with the real guard, a CLI that does not exist and the long run replaced by a stand-in
+    up to the first thing that would run LightCraft: `GuardNotInitialisedError` must not appear."""
+    from lapse import guard, lightcraft
+
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    fake = SimpleNamespace(cli=tmp_path / "missing-cli", status="")
+    monkeypatch.setattr(lightcraft, "lightcraft_config", lambda *a, **k: fake)
+    for name, (variable, _) in review.LC_FIXED_SETS.items():
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(variable, str(tmp_path / name))
+
+    def long_run(*args, **kwargs):
+        raise Reached
+
+    monkeypatch.setattr(review, "_lc_fixed_run", long_run)
+    guard.reset()
+    try:
+        with pytest.raises(Exception) as caught:
+            review.RECIPES[key]()
+    finally:
+        guard.reset()
+    assert not isinstance(caught.value, guard.GuardNotInitialisedError)

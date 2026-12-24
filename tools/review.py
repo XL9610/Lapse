@@ -99,6 +99,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+# the repository's own `lapse`, not one installed elsewhere that another interpreter would find
+ROOT = str(Path(__file__).resolve().parent.parent)
+if sys.path[:1] != [ROOT]:
+    sys.path.insert(0, ROOT)
+
 RECIPES: dict[str, Callable[..., Path]] = {}
 
 CropRegion = tuple[int, int, int, int]
@@ -2638,6 +2643,7 @@ def lc_ac39(plan: bool = False) -> Path:
         )
         return Path("<temp>") / "lc-ac39.json"
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac39-"))
+    guard.init(list(folders.values()))  # the lens database check runs the CLI through the guard
     status = lightcraft.lens_database_status(work)
     lenses = None if status is None else status.lenses
     print(f"LC-AC39 lens database: {lenses} lenses ({'present' if lenses else 'not there'})")
