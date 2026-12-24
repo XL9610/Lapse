@@ -174,7 +174,10 @@ class Rig:
         elif command == "develop.get":
             name = next(n for n, i in held.items() if i == json.loads(args[5])["id"])
             # as before the probe had a library of its own: a photo that has a grading looks like it
-            result = copy.deepcopy(self.gradings.get(self.catalog.get(name), self.default_grading))
+            camera_default = self.gradings.get(
+                7, self.default_grading
+            )  # 7: the first frame's import
+            result = copy.deepcopy(self.gradings.get(self.catalog.get(name), camera_default))
             if name in self.as_shot:
                 result["wb"]["temp"], result["wb"]["tint"] = self.as_shot[name]
             if name in self.probe_relative:

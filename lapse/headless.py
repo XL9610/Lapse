@@ -166,6 +166,7 @@ from lapse.project import (
     PROJECT_FILE,
     create,
     default_dir,
+    ensure_base,
     is_default_dir,
     is_inside,
     is_photo_folder,
@@ -1244,17 +1245,18 @@ class _Run:
         (step 4, and the rebuild of a run that starts later): the names not yet in
         `Project.own_wb` are read in one go (`lc_migrate.probe_photos`, a temporary library) and
         the ones no longer wanted are dropped. A relative scale needs none (6500 / 0 is as shot
-        for every photo), a graded key frame has its own read back. Returns whether anything
-        was read."""
+        for every photo), a graded key frame has its own read back. Returns whether a value read
+        differs from the base's, i.e. whether frames built without it were wrong."""
         project = self.project
-        base = read_base(self.folder)
+        base = ensure_base(self.folder, project.footage / self.names[0], runner=self.runner)
         taking = [name for name in self.keys_in_range() if project.keyframes.get(name)]
         if base["wb"].get("scale") != "kelvin":
             wanted: list[str] = []
         elif not taking:
             wanted = [self.names[self.first_last[0]]]
         else:
-            graded = self.graded_keys()
+            changed = {n for n, params in project.keyframes.items() if params and params != base}
+            graded = changed | self.opened_keys  # as `graded_keys`, with the base just made sure of
             wanted = [name for name in taking if name not in graded]
         missing = [name for name in wanted if name not in project.own_wb]
         read: dict[str, list[float]] = {}
@@ -1271,7 +1273,9 @@ class _Run:
                     raise LightCraftFormatError(t("lc.own_wb_not_kelvin", file=name))
                 read[name] = [grading.wb.temp, grading.wb.tint]
         project.own_wb = {name: project.own_wb.get(name) or read[name] for name in wanted}
-        return bool(missing)
+        # a value equal to the base's changes no frame (a key frame opened and left as it is, or the
+        # first photo itself)
+        return any(pair != [base["wb"]["temp"], base["wb"]["tint"]] for pair in read.values())
 
     def graded_keys(self) -> set[str]:
         """The key frames the user graded: opened by step 3 of the window, also when they were left
