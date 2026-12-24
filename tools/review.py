@@ -111,10 +111,12 @@ def _run_in_project(options, **kwargs):
     """`run_headless` with the project folder made first: the run asks LightCraft for its version
     with the folder as working directory, which fails while it does not exist (a version recorded
     as unknown, and a later step 5 refused for the change). `lapse run`, the window and MCP take
-    the project lock first, which creates it."""
+    the project lock first, which creates it. The guard is set to the footage folder first, as the
+    run does itself a moment later, so a recipe that had not set it up (TR-AC7) can write."""
     from lapse import guard
     from lapse.headless import run_headless
 
+    guard.init([options.footage])  # as the run does first (`project.create`/`open_project`)
     guard.make_dir(options.project, parents=True, exist_ok=True)
     return run_headless(options, **kwargs)
 

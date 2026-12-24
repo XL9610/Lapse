@@ -254,3 +254,68 @@ def test_the_recipes_run_in_a_project_folder_that_exists(review, tmp_path, monke
     finally:
         guard.reset()
     assert seen == [0] and project.is_dir()
+
+
+@pytest.fixture
+def stand_in_run(monkeypatch):
+    """`run_headless` replaced by a stand-in that records whether the project folder exists and
+    the guard lets it write there; the guard is reset first, as at the start of a recipe."""
+    from lapse import guard, headless
+
+    seen = []
+
+    def run_headless(options, **kwargs):
+        seen.append(options.project.is_dir() and guard.check_write(options.project / "x"))
+        return None
+
+    monkeypatch.setattr(headless, "run_headless", run_headless)
+    guard.reset()
+    yield seen
+    guard.reset()
+
+
+def test_a_recipe_that_never_set_up_the_guard_still_reaches_the_run_tr_ac7(
+    review, stand_in_run, tmp_path, monkeypatch
+):
+    """TR-AC7 relied on `run_headless` to initialise the guard."""
+    (tmp_path / "footage").mkdir()
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    monkeypatch.setenv("LAPSE_FOOTAGE_FUJI_SUNSET", str(tmp_path / "footage"))
+    monkeypatch.setattr(review.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "work"))
+    (tmp_path / "work").mkdir()
+    with pytest.raises(Exception) as caught:  # the stand-in made no project to read afterwards
+        review.RECIPES["TR-AC7"]()
+    from lapse import guard
+
+    assert not isinstance(caught.value, guard.GuardNotInitialisedError)
+    assert len(stand_in_run) == 1 and stand_in_run[0]
+
+
+def test_a_recipe_set_up_by_open_project_and_one_set_up_itself_reach_the_run(
+    review, stand_in_run, tmp_path, monkeypatch
+):
+    """The patterns of the other recipes: the guard set by `open_project` earlier in the recipe
+    (TR-AC13, SEQ-AC19), and by `guard.init` (the rest); the write afterwards is still allowed."""
+    from lapse import guard
+    from lapse import project as project_store
+
+    footage = tmp_path / "footage"
+    footage.mkdir()
+    project = tmp_path / "project"
+    project_store.create(project, footage)
+    monkeypatch.setattr("lapse.env.load_env_local", lambda *a, **k: None)
+    monkeypatch.setenv("LAPSE_FOOTAGE_FUJI_SUNSET", str(footage))
+    monkeypatch.setattr(review.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "work"))
+    (tmp_path / "work").mkdir()
+    guard.reset()
+    with pytest.raises(BaseException) as caught:  # what follows the run needs real previews
+        review.RECIPES["TR-AC13"](project=project)
+    assert not isinstance(caught.value, guard.GuardNotInitialisedError)
+    assert len(stand_in_run) >= 1 and all(stand_in_run)
+    stand_in_run.clear()
+    guard.init([footage])
+    from lapse.headless import RunOptions
+
+    review._run_in_project(RunOptions(footage, tmp_path / "again", tmp_path / "o.mp4"))
+    assert stand_in_run and all(stand_in_run)
+    guard.write_text(tmp_path / "outside.txt", "after the run")  # writes outside the project work
