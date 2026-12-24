@@ -2,9 +2,9 @@
 that is told to stop while photos render.
 
 `python console_rig.py ctrl_c|close PHOTOS FOLDER HOLD`: the project, the output and the numbers
-of the started programs go to FOLDER. Three previews are made, then every render is a program that
-runs while the file HOLD exists. Once three of them run, Ctrl+C is pressed or the console window is
-closed.
+of the started programs go to FOLDER. The first probe render of the fixed profile is made, then
+every probe render (they run four at a time) is a program that runs while the file HOLD exists.
+Once two of them run, Ctrl+C is pressed or the console window is closed.
 
 `python console_rig.py ctrl_c:export|close:export ...`: the render route of LightCraft 0.23.0
 (the script of `app.export` lines run for each render library, spec 12 LC-R19). Each library's first
@@ -33,19 +33,26 @@ class LongRenders(Rig):
         self.key, self.folder, self.hold = key, folder, hold
         self.renders, self.counting = 0, threading.Lock()
 
-    def __call__(self, args, *, outputs, cwd, cancelled=None):
-        if args[1] == "render":
+    def __call__(self, args, *, outputs, cwd, cancelled=None, env=None, on_line=None):
+        if (
+            args[1] == "render" and "--settings" not in args
+        ):  # the probe renders of the fixed profile
             with self.counting:
                 self.renders += 1
                 number = self.renders
-            if number == 7:
-                while len(list((self.folder / "pids").iterdir())) < 3:
-                    time.sleep(0.05)
-                self.press()
-            if number > 3:
+            if number == 3:  # the second program is running by now: press once two run
+                threading.Thread(target=self.press_when_two_run, daemon=True).start()
+            if number > 1:
                 program = [sys.executable, "-c", SLEEPER, self.hold, self.folder / "pids"]
                 guard.run(program, outputs=[cwd], cwd=cwd, cancelled=cancelled)
-        return super().__call__(args, outputs=outputs, cwd=cwd, cancelled=cancelled)
+        return super().__call__(
+            args, outputs=outputs, cwd=cwd, cancelled=cancelled, env=env, on_line=on_line
+        )
+
+    def press_when_two_run(self):
+        while len(list((self.folder / "pids").iterdir())) < 2:
+            time.sleep(0.05)
+        self.press()
 
     def press(self):
         if self.key == "close":

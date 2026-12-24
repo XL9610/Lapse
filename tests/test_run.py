@@ -952,7 +952,8 @@ def test_cancel_json_error_line(rig, tmp_path, capsys, monkeypatch):
 @pytest.mark.parametrize("key", ["ctrl_c", "close"])
 def test_a_run_stops_at_once_while_photos_render(rig, tmp_path, key):
     """INS-AC7: a real Ctrl+C, and the console window closed: neither waits for the photos still
-    to do, and no program is left. The console is hidden."""
+    to do, and no program is left. The console is hidden. The `render` programs left in 0.23.0 are
+    the probe renders of the fixed profile (step 3); the frames are the exports of the next test."""
     folder, hold = tmp_path / "proj", tmp_path / "hold"
     (folder / "pids").mkdir(parents=True)
     hold.touch()
@@ -972,7 +973,7 @@ def test_a_run_stops_at_once_while_photos_render(rig, tmp_path, key):
         hold.unlink()  # ends what is left after a failure
     assert code == 130 or key == "close"  # Windows ends a program whose console is closed
     assert not (folder / "lapse.lock").exists()
-    assert len(list((folder / "preview").glob("*.jpg"))) == 3
+    assert not (folder / "look").exists()  # no half-made profile
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows console")
