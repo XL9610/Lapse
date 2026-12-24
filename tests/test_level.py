@@ -182,7 +182,7 @@ def test_tr_r5_invalid_input(lum, exp):
 
 
 def test_tr_r7_no_known_exposure_levels_as_a_constant_one():
-    """TR-R7: without any EXIF exposure there are no steps; every frame is flagged."""
+    """TR-AC18: without any EXIF exposure there are no steps; every frame is flagged."""
     lum = np.linspace(-5, -4, 40) + 0.02 * (np.arange(40) % 2)
     got, constant = level(lum, np.full(40, np.nan)), level(lum, np.zeros(40))
     assert np.array_equal(got.corr, constant.corr)

@@ -1861,7 +1861,7 @@ def test_seq_ac27_a_photo_without_a_time_is_told_after_step_1(rig, tmp_path, cap
 
 
 def test_seq_r1_damaged_photos_are_named_after_step_1_and_with_the_film(rig, tmp_path, capsys):
-    """SEQ-R1: a cut photo LibRaw would still open, and one that does not decode. The run goes on;
+    """SEQ-AC28: a cut photo LibRaw would still open, and one that does not decode. The run goes on;
     the one outside the clip range (4 to 33) is not in the film, so the summary leaves it out."""
     from tests.test_frames import tiny_arw  # `mcp_rig` imports this module without the repo root
 
@@ -1897,7 +1897,7 @@ def test_seq_r1_damaged_photos_are_named_after_step_1_and_with_the_film(rig, tmp
 def test_tr_r7_photos_without_an_aperture_or_any_exposure_reach_the_levelling(
     rig, tmp_path, capsys
 ):
-    """SEQ-R2, TR-R7: a lens without contacts, then photos that say nothing about the exposure."""
+    """TR-AC18: a lens without contacts, then photos that say nothing about the exposure."""
     plain = rig.reader
     for gone in (("EXIF FNumber",), ("EXIF FNumber", "EXIF ExposureTime", "EXIF ISOSpeedRatings")):
         rig.reader = lambda path, gone=gone: {

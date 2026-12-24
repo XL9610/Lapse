@@ -2,12 +2,13 @@
 
 Reads only, except `fit_and_recheck`, which writes the LUTs through `lapse.deflicker`.
 
-Memory: a 960x540 uint8 frame is about 1.6 MB. `score_previews` and `fit_and_recheck` keep only
-the current window of `2 * radius + 1` previews (plus the 480 px luma of every frame, about
-0.5 MB each), so they suit any length of sequence. `load_previews` returns every frame at once, and
-`fit_luts` and `recheck` hold all frames too: for the 298 frames of the skytree range the loaded
-list, `fit_luts`' stacked copies and `recheck`'s corrected list peak at roughly 1.5 GB, and the
-1045 frames of fuji sunset need over 5 GB, so they must not be passed whole at that length.
+Memory: a 960x540 uint8 frame is about 1.6 MB. `score_previews` and `fit_and_recheck` keep only the
+current window of `2 * radius + 1` previews, at least 23 at the ends of the range (plus the 480 px
+luma of every frame, about 0.5 MB each), so they suit any length of sequence. `load_previews`
+returns every frame at once, and `fit_luts` and `recheck` hold all frames too: for the 298 frames of
+the skytree range the loaded list, `fit_luts`' stacked copies and `recheck`'s corrected list peak at
+roughly 1.5 GB, and the 1045 frames of fuji sunset need over 5 GB, so they must not be passed whole
+at that length.
 `preview_curve` reads one frame at a time and is not affected.
 """
 
@@ -23,7 +24,9 @@ from lapse.core.visual import (
     RADIUS,
     apply_lut,
     brightness_curve,
+    end_trend,
     fit_lut,
+    frames_needed,
     luma,
     luma_scores,
     window_bounds,
@@ -139,16 +142,19 @@ def fit_and_recheck(
         progress(0, n)
     for i, frame in enumerate(frames):
         lo, hi = window_bounds(i, n, radius)
-        for j in [j for j in window if j < lo]:
+        first, last = frames_needed(i, n, radius)
+        for j in [j for j in window if j < first]:
             del window[j]
-        for j in range(lo, hi):
+        for j in range(first, last):
             if j not in window:
                 window[j] = _load(project_dir, frames[j])
-        lut = fit_lut([window[j] for j in range(lo, hi)], i - lo, strength)
+        trend = end_trend(window, i, n, radius)
+        lut = fit_lut([window[j] for j in range(lo, hi)], i - lo, strength, trend)
         save_lut(folder, frame.position, lut)
         lumas.append(luma(apply_lut(window[i], lut)))
         if progress:
             progress(i + 1, n)
+    window.clear()
     return luma_scores(lumas).score
 
 

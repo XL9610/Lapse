@@ -335,7 +335,8 @@ def _peak(work):
 
 
 def test_windowed_pass_does_not_hold_the_whole_set(windowed):
-    """Not half: these previews are as small as their lumas, which are all kept."""
+    """Not half: these previews are as small as their lumas, which are all kept, and
+    at the ends of the range 23 of them are read."""
     proj, frames = windowed
 
     def whole():
@@ -345,7 +346,7 @@ def test_windowed_pass_does_not_hold_the_whole_set(windowed):
     whole_peak = _peak(whole)
     windowed_peak = _peak(lambda: fit_and_recheck(proj, frames, proj / "deflicker", RADIUS))
     print(windowed_peak, whole_peak)
-    assert windowed_peak < whole_peak * 2 / 3
+    assert windowed_peak < whole_peak * 3 / 4
 
 
 def test_fit_and_recheck_rejects_no_frames(windowed):
@@ -368,7 +369,7 @@ def test_preview_curve_region_takes_the_rectangle(env):
 
 
 def test_a_picture_that_lies_the_other_way_round_is_named(windowed):
-    """KI-18: a wrong orientation mark would put a turned picture into the film."""
+    """VIS-AC16: a wrong orientation mark would put a turned picture into the film."""
     proj, frames = windowed
     file = proj / "preview" / "IMG 004.jpg"
     with Image.open(file) as image:
