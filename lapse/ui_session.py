@@ -542,10 +542,14 @@ LIGHTCRAFT_FAILURES = (
 
 
 def window_text(error: BaseException) -> str:
-    """The text of ``error`` for the window: the sentence that names `--no-fixed-look`
-    (``look.hint``, the one switch an error text carries on this route) is left out, the command
-    line keeps it. It works through a `StepFailed` too, which has the cause's text in its own."""
-    return str(error).replace(t("look.hint"), "").rstrip()
+    """The text of ``error`` for the window: the sentences that name a command line switch
+    (``look.hint``, `--no-fixed-look`; ``cache.remeter_hint``, `--remeter`: the two error texts
+    that can reach the window with one) are left out, the command line keeps them. It works through
+    a `StepFailed` too, which has the cause's text in its own."""
+    text = str(error)
+    for hint in (t("look.hint"), t("cache.remeter_hint")):
+        text = text.replace(hint, "")
+    return text.rstrip()
 
 
 def lightcraft_failure(error: BaseException) -> tuple[str, str] | None:
@@ -578,7 +582,7 @@ def failure_notice(error: BaseException, step: int, reason: str | None) -> Notic
     if found is not None:
         return _notice(*found)
     cause = error.error if isinstance(error, StepFailed) else error
-    return _notice(title, t("notice.step_failed.retry", name=name, cause=cause))
+    return _notice(title, t("notice.step_failed.retry", name=name, cause=window_text(cause)))
 
 
 def key_frames_notice(error: BaseException, cli: Path | None) -> Notice:

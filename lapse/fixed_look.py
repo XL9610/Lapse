@@ -64,11 +64,6 @@ PROFILE_AMOUNT = 100.0
 class LookError(LightCraftFormatError):
     """The profile cannot be made or a frame cannot use it; the text says what, and the switch."""
 
-    @property
-    def without_hint(self) -> str:
-        """The text without the sentence about `--no-fixed-look` (a window cannot act on it)."""
-        return str(self).replace(t("look.hint"), "").rstrip()
-
 
 @dataclass(frozen=True)
 class LookProfile:

@@ -51,7 +51,7 @@ ERRORS = [
 
 @pytest.mark.parametrize(("error", "no_retry"), ERRORS)
 def test_each_new_error_type_shows_its_own_text(error, no_retry):
-    own = error.without_hint if isinstance(error, LookError) else str(error)
+    own = str(error).replace(t("look.hint"), "").rstrip()
     for step in (3, 4):
         notice = failure_notice(error, step, None)
         assert own in notice["text"] and notice["title"]
@@ -67,7 +67,7 @@ def test_each_new_error_type_shows_its_own_text(error, no_retry):
 
 @pytest.mark.parametrize(("error", "no_retry"), ERRORS)
 def test_the_key_frame_stage_of_step_4_carries_the_texts_too(error, no_retry):
-    own = error.without_hint if isinstance(error, LookError) else str(error)
+    own = str(error).replace(t("look.hint"), "").rstrip()
     notice = key_frames_notice(error, None)
     assert own.rstrip("。") in notice["text"] and notice["title"] == "关键帧图片没有生成"
 
@@ -144,8 +144,29 @@ def test_the_window_text_of_a_look_error_has_no_command_line_switch_the_command_
                 text = window_text(shown)
                 assert "--" not in text and t("look.hint") not in text
                 assert text.rstrip() == text
-            assert window_text(error) == error.without_hint
+            assert window_text(error) == str(error).replace(t("look.hint"), "").rstrip()
         # nothing else changes
         assert window_text(ValueError("a b")) == "a b"
+    finally:
+        i18n.reset()
+
+
+@pytest.mark.parametrize("code", ["zh", "en"])
+def test_the_window_text_of_a_needs_remeter_error_has_no_switch_the_command_line_keeps_it(code):
+    """`NeedsRemeter` reaches the window when a step runs on a project that stores a region and has
+    no usable metering grid (`headless` -> `effective_lum`): the failed text and the notice."""
+    from lapse import i18n
+    from lapse.sequence_cache import NeedsRemeter
+    from lapse.ui_session import window_text
+
+    i18n.set_language(code)
+    try:
+        error = NeedsRemeter(t("cache.grid_missing"))
+        for shown in (error, StepFailed(1, "x", error)):
+            assert "--remeter" in str(shown)
+            text = window_text(shown)
+            assert "--" not in text and t("cache.grid_missing") in text
+        notice = failure_notice(StepFailed(1, "x", error), 1, None)
+        assert "--remeter" not in notice["text"] and t("cache.grid_missing") in notice["text"]
     finally:
         i18n.reset()
