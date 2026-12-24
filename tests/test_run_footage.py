@@ -9,7 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from lapse.core.visual import DEFAULT_THRESHOLD
+from lapse.core.workflow import Status
 from lapse.headless import RunOptions, run_headless
+from lapse.project import open_project
+from tests.footage_rules import deflicker_problems
 
 pytestmark = [pytest.mark.footage, pytest.mark.lightcraft]
 
@@ -27,5 +31,16 @@ def test_skytree_sunrise_full_run(tmp_path):
     print(f"top score after deflicker: {after.score:.4f} at frame {after.frame}")
     assert options.output.is_file()
     assert result.suggested_range == (0, 297)
-    assert result.deflicker_ran
-    assert after.score <= before.score / 2
+    # by the rule, not by a number: with the fixed profile this clip's top score can be under the
+    # threshold (0.0375 against 0.04) and step 6 is then correctly "not needed"
+    status = open_project(options.project).project.workflow.status(6)
+    assert (
+        deflicker_problems(
+            before.score,
+            after.score,
+            result.deflicker_ran,
+            status is Status.NOT_NEEDED,
+            DEFAULT_THRESHOLD,
+        )
+        == []
+    )

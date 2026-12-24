@@ -214,10 +214,19 @@ def test_lightcraft_is_looked_for_only_where_its_installer_puts_it(tmp_path, mon
 
 @pytest.mark.lightcraft
 @pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows registry")
-def test_the_real_install_is_found_without_any_variable(monkeypatch):
+def test_the_real_install_is_found_without_any_variable(monkeypatch, tmp_path):
+    """Whatever `find_lightcraft()` finds exists and says its version. It is the installed copy;
+    `LAPSE_LIGHTCRAFT_CLI` may point at an unpacked portable one, so the two are not compared."""
     monkeypatch.undo()
-    cli = Path(os.environ["LAPSE_LIGHTCRAFT_CLI"])
-    assert cli.resolve() in [pair[0].resolve() for pair in [find_lightcraft()] if pair]
+    found = find_lightcraft()
+    assert found is not None
+    cli, app = found
+    assert cli.is_file() and app.is_file()
+    guard.init([tmp_path / "footage"])
+    try:
+        assert lightcraft.check_version(tmp_path, cli=cli).version is not None
+    finally:
+        guard.reset()
 
 
 # the page
