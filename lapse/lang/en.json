@@ -375,6 +375,8 @@
   "lc.not_json": "{command}: the output is not JSON",
   "lc.not_json_object": "{command}: the output is not a JSON object",
   "lc.ok_not_true": "{command}: ok is not true ({error})",
+  "lc.own_wb_not_kelvin": "The white balance read for photo {file} in the temporary library is not on the kelvin scale, unlike the camera default; nothing was done.",
+  "lc.own_wb_probe_failed": "Photo {file} was not imported into the temporary library, so its own as-shot white balance cannot be read; nothing was done.",
   "lc.unknown_field": "{command}: {path} is an unknown field",
   "lc.version_exit": "lightcraft-cli --version exited with code {code}",
   "lc.version_found": "The version found is {version}. ",

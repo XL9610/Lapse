@@ -375,6 +375,8 @@
   "lc.not_json": "{command}: 输出不是 JSON",
   "lc.not_json_object": "{command}: 输出不是 JSON 对象",
   "lc.ok_not_true": "{command}: ok 不为 true ({error})",
+  "lc.own_wb_not_kelvin": "照片 {file} 在临时资料库里读到的白平衡不是 kelvin 刻度，和相机默认不一致，没有继续。",
+  "lc.own_wb_probe_failed": "照片 {file} 没有导入临时图库，读不出它自己的原相机白平衡，没有继续。",
   "lc.unknown_field": "{command}: {path} 是未知字段",
   "lc.version_exit": "lightcraft-cli --version 退出码为 {code}",
   "lc.version_found": "检测到的版本是 {version},",

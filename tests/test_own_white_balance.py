@@ -132,9 +132,7 @@ def test_a_second_run_reads_nothing_and_stales_nothing(rig, profile, tmp_path):
     assert not any(stale for _, stale in states.values())
 
 
-def test_a_new_key_frame_reads_only_its_own_photo_and_makes_steps_4_to_7_stale(
-    rig, profile, tmp_path
-):
+def test_a_new_key_frame_reads_only_its_own_photo(rig, profile, tmp_path):
     rig.as_shot = dict(SHOT)
     assert go(rig, tmp_path, *profile) == 0
     project = load_project(tmp_path)
@@ -142,10 +140,53 @@ def test_a_new_key_frame_reads_only_its_own_photo_and_makes_steps_4_to_7_stale(
     project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
     headless.save(tmp_path / "proj", project)
     rig.probed.clear()
-    assert go(rig, tmp_path, *profile, "--from", "3", "--to", "3") == 0
+    assert go(rig, tmp_path, *profile, "--from", "4", "--to", "5", "--level", "0") == 0
     assert rig.probed == [["DSC0010.ARW"]]
     assert set(load_project(tmp_path).own_wb) == {FIRST_KEY, LAST_KEY, "DSC0010.ARW"}
-    assert all(stale for step, (status, stale) in stale_steps(tmp_path).items() if step >= 4)
+    assert csv_wb(tmp_path)[10] == SHOT["DSC0010.ARW"]
+
+
+def test_a_clip_range_changed_then_step_4_reads_what_the_new_range_needs(rig, profile, tmp_path):
+    """The values depend on the range, which is a step 4 input: `--from 4` (MCP too) reads them."""
+    rig.as_shot = dict(SHOT)
+    assert go(rig, tmp_path, *profile, "--to", "5") == 0
+    project = load_project(tmp_path)
+    project.clip_range = (10, 20)  # outside it both key frames: the first frame's own is wanted
+    project.workflow.set_input(Change.CLIP_RANGE, project.clip_range)
+    headless.save(tmp_path / "proj", project)
+    rig.probed.clear()
+    assert go(rig, tmp_path, *profile, "--from", "4", "--to", "5", "--level", "0") == 0
+    assert rig.probed == [["DSC0010.ARW"]]
+    assert set(csv_wb(tmp_path).values()) == {SHOT["DSC0010.ARW"]}
+    assert load_project(tmp_path).own_wb == {"DSC0010.ARW": list(SHOT["DSC0010.ARW"])}
+
+
+def test_a_step_4_made_without_the_values_is_out_of_date_when_a_later_step_needs_them(
+    rig, profile, tmp_path
+):
+    """A project whose frames were built before the values were kept (an old build): `--from 5`
+    reads them, writes the frames with them, and step 4 is stale."""
+    rig.as_shot = dict(SHOT)
+    assert go(rig, tmp_path, *profile) == 0
+    project = load_project(tmp_path)
+    project.own_wb = {}
+    headless.save(tmp_path / "proj", project)
+    assert not load_project(tmp_path).workflow.is_stale(4)
+    rig.probed.clear()
+    assert go(rig, tmp_path, *profile, "--from", "5", "--to", "5") == 0
+    assert rig.probed == [[FIRST_KEY, LAST_KEY]]
+    assert load_project(tmp_path).workflow.is_stale(4)
+    assert written(tmp_path)[f"DSC{SUGGESTED[0]:04d}"][:2] == SHOT[FIRST_KEY]
+
+
+def test_a_probe_that_is_not_kelvin_when_the_base_is_is_an_error_naming_the_photo(
+    rig, profile, tmp_path, capsys
+):
+    rig.probe_relative = {LAST_KEY}
+    assert go(rig, tmp_path, *profile) == 1
+    assert LAST_KEY in capsys.readouterr().err
+    assert load_project(tmp_path).own_wb == {}
+    assert not (tmp_path / "proj" / "lightcraft-migrate-tmp").exists()
 
 
 def test_another_lightcraft_reads_the_values_again(rig, profile, tmp_path):

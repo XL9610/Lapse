@@ -82,6 +82,7 @@ class Rig:
         # the as-shot (temp, tint) LightCraft reads from a photo it imports into the temporary
         # library (kelvin scale); a photo not named here has the camera default's
         self.as_shot: dict[str, tuple[float, float]] = {}
+        self.probe_relative: set[str] = set()  # photos read back without `scale` (inconsistent)
         self.probe_fail: set[str] = set()  # photos LightCraft cannot open on that import
         self.probed: list[list[str]] = []  # the photos of each import into a temporary library
         self.probe_ids: dict[str, dict[str, int]] = {}  # temporary library -> name -> id
@@ -176,6 +177,8 @@ class Rig:
             result = copy.deepcopy(self.gradings.get(self.catalog.get(name), self.default_grading))
             if name in self.as_shot:
                 result["wb"]["temp"], result["wb"]["tint"] = self.as_shot[name]
+            if name in self.probe_relative:
+                result["wb"].pop("scale", None)
         stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()
         return subprocess.CompletedProcess(args, 0, stdout, b"")
 

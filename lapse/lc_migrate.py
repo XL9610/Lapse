@@ -208,7 +208,11 @@ def _run_script(
 
 
 def probe_photos(
-    project_dir: Path, footage: Path, names: Sequence[str], runner: Callable[..., Any]
+    project_dir: Path,
+    footage: Path,
+    names: Sequence[str],
+    runner: Callable[..., Any],
+    failed_text: str = "lc.migration_probe_failed",
 ) -> dict[str, Grading]:
     """The names imported into a new library inside the project folder and read; removed again.
     This is how a photo looks when this LightCraft imports it (`process`, as-shot white balance)."""
@@ -224,7 +228,7 @@ def probe_photos(
         ids = {name_key(photo["fileName"]): photo["id"] for photo in catalog}
         for name in names:
             if name_key(name) not in ids:
-                raise LibraryMigrationError(t("lc.migration_probe_failed", file=name))
+                raise LibraryMigrationError(t(failed_text, file=name))
         ids = {name: ids[name_key(name)] for name in names}
         return {
             name: _parse_develop(

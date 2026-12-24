@@ -156,6 +156,7 @@ from lapse.lc_version import lightcraft_staleness
 from lapse.lightcraft import (
     EXPECTED_VERSION,
     UNKNOWN_VERSION,
+    LightCraftFormatError,
     LightCraftUnsupported,
     _count_xmp,
     lightcraft_config,
@@ -1074,6 +1075,10 @@ class _Run:
         if first >= 4:
             self.ensure_look()
         if first >= 5:
+            if self.ensure_own_white_balance():
+                # step 4 was made without them (before they were kept): its frames are out of date
+                self.project.workflow.mark_stale_from(4)
+                self.store()
             self.frames = build_frames(
                 self.folder,
                 self.project,
@@ -1210,7 +1215,9 @@ class _Run:
             record_step3(project, prep, read_back=True)
         self.opened_keys = {name for name in project.keyframes if prep.catalog.get(name_key(name))}
         self.leave_out_ungraded(in_range)
-        self.read_own_white_balance(in_range, rebuilt=prep.old_base is not None)
+        if prep.old_base is not None:  # another LightCraft made the base again: read them again
+            project.own_wb = {}
+            project.workflow.mark_stale_from(4)
         # recorded from what is there now, not from what this read-back changed (WF-R2)
         grades = {name: params for name, params in project.keyframes.items() if params}
         if all(params == self.base for params in grades.values()):
@@ -1229,24 +1236,27 @@ class _Run:
             t("run.step3_summary", text=text, summary=grade_summary(changed)) if changed else text
         )
 
-    def read_own_white_balance(self, in_range: list[str], rebuilt: bool) -> None:
+    def ensure_own_white_balance(self) -> bool:
         """TR-R3 with the kelvin scale: a key frame that was not graded and takes part, or with no
         key frame taking part the first frame of the clip range, uses its photo's own as-shot
-        white balance, not the base's (the first photo of the folder). The value is read once
-        (`lc_migrate.probe_photos`, a temporary library) and kept in `Project.own_wb`; a changed
-        set or a changed value makes step 4 and the steps after it stale. A relative scale needs
-        none (6500 / 0 is as shot for every photo), a graded key frame has its own read back."""
+        white balance, not the base's (the first photo of the folder). What is wanted depends on
+        the clip range and on the key frames, so it is worked out wherever the frames are built
+        (step 4, and the rebuild of a run that starts later): the names not yet in
+        `Project.own_wb` are read in one go (`lc_migrate.probe_photos`, a temporary library) and
+        the ones no longer wanted are dropped. A relative scale needs none (6500 / 0 is as shot
+        for every photo), a graded key frame has its own read back. Returns whether anything
+        was read."""
         project = self.project
-        old = {} if rebuilt else dict(project.own_wb)  # another LightCraft: read again
-        taking = [name for name in in_range if project.keyframes.get(name)]
-        if self.base["wb"].get("scale") != "kelvin":
+        base = read_base(self.folder)
+        taking = [name for name in self.keys_in_range() if project.keyframes.get(name)]
+        if base["wb"].get("scale") != "kelvin":
             wanted: list[str] = []
         elif not taking:
             wanted = [self.names[self.first_last[0]]]
         else:
             graded = self.graded_keys()
             wanted = [name for name in taking if name not in graded]
-        missing = [name for name in wanted if name not in old]
+        missing = [name for name in wanted if name not in project.own_wb]
         read: dict[str, list[float]] = {}
         if missing:
             seen = probe_photos(
@@ -1254,34 +1264,14 @@ class _Run:
                 project.footage,
                 missing,
                 lambda args, **kwargs: self.runner(args, **{"cancelled": self.cancelled, **kwargs}),
+                failed_text="lc.own_wb_probe_failed",
             )
-            read = {
-                name: [grading.wb.temp, grading.wb.tint]
-                for name, grading in seen.items()
-                if grading.wb.scale == "kelvin"
-            }
-        now = {
-            name: old[name] if name in old else read[name]
-            for name in wanted
-            if name in old or name in read
-        }
-        before, project.own_wb = project.own_wb, now
-        if self.own_white_balance_changed(before, now):
-            project.workflow.mark_stale_from(4)  # steps 4 to 7 were made with the other values
-
-    def own_white_balance_changed(self, before: dict, now: dict) -> bool:
-        """Whether a frame's white balance is another than step 4 used: a value that is new or
-        different, or one that is no longer taken from its photo and is not what the key frame
-        holds now (a key frame opened in LightCraft and left as it is changes nothing). Which
-        key frames there are and what they hold is the other inputs' business (KEYFRAMES,
-        LC_GRADES)."""
-        if any(name not in before or before[name] != pair for name, pair in now.items()):
-            return True
-        for name, pair in before.items():
-            params = self.project.keyframes.get(name)
-            if name not in now and params and [params["wb"]["temp"], params["wb"]["tint"]] != pair:
-                return True
-        return False
+            for name, grading in seen.items():
+                if grading.wb.scale != "kelvin":  # the base is: an inconsistent LightCraft
+                    raise LightCraftFormatError(t("lc.own_wb_not_kelvin", file=name))
+                read[name] = [grading.wb.temp, grading.wb.tint]
+        project.own_wb = {name: project.own_wb.get(name) or read[name] for name in wanted}
+        return bool(missing)
 
     def graded_keys(self) -> set[str]:
         """The key frames the user graded: opened by step 3 of the window, also when they were left
@@ -1351,6 +1341,7 @@ class _Run:
             project.curve = o.curve
         project.workflow.set_input(Change.CURVE, project.curve)
         project.workflow.set_input(Change.REGION, project.region)
+        self.ensure_own_white_balance()  # before the frames are built (TR-R3)
         self.frames = build_frames(
             self.folder,
             project,
