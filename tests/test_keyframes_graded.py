@@ -375,9 +375,9 @@ def test_status_after_step_three_says_stale(library, window, capsys):
 
 
 def test_a_rating_in_the_xmp_of_the_first_frame_does_not_make_it_graded(library, tmp_path, capsys):
-    """KF-AC8, KF-R6, LC-R11: new project, nothing graded, the first photo's `.xmp` has 4 stars. `import` +
-    `develop.reset` leave the rating, so the import clears it (`photo.rate` 0): the first frame is
-    not "opened", is not reported as having lost the profile, and every frame is the default."""
+    """KF-AC8, KF-R6, LC-R11: new project, nothing graded, the first photo's `.xmp` has 4 stars.
+    `develop.reset` leaves the rating, so the import clears it (`photo.rate` 0): the first frame
+    is not "opened", is not reported as having lost the profile, and every frame is the default."""
     library.xmp_rated = {FIRST}
     folder = tmp_path / "proj"
     assert go(library, tmp_path, "--range", f"0,{LAST}", "--to", "4", "--level", "0") == 0
