@@ -391,7 +391,7 @@
   "lc.xmp_notice.other": "The footage folder has {count} XMP files; ignored. Grading done in other software is not brought in: grade in LightCraft.",
   "lock.held": "This project is in use by {opener} (process {pid})",
   "lock.unreadable": "The project's lock file cannot be read; another program may be using it",
-  "look.dark_line": "{model}: the photos are too dark for a complete colour fit; the colours come from {file} alone, without a hue/saturation table.",
+  "look.dark_line": "{model}: the photos are too dark for a complete color fit; the colors come from {file} alone, without a hue/saturation table.",
   "look.hint": "You can add --no-fixed-look to go on with a separate fit for every frame; the picture may flicker or jump in color.",
   "look.import_failed": "profile.import: profile file {file} was not imported",
   "look.no_curve": "Fixed camera profile: model {model}: no tone curve can be read from the samples (no embedded JPEG). You can add --no-fixed-look to go on with a separate fit for every frame; the picture may flicker or jump in color.",
