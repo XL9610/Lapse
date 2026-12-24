@@ -525,7 +525,7 @@ def test_the_transition_is_not_pressable_while_it_cannot_be_set():
     curve = parameters(state)[2]
     assert curve["enabled"] is False and curve["tip_alert"] is True
     assert curve["tip"].splitlines()[1] == "这个文件夹不能写入，只能浏览"
-    assert parameters(state)[0].get("enabled") is None  # the others are unchanged
+    assert parameters(state)[0]["enabled"] is True  # the others are unchanged
 
 
 def test_the_state_is_the_same_twice_and_serialisable(tone, tmp_path):

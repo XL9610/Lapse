@@ -1577,7 +1577,7 @@ def test_the_readout_and_the_transport_follow_the_state(tmp_path):
         window,
         "Array.from(document.querySelectorAll('[data-readout]')).map(e => e.textContent)",
     )
-    assert lines == ["0002 / 0004", "1/250 · f/8 · ISO 100", "17:02:07"]
+    assert lines == ["0002 / 0005", "1/250 · f/8 · ISO 100", "17:02:07"]
     frame = evaluate(app, window, "document.querySelector('.readout').innerText")
     assert "帧" in frame and "曝光" in frame
     keys = js_json(
@@ -1646,7 +1646,7 @@ def test_the_clock_shows_the_film_time_dim_outside_the_range_and_the_shooting_ro
         del older["project"]["readout"][key]
     app, window = open_window(older, (1600, 1000))
     got = js_json(app, window, CLOCK_INFO)
-    assert got["frame"] == "0002 / 0004" and got["exposure"] == "1/250 · f/8 · ISO 100"
+    assert got["frame"] == "0002 / 0005" and got["exposure"] == "1/250 · f/8 · ISO 100"
     assert got["shoot"] == "--"
     window.close()
 

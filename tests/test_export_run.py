@@ -274,7 +274,10 @@ def test_phases_progress_and_the_patch_size(world):
     encoding = [s for s in world.states if s["run"] and s["condition"]["title"] == "编码"]
     assert encoding and all(s["run"]["bar"]["percent"] is None for s in encoding)
     assert encoding[0]["condition"]["text"] == "正在编码，请稍候"
-    assert world.patches and max(world.patches) <= 2048
+    # the start arrives as one patch (the keys lock and their tips say why) with the stage the
+    # export begins with (#323); every tick after it is small
+    assert len(world.patches) > 2 and sorted(world.patches)[-1] <= 4096
+    assert sorted(world.patches)[-2] <= 2048
 
 
 def test_remaining_time_waits_for_three_frames(world):

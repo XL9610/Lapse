@@ -918,8 +918,9 @@ def test_while_lightcraft_is_open_steps_3_and_4_say_to_close_it():
     """UI-R15 (#321): step 3 ends when the user closes LightCraft; its cancel key closes it."""
     state = build_state(opened(1, keyframes={"a.ARW": {}}), CONFIGURED, {3})
     text = "正在 LightCraft 中调色，关掉 LightCraft 才能继续"
+    assert step(state, 3)["display"]["text"] == text
+    assert step(state, 4)["display"]["text"] == "关掉 LightCraft 才能继续"  # beside its parameters
     for n in (3, 4):
-        assert step(state, n)["display"]["text"] == text
         assert step(state, n)["tip"].splitlines()[1] == text
     assert execute(state, 3) == ("取消", "会关掉 LightCraft", True, "plain", "cancel")
     assert step(state, 5)["display"]["text"] == "需要先完成步骤 4 读回并过渡"
@@ -1174,8 +1175,8 @@ def test_readout_and_monitor_text_come_from_the_table_cells():
     assert info["readout"] == {
         "clock": "00:00:01",
         "clock_dim": False,
-        "frame": "帧 0002 / 0004",
-        "frame_value": "0002 / 0004",
+        "frame": "帧 0002 / 0005",
+        "frame_value": "0002 / 0005",
         "exposure": "曝光 1/250 · f/8 · ISO 100",
         "exposure_value": "1/250 · f/8 · ISO 100",
         "shoot": "拍摄 17:02:07",
@@ -1810,10 +1811,10 @@ def test_nothing_can_be_started_while_another_step_runs():
     project = opened(1, 3, 4, 5, keyframes={"a.ARW": {}})
     state = build_state(project, CONFIGURED, {3})
     assert execute(state, 3) == ("取消", "会关掉 LightCraft", True, "plain", "cancel")
-    assert execute(state, 4) == ("重跑步骤 4", "等步骤 3 结束", False, "plain", None)
+    assert execute(state, 4) == ("重跑步骤 4", "先关掉 LightCraft", False, "plain", None)
     state = build_state(project, CONFIGURED, {5})
     assert execute(state, 3) == ("在 LightCraft 中打开", "等步骤 5 结束", False, "plain", None)
-    assert execute(state, 7)[2:] == (True, "orange", "open_export")  # the dialog says why not yet
+    assert execute(state, 7)[2:] == (True, "plain", "open_export")  # the dialog says why not yet
 
 
 def test_a_refusal_during_step_3_says_to_close_lightcraft():

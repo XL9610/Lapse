@@ -194,7 +194,7 @@ def test_i_o_and_use_current_frame_share_one_entry(rig, tmp_path, monkeypatch):
     assert session.set_range_out(7) and session.set_range_in(4)  # the step 1 parameters
     session.set_frame(6)
     assert session.set_range_from_cursor("out")  # O and 用当前帧 on 出点
-    assert seen == [(5, 8), (5, 7), (4, 7), (4, 6)]
+    assert seen == [(5, 8), (5, 7, "out"), (4, 7), (4, 6, "out")]
     assert session.project.clip_range == (4, 6)
     assert session.set_range_from_cursor("sideways") is False
 
@@ -215,7 +215,7 @@ def test_a_cursor_on_the_wrong_side_or_leaving_one_frame_changes_nothing(rig, tm
     before, kept = file_hash(folder), stored(session.project)
     for end, frame, reason in (
         ("in", 8, "入点不能在出点之后"),
-        ("out", 0, "入点不能在出点之后"),
+        ("out", 0, "出点不能在入点之前"),
         ("in", 5, "剪辑范围至少要 2 帧"),
         ("out", 2, "剪辑范围至少要 2 帧"),
     ):
@@ -396,7 +396,7 @@ def test_english(rig, english, tmp_path):
     session.notice = None
     session.set_frame(0)
     assert session.set_range_from_cursor("out") is False
-    assert session.notice["text"] == "The in-point cannot come after the out-point"
+    assert session.notice["text"] == "The out-point cannot come before the in-point"
     session.set_frame(3)
     assert session.set_range_from_cursor("out") is False
     assert session.notice["text"] == "The clip range needs at least 2 frames"

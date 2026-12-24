@@ -1981,7 +1981,7 @@ def write_grid(project_dir, count):
 def test_table_and_curve_screen_use_effective_lum_with_the_region(made, tmp_path):
     session = scope_session(made, tmp_path)
     whole = [0.0, 0.5, 1.0, 1.5]  # frames.csv lum, as before
-    assert table_of(session)["cells"]["raw"] == [f"{v:+.2f}" for v in whole]
+    assert table_of(session)["cells"]["raw"] == ["0.00", "+0.50", "+1.00", "+1.50"]
     assert scope_of(session)["raw"] == whole
     write_grid(made[1], 4)
     session.project.region = (0.0, 0.0, 1.0, 0.5)

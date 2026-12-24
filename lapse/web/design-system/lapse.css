@@ -473,6 +473,11 @@ img {
   white-space: nowrap;
 }
 
+.fname.tail {
+  direction: rtl;
+  text-align: left;
+}
+
 .fchip {
   font-size: 10px;
   line-height: 14px;
@@ -2222,6 +2227,7 @@ html[lang="en"] .strip .params .fld:nth-child(3) {
 .export .output .warn {
   font-size: 12px;
   color: #b8650f;
+  overflow-wrap: anywhere;
 }
 
 .export .clean-reason {
@@ -2347,5 +2353,10 @@ html[lang="en"] .strip .params .fld:nth-child(3) {
 }
 
 .setup .notes .note[data-alert="true"] {
+  color: #b8650f;
+}
+
+/* the language was changed in this run: the note says a restart shows it */
+.rp .reason[data-alert="true"] {
   color: #b8650f;
 }

@@ -389,19 +389,24 @@ def _step_state(
     ):
         return "cancelled", t("state.detail_unfinished")
     if workflow.is_stale(step):
-        reasons = [stale_reason(cause) for cause in workflow.stale_causes(step)]
-        reasons += [
-            t("step.cause.unfinished", name=step_name(s)) for s in workflow.upstream_causes(step)
-        ]
-        export = workflow.export_cause() if step == 7 else None
-        if export is not None:
-            reasons.append(t(f"step.cause.{export[1]}", name=step_name(export[0])))
-        return "stale", _list(dict.fromkeys(reasons))
+        return "stale", _list(_why_stale(workflow, step))
     if workflow.status(step) is Status.NOT_NEEDED:
         return "not_needed", ""
     if workflow.status(step) is Status.DONE:
         return "done", ""
     return "available", ""
+
+
+def _why_stale(workflow: Workflow, step: int) -> list[str]:
+    """Every reason a stale step is stale, each once."""
+    reasons = [stale_reason(cause) for cause in workflow.stale_causes(step)]
+    reasons += [
+        t("step.cause.unfinished", name=step_name(s)) for s in workflow.upstream_causes(step)
+    ]
+    export = workflow.export_cause() if step == 7 else None
+    if export is not None:
+        reasons.append(t(f"step.cause.{export[1]}", name=step_name(export[0])))
+    return list(dict.fromkeys(reasons))
 
 
 def _blocker(
@@ -481,6 +486,8 @@ def _tip(
         why = t("tip.why.can_run")
     elif state == "not_needed":
         why = t("tip.why.not_needed", why=not_needed_why(step))
+    elif state == "cancelled":
+        why = detail
     else:
         why = f"{state_word(state)} · {detail}"
     return f"{about(step)}\n{why}"
@@ -895,6 +902,20 @@ def _curve_parameter(curve: str, edit: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _parameter_tips(display: dict[str, Any], reason: str | None) -> None:
+    """UI-R12 for the parameters of a step display: every one gets a tip, what it does and what
+    more or less of it means, then its value. With ``reason`` (a task runs, so `Session` refuses
+    the change) they are all disabled and the display's `locked` is the reason, which the page
+    shows as the second line of their tips; else `locked` is None. The reason is said once a
+    display, not once a parameter: the state sent when a task starts stays small."""
+    display["locked"] = reason if display["parameters"] else None
+    for p in display["parameters"]:
+        if "tip" not in p:  # the transition carries its own (UI-R25)
+            p["tip"] = t(f"param.tip.{p['key']}") + f"\n{p['label']} {p['text']}"
+            p["tip_alert"] = False
+        p["enabled"] = reason is None and p.get("enabled", True)
+
+
 def _detection_text(
     counts: tuple[int, int], frame_count: int, suggested: tuple[int, int] | None
 ) -> str:
@@ -971,12 +992,9 @@ def _display(
     elif state == "cancelled" and step == 1 and isinstance(cancelled, tuple):
         text, tone = t("display.resume", done=cancelled[0], total=cancelled[1]), "amber"
     elif state == "cancelled":
-        where = (
-            detail
-            if stopped_phase is None
-            else t("display.stopped_at", phase=t(f"stage.short.{stopped_phase}"))
-        )
-        text = (state_word(state) + " " + _percent_text(cancelled)).strip() + " · " + where
+        text = (state_word(state) + " " + _percent_text(cancelled)).strip()
+        if stopped_phase is not None:
+            text += " · " + t("display.stopped_at", phase=t(f"stage.short.{stopped_phase}"))
         tone = "amber"
     elif state == "stale":
         text, tone = f"{state_word(state)} · {detail}", "amber"
@@ -995,6 +1013,7 @@ def _display(
         "bar": bar,
         "parameters": shown,
         "choice": None,
+        "locked": None,
     }
 
 
@@ -1033,7 +1052,7 @@ def _execute(
         label, sub = t("execute.not_needed"), not_needed_why(step)
     elif step == 7:
         label, action = t("execute.open_export"), "open_export"
-        style = "orange" if state in ("available", "stale") else "plain"
+        style = "orange" if state in ("available", "stale") and other is None else "plain"
     elif step == 3:
         label, action = t("execute.open_lightcraft"), "run"
         sub, style = (t("execute.edit_again"), "plain") if state == "done" else ("", "orange")
@@ -1046,7 +1065,7 @@ def _execute(
         sub = detail if advice is None else tn("execute.over", len(advice["frames"]))
         style, action = "orange", "run"
     if action == "run" and other is not None:
-        sub, style, action = t("execute.after_step", step=other), "plain", None
+        sub, style, action = _wait_text(other), "plain", None
     enabled = action is not None
     if state == "running" and step == 1:
         kept = (
@@ -1067,6 +1086,12 @@ def _execute(
         "tip": tip,
         "tip_alert": _needs_action(state, advice, blocker, no_project),
     }
+
+
+def _wait_text(step: int) -> str:
+    """The execute key's small line while ``step`` runs: step 3 ends only when the user closes
+    LightCraft, so the line says that."""
+    return t("execute.wait.grading") if step == 3 else t("execute.wait.running", step=step)
 
 
 def busy_text(kind: str, step: int) -> str:
@@ -1155,7 +1180,12 @@ def _range_keys(
             "label": t("range.keep_all"),
             "enabled": reason is None,
             "action": "keep_all",
-            "tip": tip(t("range.keep_all"), everything, t("range.keep_all_about")),
+            "tip": tip(
+                t("range.keep_all"),
+                everything,
+                # with no suggested range to skip, the tip does not speak of one
+                t("range.keep_all_plain" if only_all else "range.keep_all_about"),
+            ),
             "tip_alert": False,
         }
 
@@ -1286,7 +1316,9 @@ class TableBase:
 def _text(value: float | None, pattern: str) -> str | None:
     if value is None or not math.isfinite(value):
         return None
-    return format(value, pattern)
+    shown = format(value, pattern)
+    # a value that rounds to zero carries no sign: "0.00", not "-0.00" or "+0.00"
+    return shown.lstrip("+-") if float(shown) == 0 else shown
 
 
 def _shutter(seconds: float | None) -> str | None:
@@ -1554,13 +1586,22 @@ def _missing_reason(
     advice: Mapping[str, Any] | None,
     importing: bool = False,
     key_only: bool = False,
+    outside: bool = False,
+    stopped: bool = False,
 ) -> str:
+    """Why the monitor has no picture of ``source``. ``outside``: the frame is out of the clip
+    range, which steps 5 and 6 do not render, so a rerun is no advice. ``stopped``: step 5 was
+    stopped before its end; what it rendered is kept and a rerun goes on from there."""
     if source == "browse":
         return t("missing.browse")
     if importing:
         what = t("missing.visual" if source == "visual" else "missing.deflick")
         return what + t("sentence.gap") + t("missing.step_1_running")
+    if outside:
+        return t("missing.outside_range")
     if source == "visual":
+        if stopped:
+            return t("missing.visual_unfinished")
         if key_only:
             return t("missing.no_key_preview")
         if workflow.status(5) is not Status.DONE:
@@ -1590,6 +1631,7 @@ def build_monitor(
     *,
     project: Project,
     film_frame: tuple[int, int] | None = None,
+    stopped: Collection[int] = (),
 ) -> dict[str, Any]:
     """The `project.monitor` value (UI-R5, UI-R22) for the cursor's frame and the chosen source.
     The export settings and ``film_frame`` give the output range (`output_range`), which is not
@@ -1606,6 +1648,7 @@ def build_monitor(
     framed = framed_as_the_film(project, monitor.source, size, film_frame)
     out = output_range(size, project.export, film_frame) if framed else None
     quick = importing and current["id"] == "browse"
+    clip = project.clip_range
     return {
         "source": source_word("quick") if quick else current["name"],
         "note": t("monitor.quick_note") if quick else None,
@@ -1631,6 +1674,8 @@ def build_monitor(
             current["id"] == "visual"
             and current["state_code"] in ("keyframes_only", "stale")
             and workflow.status(5) is not Status.DONE,
+            clip is not None and not clip[0] <= frame <= clip[1],
+            5 in stopped,
         ),
     }
 
@@ -1674,10 +1719,8 @@ def build_readout(
     first = clip_range[0] if clip_range is not None else (table["frames"] or [frame])[0]
     clock = CLOCK_DIM if dim else film_clock(frame - first, fps)
     shoot_value = cells["time"][row] if row >= 0 and cells["time"][row] else "--"
-    last = None
-    if clip_range is not None:
-        last = clip_range[1]
-    elif table["frames"]:
+    last = None  # the last frame of the sequence (UI-R22), so no frame is past it
+    if table["frames"]:
         last = table["frames"][-1]
     elif frame_count:
         last = frame_count - 1
@@ -1777,6 +1820,10 @@ def _clean_text(freed: int) -> str:
     return t("export.freed", size=size_text(freed)) if freed else t("export.nothing_to_clean")
 
 
+# the stages of the pass that reads the project again before an export renders its first frame
+EXPORT_STAGES = ("restore", "readback", "transition", "score", "deflicker")
+
+
 def _export_run(task: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
     """The condition display and `run` of an export that is running: the phase, its numbers and
     its bar (no percent while encoding). A step before the export (`position` in ``task``) shows
@@ -1799,10 +1846,13 @@ def _export_run(task: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]
             {"title": title, "text": t("export.encoding"), "tone": "plain"},
             {"bar": {"percent": None, "text": ""}, "stopping": task["stopping"]},
         )
-    if not total:
-        text, percent = (
-            (t("export.preparing"), None) if total is None else (t("export.nothing_to_render"), 100)
-        )
+    if total is None:  # before the first frame: what is being done, with its count if it has one
+        text, percent = t("export.preparing"), None
+        name, at, of = task.get("stage") or ("", 0, None)
+        if name in EXPORT_STAGES:
+            text = t(f"stage.{name}") + (f" {at} / {of}" if of else "")
+    elif not total:
+        text, percent = t("export.nothing_to_render"), 100
     else:
         left = (
             t("time.estimating")
@@ -1824,9 +1874,11 @@ def _export_condition(
     ffmpeg: bool,
     refused: str | None = None,
     busy: str | None = None,
+    stopped: Collection[int] = (),
 ) -> dict[str, str]:
     """EXP-AC9: the block at the top of the dialog: ffmpeg missing, steps to re-run (WF-R4), the
-    output refused, another task running or ready, in that order."""
+    output refused, another task running or ready, in that order. Of the steps to run, those in
+    ``stopped`` or completed before read "has not finished", the others "has not run"."""
     if not ffmpeg:
         return {
             "title": t("export.condition.no_ffmpeg"),
@@ -1836,14 +1888,22 @@ def _export_condition(
     if rerun:
         stale = [s for s in rerun if workflow.is_stale(s)]
         parts = []
+        rest = [s for s in rerun if s not in stale]
         if stale:
-            reasons = _list(dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s)))
+            # a step named below as not finished is not also given as a reason here
+            said = {t("step.cause.unfinished", name=step_name(s)) for s in rest}
+            found = dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s))
+            reasons = _list([r for r in found if r not in said] or found)
             names = _steps_list(step_name(s) for s in stale)
             parts.append(tn("export.condition.stale", len(stale), names=names, reasons=reasons))
-        unfinished = [s for s in rerun if s not in stale]
-        if unfinished:
-            names = _steps_list(step_name(s) for s in unfinished)
-            parts.append(tn("export.condition.unfinished", len(unfinished), names=names))
+        unfinished = [s for s in rest if s in stopped or workflow.ever_done(s)]
+        for word, group in (
+            ("unfinished", unfinished),
+            ("not_run", [s for s in rest if s not in unfinished]),
+        ):
+            if group:
+                names = _steps_list(step_name(s) for s in group)
+                parts.append(tn(f"export.condition.{word}", len(group), names=names))
         return {
             "title": tn(f"export.condition.{workflow.run_word(rerun)}", len(rerun)),
             "text": t("sentence.gap").join(parts),
@@ -1918,16 +1978,19 @@ def build_export_dialog(
     task: Mapping[str, Any] | None = None,
     result: Mapping[str, Any] | None = None,
     clean: Mapping[str, Any] | None = None,
+    stopped: Collection[int] = (),
 ) -> dict[str, Any]:
     """EXP-R2, EXP-AC9: everything the export dialog draws, from the settings, the workflow and
     the output (`build_export_output`). `film_frame` is the size of the film's first frame, which
     gives the film its shape (EXP-R4), and `picture` what the crop is shown on: the picture the
     film is made from (`render.film_picture`);
     `running` are the steps with a task. `task` is the export while it runs (`phase`, `done`,
-    `total`, `remaining`, `stopping`; or the step before it, with `step`, `position`, `total`,
+    `total`, `remaining`, `stopping`, and `stage` (name, done, total) before the first frame; or
+    the step before it, with `step`, `position`, `total`,
     `percent`) and `result` how the last one ended (`kind`, `text`, and `step` when it stopped at a
-    step before the export), both from `Session`. `clean` is None, or `{freed}`: None while the
-    intermediate frames can be cleaned, the bytes cleaned after that (EXP-R7)."""
+    step before the export), both from `Session`. `stopped` are the steps that were stopped before
+    their end (the rest of the steps to run never ran). `clean` is None, or `{freed}`: None while
+    the intermediate frames can be cleaned, the bytes cleaned after that (EXP-R7)."""
     settings, workflow = project.export, project.workflow
     clip = project.clip_range
     count = frame_count if clip is None or frame_count is None else clip[1] - clip[0] + 1
@@ -2071,8 +2134,12 @@ def build_export_dialog(
         step = min(running)
         busy = t("state.step_running", step=step, name=step_name(step))
     condition = _export_condition(
-        workflow, rerun, ffmpeg=ffmpeg, refused=output["reason"], busy=busy
+        workflow, rerun, ffmpeg=ffmpeg, refused=output["reason"], busy=busy, stopped=stopped
     )
+    if why is not None and rerun and ffmpeg:
+        # steps to rerun are named first (EXP-AC9), yet they are not why the key is dead
+        end = "" if why.endswith(t("sentence.end")) else t("sentence.end")
+        condition["text"] = why + end + t("sentence.gap") + condition["text"]
     if task is not None:
         condition, run = _export_run(task)
         at = task.get("step", 7)
@@ -2319,6 +2386,12 @@ def build_state(
             step, state, percent, stopped, advice is not None, no_project, metering
         )
         scan = _scan_text(step, project, frame_count, previews, scores, len(outside))
+        # the display has room for one reason, the first and how many more, and the execute key
+        # for their number (the step's tip lists them all)
+        brief = few = detail
+        if state == "stale" and not refused and len(why_stale := _why_stale(workflow, step)) > 1:
+            brief = t("state.reasons_more", first=why_stale[0], count=len(why_stale) - 1)
+            few = tn("state.reasons", len(why_stale))
         parameters = _parameters(step, level, deflicker)
         if (
             step == 1
@@ -2350,7 +2423,7 @@ def build_state(
                 "display": _display(
                     step,
                     state,
-                    detail,
+                    brief,
                     percent,
                     stopped,
                     advice,
@@ -2368,7 +2441,7 @@ def build_state(
                 "execute": _execute(
                     step,
                     state,
-                    detail,
+                    few,
                     workflow.ever_done(step),
                     advice,
                     blocker,
@@ -2420,9 +2493,14 @@ def build_state(
         and not inside_keys
     ):
         _keys_key(steps[1], suggested_keys, running, browse_only, held)
-    if 3 in running:  # UI-R2, UI-R15: steps 3 and 4 both wait for the user to close LightCraft
-        for entry in steps[2:4]:
-            entry["display"]["text"] = t("display.grading")
+    if 3 in running:  # UI-R2, UI-R15: the steps after 3 wait for the user to close LightCraft
+        waiting = _wait_text(3)
+        for entry in steps[2:6]:
+            if entry["step"] > 4 and entry["execute"]["sub"] != waiting:
+                continue  # blocked or not needed: its own reason stays
+            # a display with parameters beside the text has room for the short line only
+            short = entry["step"] != 3 and bool(entry["display"]["parameters"])
+            entry["display"]["text"] = t("display.grading_short" if short else "display.grading")
             entry["tip"] = f"{about(entry['step'])}\n{t('display.grading')}"
     if project is not None:
         region = dict(
@@ -2430,6 +2508,9 @@ def build_state(
         )
         if steps[3]["display"]["parameters"]:
             steps[3]["display"]["parameters"].append(_curve_parameter(project.curve, region))
+        waits = busy_text("notice.setting_unchanged", min(running)) if running else None
+        for entry in steps:
+            _parameter_tips(entry["display"], waits)
         if region["needs_remeter"]:  # UI-AC12: the notice's 重新测光 is the one orange key
             for entry in steps:
                 entry["execute"]["style"] = "plain"
@@ -2456,6 +2537,7 @@ def build_state(
         row = at if at < len(table["frames"]) and table["frames"][at] == frame else -1
         advice = steps[5]["advice"]
         importing = 1 in running and not browse_only
+        stopped_steps = [e["step"] for e in steps if e["state_code"] == "cancelled"]
         sources = build_sources(
             workflow,
             monitor.source,
@@ -2475,6 +2557,7 @@ def build_state(
             importing,
             project=project,
             film_frame=export_frame,
+            stopped=stopped_steps,
         )
         output = build_export_output(project, export_dir)
         dialog = build_export_dialog(
@@ -2491,6 +2574,7 @@ def build_state(
             task=export_task,
             result=export_result,
             clean=export_clean,
+            stopped=stopped_steps,
         )
         readout = build_readout(
             table, row, frame, project.clip_range, frame_count, project.export.fps
@@ -2562,6 +2646,10 @@ def build_state(
         },
         "region": None if project is None else region,
         "folders": {
+            # nothing to pick: the photo folder is missing or holds no photo and no folder
+            "empty": root_row is not None
+            and not recent
+            and (root_row["count"] is None or bool(root_row["dim"])),
             "root": folder_root,
             "top": _folder_state(root_row or folder_row_blank(folder_root), current),
             "rows": {
@@ -2783,7 +2871,9 @@ def _folder_tip(row: Mapping[str, Any], current: bool) -> dict[str, Any]:
         state = t("folder.expand")
     else:
         state = t("folder.unreadable") if count is None else t("folder.no_arw")
-    return {"tip": f"{row['path']}\n{state}", "tip_alert": row.get("found") is False}
+    # the path breaks after a separator, never inside a folder name with spaces
+    path = str(row["path"]).replace(" ", "\u00a0").replace("\\", "\\\u200b").replace("/", "/\u200b")
+    return {"tip": f"{path}\n{state}", "tip_alert": row.get("found") is False}
 
 
 def photos_root(env: Mapping[str, str] | None = None, home: Path | None = None) -> Path:

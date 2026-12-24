@@ -219,7 +219,7 @@ from lapse import (
     updates,
 )
 from lapse.core.clip import set_clip_range
-from lapse.core.crop import ASPECTS
+from lapse.core.crop import ASPECTS, crop_rect, film_size
 from lapse.core.export_settings import (
     CRF_HIGH_QUALITY,
     CRF_LOW_QUALITY,
@@ -593,7 +593,8 @@ def joined_notice(*notices: Notice | None) -> Notice | None:
 def export_job(job: StepJob, context: TaskContext) -> None:
     """Step 7 (EXP-R3 to R5, WF-R6): `run_headless` from step 7, which runs `export_sequence`.
 
-    Publishes `("export", phase, done, total, remaining seconds or None)`. Raises
+    Publishes `("export", phase, done, total, remaining seconds or None)` and, while the project is
+    read again before the first frame is rendered, `("export_stage", stage, done, total)`. Raises
     `RunCancelledError` on a cancel, else a `RuntimeError` whose text is the reason shown in the
     dialog: the exception's own text for a full disk, else the phase and that it failed.
     """
@@ -617,11 +618,19 @@ def export_job(job: StepJob, context: TaskContext) -> None:
             remaining = (time.monotonic() - began) / done * (total - done)
         context.publish(("export", name, done, total, remaining))
 
+    def stage(name: str, done: int, total: int | None) -> None:
+        if phase is None:  # what the export does before its first frame (the restore pass)
+            context.publish(("export_stage", name, done, total))
+
     try:
         check_options(options)
         check_ready(options)
         run_headless(
-            options, out=lambda line: None, cancelled=context.cancelled, export_progress=report
+            options,
+            out=lambda line: None,
+            cancelled=context.cancelled,
+            export_progress=report,
+            phase=stage,
         )
     except RunCancelledError:
         raise
@@ -2000,6 +2009,9 @@ class Session:
         elif partial[0] == "export":
             _, phase, done, total, remaining = partial
             self.export_run = {"phase": phase, "done": done, "total": total, "remaining": remaining}
+        elif partial[0] == "export_stage":
+            if self.export_run is not None and self.export_run["total"] is None:
+                self.export_run = {**self.export_run, "stage": tuple(partial[1:])}
         elif partial[0] == "memory":
             self._memory = partial[1]
         elif partial[0] == "cancelled" and self.running == 7:
@@ -2544,7 +2556,7 @@ class Session:
             reason = t("range.edit_not_done")
         return {"can_edit": reason is None, "reason": reason}
 
-    def set_clip_ends(self, first: Any, last: Any) -> bool:
+    def set_clip_ends(self, first: Any, last: Any, moved: str = "in") -> bool:
         """UI-R24: the clip range becomes ``first``..``last`` (frame numbers, inclusive), stored as
         `lapse run --range` stores it and counted as chosen (SEQ-R11). The single entry point of
         the grips, I / O and the step 1 parameters. Step 1 not done, values that are not whole
@@ -2570,8 +2582,8 @@ class Session:
                     setting=t("setting.name.clip_range"),
                     allowed=t("setting.allowed.clip_ends"),
                 )
-            elif first > last:
-                why = t("notice.setting_unchanged.range_order")
+            elif first > last:  # the refusal names the end that was moved ("in" or "out")
+                why = t("notice.setting_unchanged.range_order" + ("_out" if moved == "out" else ""))
             elif first < 0 or not count or last >= count:
                 why = t("notice.setting_unchanged.range_outside")
             elif last - first + 1 < MIN_CLIP_FRAMES:
@@ -2614,7 +2626,7 @@ class Session:
     def set_range_out(self, value: Any) -> bool:
         """The step 1 parameter 出点: the out-point becomes ``value``, the in-point stays."""
         clip = self._clip()
-        return clip is not None and self.set_clip_ends(clip[0], value)
+        return clip is not None and self.set_clip_ends(clip[0], value, "out")
 
     def set_range_from_cursor(self, end: Any) -> bool:
         """I, O and 用当前帧: the cursor frame becomes the clip's in-point (``end`` "in") or
@@ -2625,7 +2637,7 @@ class Session:
         first, last = self._clip() or (0, count - 1)
         if end == "in":
             return self.set_clip_ends(self.frame, last)
-        return self.set_clip_ends(first, self.frame)
+        return self.set_clip_ends(first, self.frame, "out")
 
     def key_state(self) -> dict[str, Any]:
         """Whether the keys 加关键帧 and 移除 can be pressed on the cursor frame, and why not."""
@@ -3656,15 +3668,15 @@ class Session:
                 self.on_change()
 
     def _set_export(self, setting: str, allowed: str, valid: bool, **change: Any) -> bool:
-        """One export setting through `_set`: ``change`` is the one field and its new value."""
-        ((field, value),) = change.items()
+        """Export settings through `_set`: ``change`` is the field (with the aspect ratio, also
+        the crop position it resets) and its new value."""
         return self._set(
             setting,
             allowed,
             valid,
             lambda p: (
                 self._export_changed()
-                and getattr(p.export, field) != value
+                and any(getattr(p.export, field) != value for field, value in change.items())
                 and bool(update_export_settings(p, **change))
             ),
             Change.EXPORT_SETTINGS,
@@ -3681,13 +3693,29 @@ class Session:
             size=EXPORT_SIZES.get(size) if valid else None,
         )
 
+    def _crop_axis(self, aspect: str) -> str | None:
+        """Which way the film of ``aspect`` cuts the photo: "x" (left and right), "y" (top and
+        bottom) or None (nothing is cut, or no picture is known yet)."""
+        found, project = self._film_picture(), self.project
+        if found is None or project is None:
+            return None
+        frame = found[1]
+        x0, y0, x1, y1 = crop_rect(frame, film_size(frame, project.export.size, aspect), 0.5)
+        return "x" if x1 - x0 < 1 - 1e-3 else "y" if y1 - y0 < 1 - 1e-3 else None
+
     def set_export_aspect(self, aspect: Any) -> bool:
+        """EXP-R4: the aspect ratio. The crop position is one number for whichever way the film
+        cuts the photo, so a ratio that cuts the other way starts from the middle again."""
         valid = isinstance(aspect, str) and aspect in ASPECTS
+        change: dict[str, Any] = {"aspect": aspect}
+        if valid and self.project is not None:
+            if self._crop_axis(aspect) != self._crop_axis(self.project.export.aspect):
+                change["crop_position"] = 0.5
         return self._set_export(
             t("setting.name.export_aspect"),
             t("setting.allowed.export_aspect", choices=", ".join(ASPECTS)),
             valid,
-            aspect=aspect,
+            **change,
         )
 
     def set_export_crop_position(self, position: Any) -> bool:

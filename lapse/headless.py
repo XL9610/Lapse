@@ -859,6 +859,8 @@ class _Run:
             and self.project.workflow.status(6) is Status.DONE
         ):
             settings = self.project.deflicker
+            if phase:  # the longest part of the pass before an export, and it reports no count
+                phase("deflicker", 0, None)
             self.after = fit_and_recheck(
                 self.folder,
                 self.frames,

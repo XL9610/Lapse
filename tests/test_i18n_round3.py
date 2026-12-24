@@ -84,7 +84,7 @@ def test_english_step_6_texts_are_short():
     assert texts["1000 over"] == "Suggested · 1000 over · Top 0.0900"
     assert texts["not needed"] == "Not needed · Top 0.0310"
     assert texts["done"] == "Done · Top 0.0310"
-    assert texts["unfinished 6"] == "Unfinished 40% · Unfinished last run"
+    assert texts["unfinished 6"] == "Unfinished 40%"
     for label, state in gui.strip_states():
         display = display_of(state, 6)
         assert display["title"] == "6 Deflicker"
