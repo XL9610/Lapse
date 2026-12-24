@@ -327,6 +327,15 @@ def check_data(
         reason = _region_reason(data["region"])
         if reason is not None:
             items.append(_item("region", _text("check.name.region"), data["region"], reason))
+    if "mask_transition" in data and not isinstance(data["mask_transition"], bool):
+        items.append(
+            _item(
+                "mask_transition",
+                _text("check.name.mask_transition"),
+                data["mask_transition"],
+                _text("check.reason.bool"),
+            )
+        )
     return items
 
 
@@ -361,6 +370,9 @@ def safe_data(
     if "region" in keys:
         data["region"] = None
         new["region"] = None
+    if "mask_transition" in keys:
+        data["mask_transition"] = False
+        new["mask_transition"] = False
     if "keyframes" in keys:
         data["keyframes"] = {}
         new["keyframes"] = {}

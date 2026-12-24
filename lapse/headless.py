@@ -75,6 +75,13 @@ writes every frame's white balance in full and records the profile it was built 
 A changed profile, or the option switched, makes step 4 stale (`look_staleness` at the start of a
 run). `RunResult.look` and `look_overridden` are the summary's `look` and `look_overridden`.
 
+Mask transition (TR-R10): `RunOptions.mask_transition` (`--mask-transition on|off`, stored like the
+curve, off for a new or old project) makes the frames' masks move between the key frames
+(`lapse.core.mask_transition`), applied to the frames `build_frames` made. The masks that do not
+move are `RunResult.mask_notes` (the summary's `mask_notes`; a list when step 4 ran with the
+option on, None with the option off or when step 4 did not run) and, after step 4's line, text
+lines; the first 5 and the total.
+
 LightCraft version (LC-R1, LC-R16): a run that uses LightCraft first asks `--version` and
 `lens.databaseStatus` (`_Run.check_lightcraft`) and decides with `lapse.lc_version`
 `lightcraft_staleness` whether step 4 (and the steps after it) are stale because the version or
@@ -97,6 +104,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import shutil
 import threading
 import time
@@ -113,10 +121,11 @@ from lapse.core.export_settings import ExportSettings, update_export_settings
 from lapse.core.frames import FrameMeta, LoadSummary, list_arw, read_tags
 from lapse.core.grading import GradeChange, diff_params, grade_summary
 from lapse.core.keyframes import resolve_keyframes, suggested_keyframes, transition_keys
+from lapse.core.mask_transition import NonFiniteMaskNumber
 from lapse.core.meter import decode_frame
 from lapse.core.project import LevelSettings, Project
 from lapse.core.project_check import ProjectDamaged
-from lapse.core.transition_frames import FrameResult
+from lapse.core.transition_frames import FrameResult, with_mask_transition
 from lapse.core.visual import apply_lut, flagged
 from lapse.core.wb_jumps import WB_COMPENSATE_THRESHOLD, find_wb_jumps
 from lapse.core.workflow import Change, Status, Workflow
@@ -216,6 +225,8 @@ def step_name(step: int) -> str:
     return t(f"step.name.{step}")
 
 
+MASK_NOTES_LISTED = 5
+
 SIZES = {"1080p": (1920, 1080), "4k": (3840, 2160)}
 
 
@@ -254,6 +265,7 @@ class RunOptions:
     wb_compensate: bool = False
     fixed_look: bool = True
     rebuild_look: bool = False
+    mask_transition: bool | None = None  # TR-R10; None keeps the stored value
 
 
 @dataclass(frozen=True)
@@ -299,6 +311,7 @@ class RunResult:
     lightcraft_version: str | None = None
     look: dict[str, Any] | None = None
     look_overridden: list[str] = field(default_factory=list)
+    mask_notes: list[dict[str, Any]] | None = None  # TR-R10; None: off, or step 4 did not run
 
     @property
     def damaged_in_range(self) -> list[dict[str, Any]]:
@@ -432,6 +445,7 @@ def check_options(options: RunOptions) -> None:
         ("--range", options.clip_range, 1),
         ("--level", options.level, 4),
         ("--curve", options.curve, 4),
+        ("--mask-transition", options.mask_transition, 4),
         ("--region", options.region, 4),
         ("--resolution", options.resolution, 7),
         ("--aspect", options.aspect, 7),
@@ -460,6 +474,8 @@ def check_options(options: RunOptions) -> None:
             raise BadArgs(7, t("run.fallback_deflicker"))
         if options.curve is not None:
             raise BadArgs(4, t("run.fallback_curve"))
+        if options.mask_transition is not None:
+            raise BadArgs(4, t("run.fallback_mask"))
     if options.deflicker is not None and options.to_step < 6:
         raise BadArgs(
             6,
@@ -804,6 +820,7 @@ class _Run:
     look_changed: bool = False
     look_overridden: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # lines for the text output after a step
+    mask_notes: list[dict[str, Any]] | None = None  # TR-R10; None: off, or step 4 did not run
 
     @property
     def folder(self) -> Path:
@@ -1084,6 +1101,7 @@ class _Run:
                 and (lambda *event: phase(*event) if event[0] == "whitebalance" else None),
             )
             self.fix_white_balance()
+            self.move_masks()
             self.frames, fits = apply_record(
                 self.folder, self.frames, self.names, self.first_last, self.key_positions()
             )
@@ -1297,6 +1315,10 @@ class _Run:
         if o.curve is not None:
             project.curve = o.curve
         project.workflow.set_input(Change.CURVE, project.curve)
+        project.workflow.adopt_unrecorded(Change.MASK_TRANSITION, project.mask_transition)
+        if o.mask_transition is not None:
+            project.mask_transition = o.mask_transition
+        project.workflow.set_input(Change.MASK_TRANSITION, project.mask_transition)
         project.workflow.set_input(Change.REGION, project.region)
         self.frames = build_frames(
             self.folder,
@@ -1310,6 +1332,7 @@ class _Run:
         self.keyframes_note = self.key_frame_note()
         self.ensure_look()
         self.fix_white_balance()
+        self.mask_notes = self.move_masks()
         record = self.compensate_white_balance() if o.wb_compensate else []
         write_record(self.folder, self.first_last, record)
         write_frames_csv(self.folder, self.frames)
@@ -1319,6 +1342,23 @@ class _Run:
         self.store()
         low, high = self.level_range()
         return t("run.step4_detail", count=len(self.frames), low=f"{low:.3f}", high=f"{high:.3f}")
+
+    def move_masks(self) -> list[dict[str, Any]] | None:
+        """TR-R10: with the option on, the masks of `self.frames` move between the key frames;
+        returns the masks that do not move, None with the option off."""
+        project = self.project
+        if not project.mask_transition:
+            return None
+        first, last = self.first_last
+        try:
+            self.frames, notes = with_mask_transition(
+                self.frames, project.keyframes, self.names, first, last, project.curve
+            )
+        except NonFiniteMaskNumber as bad:
+            raise ValueError(
+                t("run.mask_not_finite", file=bad.file, name=bad.name, item=bad.item)
+            ) from bad
+        return notes
 
     def key_positions(self) -> list[int]:
         """The positions of the key frames of the transition (LC-R15 item 6)."""
@@ -1597,6 +1637,23 @@ def _sorting(loaded: LoadSummary | None) -> dict[str, Any]:
     }
 
 
+def mask_notes_lines(notes: list[dict[str, Any]]) -> list[str]:
+    """The text lines for `mask_notes` (TR-R10 item 5): the first 5 and, above 5, the total."""
+    lines = [
+        t(
+            "run.line_mask_not_moved",
+            from_file=n["from"],
+            to_file=n["to"],
+            name=re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(n["name"])),
+            reason=t(f"run.mask_reason.{n['reason']}"),
+        )
+        for n in notes[:MASK_NOTES_LISTED]
+    ]
+    if len(notes) > MASK_NOTES_LISTED:
+        lines.append(t("run.line_mask_not_moved_total", total=len(notes), listed=MASK_NOTES_LISTED))
+    return lines
+
+
 def summary_event(result: RunResult) -> dict[str, Any]:
     """The `--json` summary line: the fields of `summary_lines` as one object."""
     event: dict[str, Any] = {"event": "summary", "clip_range": list(result.clip_range)}
@@ -1624,6 +1681,7 @@ def summary_event(result: RunResult) -> dict[str, Any]:
     event["lightcraft_version"] = result.lightcraft_version
     event["look"] = result.look
     event["look_overridden"] = result.look_overridden
+    event["mask_notes"] = result.mask_notes
     event["output"] = None if result.output is None else str(result.output)
     if result.region is not None:
         event["region"] = list(result.region)
@@ -1865,6 +1923,8 @@ def run_headless(
                     out(t("run.wb_unrecorded"))
                 if state.wb_compensation_line:
                     out(state.wb_compensation_line)
+                for line in mask_notes_lines(state.mask_notes or []):
+                    out(line)
         if number == 1 and state.photos_changed and on_photos_changed:
             on_photos_changed(state.photos_changed)
         if number == 3 and state.wb_jumps is not None and on_wb_jumps:
@@ -1914,6 +1974,7 @@ def run_headless(
         lightcraft_version_changed=state.lc_version_changed,
         lens_database_changed=state.lc_lens_changed,
         library_migrated=state.library_migrated,
+        mask_notes=state.mask_notes,
     )
     if emit:
         emit(summary_event(result))

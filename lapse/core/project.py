@@ -80,6 +80,7 @@ class Project:
     export: ExportSettings = field(default_factory=ExportSettings)
     workflow: Workflow = field(default_factory=Workflow)
     curve: str = "linear"  # TR-R9: "linear" or "smooth"
+    mask_transition: bool = False  # TR-R10: masks move between key frames
     region: tuple[float, float, float, float] | None = None  # SEQ-R9, grid-aligned, 0..1
     range_chosen: bool = False  # SEQ-R11: the user has settled the clip range; state only
     lightcraft: LightCraftRecord | None = None  # LC-R16; None: made before it was recorded
@@ -158,6 +159,7 @@ def to_dict(project: Project, *, with_footage: bool = True) -> dict:
         "keyframes": _encode(project.keyframes),
         "level": _encode(asdict(project.level)),
         "curve": project.curve,
+        "mask_transition": project.mask_transition,
         "region": _encode(project.region),
         "range_chosen": project.range_chosen,
         "deflicker": _encode(asdict(project.deflicker)),
@@ -215,6 +217,7 @@ def from_dict(data: dict, footage: Path | None = None) -> Project:
         keyframes=_decode(data["keyframes"]),
         level=LevelSettings(**_decode(data["level"])),
         curve=data.get("curve", "linear"),
+        mask_transition=data.get("mask_transition", False),
         region=_region(data.get("region")),
         range_chosen=data.get("range_chosen", data["clip_range"] is not None),
         lightcraft=None if record is None else LightCraftRecord(**record),

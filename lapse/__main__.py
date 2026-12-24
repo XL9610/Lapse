@@ -10,11 +10,14 @@ exist is an error, exit code 2, before the window opens). PySide6 is imported on
 UI (WF-R7); see `lapse.headless`. Without `--project` the project is `FOOTAGE/.lapse` (PRJ-R1),
 made by the first write; a `--project` inside FOOTAGE other than its `.lapse` is refused (exit 2,
 code `bad_args`) before anything is written. Options: `--range FIRST,LAST`, `--level 0-100`,
-`--curve {linear,smooth}`, `--region X0,Y0,X1,Y1|none` (SEQ-R9 reference region, 0 to 1, snapped
-to the metering grid; omitted keeps the stored one), `--remeter` (decode again the frames that
-have no metering grid row or camera white balance record, needed once for a project metered
-before they existed), `--relocate` (PRJ-R4: the photo folder of a `--project` project has moved to
-FOOTAGE; refused unless every metered photo is there),
+`--curve {linear,smooth}`, `--mask-transition {on,off}` (TR-R10, masks move between key frames;
+omitted keeps the stored one, new and old projects are off; the summary's `mask_notes` lists the
+masks that do not move, null when off or when step 4 did not run), `--region X0,Y0,X1,Y1|none`
+(SEQ-R9 reference region, 0 to 1, snapped to the metering grid; omitted keeps the stored one),
+`--remeter` (decode again the frames that have no metering grid row or camera white balance
+record, needed once for a project metered before they existed), `--relocate` (PRJ-R4: the
+photo folder of a `--project` project has moved to FOOTAGE; refused unless every metered photo
+is there),
 `--deflicker {auto,on,off}`, `--resolution {1080p,4k}`,
 `--aspect {auto,16:9,9:16,1:1,original}`, `--crop-position 0-1` (0 left or top, 1 right or bottom),
 `--fps {24,25,30}`, `--crf 14-28`, `--engine {lightcraft,fallback}`. Options left out keep an
@@ -217,6 +220,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--range", dest="clip_range", type=_clip_range, metavar="FIRST,LAST")
     run.add_argument("--level", type=_level, metavar="0-100")
     run.add_argument("--curve", choices=("linear", "smooth"))
+    run.add_argument("--mask-transition", choices=("on", "off"))
     run.add_argument("--region", type=_region, metavar="X0,Y0,X1,Y1|none")
     run.add_argument(
         "--remeter",
@@ -498,6 +502,7 @@ def main(argv: list[str] | None = None) -> int:
         clip_range=args.clip_range,
         level=args.level,
         curve=args.curve,
+        mask_transition=None if args.mask_transition is None else args.mask_transition == "on",
         region=args.region,
         remeter=args.remeter,
         relocate=args.relocate,

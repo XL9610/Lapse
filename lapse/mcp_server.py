@@ -25,6 +25,9 @@ of the last run (LC-R16); false and an empty list while a run is active or when 
 (LC-R21: null, or `{"changed", "profiles": [{"model", "source", "file"}]}`) and `look_overridden`
 (file names) are the last run's too, and `lightcraft_version_state` ("ok", "newer", "unreadable",
 "unsupported", "not_configured" or null when the run did not ask) with `lightcraft_version`.
+`run`'s parameter `mask_transition` ("on" or "off", the CLI's `--mask-transition`, TR-R10) and
+`status`' `mask_notes` (the last run's masks that do not move; null while a run is active, when
+the option was off, step 4 did not run or when unknown).
 """
 
 import asyncio
@@ -194,6 +197,7 @@ def _check_values(
     crf: int | None,
     engine: str | None,
     steps: tuple[int, int],
+    mask_transition: str | None = None,
 ) -> None:
     """The value checks argparse does for the CLI options."""
     problems = []
@@ -217,6 +221,8 @@ def _check_values(
         problems.append(t("mcp.bad.crf", value=crf, low=CRF_HIGH_QUALITY, high=CRF_LOW_QUALITY))
     if engine is not None and engine not in ENGINES:
         problems.append(t("mcp.bad.engine", value=repr(engine), choices=", ".join(ENGINES)))
+    if mask_transition not in (None, "on", "off"):
+        problems.append(t("mcp.bad.mask_transition", value=repr(mask_transition)))
     for name, step in zip(("from_step", "to_step"), steps, strict=True):
         if not 1 <= step <= 7:
             problems.append(t("mcp.bad.step", name=name, value=step))
@@ -343,6 +349,7 @@ def build_server(
             result["lightcraft_version"] = summary.get("lightcraft_version")
             result["look"] = summary.get("look")
             result["look_overridden"] = list(summary.get("look_overridden", []))
+            result["mask_notes"] = summary.get("mask_notes")
             if result["photos_changed"] is None and result["outcome"]:
                 summary = result["outcome"].get("summary") or {}
                 result["photos_changed"] = summary.get("photos_changed")
@@ -380,13 +387,15 @@ def build_server(
         engine: str | None = None,
         wb_compensate: bool = False,
         fixed_look: bool = True,
+        mask_transition: str | None = None,
     ) -> dict[str, Any]:
         """Start steps `from_step` to `to_step` (the CLI's --from and --to) in the background and
         return at once; poll `status`. Options are those of `lapse run`; `range` is [FIRST, LAST].
         `wb_compensate` is `--wb-compensate` (LC-R15); `fixed_look` false is `--no-fixed-look`
         (LC-R17: every frame uses its own fit again, the picture may flicker or jump in colour).
         `aspect` is auto, 16:9, 9:16, 1:1 or original; `crop_position` is 0 (left or top) to 1
-        (right or bottom), 0.5 the centre.
+        (right or bottom), 0.5 the centre. `mask_transition` ("on" or "off") is `--mask-transition`
+        (TR-R10).
         Without `project` the data goes to the `.lapse` folder inside `footage`.
         """
         try:
@@ -414,6 +423,7 @@ def build_server(
             crf,
             engine,
             (from_step, to_step),
+            mask_transition,
         )
         options = RunOptions(
             footage=Path(footage).resolve(),
@@ -430,6 +440,7 @@ def build_server(
             engine=engine,
             wb_compensate=wb_compensate,
             fixed_look=fixed_look,
+            mask_transition=None if mask_transition is None else mask_transition == "on",
             from_step=from_step,
             to_step=to_step,
         )

@@ -35,6 +35,7 @@ class Change(Enum):
     LC_GRADES = "lc_grades"
     LEVEL = "level"
     CURVE = "curve"
+    MASK_TRANSITION = "mask_transition"
     REGION = "region"
     DEFLICKER_PARAMS = "deflicker_params"
     EXPORT_SETTINGS = "export_settings"
@@ -67,6 +68,7 @@ STALE_TABLE: dict[Change, frozenset[int]] = {
     Change.LC_GRADES: frozenset({4, 5, 6}),
     Change.LEVEL: frozenset({4, 5, 6}),
     Change.CURVE: frozenset({4, 5, 6}),
+    Change.MASK_TRANSITION: frozenset({4, 5, 6}),
     Change.REGION: frozenset({4, 5, 6}),
     Change.DEFLICKER_PARAMS: frozenset({6}),
     Change.EXPORT_SETTINGS: frozenset(),
