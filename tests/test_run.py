@@ -30,7 +30,13 @@ from lapse.deflicker import load_lut
 from lapse.i18n import t
 from lapse.project import create, save
 from tests.lc_info import info_reply
-from tests.lc_libraries import Libraries, LookPrograms, is_render_library, profile_command
+from tests.lc_libraries import (
+    Libraries,
+    LookPrograms,
+    catalog_answer,
+    is_render_library,
+    profile_command,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "develop_get_custom.json"
 RECORDED = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]  # 0.23.0: `scale: kelvin`
@@ -126,7 +132,8 @@ class Rig:
             result = {"imported": [7], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
         elif command == "catalog.query":
             photos = [{"id": i, "fileName": n, "rating": 4} for n, i in self.catalog.items()]
-            result = {"photos": photos}  # the window's step 3 opened them (LC-R13)
+            params = json.loads(args[5]) if len(args) > 5 else {}
+            result = catalog_answer(photos, params)  # the window's step 3 opened them (LC-R13)
         elif command == "develop.get":
             result = self.gradings.get(json.loads(args[5])["id"], self.default_grading)
         stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()

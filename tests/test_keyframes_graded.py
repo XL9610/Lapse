@@ -19,7 +19,7 @@ from lapse.core.project import Project
 from lapse.core.workflow import Change, Status, Workflow
 from lapse.i18n import t
 from lapse.project import open_project
-from tests.lc_libraries import is_render_library
+from tests.lc_libraries import catalog_answer, is_render_library
 from tests.test_lc_base_end_to_end import (  # noqa: F401
     FIRST,
     LibraryRig,
@@ -43,6 +43,7 @@ def name(frame):
 def library(lib_rig, monkeypatch):
     """`lib_rig` with stars and gradings by file name; `edit` maps a file name to its exposure."""
     lib_rig.stars, lib_rig.edit, lib_rig.xmp_rated = {}, {}, set()
+    lib_rig.view = "all"  # `library.source` of the user in LightCraft
     plain, run = LibraryRig.__call__, guard.run
 
     def call(self, args, *, outputs, cwd, cancelled=None, **extra):
@@ -58,7 +59,9 @@ def library(lib_rig, monkeypatch):
                 {"id": i, "fileName": n, "rating": self.stars.get(i, 0)}
                 for n, (i, _) in held.items()
             ]
-            out = json.dumps({"ok": True, "result": {"photos": photos}}) + "\n"
+            params = json.loads(args[5]) if len(args) > 5 else {}
+            answer = catalog_answer(photos, params, lib_rig.view)
+            out = json.dumps({"ok": True, "result": answer}) + "\n"
             return subprocess.CompletedProcess(args, 0, out.encode(), b"")
         answered = plain(self, args, outputs=outputs, cwd=cwd, cancelled=cancelled, **extra)
         if (

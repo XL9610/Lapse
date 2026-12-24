@@ -348,6 +348,7 @@
   "keys.count.other": "{count} 个",
   "lc.autowrite_on": "{command}: 读回的 autoWrite 不是 false ({value})，拒绝使用该图库",
   "lc.cannot_run": "无法运行 {cli}({error})",
+  "lc.catalog_cut": "{command}: 图库里有 {total} 张照片，只返回了 {count} 张",
   "lc.configured": "已配置",
   "lc.exit_code": "{command}: 退出码为 {code}",
   "lc.keyframe_missing": "catalog.query: 图库中没有关键帧 {name}",

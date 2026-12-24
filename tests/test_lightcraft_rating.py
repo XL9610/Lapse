@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from lapse.lightcraft import edit_in_lightcraft, import_frames, rate_keyframes
+from tests.lc_libraries import catalog_answer
 
 CLI = "/opt/lightcraft/lightcraft-cli"
 APP = "/opt/lightcraft/lightcraft"
@@ -44,7 +45,8 @@ class Runner:
         elif command == "library.xmpPreferences":
             result = {"autoWrite": False}
         elif command == "catalog.query":
-            result = {"photos": [{"id": i, "fileName": f"{i}.ARW"} for i in self.library_ids]}
+            listed = [{"id": i, "fileName": f"{i}.ARW"} for i in self.library_ids]
+            result = catalog_answer(listed, json.loads(args[5]) if len(args) > 5 else {})
         rating = command == "photo.rate"
         self.rate_calls += rating
         failing = rating and self.rate_calls > 1  # the first one clears the stars of the import

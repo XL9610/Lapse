@@ -29,6 +29,7 @@ from lapse.tasks import QueueDispatcher, TaskScheduler, TaskState
 from lapse.ui_session import OPENER_NAMES, Session, colors_job, deflick_job
 from lapse.ui_state import build_state, list_folders
 from tests.lc_info import info_reply, no_profile
+from tests.lc_libraries import catalog_answer
 from tests.test_run import RECORDED
 
 CONFIG = LightCraftConfig(cli=None, app=None, missing=())
@@ -681,7 +682,7 @@ def test_step_three_opens_the_same_project_twice(made, tmp_path, monkeypatch):
             return subprocess.CompletedProcess(args, 0, b"", b"")
         result = {"autoWrite": False} if args[4] == "library.xmpPreferences" else {}
         if args[4] == "catalog.query":
-            result = {"photos": []}
+            result = catalog_answer([], json.loads(args[5]) if len(args) > 5 else {})
         if args[4] == "library.import":
             result = imports.pop(0)
         out = json.dumps({"ok": True, "result": result}) + "\n"
@@ -736,7 +737,8 @@ def test_step_three_notices_rating_failed_and_xmp_ignored_once(
         if args[4] == "library.import":
             result = {"imported": [1], "duplicates": [], "failed": [], "scanned": 1, "sidecars": 0}
         if args[4] == "catalog.query":
-            result = {"photos": [{"id": 1, "fileName": "a.ARW"}]}
+            listed = [{"id": 1, "fileName": "a.ARW"}]
+            result = catalog_answer(listed, json.loads(args[5]) if len(args) > 5 else {})
         if args[4] == "develop.get":
             result = RECORDED
         # the rating of the key frames fails, not the clearing of the stars of an import (rating 0)

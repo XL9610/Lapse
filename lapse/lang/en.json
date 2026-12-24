@@ -348,6 +348,7 @@
   "keys.count.other": "{count} keyframes",
   "lc.autowrite_on": "{command}: the autoWrite read back is not false ({value}); refusing to use this library",
   "lc.cannot_run": "cannot run {cli} ({error})",
+  "lc.catalog_cut": "{command}: the library has {total} photos but only {count} were returned",
   "lc.configured": "Set up",
   "lc.exit_code": "{command}: exit code {code}",
   "lc.keyframe_missing": "catalog.query: keyframe {name} is not in the library",

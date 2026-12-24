@@ -438,8 +438,12 @@ def _call(
     return _result_of(command, result, library)
 
 
+CATALOG_COMMAND = "catalog.query"  # the one place its name is written (`query_catalog`)
+CATALOG_LIMIT = 1_000_000  # 0.23.0 returns 200 photos without `limit`; this and more are accepted
+
+
 def _catalog_photos(result: Any) -> list[dict[str, Any]]:
-    command = "catalog.query"
+    command = CATALOG_COMMAND
     _expect(command, "result", result, dict)
     if "photos" not in result:
         raise LightCraftFormatError(t("lc.missing", command=command, path="result.photos"))
@@ -455,7 +459,27 @@ def _catalog_photos(result: Any) -> list[dict[str, Any]]:
             _expect(command, f"photos[{index}].{name}", photo[name], kind)
         if "path" in photo:  # 0.23.0 adds the full path; neither kept nor shown (spec 12 §1.2)
             _expect(command, f"photos[{index}].path", photo["path"], str)
+    if "total" not in result:
+        raise LightCraftFormatError(t("lc.missing", command=command, path="result.total"))
+    _expect(command, "result.total", result["total"], int)
+    if result["total"] != len(photos):  # never silently fewer photos (LC-R8)
+        raise LightCraftFormatError(
+            t("lc.catalog_cut", command=command, total=result["total"], count=len(photos))
+        )
     return photos
+
+
+def query_catalog(
+    runner: Callable[..., Any], cli: Path, library: PathArg, cwd: PathArg
+) -> list[dict[str, Any]]:
+    """Every photo of ``library``, the one place that asks (LC-R5, LC-R8). Two limits of the
+    command are asked away: without `limit` it returns 200 photos (the answer's `total` says
+    how many there are), and without `filter` it lists the library's "current view", which
+    survives in `view.json` when the user switched the source in LightCraft (0.23.0 and 0.21.1).
+    So it always sends `{"filter": {}, "limit": CATALOG_LIMIT}` and fails when `total` is not
+    the number of photos returned."""
+    arg = json.dumps({"filter": {}, "limit": CATALOG_LIMIT})
+    return _catalog_photos(_call(runner, cli, library, cwd, CATALOG_COMMAND, arg))
 
 
 def _parse_catalog(result: Any) -> list[tuple[int, str]]:
@@ -500,7 +524,7 @@ def catalog_names(
     config = lightcraft_config()
     if config.cli is None:
         raise LightCraftNotConfigured(config.status)
-    photos = _catalog_photos(_call(runner, config.cli, library, cwd, "catalog.query"))
+    photos = query_catalog(runner, config.cli, library, cwd)
     return {name_key(photo["fileName"]): bool(photo.get("rating")) for photo in photos}
 
 
@@ -521,8 +545,8 @@ def read_back(
     if config.cli is None:
         return ReadBack("not_configured", config.status, {})
     ids: dict[str, list[int]] = {}
-    for photo_id, name in _parse_catalog(_call(runner, config.cli, library, cwd, "catalog.query")):
-        ids.setdefault(name_key(name), []).append(photo_id)
+    for photo in query_catalog(runner, config.cli, library, cwd):
+        ids.setdefault(name_key(photo["fileName"]), []).append(photo["id"])
     for name in file_names:
         if len(ids.get(name_key(name), [])) > 1:
             raise LightCraftFormatError(t("lc.name_twice", name=name))
@@ -753,8 +777,8 @@ def rate_keyframes(
     if ids:
         arg = json.dumps({"rating": 4, "ids": ids})
         _call(runner, config.cli, library, cwd, "photo.rate", arg, outputs=[library])
-    catalog = _call(runner, config.cli, library, cwd, "catalog.query")
-    others = sorted({i for i, _ in _parse_catalog(catalog)} - set(ids))
+    catalog = query_catalog(runner, config.cli, library, cwd)
+    others = sorted({photo["id"] for photo in catalog} - set(ids))
     if others:
         arg = json.dumps({"rating": 0, "ids": others})
         _call(runner, config.cli, library, cwd, "photo.rate", arg, outputs=[library])

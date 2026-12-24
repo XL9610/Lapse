@@ -21,6 +21,7 @@ from lapse.preview import TurnedPhotos
 from lapse.project import create, ensure_base
 from lapse.ui_session import failure_notice
 from tests.lc_info import info_reply, no_profile
+from tests.lc_libraries import catalog_answer
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lightcraft" / "camera_defaults_fuji_sunset.json"
 RESULT = json.loads(FIXTURE.read_text(encoding="utf-8"))["result"]
@@ -114,7 +115,8 @@ class StandIn:
         elif command == "develop.get":
             result = copy.deepcopy(RESULT)
         elif command == "catalog.query":
-            result = {"photos": [{"id": i, "fileName": n} for n, (i, _) in lib["photos"].items()]}
+            listed = [{"id": i, "fileName": n} for n, (i, _) in lib["photos"].items()]
+            result = catalog_answer(listed, payload or {})
         out = json.dumps({"ok": True, "result": result}) + "\n"
         return subprocess.CompletedProcess(args, 0, out.encode(), b"")
 

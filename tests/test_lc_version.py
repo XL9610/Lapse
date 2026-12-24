@@ -24,7 +24,7 @@ from lapse.lightcraft import (
     parse_lens_database,
 )
 from lapse.render import stamp_text_of, stamp_version
-from tests.lc_libraries import is_render_library
+from tests.lc_libraries import catalog_answer, is_render_library
 
 FRESH_PROCESS = 19  # what the stand-in LightCraft gives a photo it imports
 FRAMES = SUGGESTED[1] - SUGGESTED[0] + 1
@@ -74,7 +74,7 @@ def test_import_result_with_a_bad_skipped_names_the_field(skipped):
 
 
 def test_catalog_photos_may_carry_a_path_which_is_not_kept():
-    result = {"photos": [{"id": 1, "fileName": "A.ARW", "path": "/x/A.ARW"}]}
+    result = {"photos": [{"id": 1, "fileName": "A.ARW", "path": "/x/A.ARW"}], "total": 1}
     assert _parse_catalog(result) == [(1, "A.ARW")]
     with pytest.raises(LightCraftFormatError, match=r"photos\[0\]\.path"):
         _parse_catalog({"photos": [{"id": 1, "fileName": "A.ARW", "path": 3}]})
@@ -349,7 +349,8 @@ class MigrationRig(Rig):
             result["sidecars"] = 0
         elif command == "catalog.query":
             names = (OLD, CUSTOM, NEW, "DSC0020.ARW")
-            result = {"photos": [{"id": 101 + i, "fileName": n} for i, n in enumerate(names)]}
+            listed = [{"id": 101 + i, "fileName": n} for i, n in enumerate(names)]
+            result = catalog_answer(listed, json.loads(args[5]) if len(args) > 5 else {})
         elif command == "develop.get":
             result = graded(self.fresh, self.fresh_process)
         text = json.dumps({"ok": True, "result": result}) + "\n"
