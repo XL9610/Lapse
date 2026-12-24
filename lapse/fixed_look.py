@@ -613,9 +613,10 @@ def generate_look(
             if without:
                 lines.append(t("look.no_jpeg_line", model=model, count=without))
             reference = choose_reference(probes, fits, first, last)
-            if reference is None:
-                raise LookError(t("look.no_reference", model=model))
             builtin = any(line.profile_available for lines_ in fits.values() for line in lines_)
+            if reference is None and builtin:
+                raise LookError(t("look.no_reference", model=model))
+            tuned_fits = None
             source, env_dir = BUILTIN, empty
             if not builtin:
                 calibrated = where / "calibrated"
@@ -629,7 +630,27 @@ def generate_look(
                 tick()
                 if (calibrated / f"{model}.json").exists():
                     source, env_dir = CALIBRATED, calibrated
+                    if reference is None:
+                        # no photo fits completely alone; under the merged colours one may (LC-R17
+                        # item 3). These are the probes of the tuned pass, so none is added.
+                        tuned_fits = _fits(
+                            runner,
+                            cli,
+                            project_dir,
+                            footage,
+                            [n for _, n in probes],
+                            where,
+                            {PROFILE_ENVIRONMENT: "1", LOOK_ENVIRONMENT: str(env_dir)},
+                            cancelled,
+                            model,
+                            tick,
+                        )
+                        reference = choose_reference(probes, tuned_fits, first, last)
+                        if reference is None:
+                            raise LookError(t("look.no_reference", model=model))
                 else:
+                    if reference is None:
+                        raise LookError(t("look.no_reference", model=model))
                     source = SINGLE
                     lines.append(t("look.single_line", model=model, file=reference[1]))
             else:
@@ -655,7 +676,9 @@ def generate_look(
                 if dng_path.exists():
                     delete(dng_path)
             tick()
-            if source == CALIBRATED:
+            if tuned_fits is not None:
+                fits = tuned_fits
+            elif source == CALIBRATED:
                 tuned = {PROFILE_ENVIRONMENT: "1", LOOK_ENVIRONMENT: str(env_dir)}
                 fits = _fits(
                     runner,

@@ -153,6 +153,77 @@ def test_a_partial_middle_probe_gives_way_to_the_next_nearest(rig, tmp_path):
     assert dng["file"] == "DSC0016.ARW"
 
 
+ALL_FILES = {f"DSC{i:04d}.ARW" for i in range(0, 100)}
+
+
+def renders_in_order(rig):
+    """What each render of the generation was: the plain probes, the DNG, the probes with the
+    merged colours."""
+    kinds = []
+    for r in rig.look_programs.renders:
+        if r["out"].suffix == ".dng":
+            kinds.append("dng")
+        else:
+            kinds.append(
+                "plain" if r["env"]["LIGHTCRAFT_CAMERA_PROFILES"].endswith("empty") else "merged"
+            )
+    return kinds
+
+
+def test_every_probe_partial_alone_but_complete_under_the_merged_colours_gives_a_reference(
+    rig, tmp_path
+):
+    rig.look_programs.partial_plain = ALL_FILES
+    assert go(rig, tmp_path) == 0
+    (profile,) = read_look(tmp_path / "proj").profiles
+    assert profile.source == "calibrated"
+    assert profile.reference == "DSC0019.ARW"  # the probe nearest the middle, as with a fit alone
+    assert profile.curves == 10
+    kinds = renders_in_order(rig)
+    # the number of probe runs does not grow: 10 plain, 10 merged, one DNG (rendered last of the
+    # three groups only because the reference comes from the merged probes)
+    assert sorted(kinds) == ["dng"] + ["merged"] * 10 + ["plain"] * 10
+    assert kinds.index("dng") > max(i for i, k in enumerate(kinds) if k == "merged")
+    (dng,) = [r for r in rig.look_programs.renders if r["out"].suffix == ".dng"]
+    assert dng["file"] == "DSC0019.ARW" and "calibrated" in dng["env"]["LIGHTCRAFT_CAMERA_PROFILES"]
+
+
+def test_the_reference_of_the_merged_colours_is_the_nearest_complete_one_of_them(rig, tmp_path):
+    rig.look_programs.partial_plain = ALL_FILES
+    rig.look_programs.partial = {"DSC0019.ARW"}  # partial under the merged colours too
+    assert go(rig, tmp_path) == 0
+    (profile,) = read_look(tmp_path / "proj").profiles
+    assert profile.reference == "DSC0016.ARW"
+
+
+@pytest.mark.parametrize("knob", ["partial", "calibrate_nothing", "builtin"])
+def test_without_a_complete_fit_anywhere_the_error_is_the_old_one(rig, tmp_path, capsys, knob):
+    programs = rig.look_programs
+    if knob == "partial":
+        programs.partial = ALL_FILES  # partial with the merged colours too
+    elif knob == "calibrate_nothing":
+        programs.partial_plain = ALL_FILES
+        programs.calibrated_models = set()  # the source could only be "single photo"
+    else:
+        programs.partial_plain = ALL_FILES
+        programs.builtin = True  # a built-in profile is not calibrated: the fits are what they are
+        programs.partial = ALL_FILES
+    assert go(rig, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert MODEL in err and "没有一张拟合完整" in err
+    assert not (tmp_path / "proj" / "look").exists()
+    assert not any(r["out"].suffix == ".dng" for r in programs.renders)
+
+
+def test_a_reference_found_from_the_start_is_chosen_before_calibrate_as_ever(rig, tmp_path):
+    rig.look_programs.partial_plain = {"DSC0019.ARW"}
+    assert go(rig, tmp_path) == 0
+    (profile,) = read_look(tmp_path / "proj").profiles
+    assert profile.reference == "DSC0016.ARW"
+    kinds = renders_in_order(rig)
+    assert kinds.index("dng") < min(i for i, k in enumerate(kinds) if k == "merged")
+
+
 def test_too_few_photos_use_the_one_photo_and_say_so(rig, tmp_path, capsys):
     rig.look_programs.calibrated_models = set()  # `calibrate` writes nothing
     partial = {f"DSC{i:04d}.ARW" for i in (4, 7)}
