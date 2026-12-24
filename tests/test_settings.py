@@ -446,3 +446,44 @@ def test_the_english_page_has_no_chinese(tmp_path, answers, english):
     session.check_programs(("ffmpeg", "notes.txt"))
     screens.append(page(session))
     assert CJK.findall(json.dumps(screens, ensure_ascii=False)) == []
+
+
+# a file an environment variable names that is not there (#317)
+
+
+def test_a_window_program_the_environment_names_that_is_gone_is_found_out(
+    tmp_path, monkeypatch, answers
+):
+    cli, app = install(tmp_path / "a")
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(cli))
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(app))
+    assert settings.look().gone == () and settings.look().usable
+    app.unlink()
+    found = settings.look()
+    assert lightcraft_config().configured  # the variable still names it
+    assert found.gone == ((app.name, "LAPSE_LIGHTCRAFT_APP"),)
+    assert app.name in found.alert and "LAPSE_LIGHTCRAFT_APP" in found.alert
+    assert "设置" in found.alert and str(tmp_path) not in found.alert
+    assert found.usable is False
+    assert found.version == lightcraft.EXPECTED_VERSION  # the command line program still answers
+
+
+def test_a_command_line_program_that_is_gone_is_not_started(tmp_path, monkeypatch, answers):
+    cli, app = install(tmp_path / "a")
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(cli))
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(app))
+    cli.unlink()
+    found = settings.look()
+    assert found.gone == ((cli.name, "LAPSE_LIGHTCRAFT_CLI"),)
+    assert cli not in answers.ran and found.version is None
+    assert cli.name in found.alert
+
+
+def test_the_settings_page_says_which_file_is_gone(tmp_path, monkeypatch, answers):
+    cli, app = install(tmp_path / "a")
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_CLI", str(cli))
+    monkeypatch.setenv("LAPSE_LIGHTCRAFT_APP", str(app))
+    app.unlink()
+    shown = settings.settings_state(settings.look(), False, tmp_path)
+    assert shown["condition"]["title"] == "找不到 LightCraft 的程序"
+    assert app.name in shown["condition"]["text"]

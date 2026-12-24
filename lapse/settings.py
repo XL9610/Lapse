@@ -49,6 +49,8 @@ class Programs:
     ffmpeg: str = ""
     ffmpeg_version: str = ""
     refused: tuple[str, str] | None = None  # title and sentence: the chosen file was not taken
+    # a LightCraft file an environment variable names that is not there: (file name, variable)
+    gone: tuple[tuple[str, str], ...] = ()
 
     @property
     def version(self) -> str | None:
@@ -57,6 +59,9 @@ class Programs:
     @property
     def alert(self) -> str:
         """What is wrong with this LightCraft in one sentence, or ""."""
+        if self.gone:
+            file, variable = self.gone[0]
+            return t("settings.lightcraft.gone_text", file=file, variable=variable)
         if self.check is None or self.check.state == "ok":
             return ""
         if self.check.version is None:
@@ -66,7 +71,7 @@ class Programs:
     @property
     def usable(self) -> bool:
         """Whether the user may take it: a version `check_version` allows."""
-        return self.version is not None and self.check.state in ("ok", "warning")
+        return self.version is not None and self.check.state in ("ok", "warning") and not self.gone
 
 
 def look(picked: tuple[str, str] | None = None) -> Programs:
@@ -89,7 +94,13 @@ def look(picked: tuple[str, str] | None = None) -> Programs:
         found = find_lightcraft(*known) or (None, None)
         pair = tuple(path or other for path, other in zip(pair, found, strict=True))
     cli, app = pair
-    complete = cli is not None and app is not None
+    # a path from the settings file that is not there already counts as not set (`env.setting`)
+    gone = tuple(
+        (path.name, var)
+        for var, path in zip((CLI_VAR, APP_VAR), pair, strict=True)
+        if path is not None and os.environ.get(var) and not os.path.isfile(path)
+    )
+    complete = cli is not None and app is not None and not any(v == CLI_VAR for _, v in gone)
     try:
         ffmpeg = str(find_ffmpeg())
     except FfmpegNotFoundError:
@@ -103,6 +114,7 @@ def look(picked: tuple[str, str] | None = None) -> Programs:
         ffmpeg=ffmpeg,
         ffmpeg_version=ffmpeg_version(ffmpeg, cwd, runner=runner) if ffmpeg else "",
         refused=refused,
+        gone=gone,
     )
 
 
@@ -158,6 +170,8 @@ def _condition(found: Programs) -> tuple[str, str, str]:
     """The tone, title and sentence of the screen at the top."""
     if found.refused is not None:
         return ("amber", *found.refused)
+    if found.gone:
+        return "amber", t("settings.lightcraft.gone"), found.alert
     if found.check is None:
         return "amber", t("settings.lightcraft.missing"), t("settings.lightcraft.missing_text")
     if found.version is None:

@@ -260,7 +260,7 @@ from lapse.export import (
     save_last_dir,
     videos_dir,
 )
-from lapse.fixed_look import LookError
+from lapse.fixed_look import LookError, look_staleness
 from lapse.guard import init
 from lapse.headless import (
     WB_JUMPS_LISTED,
@@ -276,6 +276,7 @@ from lapse.headless import (
 )
 from lapse.i18n import t, tn
 from lapse.lc_migrate import LibraryMigrationError
+from lapse.lc_version import lightcraft_staleness
 from lapse.lightcraft import (
     EXPECTED_VERSION,
     BaseRecoveryError,
@@ -689,7 +690,16 @@ STEP4_STAGES = (
 STEP5_STAGES = (("restore", 15), ("preview", 60), ("score", 10))
 STEP6_STAGES = (("restore", 25), ("score", 15), ("deflicker", 30))
 PROGRESS_STAGES = {4: STEP4_STAGES, 5: STEP5_STAGES, 6: STEP6_STAGES}
-STAGES = ("readback", "transition", "keyframes", "preview", "score", "deflicker")
+STAGES = ("migrate", "look", "readback", "transition", "keyframes", "preview", "score", "deflicker")
+# the preparation of LightCraft (`lapse.step3`): it may run in step 3, 4 or later and is not part
+# of a step's percent, only of its text
+PREPARE_STAGES = ("migrate", "look")
+
+
+def prepare_text(name: str, done: int, total: int | None) -> str:
+    """The text of a `PREPARE_STAGES` event: the profile counts what it has done."""
+    label = stage_text(name)
+    return f"{label} {min(done, total)} / {total}" if total else label
 
 
 def stage_text(name: str) -> str:
@@ -749,6 +759,9 @@ class StepProgress:
     def feed(self, name: str, done: int, total: int | None) -> tuple[int, str]:
         """Take one event; the percent and the text now."""
         order = [stage for stage, _ in self.stages]
+        if name in PREPARE_STAGES:
+            self.text, self.stage = prepare_text(name, done, total), name
+            return self.percent, self.text
         if name not in order:
             return self.percent, self.text
         index = order.index(name)
@@ -824,8 +837,12 @@ def run_job(job: StepJob, context: TaskContext) -> None:
                 keyframes=[f.name for f in files],
                 cancelled=context.cancelled,
                 runner=runner,
+                phase=lambda name, done, total: context.publish(
+                    ("phase", prepare_text(name, done, total), None, name)
+                ),
             )
             record_in_project(job.project_dir, prepared)
+            context.publish(("phase", None, None, None))  # LightCraft opens: no stage any more
         library = job.project_dir / "lightcraft-library"
         after = prepared.after_import if prepared else None
         result = edit_in_lightcraft(
@@ -1328,6 +1345,7 @@ class Session:
         # look number drops the result of an older look
         self.settings_open = False
         self.programs: settings.Programs | None = None
+        self._changes: tuple[tuple, tuple[str, ...]] = ((), ())  # `lightcraft_changes`, by input
         self.looking = False
         self._look_id = 0
         self.update: str | None = None  # a newer Lapse, until its notice is closed (UI-R27)
@@ -1899,6 +1917,7 @@ class Session:
             or self.damaged is not None
             or step not in RUNNABLE_STEPS
             or (step in LIGHTCRAFT_STEPS and not self.lightcraft().configured)
+            or (step in LIGHTCRAFT_STEPS and self.unusable())
         ):
             return False
         if not self._keys_ready((step,)):
@@ -3564,6 +3583,47 @@ class Session:
             self.root, self.root_row = photos_root(), None
             self.list_folders(self.root)
 
+    def unusable(self) -> str:
+        """Why the LightCraft that is set up cannot be used, in one sentence, else "": it is older
+        than the supported one (LC-R1 case 3), or a file an environment variable names for it is
+        not there. Its steps are then as when it is not set up."""
+        found = self.programs
+        if found is None or not found.confirmed:
+            return ""
+        if found.gone:
+            return found.alert
+        if found.check is None:
+            return ""
+        return found.check.message if found.check.state == "unsupported" else ""
+
+    def lightcraft_changes(self, programs: settings.Programs | None) -> tuple[str, ...]:
+        """Why the finished step 4 of the project is out of date by LightCraft itself (LC-R16
+        item 2, LC-R21): of "version", "lenses" (the lens database) and "look" (the fixed camera
+        profile), judged by the functions `run_headless` uses. What is found marks step 4 and the
+        finished later steps stale in memory, as the next run would; read again when the project,
+        step 4 or the answer of LightCraft changes, never while a task runs."""
+        project, folder = self.project, self.project_dir
+        if project is None or folder is None or programs is None or self.damaged is not None:
+            return ()
+        if programs.check is None or programs.check.state == "unsupported":
+            return ()  # nothing can run with it: nothing is compared (as `run_headless`)
+        done = project.workflow.status(4) is Status.DONE
+        key = (folder, id(project), done, programs.version, programs.lenses)
+        if key == self._changes[0] or self.running is not None:
+            return self._changes[1] if key[:2] == self._changes[0][:2] else ()
+        found: list[str] = []
+        try:
+            stale = lightcraft_staleness(folder, programs.version, programs.lenses)
+            found += ["version"] if stale.version_changed else []
+            found += ["lenses"] if stale.lens_database_changed else []
+            found += ["look"] if look_staleness(folder, True).stale else []
+        except (OSError, ValueError, ProjectDamaged):
+            found = []
+        if found and done:
+            project.workflow.mark_stale_from(4)
+        self._changes = (key, tuple(found) if done else ())
+        return self._changes[1]
+
     def state(self, lightcraft: LightCraftConfig) -> dict:
         self._list_root()
         notice = self.notice
@@ -3617,7 +3677,14 @@ class Session:
             scope=self._scope_state(table),
             lightcraft_version=None if programs is None else programs.version,
             lightcraft_alert="" if programs is None else programs.alert,
-            lightcraft_works=programs is None or programs.version is not None,
+            lightcraft_works=programs is None
+            or (
+                programs.version is not None
+                and programs.check.state != "unsupported"
+                and not programs.gone
+            ),
+            lightcraft_changes=self.lightcraft_changes(programs),
+            lightcraft_unusable=self.unusable(),
             ffmpeg=_ffmpeg_found(),
             monitor=self.monitor_input(),
             browse_only=self.browse_only,
@@ -3866,7 +3933,12 @@ class Session:
             return False
         output = build_export_output(project, self._export_dir())
         if export_blocker(
-            project, output, ffmpeg=_ffmpeg_found(), lightcraft=self.lightcraft(), running=()
+            project,
+            output,
+            ffmpeg=_ffmpeg_found(),
+            lightcraft=self.lightcraft(),
+            running=(),
+            unusable=self.unusable(),
         ):
             return False
         rerun = export_rerun(project.workflow, project.export)

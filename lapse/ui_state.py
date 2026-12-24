@@ -380,10 +380,16 @@ def _step_state(
     lightcraft: LightCraftConfig,
     running: Collection[int],
     cancelled: Mapping[int, Any],
+    changed: Sequence[str] = (),
+    unusable: str = "",
 ) -> tuple[str, str]:
-    """The state code (`STATE_CODES`) of a step and its detail text."""
+    """The state code (`STATE_CODES`) of a step and its detail text. ``unusable`` is the sentence
+    of a LightCraft older than the supported one: its steps are as when it is not set up
+    (LC-R1 case 3)."""
     if step in running:
         return "running", ""
+    if step in LIGHTCRAFT_STEPS and unusable and lightcraft.configured:
+        return "not_configured", unusable
     if step in LIGHTCRAFT_STEPS and not lightcraft.configured:
         return "not_configured", _list(lightcraft.missing)
     if workflow.status(step) is Status.NOT_DONE and (
@@ -391,7 +397,7 @@ def _step_state(
     ):
         return "cancelled", t("state.detail_unfinished")
     if workflow.is_stale(step):
-        return "stale", _list(_why_stale(workflow, step))
+        return "stale", _list(_why_stale(workflow, step, changed))
     if workflow.status(step) is Status.NOT_NEEDED:
         return "not_needed", ""
     if workflow.status(step) is Status.DONE:
@@ -399,9 +405,9 @@ def _step_state(
     return "available", ""
 
 
-def _why_stale(workflow: Workflow, step: int) -> list[str]:
+def _why_stale(workflow: Workflow, step: int, changed: Sequence[str] = ()) -> list[str]:
     """Every reason a stale step is stale, each once."""
-    reasons = _stale_reasons(workflow, step)
+    reasons = _stale_reasons(workflow, step, changed)
     export = workflow.export_cause() if step == 7 else None
     if export is not None:
         reasons.append(t(f"step.cause.{export[1]}", name=step_name(export[0])))
@@ -975,6 +981,7 @@ def _display(
     stopped_phase: str | None = None,
     *,
     no_project: bool,
+    unusable: bool = False,
 ) -> dict[str, Any]:
     title = f"{step} " + t(f"step.title.{step}")
     bar = None
@@ -995,6 +1002,8 @@ def _display(
         text, tone = t("display.blocked", step=blocker, name=step_name(blocker)), "muted"
     elif state == "not_configured":
         text, tone = t("display.not_configured", detail=detail), "amber"
+        if unusable:  # it is set up, only too old: the sentence says what to do
+            text = detail
     elif state == "cancelled" and step == 1 and isinstance(cancelled, tuple):
         text, tone = t("display.resume", done=cancelled[0], total=cancelled[1]), "amber"
     elif state == "cancelled":
@@ -1238,9 +1247,13 @@ def _status_line(
     steps: Sequence[Mapping[str, Any]],
     metering: tuple[int, int, float | None] | None = None,
     imported: int | None = None,
+    preparing: str | None = None,
 ) -> str:
+    """``preparing`` is what step 3 does before LightCraft is open, said in place of "editing"."""
     for entry in steps:
         if entry["state_code"] == "running":
+            if entry["step"] == 3 and preparing:
+                return preparing
             text = (
                 t(f"running.{entry['step']}")
                 if entry["step"] in (1, 3)
@@ -1770,12 +1783,21 @@ def build_export_output(project: Project, export_dir: Path | None) -> dict[str, 
     }
 
 
-def _stale_reasons(workflow: Workflow, step: int) -> list[str]:
+LIGHTCRAFT_CHANGES = ("version", "lenses", "look")  # what `Session.lightcraft_changes` finds
+
+
+def _stale_reasons(workflow: Workflow, step: int, changed: Sequence[str] = ()) -> list[str]:
+    """``changed`` (`LIGHTCRAFT_CHANGES`) is why a finished step 4 was marked out of date (LC-R16,
+    LC-R21): those sentences stand in the place of "step 4 did not finish"."""
     reasons = [stale_reason(cause) for cause in workflow.stale_causes(step)]
-    return reasons + [
-        t("step.cause.unread") if s == 3 else t("step.cause.unfinished", name=step_name(s))
-        for s in workflow.upstream_causes(step)
-    ]
+    for s in workflow.upstream_causes(step):
+        if s == 3:
+            reasons.append(t("step.cause.unread"))
+        elif s == 4 and changed and workflow.status(4) is Status.DONE:
+            reasons += [t(f"step.cause.lightcraft.{code}") for code in changed]
+        else:
+            reasons.append(t("step.cause.unfinished", name=step_name(s)))
+    return reasons
 
 
 def export_phase(phase: str) -> str:
@@ -1790,6 +1812,7 @@ def export_blocker(
     ffmpeg: bool,
     lightcraft: LightCraftConfig,
     running: Collection[int],
+    unusable: str = "",
 ) -> str | None:
     """Why the export cannot start now, None when it can (steps to re-run are not a reason here):
     the one rule of the primary key and of `Session.start_export`."""
@@ -1803,7 +1826,7 @@ def export_blocker(
         return t("export.blocker.fallback_deflicker") if project.export.apply_deflicker else None
     if not lightcraft.configured:
         return lightcraft.status
-    return None
+    return unusable or None
 
 
 def _time_text(seconds: float) -> str:
@@ -1829,7 +1852,7 @@ def _clean_text(freed: int) -> str:
 
 
 # the stages of the pass that reads the project again before an export renders its first frame
-EXPORT_STAGES = ("restore", "readback", "transition", "score", "deflicker")
+EXPORT_STAGES = ("restore", "migrate", "look", "readback", "transition", "score", "deflicker")
 
 
 def _export_run(task: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
@@ -1884,6 +1907,7 @@ def _export_condition(
     busy: str | None = None,
     running: Collection[int] = (),
     stopped: Collection[int] = (),
+    changed: Sequence[str] = (),
 ) -> dict[str, str]:
     """EXP-AC9: the block at the top of the dialog: ffmpeg missing, steps to re-run (WF-R4), the
     output refused, another task running or ready, in that order. Of the steps to run, those in
@@ -1902,7 +1926,7 @@ def _export_condition(
         if stale:
             # a step named below as not finished is not also given as a reason here
             said = {t("step.cause.unfinished", name=step_name(s)) for s in rest}
-            found = dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s))
+            found = dict.fromkeys(r for s in stale for r in _stale_reasons(workflow, s, changed))
             reasons = _list([r for r in found if r not in said] or found)
             names = _steps_list(step_name(s) for s in stale)
             parts.append(tn("export.condition.stale", len(stale), names=names, reasons=reasons))
@@ -1989,6 +2013,8 @@ def build_export_dialog(
     result: Mapping[str, Any] | None = None,
     clean: Mapping[str, Any] | None = None,
     stopped: Collection[int] = (),
+    changed: Sequence[str] = (),
+    unusable: str = "",
 ) -> dict[str, Any]:
     """EXP-R2, EXP-AC9: everything the export dialog draws, from the settings, the workflow and
     the output (`build_export_output`). `film_frame` is the size of the film's first frame, which
@@ -2120,7 +2146,9 @@ def build_export_dialog(
     )
     tips["path"] = _tip_of(t("export.path_about"), output["path"])
     rerun = export_rerun(workflow, settings)
-    why = export_blocker(project, output, ffmpeg=ffmpeg, lightcraft=lightcraft, running=running)
+    why = export_blocker(
+        project, output, ffmpeg=ffmpeg, lightcraft=lightcraft, running=running, unusable=unusable
+    )
     steps = _steps_list(str(s) for s in rerun)
     word = workflow.run_word(rerun)
     label = tn(f"export.{word}_label", len(rerun), steps=steps) if rerun else t("export.label")
@@ -2150,6 +2178,7 @@ def build_export_dialog(
         refused=output["reason"],
         busy=busy,
         running=running,
+        changed=changed,
         stopped=stopped,
     )
     if why is not None and rerun and ffmpeg:
@@ -2264,6 +2293,8 @@ def build_state(
     lightcraft_version: str | None = None,
     lightcraft_alert: str = "",
     lightcraft_works: bool = True,
+    lightcraft_changes: Sequence[str] = (),
+    lightcraft_unusable: str = "",
     ffmpeg: bool = False,
     monitor: MonitorInput | None = None,
     rev: int = 0,
@@ -2321,7 +2352,10 @@ def build_state(
     empty.
     `lightcraft_version` and `ffmpeg` are what the top bar lamps show; `lightcraft_alert` is what
     is wrong with the configured LightCraft (its version, or it does not run: then
-    `lightcraft_works` is False and its lamp is off).
+    `lightcraft_works` is False and its lamp is off). `lightcraft_changes` (`LIGHTCRAFT_CHANGES`)
+    is why a finished step 4 is out of date by LightCraft itself: the reason the stale steps give.
+    `lightcraft_unusable` is the LC-R1 sentence of a LightCraft older than the supported one: the
+    lamp is off, steps 3 to 5 are as when it is not set up and an export that needs it waits.
     `monitor` is what `Session` found for the cursor's frame (default: 浏览图 without an image,
     not playing); `rev` is the revision of `table` and `scope`.
     `grade_changes` is the last step 4 read-back (`Session.grade_changes`, None when none was seen):
@@ -2354,6 +2388,7 @@ def build_state(
     step 4 parameter 过渡; without it the region cannot be set.
     """
     workflow = Workflow() if project is None else project.workflow
+    changed, unusable = tuple(lightcraft_changes), lightcraft_unusable
     level = LevelSettings() if project is None else project.level
     deflicker = DeflickerSettings() if project is None else project.deflicker
     export_settings = ExportSettings() if project is None else project.export
@@ -2373,7 +2408,9 @@ def build_state(
     inside_keys = 0 if project is None else max(len(project.keyframes) - len(outside), 0)
     steps = []
     for step in range(1, 8):
-        state, detail = _step_state(workflow, step, lightcraft, running, cancelled)
+        state, detail = _step_state(
+            workflow, step, lightcraft, running, cancelled, changed, unusable
+        )
         refused = damaged is not None or ((browse_only or held is not None) and step > 1)
         if refused:
             state, detail = "blocked", why
@@ -2409,7 +2446,11 @@ def build_state(
         # the display has room for one reason, the first and how many more, and the execute key
         # for their number (the step's tip lists them all)
         brief = few = detail
-        if state == "stale" and not refused and len(why_stale := _why_stale(workflow, step)) > 1:
+        if (
+            state == "stale"
+            and not refused
+            and len(why_stale := _why_stale(workflow, step, changed)) > 1
+        ):
             brief = t("state.reasons_more", first=why_stale[0], count=len(why_stale) - 1)
             few = tn("state.reasons", len(why_stale))
         parameters = _parameters(step, level, deflicker)
@@ -2457,6 +2498,7 @@ def build_state(
                     if stopped_phase is None or state != "cancelled"
                     else stopped_phase.get(step),
                     no_project=no_project,
+                    unusable=bool(unusable) and lightcraft.configured,
                 ),
                 "execute": _execute(
                     step,
@@ -2521,6 +2563,8 @@ def build_state(
             # a display with parameters beside the text has room for the short line only
             short = entry["step"] != 3 and bool(entry["display"]["parameters"])
             entry["display"]["text"] = t("display.grading_short" if short else "display.grading")
+            if entry["step"] == 3 and phase:  # LightCraft is not open yet: what is being prepared
+                entry["display"]["text"] = phase
             entry["tip"] = f"{about(entry['step'])}\n{t('display.grading')}"
     if project is not None:
         region = dict(
@@ -2592,6 +2636,8 @@ def build_state(
             picture=MonitorInput() if export_picture is None else export_picture,
             is_open=export_open,
             task=export_task,
+            changed=changed,
+            unusable=unusable,
             result=export_result,
             clean=export_clean,
             stopped=stopped_steps,
@@ -2710,7 +2756,7 @@ def build_state(
         "tips": _fixed_tips(steps, info, speed_reason, len(outside)),
         "tools": {
             "lightcraft": {
-                "on": lightcraft.configured and lightcraft_works,
+                "on": lightcraft.configured and lightcraft_works and not unusable,
                 "label": "LIGHTCRAFT"
                 + ("" if lightcraft_version is None else f" {lightcraft_version}"),
                 "tip_alert": not lightcraft.configured or lightcraft_alert != "",
@@ -2737,7 +2783,7 @@ def build_state(
         if damaged is not None
         else held_line(held[1], held[0])
         if held is not None
-        else _status_line(steps, metering, frame_count if imported else None),
+        else _status_line(steps, metering, frame_count if imported else None, phase),
     }
 
 
