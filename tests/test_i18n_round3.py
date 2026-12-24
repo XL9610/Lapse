@@ -80,10 +80,10 @@ def test_a_stopped_step_names_its_stage_in_full(code):
 def test_english_step_6_texts_are_short():
     i18n.set_language("en")
     texts = {label: display_of(state, 6)["text"] for label, state in gui.strip_states()}
-    assert texts["one frame over"] == "Suggested · 1 over · Top score 0.0900"
-    assert texts["1000 over"] == "Suggested · 1000 over · Top score 0.0900"
-    assert texts["not needed"] == "Not needed · Top score 0.0310"
-    assert texts["done"] == "Done · Top score 0.031 → 0.019"
+    assert texts["one frame over"] == "Suggested · 1 over · Top 0.0900"
+    assert texts["1000 over"] == "Suggested · 1000 over · Top 0.0900"
+    assert texts["not needed"] == "Not needed · Top 0.0310"
+    assert texts["done"] == "Done · Top 0.031 → 0.019"
     assert texts["no help"] == "Done · Top 0.031 → 0.032, no better"
     assert texts["unfinished 6"] == "Unfinished 40%"
     for label, state in gui.strip_states():
