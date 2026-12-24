@@ -255,9 +255,11 @@ def test_run_without_project_writes_the_data_in_dot_lapse(rig, tmp_path):
     assert (data / "project.json").is_file() and not (data / lock.LOCK_FILE).exists()
     assert "footage" not in json.loads((data / "project.json").read_text(encoding="utf-8"))
     libraries = {str(c[0][c[0].index("--library") + 1]) for c in rig.calls if "--library" in c[0]}
-    # the key frame library and the two render libraries in the project's cache (LC-AC11, LC-AC35)
+    # the key frame library and the two render libraries in the project's cache (LC-AC11, LC-AC35),
+    # and the temporary one that reads the as-shot white balance of the photos (TR-R3)
     assert libraries == {
         str(data / "lightcraft-library"),
+        str(data / "lightcraft-migrate-tmp"),
         str(data / "cache" / "render-library-0"),
         str(data / "cache" / "render-library-1"),
     }

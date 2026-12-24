@@ -112,7 +112,9 @@ def test_the_window_and_the_headless_run_make_the_same_lightcraft_calls(rig, tmp
     assert go(rig, tmp_path, "--to", "2", project=tmp_path / "headless") == 0
     mark = len(rig.calls)
     assert go(rig, tmp_path, "--from", "3", "--to", "3", project=tmp_path / "headless") == 0
-    headless = names(rig.calls[mark:])
+    # the read-back also reads the as-shot white balance of the key frames that were not graded
+    # (TR-R3): a temporary library the window's step 3 does not need
+    headless = [n for n in names(rig.calls[mark:]) if "lightcraft-migrate-tmp" not in n]
     assert go(rig, tmp_path, "--to", "2", project=tmp_path / "window") == 0
     mark = len(rig.calls)
     seen = window_step3(rig, tmp_path, monkeypatch, keys, project="window")

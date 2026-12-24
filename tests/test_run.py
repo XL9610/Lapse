@@ -172,7 +172,8 @@ class Rig:
             result = catalog_answer(photos, json.loads(args[5]) if len(args) > 5 else {})
         elif command == "develop.get":
             name = next(n for n, i in held.items() if i == json.loads(args[5])["id"])
-            result = copy.deepcopy(self.default_grading)
+            # as before the probe had a library of its own: a photo that has a grading looks like it
+            result = copy.deepcopy(self.gradings.get(self.catalog.get(name), self.default_grading))
             if name in self.as_shot:
                 result["wb"]["temp"], result["wb"]["tint"] = self.as_shot[name]
         stdout = (json.dumps({"ok": True, "result": result}) + "\n").encode()

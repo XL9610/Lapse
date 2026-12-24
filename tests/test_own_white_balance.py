@@ -7,6 +7,7 @@ import copy
 import csv
 import json
 
+import pytest
 from test_run import BASE, FOLDER_FRAMES, SUGGESTED, go, load_project, rig, stale_steps  # noqa: F401
 
 from lapse import headless
@@ -19,6 +20,13 @@ FIRST_KEY, LAST_KEY = f"DSC{SUGGESTED[0]:04d}.ARW", f"DSC{SUGGESTED[1]:04d}.ARW"
 BASE_WB = (BASE["wb"]["temp"], BASE["wb"]["tint"])
 SHOT = {FIRST_KEY: (8328.0, 0.0), LAST_KEY: (7090.0, -10.0), "DSC0010.ARW": (5100.0, 3.0)}
 NONE_GRADED = t("run.keys_none_graded")
+
+
+@pytest.fixture(params=[(), ("--no-fixed-look",)], ids=["profile", "no-fixed-look"])
+def profile(request):
+    """The arguments of the two routes: with the fixed camera profile and without it. The base's
+    white balance reached the frames on both (LC-R6 writes a key frame's as-shot as custom)."""
+    return request.param
 
 
 def csv_wb(tmp_path):
@@ -45,9 +53,9 @@ def written(tmp_path):
     return out
 
 
-def test_ungraded_key_frames_use_their_photos_own_white_balance(rig, tmp_path):
+def test_ungraded_key_frames_use_their_photos_own_white_balance(rig, profile, tmp_path):
     rig.as_shot = dict(SHOT)
-    assert go(rig, tmp_path, "--to", "5", "--level", "0") == 0
+    assert go(rig, tmp_path, *profile, "--to", "5", "--level", "0") == 0
     wb = csv_wb(tmp_path)
     first, last = SUGGESTED
     assert wb[first] == SHOT[FIRST_KEY] and wb[last] == SHOT[LAST_KEY]
@@ -61,14 +69,16 @@ def test_ungraded_key_frames_use_their_photos_own_white_balance(rig, tmp_path):
     assert rig.probed == [[FIRST_KEY, LAST_KEY]]  # read once, both in one import
 
 
-def test_with_no_key_frame_in_the_range_the_first_frame_of_the_range_is_used(rig, tmp_path):
+def test_with_no_key_frame_in_the_range_the_first_frame_of_the_range_is_used(
+    rig, profile, tmp_path
+):
     rig.as_shot = dict(SHOT)
-    assert go(rig, tmp_path, "--range", "10,20", "--to", "1") == 0
+    assert go(rig, tmp_path, *profile, "--range", "10,20", "--to", "1") == 0
     project = load_project(tmp_path)
     project.keyframes = {FIRST_KEY: copy.deepcopy(BASE)}  # outside 10 to 20: takes no part
     project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
     headless.save(tmp_path / "proj", project)
-    assert go(rig, tmp_path, "--range", "10,20", "--to", "5", "--level", "0") == 0
+    assert go(rig, tmp_path, *profile, "--range", "10,20", "--to", "5", "--level", "0") == 0
     assert set(csv_wb(tmp_path).values()) == {SHOT["DSC0010.ARW"]}
     assert {w[:2] for w in written(tmp_path).values()} == {SHOT["DSC0010.ARW"]}
     assert load_project(tmp_path).own_wb == {"DSC0010.ARW": list(SHOT["DSC0010.ARW"])}
@@ -90,9 +100,9 @@ def test_a_relative_scale_is_left_as_it_was_byte_for_byte(rig, tmp_path):
     assert "own_wb" not in json.loads((tmp_path / "proj" / "project.json").read_text("utf-8"))
 
 
-def test_an_own_white_balance_does_not_make_a_key_frame_graded(rig, tmp_path, capsys):
+def test_an_own_white_balance_does_not_make_a_key_frame_graded(rig, profile, tmp_path, capsys):
     rig.as_shot = dict(SHOT)
-    assert go(rig, tmp_path, "--to", "4") == 0
+    assert go(rig, tmp_path, *profile, "--to", "4") == 0
     project = load_project(tmp_path)
     assert all(params == BASE for params in project.keyframes.values())  # as written by step 3
     assert set(project.own_wb) == {FIRST_KEY, LAST_KEY}  # kept beside them, not in them
@@ -104,7 +114,7 @@ def test_an_own_white_balance_does_not_make_a_key_frame_graded(rig, tmp_path, ca
     graded["light"]["exposure"] = 1.5
     rig.gradings = {11: graded}
     rig.probed.clear()
-    assert go(rig, tmp_path, "--from", "3", "--to", "4") == 0
+    assert go(rig, tmp_path, *profile, "--from", "3", "--to", "4") == 0
     project = load_project(tmp_path)
     assert project.keyframes[FIRST_KEY] == graded and project.keyframes[LAST_KEY] == {}
     assert project.own_wb == {}
@@ -112,46 +122,48 @@ def test_an_own_white_balance_does_not_make_a_key_frame_graded(rig, tmp_path, ca
     assert LAST_KEY in rig.result.keyframes_note
 
 
-def test_a_second_run_reads_nothing_and_stales_nothing(rig, tmp_path):
+def test_a_second_run_reads_nothing_and_stales_nothing(rig, profile, tmp_path):
     rig.as_shot = dict(SHOT)
-    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path, *profile) == 0
     assert len(rig.probed) == 1
     states = stale_steps(tmp_path)
-    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path, *profile) == 0
     assert len(rig.probed) == 1 and stale_steps(tmp_path) == states
     assert not any(stale for _, stale in states.values())
 
 
-def test_a_new_key_frame_reads_only_its_own_photo_and_makes_steps_4_to_7_stale(rig, tmp_path):
+def test_a_new_key_frame_reads_only_its_own_photo_and_makes_steps_4_to_7_stale(
+    rig, profile, tmp_path
+):
     rig.as_shot = dict(SHOT)
-    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path, *profile) == 0
     project = load_project(tmp_path)
     project.keyframes["DSC0010.ARW"] = copy.deepcopy(BASE)
     project.workflow.set_input(Change.KEYFRAMES, project.keyframes)
     headless.save(tmp_path / "proj", project)
     rig.probed.clear()
-    assert go(rig, tmp_path, "--from", "3", "--to", "3") == 0
+    assert go(rig, tmp_path, *profile, "--from", "3", "--to", "3") == 0
     assert rig.probed == [["DSC0010.ARW"]]
     assert set(load_project(tmp_path).own_wb) == {FIRST_KEY, LAST_KEY, "DSC0010.ARW"}
     assert all(stale for step, (status, stale) in stale_steps(tmp_path).items() if step >= 4)
 
 
-def test_another_lightcraft_reads_the_values_again(rig, tmp_path):
+def test_another_lightcraft_reads_the_values_again(rig, profile, tmp_path):
     """The camera defaults were made again (a new version): so are the as-shot values."""
     rig.as_shot = dict(SHOT)
-    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path, *profile) == 0
     rig.version, rig.as_shot = "0.24.0", {FIRST_KEY: (9000.0, 1.0), LAST_KEY: (7000.0, -5.0)}
     rig.probed.clear()
-    assert go(rig, tmp_path) == 0
+    assert go(rig, tmp_path, *profile) == 0
     assert rig.probed == [[FIRST_KEY, LAST_KEY]]
     assert load_project(tmp_path).own_wb == {FIRST_KEY: [9000.0, 1.0], LAST_KEY: [7000.0, -5.0]}
 
 
 def test_a_photo_that_cannot_be_read_is_named_and_leaves_no_temporary_library(
-    rig, tmp_path, capsys
+    rig, profile, tmp_path, capsys
 ):
     rig.probe_fail = {LAST_KEY}
-    assert go(rig, tmp_path) == 1
+    assert go(rig, tmp_path, *profile) == 1
     assert LAST_KEY in capsys.readouterr().err
     assert not (tmp_path / "proj" / "lightcraft-migrate-tmp").exists()
     assert load_project(tmp_path).own_wb == {}
@@ -173,23 +185,14 @@ def test_the_window_uses_the_same_code(lib_rig, ui):
     assert ui.session.notice["text"] == NONE_GRADED  # still "not graded yet"
 
 
-def test_a_graded_key_frame_keeps_its_own_read_back(rig, tmp_path):
+def test_a_graded_key_frame_keeps_its_own_read_back(rig, profile, tmp_path):
     rig.as_shot = dict(SHOT)
     rig.catalog = {FIRST_KEY: 11, LAST_KEY: 12}
     graded = copy.deepcopy(BASE)
     graded["wb"]["temp"], graded["wb"]["tint"] = 6000.0, 2.0
     rig.gradings = {11: graded, 12: copy.deepcopy(graded)}
-    assert go(rig, tmp_path, "--to", "5", "--level", "0") == 0
+    assert go(rig, tmp_path, *profile, "--to", "5", "--level", "0") == 0
     wb = csv_wb(tmp_path)
     assert wb[SUGGESTED[0]] == (6000.0, 2.0) and wb[SUGGESTED[1]] == (6000.0, 2.0)
     assert load_project(tmp_path).own_wb == {}
     assert rig.probed == [[FIRST_KEY, LAST_KEY]]  # only the migration's fresh import of the graded
-
-
-def test_without_the_fixed_profile_the_key_frames_have_their_own_too(rig, tmp_path):
-    """With the profile off a key frame's `asShot` still becomes custom with the read-back
-    temperature (LC-R6): that was the base's too, so the fault was there as well."""
-    rig.as_shot = dict(SHOT)
-    assert go(rig, tmp_path, "--no-fixed-look", "--to", "5", "--level", "0") == 0
-    wb = csv_wb(tmp_path)
-    assert wb[SUGGESTED[0]] == SHOT[FIRST_KEY] and wb[SUGGESTED[1]] == SHOT[LAST_KEY]
