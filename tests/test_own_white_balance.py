@@ -196,6 +196,8 @@ def test_without_a_lightcraft_step_4_says_so_and_does_not_blame_a_photo(
     headless.save(tmp_path / "proj", project)
     monkeypatch.delenv("LAPSE_LIGHTCRAFT_CLI")
     monkeypatch.delenv("LAPSE_LIGHTCRAFT_APP", raising=False)
+    # the run loads `.env.local` again, which would bring a configured LightCraft back
+    monkeypatch.setattr("lapse.env.ENV_LOCAL", tmp_path / "no.env.local")
     capsys.readouterr()
     assert go(rig, tmp_path, *profile, "--from", "4", "--to", "4") == 1
     err = capsys.readouterr().err

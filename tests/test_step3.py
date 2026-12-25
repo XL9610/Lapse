@@ -166,6 +166,8 @@ def test_an_unconfigured_lightcraft_is_state_not_configured_in_the_result(
 ):
     assert go(rig, tmp_path, "--to", "2") == 0
     monkeypatch.delenv("LAPSE_LIGHTCRAFT_CLI")
+    # the run loads `.env.local` again, which would bring a configured LightCraft back
+    monkeypatch.setattr("lapse.env.ENV_LOCAL", tmp_path / "no.env.local")
     assert go(rig, tmp_path, "--from", "3", "--to", "3") == 1
     assert rig.result is not None  # the step failed ("未配置"); the state was recorded before
 
