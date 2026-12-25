@@ -11,7 +11,7 @@ import json
 import pytest
 
 from lapse import guard
-from lapse.dng import PROFILE_NAME, read_tags
+from lapse.dng import HUE_SAT_TAGS, PROFILE_NAME, PROFILE_TONE_CURVE, read_tags
 from lapse.fixed_look import (
     LookError,
     choose_reference,
@@ -151,6 +151,178 @@ def test_a_partial_middle_probe_gives_way_to_the_next_nearest(rig, tmp_path):
     assert profile.reference == "DSC0016.ARW"
     (dng,) = [r for r in rig.look_programs.renders if r["out"].suffix == ".dng"]
     assert dng["file"] == "DSC0016.ARW"
+
+
+ALL_FILES = {f"DSC{i:04d}.ARW" for i in range(0, 100)}
+
+
+def renders_in_order(rig):
+    """What each render of the generation was: the plain probes, the DNG, the probes with the
+    merged colours."""
+    kinds = []
+    for r in rig.look_programs.renders:
+        if r["out"].suffix == ".dng":
+            kinds.append("dng")
+        else:
+            kinds.append(
+                "plain" if r["env"]["LIGHTCRAFT_CAMERA_PROFILES"].endswith("empty") else "merged"
+            )
+    return kinds
+
+
+def test_every_probe_partial_alone_but_complete_under_the_merged_colours_gives_a_reference(
+    rig, tmp_path
+):
+    rig.look_programs.partial_plain = ALL_FILES
+    assert go(rig, tmp_path) == 0
+    (profile,) = read_look(tmp_path / "proj").profiles
+    assert profile.source == "calibrated"
+    assert profile.reference == "DSC0019.ARW"  # the probe nearest the middle, as with a fit alone
+    assert profile.curves == 10
+    kinds = renders_in_order(rig)
+    # the number of probe runs does not grow: 10 plain, 10 merged, one DNG (rendered last of the
+    # three groups only because the reference comes from the merged probes)
+    assert sorted(kinds) == ["dng"] + ["merged"] * 10 + ["plain"] * 10
+    assert kinds.index("dng") > max(i for i, k in enumerate(kinds) if k == "merged")
+    (dng,) = [r for r in rig.look_programs.renders if r["out"].suffix == ".dng"]
+    assert dng["file"] == "DSC0019.ARW" and "calibrated" in dng["env"]["LIGHTCRAFT_CAMERA_PROFILES"]
+
+
+def test_the_reference_of_the_merged_colours_is_the_nearest_complete_one_of_them(rig, tmp_path):
+    rig.look_programs.partial_plain = ALL_FILES
+    rig.look_programs.partial = {"DSC0019.ARW"}  # partial under the merged colours too
+    assert go(rig, tmp_path) == 0
+    (profile,) = read_look(tmp_path / "proj").profiles
+    assert profile.reference == "DSC0016.ARW"
+
+
+@pytest.mark.parametrize("calibrates", [True, False])
+def test_without_any_fit_line_the_error_is_the_old_one(rig, tmp_path, capsys, calibrates):
+    """No complete fit anywhere used to be this error; now it is only when no probe has a fit line
+    at all (no embedded JPEG), with or without a `calibrate` file."""
+    programs = rig.look_programs
+    programs.without_jpeg = ALL_FILES
+    programs.calibrated_models = None if calibrates else set()
+    assert go(rig, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert MODEL in err and "没有一张拟合完整" in err
+    assert not (tmp_path / "proj" / "look").exists()
+    assert not any(r["out"].suffix == ".dng" for r in programs.renders)
+
+
+def test_a_reference_found_from_the_start_is_chosen_before_calibrate_as_ever(rig, tmp_path):
+    rig.look_programs.partial_plain = {"DSC0019.ARW"}
+    assert go(rig, tmp_path) == 0
+    (profile,) = read_look(tmp_path / "proj").profiles
+    assert profile.reference == "DSC0016.ARW"
+    kinds = renders_in_order(rig)
+    assert kinds.index("dng") < min(i for i, k in enumerate(kinds) if k == "merged")
+
+
+# --- photos too dark for any complete fit (LC-R17 item 8) ----------------------------------------
+
+
+def dark(rig, how):
+    """Every probe partial, its DNG without the hue/sat map, and the way the colours go."""
+    programs = rig.look_programs
+    programs.partial = ALL_FILES
+    programs.map_only_if_complete = True
+    if how == "no_calibration":
+        programs.calibrated_models = set()  # `calibrate` exits 1 and writes nothing
+    elif how == "builtin":
+        programs.builtin = True
+
+
+@pytest.mark.parametrize("how", ["no_calibration", "builtin", "calibrated"])
+def test_photos_too_dark_for_a_complete_fit_use_one_partial_photo_and_say_so(
+    rig, tmp_path, capsys, how
+):
+    dark(rig, how)
+    assert go(rig, tmp_path) == 0
+    (profile,) = read_look(tmp_path / "proj").profiles
+    assert profile.source == "single" and profile.reference == "DSC0019.ARW"
+    assert profile.curves == 10  # the partial fits' tone curves are used too
+    with (look_of(tmp_path) / profile.file).open("rb") as handle:
+        tags = read_tags(handle)
+    assert PROFILE_TONE_CURVE in tags and not any(tag in tags for tag in HUE_SAT_TAGS)
+    out = capsys.readouterr().out
+    line = (
+        f"{MODEL}：照片太暗，颜色拟合不完整，只用了 DSC0019.ARW 一张的颜色矩阵，没有色相饱和度表。"
+    )
+    assert out.count(line) == 1 and "--" not in line
+    (dng,) = [r for r in rig.look_programs.renders if r["out"].suffix == ".dng"]
+    assert dng["file"] == "DSC0019.ARW" and dng["env"]["LIGHTCRAFT_CAMERA_PROFILES"].endswith(
+        "empty"
+    )
+    probes = [r for r in rig.look_programs.renders if r["out"].suffix != ".dng"]
+    assert len(probes) == (20 if how == "calibrated" else 10)  # no probe run is added
+
+
+def test_a_profile_without_the_hue_sat_map_is_used_and_not_made_again(rig, tmp_path, capsys):
+    dark(rig, "no_calibration")
+    assert go(rig, tmp_path) == 0
+    first = read_look(tmp_path / "proj")
+    renders = len(rig.look_programs.renders)
+    assert go(rig, tmp_path) == 0
+    assert read_look(tmp_path / "proj") == first and len(rig.look_programs.renders) == renders
+    assert not read_look(tmp_path / "proj").profiles[0].file.endswith(".part")
+    # a key frame whose profile LightCraft changed would be named in a line of the text output
+    out = capsys.readouterr()
+    assert "不是 Lapse 的固定配置" not in out.out + out.err
+
+
+def test_photos_too_dark_with_no_fit_line_at_all_fail_as_before(rig, tmp_path, capsys):
+    dark(rig, "no_calibration")
+    rig.look_programs.without_jpeg = ALL_FILES
+    assert go(rig, tmp_path) == 1
+    assert "没有一张拟合完整" in capsys.readouterr().err
+    assert not (tmp_path / "proj" / "look").exists()
+
+
+@pytest.mark.parametrize("knob", ["dng_fails", "part_of_the_map"])
+def test_a_failed_dark_generation_leaves_no_look(rig, tmp_path, capsys, knob):
+    dark(rig, "no_calibration")
+    if knob == "dng_fails":
+        rig.look_programs.dng_fails = True
+    else:
+        rig.look_programs.map_only_if_complete = False
+        tags = dng_tags()
+        del tags[HUE_SAT_TAGS[1]]  # some of the three, not all: an error naming the tag
+        rig.look_programs.dng_tags = tags
+        rig.look_programs.partial = ALL_FILES
+    assert go(rig, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert ("渲染不出 DNG" in err) if knob == "dng_fails" else ("ProfileHueSatMapData1" in err)
+    assert not (tmp_path / "proj" / "look").exists()
+    assert not (tmp_path / "proj" / "cache" / "look").exists()
+
+
+def test_a_cancel_in_the_dark_branch_leaves_no_look(rig, tmp_path):
+    """The cancel comes at the DNG render of the fallback reference: the first DNG render, which
+    is reached only after the dark branch chose its reference and wrote its notice line."""
+    dark(rig, "no_calibration")
+    guard.init([rig.footage])
+    dng_renders = []
+
+    def runner(args, **kwargs):
+        if any(str(a).endswith(".dng") for a in args):
+            dng_renders.append(args)
+            raise guard.RunCancelled("cancelled")
+        return rig(args, **kwargs)
+
+    with pytest.raises(guard.RunCancelled):
+        generate_look(
+            tmp_path / "proj",
+            rig.footage,
+            {MODEL: [(i, f"DSC{i:04d}.ARW") for i in range(FIRST, LAST + 1)]},
+            FIRST,
+            LAST,
+            version="0.23.0",
+            runner=runner,
+        )
+    assert len(dng_renders) == 1 and "DSC0019.ARW" in str(dng_renders[0][2])
+    assert not (tmp_path / "proj" / "look").exists()
+    assert not (tmp_path / "proj" / "cache" / "look").exists()
 
 
 def test_too_few_photos_use_the_one_photo_and_say_so(rig, tmp_path, capsys):

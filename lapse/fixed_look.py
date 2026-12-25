@@ -64,11 +64,6 @@ PROFILE_AMOUNT = 100.0
 class LookError(LightCraftFormatError):
     """The profile cannot be made or a frame cannot use it; the text says what, and the switch."""
 
-    @property
-    def without_hint(self) -> str:
-        """The text without the sentence about `--no-fixed-look` (a window cannot act on it)."""
-        return str(self).replace(t("look.hint"), "").rstrip()
-
 
 @dataclass(frozen=True)
 class LookProfile:
@@ -177,16 +172,33 @@ def choose_reference(
     return None
 
 
+def choose_fit_reference(
+    probes: Sequence[tuple[int, str]],
+    fits: Mapping[str, Sequence[LookLine]],
+    first: int,
+    last: int,
+) -> tuple[int, str] | None:
+    """The probe nearest the middle of the clip range that has a fit line, complete or not: the
+    reference when the photos are too dark for any complete fit (LC-R17 item 8). None when no
+    probe has a fit line."""
+    middle = (first + last) / 2
+    for position, name in sorted(probes, key=lambda p: (abs(p[0] - middle), p[0])):
+        if fits.get(name):
+            return position, name
+    return None
+
+
 def curves_of(
-    fits: Mapping[str, Sequence[LookLine]], source: str
+    fits: Mapping[str, Sequence[LookLine]], source: str, every_fit: bool = False
 ) -> list[tuple[tuple[float, float], ...]]:
     """The tone curves to merge: built in or calibrated, every fit's (also a partial one); single,
-    only complete fits (each curve was fitted with its own matrix). A photo with no line is
-    skipped."""
+    only complete fits (each curve was fitted with its own matrix), unless ``every_fit`` (photos
+    too dark for a complete fit: the colours come from one photo, the tone from all). A photo with
+    no line is skipped."""
     out = []
     for lines in fits.values():
         for line in lines:
-            if line.knots and (source != SINGLE or line.complete):
+            if line.knots and (source != SINGLE or line.complete or every_fit):
                 out.append(line.knots)
     return out
 
@@ -597,7 +609,7 @@ def generate_look(
             where = work / f"model-{index}"
             make_dir(where)
             plain = {PROFILE_ENVIRONMENT: "1", LOOK_ENVIRONMENT: str(empty)}
-            fits = _fits(
+            fits = plain_fits = _fits(
                 runner,
                 cli,
                 project_dir,
@@ -613,9 +625,9 @@ def generate_look(
             if without:
                 lines.append(t("look.no_jpeg_line", model=model, count=without))
             reference = choose_reference(probes, fits, first, last)
-            if reference is None:
-                raise LookError(t("look.no_reference", model=model))
             builtin = any(line.profile_available for lines_ in fits.values() for line in lines_)
+            tuned_fits = None
+            dark = False  # no complete fit anywhere: the colours come from one partial fit
             source, env_dir = BUILTIN, empty
             if not builtin:
                 calibrated = where / "calibrated"
@@ -629,11 +641,37 @@ def generate_look(
                 tick()
                 if (calibrated / f"{model}.json").exists():
                     source, env_dir = CALIBRATED, calibrated
+                    if reference is None:
+                        # no photo fits completely alone; under the merged colours one may (LC-R17
+                        # item 3). These are the probes of the tuned pass, so none is added.
+                        tuned_fits = _fits(
+                            runner,
+                            cli,
+                            project_dir,
+                            footage,
+                            [n for _, n in probes],
+                            where,
+                            {PROFILE_ENVIRONMENT: "1", LOOK_ENVIRONMENT: str(env_dir)},
+                            cancelled,
+                            model,
+                            tick,
+                        )
+                        reference = choose_reference(probes, tuned_fits, first, last)
+                        dark = reference is None
                 else:
                     source = SINGLE
-                    lines.append(t("look.single_line", model=model, file=reference[1]))
+                    dark = reference is None
+                    if not dark:
+                        lines.append(t("look.single_line", model=model, file=reference[1]))
             else:
                 steps[1] -= 1  # nothing to calibrate
+                dark = reference is None
+            if dark:
+                reference = choose_fit_reference(probes, plain_fits, first, last)
+                if reference is None:
+                    raise LookError(t("look.no_reference", model=model))
+                source, env_dir = SINGLE, empty
+                lines.append(t("look.dark_line", model=model, file=reference[1]))
             dng_path = where / "reference.dng"
             result = runner(
                 [cli, "render", footage / reference[1], "-o", dng_path],
@@ -655,7 +693,13 @@ def generate_look(
                 if dng_path.exists():
                     delete(dng_path)
             tick()
-            if source == CALIBRATED:
+            if dark:
+                fits = plain_fits
+                if tuned_fits is None:
+                    steps[1] -= len(probes)
+            elif tuned_fits is not None:
+                fits = tuned_fits
+            elif source == CALIBRATED:
                 tuned = {PROFILE_ENVIRONMENT: "1", LOOK_ENVIRONMENT: str(env_dir)}
                 fits = _fits(
                     runner,
@@ -671,11 +715,11 @@ def generate_look(
                 )
             else:
                 steps[1] -= len(probes)
-            curves = curves_of(fits, source)
+            curves = curves_of(fits, source, every_fit=dark)
             if not curves:
                 raise LookError(t("look.no_curve", model=model))
             try:
-                dcp = build_dcp(model, tags, merge_curves(curves))
+                dcp = build_dcp(model, tags, merge_curves(curves), hue_sat_optional=dark)
             except DngError as error:
                 raise LookError(
                     t("look.tag_missing", model=model, file=reference[1], detail=str(error))

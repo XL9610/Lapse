@@ -99,7 +99,27 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+# the repository's own `lapse`, not one installed elsewhere that another interpreter would find
+ROOT = str(Path(__file__).resolve().parent.parent)
+if sys.path[:1] != [ROOT]:
+    sys.path.insert(0, ROOT)
+
 RECIPES: dict[str, Callable[..., Path]] = {}
+
+
+def _run_in_project(options, **kwargs):
+    """`run_headless` with the project folder made first: the run asks LightCraft for its version
+    with the folder as working directory, which fails while it does not exist (a version recorded
+    as unknown, and a later step 5 refused for the change). `lapse run`, the window and MCP take
+    the project lock first, which creates it. The guard is set to the footage folder first, as the
+    run does itself a moment later, so a recipe that had not set it up (TR-AC7) can write."""
+    from lapse import guard
+    from lapse.headless import run_headless
+
+    guard.init([options.footage])  # as the run does first (`project.create`/`open_project`)
+    guard.make_dir(options.project, parents=True, exist_ok=True)
+    return run_headless(options, **kwargs)
+
 
 CropRegion = tuple[int, int, int, int]
 DEFAULT_CROP_SIZE = (960, 540)
@@ -143,7 +163,7 @@ def tr_ac7(crop: CropRegion | None = None) -> Path:
     from lapse.env import load_env_local
     from lapse.export import encode_comparison
     from lapse.guard import make_dir
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
     from lapse.project import open_project
 
     load_env_local()
@@ -162,7 +182,7 @@ def tr_ac7(crop: CropRegion | None = None) -> Path:
             level=level,
             deflicker="off",
         )
-        run_headless(options)
+        _run_in_project(options)
         fps = open_project(project_dir).project.export.fps
         frames = sorted(
             p for p in (project_dir / "preview").glob("*.jpg") if not p.name.endswith(".part.jpg")
@@ -194,7 +214,7 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
     from lapse.core.workflow import Change, Status
     from lapse.env import load_env_local
     from lapse.export import encode_comparison
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
@@ -221,7 +241,7 @@ def tr_ac13(crop: CropRegion | None = None, project: Path | None = None) -> Path
             for old in (project_dir / "preview").glob("*"):
                 if old.is_file():
                     guard.delete(old)
-            run_headless(
+            _run_in_project(
                 RunOptions(
                     footage=Path(footage).resolve(),
                     project=project_dir,
@@ -324,7 +344,7 @@ def seq_ac19(
     from lapse.core.workflow import Change, Status
     from lapse.env import load_env_local
     from lapse.export import encode_comparison
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
@@ -352,7 +372,7 @@ def seq_ac19(
             for old in (project_dir / "preview").glob("*"):
                 if old.is_file():
                     guard.delete(old)
-            run_headless(
+            _run_in_project(
                 RunOptions(
                     footage=Path(footage).resolve(),
                     project=project_dir,
@@ -556,7 +576,7 @@ def _deflicker_run(name: str, project: Path | None) -> tuple[Path, Path]:
     from lapse import guard
     from lapse import project as project_store
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage = os.environ.get("LAPSE_FOOTAGE_SKYTREE_SUNRISE")
@@ -576,7 +596,7 @@ def _deflicker_run(name: str, project: Path | None) -> tuple[Path, Path]:
     guard.init([Path(footage).resolve()])
     guard.make_dir(out_dir, parents=True, exist_ok=True)
     try:
-        run_headless(
+        _run_in_project(
             RunOptions(
                 footage=Path(footage).resolve(),
                 project=project_dir,
@@ -912,7 +932,7 @@ def exp_ac6() -> Path:
     `render/` and the MP4 path (EXP-AC6)."""
     from lapse import guard
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage_text = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
@@ -933,9 +953,9 @@ def exp_ac6() -> Path:
             **more,
         )
 
-    run_headless(options(1, 6), out=lambda line: None)
+    _run_in_project(options(1, 6), out=lambda line: None)
     start = time.perf_counter()
-    run_headless(options(7, 7, resolution="4k"), out=print)
+    _run_in_project(options(7, 7, resolution="4k"), out=print)
     elapsed = time.perf_counter() - start
     size = _folder_size(project_dir / "render") / 1024**3
     print(f"EXP-AC6 render time of step 7: {elapsed:.0f} s ({elapsed / 60:.1f} min)")
@@ -985,7 +1005,7 @@ def exp_ac5() -> Path:
     from lapse import guard
     from lapse.env import load_env_local
     from lapse.export import SIZES
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     footage_text = os.environ.get("LAPSE_FOOTAGE_FUJI_SUNSET")
@@ -1006,8 +1026,8 @@ def exp_ac5() -> Path:
             **more,
         )
 
-    run_headless(options(1, 1, clip_range=(0, 29)), out=lambda line: None)
-    run_headless(options(7, 7, engine="fallback", resolution="1080p"), out=print)
+    _run_in_project(options(1, 1, clip_range=(0, 29)), out=lambda line: None)
+    _run_in_project(options(7, 7, engine="fallback", resolution="1080p"), out=print)
     files = sorted((project_dir / "render").glob("*.jpg"))
     sizes, borders, evs = [], {}, []
     for file in files:
@@ -1818,7 +1838,7 @@ def lc_ac5() -> Path:
 
     from lapse import guard, lightcraft
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
     from lapse.project import open_project
 
     load_env_local()
@@ -1840,7 +1860,7 @@ def lc_ac5() -> Path:
         options = RunOptions(
             footage, folder / "project", folder / "out.mp4", from_step=1, to_step=2
         )
-        run_headless(options, out=lambda line: None)
+        _run_in_project(options, out=lambda line: None)
         names = sorted(open_project(folder / "project").project.keyframes)
         if len(names) < 2:
             raise SystemExit(f"LC-AC5: {label} has fewer than 2 suggested key frames")
@@ -1904,7 +1924,7 @@ def lc_ac18() -> Path:
 
     from lapse import guard, lightcraft
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     load_env_local()
     if not lightcraft.lightcraft_config().cli:
@@ -1916,7 +1936,7 @@ def lc_ac18() -> Path:
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac18-"))
     guard.init([footage])
     options = RunOptions(footage, work / "project", work / "out.mp4", from_step=1, to_step=4)
-    result = run_headless(options, out=print)
+    result = _run_in_project(options, out=print)
     jumps = result.wb_jumps
     ok = (
         result.suggested_range == LC_AC18_RANGE
@@ -1984,7 +2004,7 @@ def lc_ac21() -> Path:
     from lapse import guard, lightcraft
     from lapse.core.wb_compensation import chroma_difference
     from lapse.env import load_env_local
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
     from lapse.project import open_project
 
     load_env_local()
@@ -2001,7 +2021,7 @@ def lc_ac21() -> Path:
     options = RunOptions(
         footage, work / "project", work / "out.mp4", from_step=1, to_step=4, wb_compensate=True
     )
-    result = run_headless(options, out=print)
+    result = _run_in_project(options, out=print)
     places = result.wb_compensation
 
     def residual_ok(place):
@@ -2013,7 +2033,7 @@ def lc_ac21() -> Path:
             f"{'PASS' if residual_ok(place) else 'FAIL'}"
         )
     # step 5 on its own, without the option, writes `settings/<stem>.json` (and the previews)
-    run_headless(replace(options, from_step=5, to_step=5, wb_compensate=False), out=print)
+    _run_in_project(replace(options, from_step=5, to_step=5, wb_compensate=False), out=print)
     project = open_project(work / "project").project
     with open(work / "project" / "frames.csv", encoding="utf-8", newline="") as stream:
         file_at = {int(row["position"]): row["file"] for row in csv.DictReader(stream)}
@@ -2058,7 +2078,7 @@ def lc_ac21() -> Path:
             f"following step {steps[-1]['step_after']}: {'PASS' if ok_place else 'FAIL'}"
         )
     # the same project without the option: step 4 again rewrites frames.csv without the compensation
-    run_headless(replace(options, from_step=4, to_step=4, wb_compensate=False), out=print)
+    _run_in_project(replace(options, from_step=4, to_step=4, wb_compensate=False), out=print)
     plain = _lc_ac21_key_rows(csv_path)
     keys_equal = bool(compensated) and compensated == plain
     print(f"LC-AC21 key frames in frames.csv: {len(compensated)} compared, equal {keys_equal}")
@@ -2101,6 +2121,9 @@ LC_FIXED_SETS = {
     "dawn": ("LAPSE_FOOTAGE_SKYTREE_SUNRISE", (268, 297)),
     "moonset": ("LAPSE_FOOTAGE_FUJI_MOONSET", (230, 259)),
 }  # the 30 frame subsets of spec 92 §3
+LC_AC38_SOURCES = {"dawn": "builtin", "sunset": "calibrated", "moonset": "single"}
+# moonset: 30 very dark night frames, no complete fit anywhere and `calibrate` has too few usable
+# photos, so the colours come from one photo's partial fit and the DCP has no hue/sat map
 LC_AC37_LIMIT = 1  # 8 bit
 LC_AC37_SIZE = 512
 LC_AC39_RUNS = {  # clip range (None: the whole sequence) and output size, as FT-AC1 (spec 92)
@@ -2118,6 +2141,8 @@ LC_AC39_NEW_EV = 0.002
 LC_AC39_NEW_UV = 0.0002
 LC_AC39_HARD_JUMP = 3.0  # CIE76 between neighbours: the largest §1.3 found with the profile on
 LC_AC39_BANDS = 10
+LC_AC39_SHRINK = 480  # every picture is averaged down to about this long edge before measuring
+LC_AC39_FLOOR = 0.0005  # pixels at or below this (median) luminance are in no band
 
 
 def _lc_fixed_setup(key: str, plan: bool) -> dict[str, Path]:
@@ -2153,7 +2178,7 @@ def _lc_fixed_run(
     resolution: str | None = None,
 ):
     """Steps ``from_step`` to ``to_step`` of the clip range ``frames`` in a temp project."""
-    from lapse.headless import RunOptions, run_headless
+    from lapse.headless import RunOptions
 
     options = RunOptions(
         footage,
@@ -2166,7 +2191,7 @@ def _lc_fixed_run(
         wb_compensate=wb_compensate,
         resolution=resolution,
     )
-    return run_headless(options, out=print, phase=phase)
+    return _run_in_project(options, out=print, phase=phase)
 
 
 def _lc_sequence(project: Path) -> dict[int, str]:
@@ -2292,29 +2317,40 @@ def lc_ac38(plan: bool = False) -> Path:
     """The fixed profile is really applied (LC-R17, LC-R18, LC-R20, LC-AC38).
 
     For each set: steps 1 to 4 of its 30 frame subset with the defaults, then step 5 alone; prints
-    `look.json` (source and reference frame of each model: Dawn is expected `builtin`, Sunset and
-    Moonset `calibrated`), the time steps 1 to 4 took (the profile is made in step 3), the time
-    of step 5 per frame, and the size of the two render libraries; reads every frame of the render
+    `look.json` (source and reference frame of each model: Dawn is expected `builtin`, Sunset
+    `calibrated`, Moonset, a very dark range, `single`), the time steps 1 to 4 took (the profile is
+    made in step 3), the time of step 5 per frame, and the size of the two render libraries; reads
+    every frame of the render
     libraries back (`develop.get`) and checks that its `profile.id` is one `profiles.camera` lists
     for the project's profile file and that the white balance is `custom` and `kelvin`; the run
-    itself fails when an export prints a `camera look:` line (LC-R20 item 3). Also re-renders the
-    reference frame of Sunset with the fit printed and checks its fit is complete. PASS when all
-    that holds and the footage folders are unchanged. Writes `lc-ac38.json` in a temp folder.
+    itself fails when an export prints a `camera look:` line (LC-R20 item 3). Also re-renders each
+    set's reference frame with the fit printed, under the colours the generation used (built in:
+    none; calibrated: `calibrate` on the profile's samples; single: none), and checks its fit is
+    complete (single: has a fit line); for single the DCP has none of the three hue/sat tags when
+    that fit is partial, all three when complete. Every condition is its own line of the report.
+    PASS when all that holds and the footage folders are unchanged. Writes `lc-ac38.json` in a
+    temp folder.
     """
     import json
 
     from lapse import guard, lightcraft
-    from lapse.dng import profile_name
+    from lapse.dng import HUE_SAT_TAGS, profile_name, read_tags
     from lapse.fixed_look import read_look
     from lapse.look_stderr import parse_profile_stderr
 
     folders = _lc_fixed_setup("LC-AC38", plan)
     if plan:
-        print("LC-AC38 plan: steps 1-4, step 5 alone (timed), then read the render libraries back")
+        print(
+            "LC-AC38 plan: steps 1-4, step 5 alone (timed), then read the render libraries back; "
+            f"expected sources {LC_AC38_SOURCES}; the reference frame's fit is checked under the "
+            "colours used at generation; for source single the DCP must have none of the hue/sat "
+            "tags when the reference's fit is partial (all three when it is complete); one report "
+            "line per condition"
+        )
         return Path("<temp>") / "lc-ac38.json"
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac38-"))
     cli = lightcraft.lightcraft_config().cli
-    expected = {"dawn": "builtin", "sunset": "calibrated", "moonset": "calibrated"}
+    expected = LC_AC38_SOURCES
     report: dict = {}
     for name, footage in folders.items():
         guard.init([footage])
@@ -2330,8 +2366,8 @@ def lc_ac38(plan: bool = False) -> Path:
         frames = subset[1] - subset[0] + 1
         record = read_look(project)
         sources = {p.model: p.source for p in record.profiles}
-        ok = list(sources.values()) == [expected[name]]
-        checked = 0
+        checks = {"source is " + expected[name]: list(sources.values()) == [expected[name]]}
+        checked, profile_ok, wb_ok = 0, True, True
         for library in sorted((project / "cache").glob("render-library-*")):
             photos = _lc_catalog(library, work)
             listed = _lc_library_query(cli, library, work, "profiles.camera")["profiles"]
@@ -2340,40 +2376,72 @@ def lc_ac38(plan: bool = False) -> Path:
             wanted = {p["id"] for p in listed if p.get("name") in names}
             for photo in photos:
                 settings = _lc_library_query(cli, library, work, "develop.get", {"id": photo["id"]})
-                wb = (settings["wb"]["mode"], settings["wb"]["scale"])
-                ok = ok and settings["profile"]["id"] in wanted and wb == ("custom", "kelvin")
+                profile_ok = profile_ok and settings["profile"]["id"] in wanted
+                wb_ok = wb_ok and (settings["wb"]["mode"], settings["wb"]["scale"]) == (
+                    "custom",
+                    "kelvin",
+                )
                 checked += 1
-        if name == "sunset":
-            probe = work / "reference-probe.jpg"
-            reference = footage / record.profiles[0].reference
-            result = guard.run(
-                [cli, "render", reference, "-o", probe, "--size", "960"],
-                outputs=[probe],
+        checks["every frame has the profile"] = profile_ok
+        checks["every frame has custom kelvin white balance"] = wb_ok
+        checks[f"all {frames} frames read back"] = checked == frames
+        profile = record.profiles[0]
+        if profile.source == "calibrated":
+            # the colours of the generation: `calibrate` on the profile's own samples
+            colours = work / name / "calibrated"
+            guard.make_dir(colours, parents=True, exist_ok=True)
+            guard.run(
+                [cli, "calibrate", "--out", colours, *[footage / n for n in profile.samples]],
+                outputs=[colours],
                 cwd=work,
-                env={
-                    "LIGHTCRAFT_PROFILE": "1",
-                    "LIGHTCRAFT_CAMERA_PROFILES": str(work / "no-profiles"),
-                },
             )  # fmt: skip
-            lines = parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
-            ok = ok and bool(lines) and lines[0].complete
+        else:
+            colours = work / "no-profiles"  # built in, or the photo's own fit (single)
+        probe = work / f"reference-probe-{name}.jpg"
+        result = guard.run(
+            [cli, "render", footage / profile.reference, "-o", probe, "--size", "960"],
+            outputs=[probe],
+            cwd=work,
+            env={"LIGHTCRAFT_PROFILE": "1", "LIGHTCRAFT_CAMERA_PROFILES": str(colours)},
+        )  # fmt: skip
+        fit = parse_profile_stderr(result.stderr.decode("utf-8", errors="replace"))
+        if profile.source == "single":  # too dark for a complete fit: the reference has a fit line
+            checks["reference has a fit line (single: it may be partial)"] = bool(fit)
+        else:
+            checks["reference fit is complete under the colours used"] = (
+                bool(fit) and fit[0].complete
+            )
+        if profile.source == "single":
+            # a partial fit gives a DNG without the hue/sat map, so the DCP has none of the three
+            # tags; the ordinary single photo (complete fit) has all three
+            with open(project / "look" / profile.file, "rb") as handle:
+                present = [tag in read_tags(handle) for tag in HUE_SAT_TAGS]
+            if fit and fit[0].complete:
+                checks["DCP has the three hue/sat tags (the reference's fit is complete)"] = all(
+                    present
+                )
+            else:
+                checks[
+                    "DCP has none of the hue/sat tags (the reference's fit is partial)"
+                ] = not any(present)
         size = sum(
             f.stat().st_size
             for f in (project / "cache").glob("render-library-*/**/*")
             if f.is_file()
         )
-        unchanged = _lc_ac42_listing(footage) == before
-        ok = ok and unchanged and checked == frames
+        checks["footage unchanged"] = _lc_ac42_listing(footage) == before
         report[name] = {
             "sources": sources,
-            "reference": record.profiles[0].reference,
+            "reference": profile.reference,
             "seconds_steps_1_to_4": preparation,
             "seconds_per_frame_step_5": export / frames,
             "libraries_bytes": size,
             "frames_checked": checked,
-            "footage_unchanged": unchanged,
-            "ok": ok,
+            "checks": checks,
+            "ok": all(checks.values()),
         }
+        for check, passed in checks.items():
+            print(f"LC-AC38 {name}: {'ok  ' if passed else 'FAIL'} {check}")
         print(f"LC-AC38 {name}: {report[name]}")
     report["result"] = "PASS" if all(v["ok"] for v in report.values()) else "FAIL"
     path = work / "lc-ac38.json"
@@ -2400,8 +2468,10 @@ def _lc_library_query(cli: Path, library: Path, work: Path, command: str, params
 RECIPES["LC-AC38"] = lc_ac38
 
 
-# The measures of LC-AC39 (§1.3's table): `lc_ac39_series` makes them from pictures, the rest is
-# arithmetic on numbers so that it can be tried on synthetic frames.
+# The measures of LC-AC39 (§1.3's table: "每帧减去前后两帧的平均，亮度取十个亮度段里最差的一段"):
+# `lc_ac39_series` makes them from pictures shrunk to about `LC_AC39_SHRINK` pixels, with the bands
+# taken from the median picture of the window p-3..p+3 and the comparison with the frames p-1 and
+# p+1 only; the rest is arithmetic on numbers so that it can be tried on synthetic frames.
 
 
 def _lc_linear(rgb):
@@ -2437,19 +2507,47 @@ def _lc_lab(rgb) -> tuple[float, float, float]:
     return 116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])
 
 
-def _lc_band_labels(luma):
-    """For every pixel of ``luma`` which of the ten luminance bands (deciles) it is in."""
+def _lc_shrink(linear):
+    """``linear`` (height, width, 3) averaged in linear light by blocks of the integer factor
+    that brings its long edge to about `LC_AC39_SHRINK` (at least 1; the remainder is cropped)."""
     import numpy as np
 
-    edges = np.quantile(luma, np.linspace(0, 1, LC_AC39_BANDS + 1)[1:-1])
-    return np.digitize(luma, edges)
+    height, width = linear.shape[:2]
+    factor = max(1, round(max(height, width) / LC_AC39_SHRINK))
+    if factor == 1:
+        return np.asarray(linear, np.float32)
+    height, width = height // factor * factor, width // factor * factor
+    blocks = np.asarray(linear[:height, :width], np.float32).reshape(
+        height // factor, factor, width // factor, factor, 3
+    )
+    return blocks.mean(axis=(1, 3))
 
 
-def _lc_band_evs(luma, labels) -> list[float]:
-    """EV of the mean luminance of each band of ``labels``."""
+def _lc_flicker_ev(window) -> float:
+    """The worst of the ten luminance bands of how far the EV of the middle picture of ``window``
+    (luminance pictures p-n..p+n, shrunk) is from the mean of the EV of the pictures before and
+    after it. The bands are the deciles of the median picture of the window, over the pixels whose
+    median is above `LC_AC39_FLOOR`; the same pixels are looked at in all three pictures."""
     import numpy as np
 
-    return [float(np.log2(max(luma[labels == b].mean(), 1e-9))) for b in range(LC_AC39_BANDS)]
+    middle = len(window) // 2
+    median = np.median(np.stack(window), axis=0)
+    inside = median > LC_AC39_FLOOR
+    if not inside.any():
+        return 0.0
+    edges = np.quantile(median[inside], np.linspace(0, 1, LC_AC39_BANDS + 1)[1:-1])
+    labels = np.digitize(median, edges)
+    worst = 0.0
+    for band in range(LC_AC39_BANDS):
+        pixels = inside & (labels == band)
+        if not pixels.any():
+            continue
+        ev = [
+            float(np.log2(max(window[q][pixels].mean(), 1e-9)))
+            for q in (middle - 1, middle, middle + 1)
+        ]
+        worst = max(worst, abs(ev[1] - (ev[0] + ev[2]) / 2))
+    return worst
 
 
 def _lc_measures(linear) -> tuple:
@@ -2476,50 +2574,47 @@ def _lc_loaded(load, position: int, where: str):
 def lc_ac39_series(
     source, positions=None, where: str = "the run"
 ) -> dict[int, tuple[float, float]]:
-    """For each of ``positions``: (the worst of the ten luminance bands of how far its EV is from
-    the mean of its `LC_AC39_NEIGHBOURS` frames before and after, how far its u'v' is from the
-    mean of theirs). The bands are the deciles of the frame's own luminance; the same pixels are
-    looked at in the neighbours.
+    """For each of ``positions``: (EV deviation, u'v' deviation), measured as the table of spec 12
+    §1.3 does, on pictures averaged down to a long edge of about `LC_AC39_SHRINK` pixels in linear
+    light. EV: the median picture (per pixel, of luminance) of the frames p-3..p+3
+    (`LC_AC39_NEIGHBOURS`) gives the bands, the deciles of its luminance over the pixels above
+    `LC_AC39_FLOOR`; per band the EV of frame p is compared with the mean of the EV of frames p-1
+    and p+1 on the same pixels, and the worst band is the frame's value. u'v': that of the mean
+    colour of frame p against the mean of the u'v' of frames p-1 and p+1.
 
     ``source`` is a function position -> linear picture, or a dict of them (then ``positions``
-    defaults to those that have all their neighbours in it). A neighbour that cannot be loaded is
-    an error naming the frame, never skipped; only a few pictures are kept at a time."""
+    defaults to those that have all of p-3..p+3 in it). A frame of the window that cannot be loaded
+    is an error naming it, never skipped; only the shrunk pictures of one window are kept."""
     import math
 
+    import numpy as np
+
+    n = LC_AC39_NEIGHBOURS
     if isinstance(source, dict):
         have = source
         if positions is None:
-            n = LC_AC39_NEIGHBOURS
             positions = [p for p in sorted(have) if all(q in have for q in range(p - n, p + n + 1))]
         source = have.__getitem__
     kept: dict[int, tuple] = {}
 
     def get(position: int) -> tuple:
         if position not in kept:
-            kept[position] = _lc_measures(_lc_loaded(source, position, where))
+            small = _lc_shrink(_lc_loaded(source, position, where))
+            kept[position] = (
+                _lc_luma(small).astype(np.float32),
+                np.asarray(small.reshape(-1, 3).mean(axis=0), float),
+            )
         return kept[position]
 
     results = {}
-    n = LC_AC39_NEIGHBOURS
     for position in sorted(positions):
         for old in [q for q in kept if q < position - n]:
             del kept[old]
-        luma, rgb = get(position)
-        near = [get(q) for q in range(position - n, position + n + 1) if q != position]
-        labels = _lc_band_labels(luma)
-        mid = _lc_band_evs(luma, labels)
-        around = [_lc_band_evs(other, labels) for other, _ in near]
-        ev = max(
-            abs(mid[b] - sum(a[b] for a in around) / len(around)) for b in range(LC_AC39_BANDS)
-        )
-        u, v = _lc_uv(rgb)
-        uvs = [_lc_uv(color) for _, color in near]
-        results[position] = (
-            ev,
-            math.hypot(
-                u - sum(x for x, _ in uvs) / len(uvs), v - sum(y for _, y in uvs) / len(uvs)
-            ),
-        )
+        window = [get(q) for q in range(position - n, position + n + 1)]
+        ev = _lc_flicker_ev([luma for luma, _ in window])
+        u, v = _lc_uv(window[n][1])
+        (u0, v0), (u1, v1) = _lc_uv(window[n - 1][1]), _lc_uv(window[n + 1][1])
+        results[position] = (ev, math.hypot(u - (u0 + u1) / 2, v - (v0 + v1) / 2))
     return results
 
 
@@ -2543,8 +2638,10 @@ def lc_ac39_verdicts(name: str, on: dict, off: dict, raw: dict) -> dict:
         ev_ok = ev <= LC_AC39_EV or (raw_ev is not None and ev <= raw_ev + LC_AC39_RAW_MARGIN)
         ok = ev_ok if name != "moonset" else duv <= LC_AC39_UV
         out["frames"][frame] = {"ev": ev, "duv": duv, "raw_ev": raw_ev, "ok": ok}
-    inside = sorted(on)  # the whole run of FT-AC1, every frame with its neighbours
-    lc_ac39_require(off, inside, f"{name} (profile off)")
+    lc_ac39_require(off, sorted(on), f"{name} (profile off)")
+    # the rest of the clip: the whole run of FT-AC1 without the problem frames, the same positions
+    # for the profile on and off
+    inside = [p for p in sorted(on) if p not in problems]
     out["jitter_on"] = (max(on[p][0] for p in inside), max(on[p][1] for p in inside))
     out["jitter_off"] = (max(off[p][0] for p in inside), max(off[p][1] for p in inside))
     out["no_new_flicker"] = (
@@ -2604,17 +2701,24 @@ def lc_ac39(plan: bool = False) -> Path:
     Range and size as FT-AC1: Sunset the whole sequence at 4K, Dawn 0-297 and Moonset 244-521 at
     1080p, steps 1 to 7 with default grading, with the profile on and with `--no-fixed-look`;
     everything is measured on step 7's `render/` frames (the output size), frames being sequence
-    positions. Per frame: the worst of ten luminance bands (deciles of the frame) of how far the EV
-    is from the mean of the 3 frames before and the 3 after, and the same for the u'v' of the
-    mean colour; the RAW's own value the same way on the decoded RAW at the same positions. PASS
+    positions. Every picture is first averaged in linear light down to a long edge of about
+    `LC_AC39_SHRINK` pixels. Per frame p: the bands are the deciles of the median picture of the
+    frames p-3..p+3 (`LC_AC39_NEIGHBOURS`; only pixels whose median is above `LC_AC39_FLOOR`); per
+    band the EV of frame p minus the mean of the EV of frames p-1 and p+1 on the same pixels, the
+    worst band being the frame's value; the u'v' of its mean colour against the mean of the u'v' of
+    frames p-1 and p+1; the RAW's own value the same way on the decoded RAW at the same
+    positions. PASS
     needs: each problem frame's EV deviation at most `LC_AC39_EV` or the RAW's plus
     `LC_AC39_RAW_MARGIN` (Dawn 233, 234, 292, 293; Sunset 605), Moonset 261's u'v' at most
     `LC_AC39_UV`; Moonset is run with `--wb-compensate` off and on and both numbers are printed
-    (the verdict is on the run without it); the whole run's largest EV and u'v' jitter with the
-    profile on at most the off value plus `LC_AC39_NEW_EV` and `LC_AC39_NEW_UV`; and no hard jump
+    (the verdict is on the run without it); the largest EV and u'v' jitter of the rest of the run
+    (every measured frame except the problem frames, the same positions with the profile on and
+    off) with the profile on at most the off value plus `LC_AC39_NEW_EV` and `LC_AC39_NEW_UV`;
+    and no hard jump
     in Sunset 348-377 and 551-580 (neighbouring frames at most `LC_AC39_HARD_JUMP` apart in
     CIE76). A frame that cannot be loaded is an error naming it. Not measured: a separate
-    cloud-edge strip of Sunset 605 (its worst luminance band is what is looked at). Prints whether
+    cloud-edge strip of Sunset 605 (its worst luminance band, of the shrunk picture, is what is
+    looked at). Prints whether
     the lens database was there. Writes `lc-ac39.json`.
     """
     import json
@@ -2630,14 +2734,17 @@ def lc_ac39(plan: bool = False) -> Path:
                 f"{LC_AC39_HARD_JUMPS.get(name, 'none')}"
             )
         print(
-            "LC-AC39 plan: measured on step 7's frames at the output size; EV = the worst of "
-            f"ten luminance bands (deciles) against the mean of {LC_AC39_NEIGHBOURS} frames "
-            "before and after, u'v' of the mean colour likewise, the RAW measured the same way; "
-            "Moonset 261 with --wb-compensate off and on; not measured: a separate cloud-edge "
-            "strip of Sunset 605"
+            "LC-AC39 plan: measured on step 7's frames averaged in linear light down to a long "
+            f"edge of about {LC_AC39_SHRINK} px; EV = the worst of ten luminance bands (deciles of "
+            f"the median picture of frames p-{LC_AC39_NEIGHBOURS}..p+{LC_AC39_NEIGHBOURS}, pixels "
+            f"above {LC_AC39_FLOOR} only) of frame p against the mean of frames p-1 and p+1, "
+            "u'v' of the mean colour likewise, the RAW measured the same way; the rest-of-clip "
+            "jitter leaves out the problem frames; Moonset 261 with --wb-compensate off and on; "
+            "not measured: a separate cloud-edge strip of Sunset 605"
         )
         return Path("<temp>") / "lc-ac39.json"
     work = Path(tempfile.mkdtemp(prefix="lapse-lc-ac39-"))
+    guard.init(list(folders.values()))  # the lens database check runs the CLI through the guard
     status = lightcraft.lens_database_status(work)
     lenses = None if status is None else status.lenses
     print(f"LC-AC39 lens database: {lenses} lenses ({'present' if lenses else 'not there'})")

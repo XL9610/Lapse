@@ -218,16 +218,32 @@ def profile_name(model: str, content_hash: str) -> str:
     return f"Lapse {model} {content_hash[:8]}"
 
 
+HUE_SAT_TAGS = (
+    PROFILE_HUE_SAT_MAP_DIMS,
+    PROFILE_HUE_SAT_MAP_DATA_1,
+    PROFILE_HUE_SAT_MAP_ENCODING,
+)
+
+
 def build_dcp(
-    model: str, reference: Mapping[int, Tag], curve: Sequence[tuple[float, float]]
+    model: str,
+    reference: Mapping[int, Tag],
+    curve: Sequence[tuple[float, float]],
+    hue_sat_optional: bool = False,
 ) -> Dcp:
     """The DCP of ``model`` from the reference DNG's tags and the merged tone curve (LC-R17 item 6).
 
     Raises `DngError` naming the tag when a tag that must be copied is missing. The same input
     gives the same bytes and the same name; another matrix element gives another name.
+
+    ``hue_sat_optional``: a reference from a photo too dark for a complete fit has no hue/sat map;
+    the three tags are then left out together. Only some of them is still an error.
     """
     entries: dict[int, Tag] = {}
+    no_map = hue_sat_optional and not any(tag in reference for tag in HUE_SAT_TAGS)
     for tag in REQUIRED_COPIES:
+        if no_map and tag in HUE_SAT_TAGS:
+            continue
         if tag not in reference:
             raise DngError(f"{TAG_NAMES[tag]} ({tag}) is missing in the reference DNG")
         check_shape(tag, reference[tag])

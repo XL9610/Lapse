@@ -101,7 +101,7 @@ class NeedsRemeter(ValueError):
     """A reference region needs the metering grid and the cache has none that matches."""
 
     def __init__(self, reason: str):
-        super().__init__(t("cache.needs_remeter", reason=reason))
+        super().__init__(t("cache.needs_remeter", reason=reason, hint=t("cache.remeter_hint")))
 
 
 @dataclass

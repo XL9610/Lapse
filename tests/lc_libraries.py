@@ -390,17 +390,20 @@ def fit_line(seed: int, available: bool = False, complete: bool = True) -> str:
 class LookPrograms:
     """`render` without settings (the fit of the probe renders, the DNG) and `calibrate` as the
     real program answers them (spec 12 §1.3). Knobs: ``builtin`` (a profile of the camera is
-    built in), ``refused``/``partial``/``without_jpeg`` (sets of file names), ``usable`` (photos
-    `calibrate` needs, per model), ``models`` (file name -> camera model, default ILCE)."""
+    built in), ``refused``/``partial``/``partial_plain``/``without_jpeg`` (sets of file names),
+    ``usable`` (photos `calibrate` needs, per model), ``models`` (file name -> camera model,
+    default ILCE)."""
 
     def __init__(self, make_image: Callable[[Path, str, int, int], None]):
         self.make_image = make_image
         self.builtin = False
         self.refused: set[str] = set()
         self.partial: set[str] = set()
+        self.partial_plain: set[str] = set()  # partial only without calibrate's colours
         self.without_jpeg: set[str] = set()
         self.fit_text: Callable[[str], str] | None = None  # what the fit prints instead
         self.dng_fails = False
+        self.map_only_if_complete = False  # a DNG of a partial photo lacks the hue/sat map tags
         self.dng_tags = dng_tags()
         self.calibrated_models: set[str] | None = None  # None: every model with >= 5 photos
         self.renders: list[dict[str, Any]] = []  # file, out, env of each probe or DNG render
@@ -419,7 +422,11 @@ class LookPrograms:
                 return subprocess.CompletedProcess(args, 1, b"", b"boom")
             from lapse import dng
 
-            out.write_bytes(dng.assemble(self.dng_tags, b"II*\x00"))
+            tags = dict(self.dng_tags)
+            if self.map_only_if_complete and file in self.partial:
+                for tag in dng.HUE_SAT_TAGS:
+                    del tags[tag]
+            out.write_bytes(dng.assemble(tags, b"II*\x00"))
             return subprocess.CompletedProcess(args, 0, b"", b"")
         self.make_image(out, file, 960, 90)
         text = ""
@@ -435,13 +442,14 @@ class LookPrograms:
                         :1
                     ]
                 )
-            if file in self.partial:
+            applied = Path(env.get("LIGHTCRAFT_CAMERA_PROFILES", "")).glob("*.json")
+            available = self.builtin or bool(list(applied))
+            incomplete = file in self.partial or (file in self.partial_plain and not available)
+            if incomplete:
                 text += "".join(
                     recorded_lines("moonset-plain-00.stderr.txt", "[profile] camera look partial")
                 )
-            applied = Path(env.get("LIGHTCRAFT_CAMERA_PROFILES", "")).glob("*.json")
-            available = self.builtin or bool(list(applied))
-            text += fit_line(seed, available, complete=file not in self.partial)
+            text += fit_line(seed, available, complete=not incomplete)
             if self.fit_text is not None:
                 text = self.fit_text(file)
         return subprocess.CompletedProcess(args, 0, b"", text.encode())
